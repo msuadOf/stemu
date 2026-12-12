@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import * as indicatorResults from "./indicator-results.ts";
 import { IndicatorRequestGate, parseIndicatorResults, type IndicatorInput } from "./indicator-results.ts";
 import { normalizeIndicatorInput } from "../host/indicator-transport.ts";

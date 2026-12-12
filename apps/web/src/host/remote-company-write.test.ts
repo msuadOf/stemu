@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { type TestContext } from "node:test";
+import { test, type TestContext } from "vitest";
 import { createRemoteHost } from "./remote-host.ts";
 import { CompanyWriteRejectedError } from "./company-write.ts";
 import { isReportCorrectionPrepareRejection } from "./protocol-failure.ts";
@@ -43,7 +43,7 @@ async function fixture(t: TestContext, respond: (path: string) => Response | Pro
       return respond(path);
     },
   });
-  t.after(() => host.dispose());
+  t.onTestFinished(() => host.dispose());
   await host.start(update => { updates.push(update); }, failure => { failures.push(failure); });
   const publish = (generation = 1) => socket.onmessage!({ data: JSON.stringify({ Baseline: { ...catalogWireFixture(snapshot), timeline_generation: generation, snapshot,
     civil_date: "2030-06-03", public_revision: 0, public_report_ids: [] } }) } as MessageEvent);

@@ -1,7 +1,7 @@
 import { catalogWorkerFixture } from "./catalog-test-fixture.ts";
 import { bootstrapLegacy, createLegacyHost, drainLegacyPorts, LegacyWorker } from "./worker-host-legacy.test-support.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createWorkerHost, refreshWorkerBaseline, restoreWorkerSlot } from "./worker-host.ts";
 import { WorkerRequestScope, type WorkerRequestPort } from "./worker-request.ts";
 import { snapshot } from "./protocol-test-fixtures.ts";

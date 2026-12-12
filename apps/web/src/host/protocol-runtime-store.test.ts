@@ -1,6 +1,6 @@
 import { defaultCatalogFixture, catalogFixtureForSnapshot } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { ProtocolCoordinator } from "./protocol-coordinator.ts";
 import { createBaselineUpdate, createProtocolUpdate } from "./host-update.ts";
 import { parseProtocolSnapshot } from "./protocol/parse.ts";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { normalizeSerdeMaps, prepareSaveForWasm } from "./serde-normalize.ts";
 
 test("Given a WASM save Map, when crossing the host save boundary, then its market keys survive JSON persistence", () => {

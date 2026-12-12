@@ -1,7 +1,7 @@
 import { WASM_SHUTDOWN_BUDGET_MS } from "./wasm-shutdown-budget.ts";
 import { defaultCatalogFixture, catalogWorkerFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test, vi, afterEach } from "vitest";
 import { bootstrapLegacy, createLegacyHost, drainLegacyPorts, LegacyWorker } from "./worker-host-legacy.test-support.ts";
 import { parseProtocolSnapshot } from "./protocol/index.ts";
 import { assertWorkerE2EStepAllowed, createWorkerHost, parseWorkerFailure, readWorkerPlayerWorkingOrders, readWorkerStockHistory, readWorkerSpeedMetrics, refreshWorkerBaseline, requestWorkerIndicators, restoreWorkerSlot, stepWorkerOnce, workerPausePreferenceRequest } from "./worker-host.ts";
@@ -82,8 +82,8 @@ test("Browser engine worker 忙碌时 submitIntent 由独立 intake worker 确�
 });
 
 for (const scenario of ["consumerReject", "initializationTimeout", "staleEnqueued", "disposedEnqueued"] as const) {
-  test(`Browser ingress ${scenario} 不泄漏 intake worker 或误报旧代成功`, { timeout: 10000 }, async (context) => {
-    context.mock.timers.enable({ apis: ["setTimeout"] });
+  test(`Browser ingress ${scenario} 不泄漏 intake worker 或误报旧代成功`, { timeout: 10000 }, async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const original = Object.getOwnPropertyDescriptor(globalThis, "Worker");
     class IntakeWorker extends LegacyWorker {
       static readonly instances: IntakeWorker[] = [];
@@ -107,9 +107,9 @@ for (const scenario of ["consumerReject", "initializationTimeout", "staleEnqueue
         const rejected = assert.rejects(creating, /WASM_WORKER_INIT_TIMEOUT.*初始化在.*超时/);
         intake.emit({ type: "ingressBound", requestId: intake.sent[0].requestId, generation: 1 });
         await drainLegacyPorts();
-        context.mock.timers.tick(30_000);
+        vi.advanceTimersByTime(30_000);
         await drainLegacyPorts();
-        context.mock.timers.tick(2_001);
+        vi.advanceTimersByTime(2_001);
         await drainLegacyPorts();
         await rejected;
         assert.equal(engine.terminations, 1);
@@ -761,8 +761,8 @@ test("Worker cached baseline 拒绝不启动或 ACK，显式重试仍交付且�
   }
 });
 
-test("Worker dispose 与 fatal 立即取消在途请求，释放监听并拒绝后续请求", async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("Worker dispose 与 fatal 立即取消在途请求，释放监听并拒绝后续请求", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const original = Object.getOwnPropertyDescriptor(globalThis, "Worker");
   class PendingWorker extends LegacyWorker {
     static current: PendingWorker;
@@ -988,7 +988,7 @@ for (const transition of ["dispose", "generation"] as const) {
   });
 }
 
-test("WorkerHost save remains pending through 10 seconds and accepts saved at 15.202 seconds", { timeout: 10000 }, async (context) => {
+test("WorkerHost save remains pending through 10 seconds and accepts saved at 15.202 seconds", { timeout: 10000 }, async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "Worker");
   class SlowSaveWorker extends LegacyWorker {
     static current: SlowSaveWorker;
@@ -1008,20 +1008,20 @@ test("WorkerHost save remains pending through 10 seconds and accepts saved at 15
     worker.emit({ type: "created", generation: 1, capabilities: { npcDecisionDiagnostics: false, indicatorCapabilities: { intradayAverage: false, macd: false, priceKdj: false, candleKdj: false }, personalTradeHistory: false } });
     worker.emit({ ...catalogWorkerFixture(snapshot), type: "baseline", civilDate: "2030-01-01", generation: 1, snapshot });
     host = await ready;
-    context.mock.timers.enable({ apis: ["setTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const pending = host.save({ seq: 17, settledDate: "2030-01-05" });
     await drainLegacyPorts();
     const request = worker.sent.at(-1)!;
-    context.mock.timers.tick(10_000);
+    vi.advanceTimersByTime(10_000);
     await Promise.resolve();
     assert.equal(request.type, "save");
-    context.mock.timers.tick(5_202);
+    vi.advanceTimersByTime(5_202);
     worker.emit({ type: "saved", requestId: request.requestId, generation: 1, slot: { seq: 17 } });
     assert.deepEqual(await pending, { seq: 17 });
     const overdueSave = host.save();
     const overdueAssertion = assert.rejects(overdueSave, /Worker save 操作超时（60000ms）/);
     await drainLegacyPorts();
-    context.mock.timers.tick(60_000);
+    vi.advanceTimersByTime(60_000);
     await overdueAssertion;
     const sentBeforeRejectedQuery = worker.sent.length;
     const civilDate = host.civilDate;
@@ -1037,13 +1037,13 @@ test("WorkerHost save remains pending through 10 seconds and accepts saved at 15
   }
 });
 
-test("Worker save 超时后 scope 拒绝新请求，close 仍取消 late response", { timeout: 10000 }, async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("Worker save 超时后 scope 拒绝新请求，close 仍取消 late response", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const port = new FakeWorker();
   const requests = new WorkerRequestScope(port);
   const timedOut = requests.request({ type: "save", requestId: requests.nextRequestId(), generation: 4 }, "saved", 60_000);
   const timeoutAssertion = assert.rejects(timedOut, /Worker save 操作超时（60000ms）/);
-  context.mock.timers.tick(60_000);
+  vi.advanceTimersByTime(60_000);
   await timeoutAssertion;
   assert.equal(requests.pendingCount(), 0);
   const pending = requests.request({ type: "save", requestId: requests.nextRequestId(), generation: 4 }, "saved", 60_000);
@@ -1054,8 +1054,8 @@ test("Worker save 超时后 scope 拒绝新请求，close 仍取消 late respons
   assert.equal(requests.pendingCount(), 0);
 });
 
-test("Worker save 占用期普通请求不发出也不启动 deadline，saved 后按原 10 秒 deadline 运行", { timeout: 10000 }, async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("Worker save 占用期普通请求不发出也不启动 deadline，saved 后按原 10 秒 deadline 运行", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const port = new FakeWorker();
   const requests = new WorkerRequestScope(port);
   const saveId = requests.nextRequestId();
@@ -1063,16 +1063,16 @@ test("Worker save 占用期普通请求不发出也不启动 deadline，saved �
   const queryId = requests.nextRequestId();
   const query = requests.request({ type: "civilDate", requestId: queryId, generation: 4 }, "civilDate");
   const queryAssertion = assert.doesNotReject(query);
-  context.mock.timers.tick(10_000);
+  vi.advanceTimersByTime(10_000);
   assert.deepEqual(port.sent, [{ type: "save", requestId: saveId, generation: 4 }]);
-  context.mock.timers.tick(5_202);
+  vi.advanceTimersByTime(5_202);
   port.emit({ type: "saved", requestId: saveId, generation: 4, slot: {} });
   await save;
   assert.deepEqual(port.sent, [
     { type: "save", requestId: saveId, generation: 4 },
     { type: "civilDate", requestId: queryId, generation: 4 },
   ]);
-  context.mock.timers.tick(9_999);
+  vi.advanceTimersByTime(9_999);
   port.emit({ type: "civilDate", requestId: queryId, generation: 4, date: "2030-01-05" });
   await queryAssertion;
   assert.equal(requests.pendingCount(), 0);
@@ -1105,8 +1105,8 @@ test("Worker save operationError 显式拒绝当前保存并按 FIFO 放行下�
   await secondQuery;
 });
 
-test("Worker save 超时会拒绝整队且 poison scope 仍允许显式 shutdown", { timeout: 10000 }, async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("Worker save 超时会拒绝整队且 poison scope 仍允许显式 shutdown", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const port = new FakeWorker();
   const requests = new WorkerRequestScope(port);
   const saveId = requests.nextRequestId();
@@ -1115,7 +1115,7 @@ test("Worker save 超时会拒绝整队且 poison scope 仍允许显式 shutdown
   const queuedId = requests.nextRequestId();
   const queued = requests.request({ type: "civilDate", requestId: queuedId, generation: 4 }, "civilDate");
   const queuedAssertion = assert.rejects(queued, /60000ms/);
-  context.mock.timers.tick(60_000);
+  vi.advanceTimersByTime(60_000);
   await Promise.all([saveAssertion, queuedAssertion]);
   assert.equal(requests.pendingCount(), 0);
   port.emit({ type: "saved", requestId: saveId, generation: 4, slot: {} });
@@ -1152,8 +1152,8 @@ test("Worker close 与 beginClosing 取消 save 和排队请求，晚到 saved �
   }
 });
 
-test("Worker generation 前进取消旧 save 与队列，同代 baseline 保留在途请求", { timeout: 10000 }, async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("Worker generation 前进取消旧 save 与队列，同代 baseline 保留在途请求", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const original = Object.getOwnPropertyDescriptor(globalThis, "Worker");
   class GenerationWorker extends LegacyWorker {
     static current: GenerationWorker;
@@ -1178,7 +1178,7 @@ test("Worker generation 前进取消旧 save 与队列，同代 baseline 保留�
     const queryAssertion = assert.rejects(query, /generation/);
     worker.emit({ ...catalogWorkerFixture(snapshot), type: "baseline", civilDate: "2030-01-02", generation: 2, snapshot });
     await drainLegacyPorts();
-    context.mock.timers.tick(60_000);
+    vi.advanceTimersByTime(60_000);
     await Promise.all([saveAssertion, queryAssertion]);
     assert.deepEqual(worker.sent.filter((request) => request.type === "save" || request.type === "civilDate").map((request) => request.type), ["save"]);
 
@@ -1243,15 +1243,15 @@ test("Worker generation 前进取消旧 save 与队列，同代 baseline 保留�
   }
 });
 
-test("Worker 无 save 时普通请求仍按 10 秒超时", { timeout: 10000 }, async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("Worker 无 save 时普通请求仍按 10 秒超时", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const port = new FakeWorker();
   const requests = new WorkerRequestScope(port);
   const query = requests.request({ type: "civilDate", requestId: requests.nextRequestId(), generation: 4 }, "civilDate");
   const assertion = assert.rejects(query, /Worker civilDate 操作超时（10000ms）/);
-  context.mock.timers.tick(9_999);
+  vi.advanceTimersByTime(9_999);
   assert.equal(requests.pendingCount(), 1);
-  context.mock.timers.tick(1);
+  vi.advanceTimersByTime(1);
   await assertion;
   assert.equal(requests.pendingCount(), 0);
 });
@@ -1341,3 +1341,5 @@ test("Browser 有序 terminal 保留查询和 shutdown，拒绝继续写入且�
     await assert.rejects(querying, /明确只读响应/);
   } finally { await f.cleanup(); }
 });
+
+afterEach(() => { vi.useRealTimers(); });

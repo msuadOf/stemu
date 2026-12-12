@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test, vi, afterEach } from "vitest";
 import { RemoteRequestScope } from "./remote-request-scope.ts";
 
 test("RemoteRequestScope 生命周期中断拒绝未完成 HTTP 请求，迟到响应不能二次完成", { timeout: 10000 }, async () => {
@@ -14,18 +14,18 @@ test("RemoteRequestScope 生命周期中断拒绝未完成 HTTP 请求，迟到�
   await new Promise((resolve) => setImmediate(resolve));
 });
 
-test("RemoteRequestScope 无响应请求在 5000ms 显式结果未知而非永久等待", { timeout: 10000 }, async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("RemoteRequestScope 无响应请求在 5000ms 显式结果未知而非永久等待", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const scope = new RemoteRequestScope();
   const fetchFn = (() => new Promise<Response>(() => {})) as typeof fetch;
   const pending = scope.request(fetchFn, "https://remote.example/api/save", { method: "POST" });
   const rejected = assert.rejects(pending, /5000ms.*结果未知/);
-  context.mock.timers.tick(5000);
+  vi.advanceTimersByTime(5000);
   await rejected;
 });
 
-test("RemoteRequestScope 专用 decoder 同步拒绝保原Error并清理取消资源", { timeout: 10000 }, async context => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("RemoteRequestScope 专用 decoder 同步拒绝保原Error并清理取消资源", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const scope = new RemoteRequestScope();
   const failure = new Error("typed命令拒绝");
   let signal: AbortSignal | null | undefined;
@@ -34,5 +34,7 @@ test("RemoteRequestScope 专用 decoder 同步拒绝保原Error并清理取消�
   await assert.rejects(pending, error => error === failure);
   assert.ok(signal?.aborted);
   scope.interrupt("旧scope资源不得残留");
-  context.mock.timers.tick(5000);
+  vi.advanceTimersByTime(5000);
 });
+
+afterEach(() => { vi.useRealTimers(); });

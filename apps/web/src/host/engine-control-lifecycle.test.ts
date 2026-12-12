@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createEngineControlClient } from "./engine-control-client.ts";
 import { createEngineControlOwner } from "./engine-control-owner.ts";
 import { setImmediate } from "node:timers/promises";

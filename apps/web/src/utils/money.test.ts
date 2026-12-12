@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseMoney, moneyFromBigInt, addMoney, subtractMoney, multiplyMoney, compareMoney, centsToYuanText, yuanTextToCents, divideMoneyBankers, moneyToChartNumber, ratioMoney } from "./money.ts";
 
 test("Money 严格接受规范 i64 分字符串并保留安全整数外精度", { timeout: 10000 }, () => {

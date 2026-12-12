@@ -1,16 +1,9 @@
 import assert from "node:assert/strict";
-import { before, after, test } from "node:test";
+import { MechanismSwitchesInput } from "./MechanismSwitchesInput.tsx";
+import { test } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 
-let vite: ViteDevServer;
-let MechanismSwitchesInput: typeof import("./MechanismSwitchesInput.tsx").MechanismSwitchesInput;
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  ({ MechanismSwitchesInput } = await vite.ssrLoadModule("/src/components/MechanismSwitchesInput.tsx"));
-});
-after(async () => { await vite.close(); });
 type Props = { children?: React.ReactNode; name?: string; checked?: boolean; onChange?: (event: { currentTarget: { checked: boolean } }) => void };
 function nodes(tree: React.ReactNode): React.ReactElement<Props>[] {
   if (Array.isArray(tree)) return tree.flatMap(nodes);

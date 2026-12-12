@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { representativeCompanyOperationsFixture } from "./company-slice-test-fixture.ts"
 import { parseClosingRegistry, parseCompanyOperations, parseDisclosureDispatch, parsePublicLibrary } from "./schema/company/index.ts"
 

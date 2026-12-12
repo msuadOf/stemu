@@ -1,6 +1,7 @@
+import { importWorker } from "./import-worker.test-support.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import test from "node:test";
+import { test } from "vitest";
 import { WorkerTransportFixture } from "./worker-transport.test-support.ts";
 
 test("生产 Worker init 把原输入交唯一initializer，配置前create拒绝且ready晚于确认", { timeout: 10000 }, async () => {
@@ -36,7 +37,7 @@ test("生产 Worker init 把原输入交唯一initializer，配置前create拒�
   });
   try {
     const workerUrl = "./wasm-worker.ts?facade-init";
-    await import(workerUrl);
+    await importWorker(workerUrl);
     if (handler === undefined) throw new Error("WASM Worker bootstrap listener 未安装");
     transport.bindPrimaryTransport(handler as (event: MessageEvent<unknown>) => void, 1);
     const workerPort = transport.channels[0]!.port2 as unknown as MessagePort;

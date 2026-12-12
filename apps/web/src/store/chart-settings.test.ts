@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { chartSettingsReducer, setChartAverageSettings, setChartIndicator, toggleChartAverage, changeChartViewport, selectChartViewport } from "./chart-settings-slice.ts";
 
 test("共用图表偏好独立于证券与视口，各股窗口分别保留", () => {

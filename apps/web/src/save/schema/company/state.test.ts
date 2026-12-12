@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { SaveSchemaError } from "../primitives.ts";
 import { parseSaveJson, parseSaveSlot } from "../../save-schema.ts";
 import { names, historicalRaw, correctionProjectedRaw, policyProjectedRaw, raw, sample, system, binding } from "./state-test-fixture.ts";

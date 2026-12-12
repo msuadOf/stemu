@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { writeDayEndTargets } from "./day-end-targets.ts";
 
 test("an exhausted quick slot does not prevent updating the authorized day-end file", async () => {

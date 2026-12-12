@@ -1,16 +1,8 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { InitialAllocationSummary } from "./InitialAllocationSummary.tsx";
+import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
-
-let vite: ViteDevServer;
-let InitialAllocationSummary: typeof import("./InitialAllocationSummary.tsx").InitialAllocationSummary;
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  ({ InitialAllocationSummary } = await vite.ssrLoadModule("/src/components/InitialAllocationSummary.tsx") as typeof import("./InitialAllocationSummary.tsx"));
-});
-after(async () => { if (vite) await vite.close(); });
 
 test("实际分配显示真实整数余股占比、零持股人数及流通盘对账", { timeout: 10000 }, () => {
   const markup = renderToStaticMarkup(createElement(InitialAllocationSummary, { allocation: {

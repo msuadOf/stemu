@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { createFacadeSharedMemory, instantiateFacadeModule } from "./facade-wasm-module.ts";
 import { WASM_PRODUCT_MEMORY_CAPACITY_BYTES, WASM_PRODUCT_MEMORY_CAPACITY_PAGES, WASM_PRODUCT_MEMORY_INITIAL_BYTES, WASM_PRODUCT_MEMORY_INITIAL_PAGES } from "./wasm-memory-capacity.ts";
 

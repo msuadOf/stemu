@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { publicReportGold } from "../components/company/public-report-fixture.ts";
 import { companyIdOf } from "../config/company-ids.ts";
 import {

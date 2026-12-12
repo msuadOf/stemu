@@ -1,17 +1,9 @@
 import assert from "node:assert/strict";
-import { before, after, test } from "node:test";
+import { RenderErrorBoundary } from "./RenderErrorBoundary.tsx";
+import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import { readFileSync } from "node:fs";
-
-let vite: ViteDevServer;
-let RenderErrorBoundary: typeof import("./RenderErrorBoundary.tsx").RenderErrorBoundary;
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  ({ RenderErrorBoundary } = await vite.ssrLoadModule("/src/app/RenderErrorBoundary.tsx") as typeof import("./RenderErrorBoundary.tsx"));
-});
-after(async () => { if (vite) await vite.close(); });
 
 test("审计G50：React错误状态实际展示原因、位置、复制反馈及日内进度警告", () => {
   const boundary = new RenderErrorBoundary({ children: createElement("span", null, "健康界面") });

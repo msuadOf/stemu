@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { currentSaveFixture, withSettledDay } from "./current-save-fixture.ts";
 import { validateDayEndCandidate } from "./day-end-candidate.ts";
 

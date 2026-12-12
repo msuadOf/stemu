@@ -1,6 +1,6 @@
 import { defaultCatalogFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { parseHistoricalStockData } from "./stock-history.ts";
 
 // wire 的 code 为数值 StockId；id 0 ↔ 代码串 "000812"（ADR 0041）。

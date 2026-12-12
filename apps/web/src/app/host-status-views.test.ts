@@ -1,25 +1,8 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import * as views from "./HostStatusViews.tsx";
+import { test } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
-
-let vite: ViteDevServer;
-let views: typeof import("./HostStatusViews.tsx");
-
-before(async () => {
-  vite = await createServer({
-    configFile: false,
-    appType: "custom",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  views = await vite.ssrLoadModule("/src/app/HostStatusViews.tsx") as typeof views;
-});
-
-after(async () => {
-  if (vite) await vite.close();
-});
 
 test("致命错误显示完整上下文并提供可调用的恢复操作", () => {
   let retries = 0;
@@ -70,7 +53,6 @@ test("Publisher 控件只展示宿主提供的模式并将操作交付上层回�
   select.props.onChange({ target: { value: "pull" } });
   assert.deepEqual(changes, ["pull"]);
 });
-
 
 test("spawn failure 报告逐条显示结构化详情，与 fatal 同时可见，关闭动作交给用户", { timeout: 10000 }, () => {
   assert.equal(typeof views.HostSpawnFailureReport, "function", "必须有立即可见的报告组件");

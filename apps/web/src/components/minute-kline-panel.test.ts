@@ -1,22 +1,10 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { MinuteKlinePanel as Panel, MinuteKlineDay } from "./MinuteKlinePanel.tsx";
+import { minuteVolumeBarHeight } from "./minute-kline.ts";
+import { test } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { CurrentMinuteHistoryResponse } from "../host/current-minute-history.ts";
-
-let vite: ViteDevServer;
-let Panel: typeof import("./MinuteKlinePanel.tsx").MinuteKlinePanel;
-let MinuteKlineDay: typeof import("./MinuteKlinePanel.tsx").MinuteKlineDay;
-let minuteVolumeBarHeight: typeof import("./minute-kline.ts").minuteVolumeBarHeight;
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  const module = await vite.ssrLoadModule("/src/components/MinuteKlinePanel.tsx");
-  Panel = module.MinuteKlinePanel;
-  MinuteKlineDay = module.MinuteKlineDay;
-  ({ minuteVolumeBarHeight } = await vite.ssrLoadModule("/src/components/minute-kline.ts") as typeof import("./minute-kline.ts"));
-});
-after(async () => { await vite.close(); });
 
 test("分钟K面板只提供当天实时数据，不提供历史日期表单", { timeout: 10000 }, () => {
   const html = renderToStaticMarkup(React.createElement(Panel, { scopeKey: "1:0", code: "600001", currentDate: "2030-01-10", period: 15 }));

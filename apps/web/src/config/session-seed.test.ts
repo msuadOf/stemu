@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { createNewSessionSeed, type SeedEntropy } from "./session-seed.ts";
 
 function entropyWords(high: number, low: number): SeedEntropy {
@@ -45,7 +45,7 @@ describe("新局 seed 熵边界", { timeout: 10000 }, () => {
 
 it("默认端口保持种子字序、能力缺失和调用失败的原文案", (t) => {
   const cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto")!;
-  t.after(() => Object.defineProperty(globalThis, "crypto", cryptoDescriptor));
+  t.onTestFinished(() => { Object.defineProperty(globalThis, "crypto", cryptoDescriptor); });
   Object.defineProperty(globalThis, "crypto", { configurable: true, value: {
     getRandomValues(bytes: Uint8Array) {
       assert.equal(bytes.byteLength, 8);

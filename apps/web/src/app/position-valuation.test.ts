@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { valueHeldPosition } from "./position-valuation.ts";
 
 test("审计G49：正负半分按偶数成本舍入，零/负净成本仍能真实估值", () => {

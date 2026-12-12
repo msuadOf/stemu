@@ -1,6 +1,6 @@
 import { catalogWireFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import type { PublicReportSummary, SessionSetup } from "../types/engine.ts";
 import { publicReportGold } from "../components/company/public-report-fixture.ts";
 import { createRemoteHost } from "./remote-host.ts";
@@ -76,12 +76,12 @@ test("remote report ownership cannot survive a restored timeline with reused IDs
   assert.deepEqual(await host.publicReportById!(old.id), replacement);
 });
 
-test("remote advertises its public company report capability", { concurrency: true }, async () => {
+test("remote advertises its public company report capability", async () => {
   const { host } = await remoteFixture(() => json({ reports: [], next_cursor: null }));
   assert.equal(host.capabilities.publicCompanyReports, true);
 });
 
-test("remote page uses the company route, opaque cursor, server limit and owning token", { concurrency: true }, async () => {
+test("remote page uses the company route, opaque cursor, server limit and owning token", async () => {
   const report = { ...reportFixture(), id: "9007199254740993", company_id: 7 };
   // wire 游标是 PublicationId（u32）数值；不透明性由 by-ID 的十进制串 id 保留。
   const cursor = 4_294_967_295;
@@ -95,14 +95,14 @@ test("remote page uses the company route, opaque cursor, server limit and owning
   assert.equal(new Headers(requests[0]!.init?.headers).get("authorization"), "Bearer session-token");
 });
 
-test("remote omits null pagination rather than sending null or inventing limits", { concurrency: true }, async () => {
+test("remote omits null pagination rather than sending null or inventing limits", async () => {
   const page = { reports: [], next_cursor: null };
   const { query, requests } = await remoteFixture(() => json(page));
   assert.deepEqual(await query({ company_id: reportFixture().company_id, cursor: null, page_size: null }), page);
   assert.deepEqual([...requests[0]!.url.searchParams], [["session_id", "session /?&"]]);
 });
 
-test("remote by-ID refetches the report from its verified company route with the explicit token", { concurrency: true }, async () => {
+test("remote by-ID refetches the report from its verified company route with the explicit token", async () => {
   const report = { ...reportFixture(), id: "9007199254740993" };
   const { query, byId, requests } = await remoteFixture((request) => json(request === 1 ? { reports: [report], next_cursor: null } : report), "explicit-token");
   await query({ company_id: report.company_id, cursor: null, page_size: null });
@@ -114,13 +114,13 @@ test("remote by-ID refetches the report from its verified company route with the
   for (const request of requests) assert.equal(new Headers(request.init?.headers).get("authorization"), "Bearer explicit-token");
 });
 
-test("remote rejects unknown report ownership without guessing a company or fetching", { concurrency: true }, async () => {
+test("remote rejects unknown report ownership without guessing a company or fetching", async () => {
   const { byId, requests } = await remoteFixture(() => { throw new Error("unknown reports must not be fetched"); });
   await assert.rejects(byId("123"), /123.*公司.*先查询/);
   assert.equal(requests.length, 0);
 });
 
-test("remote rejects cross-company pages atomically without registering their valid prefix", { concurrency: true }, async () => {
+test("remote rejects cross-company pages atomically without registering their valid prefix", async () => {
   const report = reportFixture();
   const { query, byId, requests } = await remoteFixture(() => json({
     reports: [report, { ...report, id: "123", company_id: 5 }], next_cursor: null,
@@ -130,7 +130,7 @@ test("remote rejects cross-company pages atomically without registering their va
   assert.equal(requests.length, 1);
 });
 
-test("remote rejects conflicting report ownership without overwriting the verified company", { concurrency: true }, async () => {
+test("remote rejects conflicting report ownership without overwriting the verified company", async () => {
   const report = reportFixture();
   const { query, byId, requests } = await remoteFixture((request) => json(request === 1
     ? { reports: [report], next_cursor: null }
@@ -142,7 +142,7 @@ test("remote rejects conflicting report ownership without overwriting the verifi
 });
 
 for (const changed of [{ company_id: 5 }, { id: "123" }]) {
-  test(`remote rejects a by-ID response with mismatched ${Object.keys(changed)[0]}`, { concurrency: true }, async () => {
+  test(`remote rejects a by-ID response with mismatched ${Object.keys(changed)[0]}`, async () => {
     const report = reportFixture();
     const { query, byId } = await remoteFixture((request) => json(request === 1
       ? { reports: [report], next_cursor: null } : { ...report, ...changed }));
@@ -152,7 +152,7 @@ for (const changed of [{ company_id: 5 }, { id: "123" }]) {
 }
 
 for (const status of [403, 404, 500]) {
-  test(`remote exposes HTTP ${status} for both report query entries without cached fallback`, { concurrency: true }, async () => {
+  test(`remote exposes HTTP ${status} for both report query entries without cached fallback`, async () => {
     const report = reportFixture();
     const { query, byId, requests } = await remoteFixture((request) => request === 1
       ? json({ reports: [report], next_cursor: null }) : new Response("REPORT_NOT_VISIBLE", { status }));
@@ -163,7 +163,7 @@ for (const status of [403, 404, 500]) {
   });
 }
 
-test("remote exposes network, JSON and DTO failures instead of returning empty reports", { concurrency: true }, async () => {
+test("remote exposes network, JSON and DTO failures instead of returning empty reports", async () => {
   const report = reportFixture();
   const failures = [
     () => { throw new Error("network offline"); },
@@ -177,7 +177,7 @@ test("remote exposes network, JSON and DTO failures instead of returning empty r
 });
 
 for (const queryKind of ["page", "by-id"] as const) {
-  test(`remote ${queryKind} response cannot cross a baseline timeline change`, { concurrency: true, timeout: 10000 }, async () => {
+  test(`remote ${queryKind} response cannot cross a baseline timeline change`, { timeout: 10000 }, async () => {
     const report = reportFixture();
     let delayed = false;
     let finish: ((response: Response) => void) | null = null;

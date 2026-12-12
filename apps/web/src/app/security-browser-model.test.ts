@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { filterSecurityCodes, adjacentSecurityCode, toggleWatchlistCode, securityListKeyboardTarget } from "./security-browser-model.ts";
 
 const codes = ["600101", "002156", "X0101"];

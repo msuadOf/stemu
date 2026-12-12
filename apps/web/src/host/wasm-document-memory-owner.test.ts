@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { WasmDocumentMemoryOwner, getDocumentWasmMemoryOwner, requireAdmittedLoadArchive } from "./wasm-document-memory-owner.ts";
 import type { WasmFinalRelease, WasmMemoryAdmissionTicket } from "./wasm-document-memory-owner.ts";
 import { WasmMemoryStorage } from "./wasm-memory-storage.ts";

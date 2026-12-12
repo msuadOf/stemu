@@ -1,6 +1,7 @@
+import { importWorker } from "./import-worker.test-support.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import test from "node:test";
+import { test } from "vitest";
 
 for (const scenario of ["valid", "valid-build-config", "invalid-build-config", "invalid-build-config-no-opt", "invalid-build-config-extra", "missing", "bad-provenance", "wrong-package", "missing-runtime", "obsolete-world-abi", "current-world-abi", "false-missing-abi", "false-with-abi"] as const) {
   test(`正式 restore metadata source ${scenario} 必须真实核字节与身份后才安装 owner source`, { timeout: 10000 }, async () => {
@@ -41,7 +42,7 @@ for (const scenario of ["valid", "valid-build-config", "invalid-build-config", "
       return new Response(url.endsWith("verified-restore-capability.json") ? JSON.stringify(capability) : provenanceText, { status: 200 });
     };
     try {
-      const { prepareDocumentWasmRestoreCapability } = await import(`./wasm-restore-capability-source.ts?test=${scenario}`);
+      const { prepareDocumentWasmRestoreCapability } = await importWorker(`./wasm-restore-capability-source.ts?test=${scenario}`);
       const documentKey = {};
       const pending = prepareDocumentWasmRestoreCapability(documentKey, { baseUrl: "/game/", fetch: read as typeof fetch, ...(world || scenario === "missing-runtime" ? { runtimeOverride: true } : scenario === "false-missing-abi" || scenario === "false-with-abi" ? { runtimeOverride: false } : {}) });
       if (scenario === "valid" || scenario === "valid-build-config" || scenario === "current-world-abi" || scenario === "false-with-abi") {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { prepareCatalogResolver } from "../catalog-resolver.ts";
 import { translateSnapshot, translateEngineUpdate, translateRuntimeDelta } from "./stock-identity.ts";
 import { parseSnapshotRaw, parseEngineUpdate } from "./parse.ts";

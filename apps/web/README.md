@@ -74,6 +74,12 @@ macOS 和 Windows 需要图形会话。无显示器的 Linux 还需 Xvfb、xauth
 corepack pnpm --filter web exec playwright show-report .tmp/smoke/report
 ```
 
+前端单元和组件测试使用 Vitest。用 `corepack pnpm --filter web test` 执行完整队列，也可在仓库根目录单独验证一个组件。
+
+```bash
+node scripts/run-with-deadline.mjs 10000 -- corepack pnpm --filter web exec vitest run src/components/StartDateInput.test.tsx
+```
+
 按改动范围补跑以下检查。
 
 ```bash

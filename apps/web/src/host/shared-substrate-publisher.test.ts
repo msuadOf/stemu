@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { markSharedControl, requireSharedControlWord, retractSharedControl, sharedControlWord, SharedSubstratePublisher } from "../../../../packages/libos/browser/shared-substrate-publisher.ts";
 
 function fixture() {

@@ -1,6 +1,6 @@
 import { bootstrapLegacy, createLegacyHost, drainLegacyPorts, LegacyWorker } from "./worker-host-legacy.test-support.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { createWorkerHost } from "./worker-host.ts";
 import { createTauriHost } from "./tauri-host.ts";

@@ -1,10 +1,9 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
-import { after } from "node:test"
+import { afterAll } from "vitest";
 import { representativeCurrentSaveFixture } from "./representative-save-test-fixture.ts"
 
 const MATURE_SAVE = representativeCurrentSaveFixture()
-const MATURE_SAVE_SHA256 = createHash("sha256").update(JSON.stringify(MATURE_SAVE)).digest("hex")
+const originalMatureSave = JSON.stringify(MATURE_SAVE)
 
 type JsonRecord = Record<string, unknown>
 
@@ -108,13 +107,11 @@ function compactBoundaryFixture(): JsonRecord {
 }
 
 const BOUNDARY_SAVE = compactBoundaryFixture()
-const BOUNDARY_SAVE_SHA256 = createHash("sha256").update(JSON.stringify(BOUNDARY_SAVE)).digest("hex")
+const originalBoundarySave = JSON.stringify(BOUNDARY_SAVE)
 
-after(() => {
-  const current = createHash("sha256").update(JSON.stringify(MATURE_SAVE)).digest("hex")
-  const boundary = createHash("sha256").update(JSON.stringify(BOUNDARY_SAVE)).digest("hex")
-  assert.equal(current, MATURE_SAVE_SHA256, "save parser and path-copy mutations must not change the shared fixture")
-  assert.equal(boundary, BOUNDARY_SAVE_SHA256, "path-copy mutations must not change the compact boundary fixture")
+afterAll(() => {
+  assert.ok(JSON.stringify(MATURE_SAVE) === originalMatureSave, "save parser and path-copy mutations must not change the shared fixture")
+  assert.ok(JSON.stringify(BOUNDARY_SAVE) === originalBoundarySave, "path-copy mutations must not change the compact boundary fixture")
 })
 
 export function matureSave(): unknown {

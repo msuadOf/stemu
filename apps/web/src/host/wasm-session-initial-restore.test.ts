@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { WasmSessionSlot } from "./wasm-session-slot.ts";
 
 test("restoreInitial 只消费同一完整 X，一次 restore_prepared，无空 create 或旧 drop", { timeout: 10000 }, () => {

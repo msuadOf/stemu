@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { TradingTimeline } from "./trading-timeline.ts";
 
 test("非三整除开盘沿用 engine civil 时钟，不另造09:25边界", { timeout: 10000 }, () => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createTransportArchiveStore, parseArchiveMetadata } from "./archive-store.ts";
 
 const entry = { slot_id: "current", name: "日终档", civil_date: "2030-01-11", tick: 240 };

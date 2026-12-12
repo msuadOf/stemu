@@ -1,6 +1,7 @@
+import { importWorker } from "./import-worker.test-support.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import test from "node:test";
+import { test } from "vitest";
 import { CAPACITY, GEN_BITS, HEADER_WORDS, SLOT_STRIDE, JOIN_STRIDE } from "./facade-slot-protocol.ts";
 import { WorkerTransportFixture } from "./worker-transport.test-support.ts";
 
@@ -31,7 +32,7 @@ test("生产 ingress quiesce 在已排队 enqueue 后 ACK，之后 bind/enqueue 
   const transport = new WorkerTransportFixture();
   try {
     const workerUrl = "./wasm-ingress-worker.ts?shutdown-test";
-    await import(workerUrl);
+    await importWorker(workerUrl);
     const ownerPort = transport.bindIngressTransport(handler as (event: MessageEvent<unknown>) => void, 1, {
       primary: { workerId: 0xffffffff, address: 1024 }, memory, module: new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])), diagnostics: false,
       layout: { baseAddr: 0, headerWords: HEADER_WORDS, slotStride: SLOT_STRIDE, joinStride: JOIN_STRIDE, capacity: 4, genBits: 29 },

@@ -1,17 +1,10 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import * as component from "./DesktopIntradayChart.tsx";
+import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import { MobileIntradayProjection, intradayChartX } from "../mobile/market-model.ts";
 
-let vite: ViteDevServer;
-let component: typeof import("./DesktopIntradayChart.tsx");
-before(async () => {
-  vite = await createServer({ root: new URL("../../", import.meta.url).pathname, configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  component = await vite.ssrLoadModule("/src/components/DesktopIntradayChart.tsx") as typeof component;
-});
-after(async () => { if (vite) await vite.close(); });
 const base = { market: { last_close: "1000" }, minutePoints: [], auctionPoints: [], trades: [], elapsedMinutes: 0, totalMinutes: 240, gameDay: 0, gameTick: 0 };
 function render(inputs = base) {
   return renderToStaticMarkup(createElement(component.DesktopIntradayChart, { projection: MobileIntradayProjection.fromInputs(inputs), lastClose: "1000", indicator: "volume", result: { kind: "idle" } }));
@@ -84,7 +77,6 @@ test("当日权威 OHLC 极值纳入价域，不因分钟采样而遗漏盘中�
   assert.ok(html.includes('top:100%">7.00'));
   assert.ok(html.includes('points="16,33.33333333333333"'));
 });
-
 
 test("零成交 OHLC 占位不污染对称竞价价域，重新渲染不保留旧极值", { timeout: 10000 }, () => {
   const p = MobileIntradayProjection.fromInputs({ ...base, auctionPoints: [{ time: 0, value: 11, volume: 100, buy: true }, { time: 1, value: 12, volume: 200, buy: true }] });

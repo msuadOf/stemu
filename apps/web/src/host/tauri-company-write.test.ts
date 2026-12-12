@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { type TestContext } from "node:test";
+import { test, type TestContext } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { createTauriHost } from "./tauri-host.ts";
@@ -38,7 +38,7 @@ async function fixture(t: TestContext, respond: (command: string, generation: st
     return respond(command, generation);
   }, { shouldMockEvents: true });
   let host: Awaited<ReturnType<typeof createTauriHost>> | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await host?.dispose();
     clearMocks();
     if (originalWindow === undefined) delete (globalThis as { window?: unknown }).window;

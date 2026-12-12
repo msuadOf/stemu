@@ -16,7 +16,7 @@
 | 游戏核心 (engine) | **Rust → WASM** | ✅ 已定 | [ADR-0002](decisions/0002-engine-rust-wasm.md)；`wasm-pack`/`wasm-bindgen` |
 | 后端语言 | **Rust** | ✅ 已定 | [ADR-0003](decisions/0003-backend-rust.md)；Stage 2 起 |
 | 包管理 | pnpm 11.19 | ✅ 已定 | workspace 与冻结锁文件 |
-| 测试 (TS) | Node test runner | ✅ 已定 | 直接运行 TypeScript 行为/契约测试 |
+| 测试 (Web) | Vitest + React Testing Library + jsdom | ✅ 已定 | 逻辑、宿主契约和组件交互使用 Vitest，真实浏览器使用 Playwright |
 | 测试 (Rust/engine) | `cargo test` | ✅ | 随 Rust；engine 单元测试主战场 |
 | Rust→TS 类型生成 | `ts-rs` 12 | ✅ 已定 | 保持 serde 线协议，CI 检查生成漂移 |
 | E2E | Playwright 1.63 + Chromium | ✅ 已定 | production preview 下验证桌面与移动主链路 |

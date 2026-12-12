@@ -1,6 +1,6 @@
 import { defaultCatalogFixture } from "../host/catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { applyProtocolRuntimeDelta, installProtocolSnapshotBaseline, snapshotReducer } from "./store.ts";
 import { parseProtocolSnapshot } from "../host/protocol/parse.ts";
 import { snapshot } from "../host/protocol-test-fixtures.ts";

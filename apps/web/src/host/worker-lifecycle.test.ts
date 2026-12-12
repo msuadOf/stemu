@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { createWorkerLifecycle } from "./worker-lifecycle.ts";
 
 describe("worker lifecycle", () => {

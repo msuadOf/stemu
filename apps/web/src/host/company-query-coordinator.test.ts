@@ -1,6 +1,6 @@
 import { numericCompanyCatalogFixture, defaultCatalogFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { publicReportGold } from "../components/company/public-report-fixture.ts";
 import type { EngineHost } from "./engine-host.ts";
 import { CompanyQueryCoordinator } from "./company-query-coordinator.ts";

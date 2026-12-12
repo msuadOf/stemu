@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createTimelineEventGate } from "./tauri-event-coordinator.ts";
 import { parseTauriEventPayload, tauriPausePreferenceArgs } from "./tauri-host.ts";
 

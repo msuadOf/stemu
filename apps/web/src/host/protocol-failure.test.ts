@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { isObserverOnlyFailure } from "./protocol-failure.ts";
 
 test("错误边界保留可选未知详情和真实位置，既有三字段不要求虚构字段", async () => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { isIsoMonthEnd, reportAvailabilityReason } from "./report-availability.ts";
 import type { PublicReportUnavailableReason } from "../../types/generated/PublicReportUnavailableReason.ts";
 

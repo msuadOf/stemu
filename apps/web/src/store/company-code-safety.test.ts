@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { configureStore } from "@reduxjs/toolkit";
 import { companyReducer, installCompanyBaseline, startCompanyQuery, recordCompanyPage, updateCompanyReading, selectCompanyReading, invalidateCompanyForDisclosure } from "./company-slice.ts";
 import { publicReportGold } from "../components/company/public-report-fixture.ts";

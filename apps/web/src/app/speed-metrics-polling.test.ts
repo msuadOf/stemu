@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createSpeedMetricsPolling } from "./useSpeedMetricsPolling.ts";
 import { SpeedMetricsRequestGate } from "../host/speed.ts";
 import type { SpeedMetrics } from "../host/engine-host.ts";

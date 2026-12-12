@@ -1,6 +1,7 @@
+import { importWorker } from "./import-worker.test-support.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import test from "node:test";
+import { test } from "vitest";
 import { WorkerTransportFixture } from "./worker-transport.test-support.ts";
 
 for (const scenario of ["wrong-hash", "missing-export", "false-missing-abi"] as const) {
@@ -63,7 +64,7 @@ for (const scenario of ["wrong-hash", "missing-export", "false-missing-abi"] as 
       },
     });
     try {
-      await import(`./wasm-worker.ts?restore-preflight=${scenario}`);
+      await importWorker(`./wasm-worker.ts?restore-preflight=${scenario}`);
       if (handler === undefined) throw new Error("WASM Worker bootstrap listener 未安装");
       transport.bindPrimaryTransport(handler as (event: MessageEvent<unknown>) => void, 1);
       const workerPort = transport.channels[0]!.port2 as unknown as MessagePort;

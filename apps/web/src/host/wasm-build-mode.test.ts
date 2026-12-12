@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { shouldLoadDiagnosticsWasm } from "./wasm-build-mode.ts";
 
 test("diagnostics WASM loads only in DEV with its explicit feature flag", () => {

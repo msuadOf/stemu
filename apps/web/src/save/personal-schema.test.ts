@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { parseBeliefBooks } from "./schema/personal/beliefs.ts"
 import { parseRetailExperienceStates } from "./schema/personal/experience.ts"
 import { parseInformationStates } from "./schema/personal/information.ts"

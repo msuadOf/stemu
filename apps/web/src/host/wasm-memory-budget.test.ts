@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import {
   WASM_MEMORY_MAXIMUM_BYTES, WASM_MEMORY_RECLAIM_BYTES,
   evaluateWasmMemoryBudget, addWasmMemoryBytes, rebuildWasmResidualBytes,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { WatchlistPreferences, WATCHLIST_STORAGE_KEY } from "./watchlist-preferences.ts";
 
 test("自选偏好区分未保存和明确清空，保留暂不在当前局的代码", () => {

@@ -1,40 +1,18 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { MobileStockDetail } from "./MobileStockDetail.tsx";
+import { MarketGrid } from "../components/MarketGrid.tsx";
+import { PositionsPanel } from "../app/LocalRefreshViews.tsx";
+import { MarketRuntimeProvider } from "../app/MarketRuntimeProvider.tsx";
+import { ChartSettingsFixture, RequiredChildrenFixture } from "../test-support/ChartSettingsFixture.tsx";
+import { test } from "vitest";
 import { configureStore } from "@reduxjs/toolkit";
 import { createElement, type ComponentProps } from "react";
 import { Provider } from "react-redux";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { KlinePoint } from "../components/PriceChart.tsx";
 import { store, type RootState } from "../store/store.ts";
 import type { MarketSnap, Snapshot } from "../types/engine.ts";
 import type { MobileStockDetail as DetailComponent } from "./MobileStockDetail.tsx";
-
-let vite: ViteDevServer;
-let MobileStockDetail: typeof DetailComponent;
-let MarketGrid: typeof import("../components/MarketGrid.tsx").MarketGrid;
-let PositionsPanel: typeof import("../app/LocalRefreshViews.tsx").PositionsPanel;
-let MarketRuntimeProvider: typeof import("../app/MarketRuntimeProvider.tsx").MarketRuntimeProvider;
-let ChartSettingsFixture: typeof import("../test-support/ChartSettingsFixture.tsx").ChartSettingsFixture;
-let RequiredChildrenFixture: typeof import("../test-support/ChartSettingsFixture.tsx").RequiredChildrenFixture;
-
-before(async () => {
-  vite = await createServer({
-    configFile: false,
-    appType: "custom",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  ({ MobileStockDetail } = await vite.ssrLoadModule("/src/mobile/MobileStockDetail.tsx") as typeof import("./MobileStockDetail.tsx"));
-  ({ MarketGrid } = await vite.ssrLoadModule("/src/components/MarketGrid.tsx") as typeof import("../components/MarketGrid.tsx"));
-  ({ PositionsPanel } = await vite.ssrLoadModule("/src/app/LocalRefreshViews.tsx") as typeof import("../app/LocalRefreshViews.tsx"));
-  ({ MarketRuntimeProvider } = await vite.ssrLoadModule("/src/app/MarketRuntimeProvider.tsx") as typeof import("../app/MarketRuntimeProvider.tsx"));
-  ({ ChartSettingsFixture, RequiredChildrenFixture } = await vite.ssrLoadModule("/src/test-support/ChartSettingsFixture.tsx") as typeof import("../test-support/ChartSettingsFixture.tsx"));
-});
-
-after(async () => {
-  if (vite) await vite.close();
-});
 
 const market: MarketSnap = {
   last_price: "1010",

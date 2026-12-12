@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { actualPublicCompanies } from "./company-catalog.ts";
 
 test("公司选择仅允许 actual 目录存在，名称权威，自定义公司不编造行业", () => {

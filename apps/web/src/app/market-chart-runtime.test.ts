@@ -1,10 +1,10 @@
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { catalogFixtureForSnapshot, defaultCatalogFixture } from "../host/catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import * as probe from "./market-chart-runtime.test-support.tsx";
+import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { HostUpdate } from "../host/host-update.ts";
 import { createBaselineUpdate, createProtocolUpdate } from "../host/host-update.ts";
 import { parseEngineUpdate, parseProtocolSnapshot } from "../host/protocol/parse.ts";
@@ -15,18 +15,6 @@ import type { EngineHost } from "../host/engine-host.ts";
 import type { HistoricalStockData } from "../types/engine.ts";
 import { createMarketChartRuntimeHarness } from "./market-chart-runtime.hook-test.ts";
 import type { TradingTiming } from "../components/trading-timeline.ts";
-
-let vite: ViteDevServer;
-let probe: typeof import("./market-chart-runtime.test-support.tsx");
-
-before(async () => {
-  vite = await createServer({
-    configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true },
-  });
-  probe = await vite.ssrLoadModule("/src/app/market-chart-runtime.test-support.tsx") as typeof probe;
-});
-
-after(async () => { if (vite) await vite.close(); });
 
 function baseline() {
   return createBaselineUpdate("1", parseProtocolSnapshot({

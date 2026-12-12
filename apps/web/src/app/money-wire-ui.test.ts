@@ -1,6 +1,6 @@
 import { defaultCatalogFixture } from "../host/catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { valueHeldPosition } from "./position-valuation.ts";
 import { AutoOrderManager } from "../components/auto-order-manager.ts";
 import { normalizePlayerWorkingOrders } from "../host/player-working-orders.ts";

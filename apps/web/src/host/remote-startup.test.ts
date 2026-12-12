@@ -1,6 +1,6 @@
 import { defaultCatalogFixture, catalogWireFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test, vi, afterEach } from "vitest";
 import type { SessionSetup } from "../types/engine.ts";
 import { attachRemoteHost, createRemoteHost } from "./remote-host.ts";
 import { parseProtocolSnapshot } from "./protocol/index.ts";
@@ -33,8 +33,8 @@ async function fixture(deliver: (socket: WebSocket) => void, loadResponse?: () =
   return { host, socket, requests, connections: () => connections, closes: () => closes };
 }
 
-test("remote startup restores and caches the authoritative baseline without running the market", async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("remote startup restores and caches the authoritative baseline without running the market", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { host, requests, connections, closes } = await fixture((socket) => socket.onmessage?.({ data: JSON.stringify({ Baseline: { ...catalogWireFixture(snapshot),
     timeline_generation: 2, snapshot, civil_date: "2030-01-02", public_revision: 0, public_report_ids: [],
   } }) } as MessageEvent));
@@ -56,13 +56,13 @@ test("remote startup restores and caches the authoritative baseline without runn
       { session_id: "startup", generation: "2", running: false },
     ]);
     assert.equal(requests.filter(({ url }) => url.endsWith("/api/load")).length, 1);
-    context.mock.timers.tick(5000);
+    vi.advanceTimersByTime(5000);
     assert.equal(closes(), 0, "successful restoration must clear its timeout");
   } finally { await host.dispose(); }
 });
 
-test("remote startup connection loss rejects restoration even while the market is paused", async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("remote startup connection loss rejects restoration even while the market is paused", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { host, closes } = await fixture((socket) => { socket.close(); socket.onclose?.({} as CloseEvent); });
   try {
     await assert.rejects(host.load({ daily: true }), /连接中断.*结果未知/);
@@ -71,20 +71,20 @@ test("remote startup connection loss rejects restoration even while the market i
   finally { await host.dispose(); }
 });
 
-test("remote startup without a baseline times out and closes its connection", async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("remote startup without a baseline times out and closes its connection", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { host, closes, connections } = await fixture(() => {});
   try {
     const loaded = host.load({ daily: true });
     const rejected = assert.rejects(loaded, /REMOTE_BASELINE_TIMEOUT.*5000ms/);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(connections(), 1);
-    context.mock.timers.tick(4999);
+    vi.advanceTimersByTime(4999);
     assert.equal(closes(), 0);
-    context.mock.timers.tick(1);
+    vi.advanceTimersByTime(1);
     await rejected;
     assert.equal(closes(), 1);
-    context.mock.timers.tick(5000);
+    vi.advanceTimersByTime(5000);
     assert.equal(closes(), 1);
   } finally { await host.dispose(); }
 });
@@ -130,3 +130,5 @@ test("已登录共享市场连接不创建、启动或删除市场，并通过 R
   assert.deepEqual(requests.map(({ url, init }) => [new URL(url).pathname, init?.method, new Headers(init?.headers).get("authorization")]),
     [["/api/host-capabilities", "GET", "Bearer " + token]]);
 });
+
+afterEach(() => { vi.useRealTimers(); });

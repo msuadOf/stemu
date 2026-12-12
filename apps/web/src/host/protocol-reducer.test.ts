@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { reduceEngineUpdate } from "./protocol/reduce.ts";
 import { normalizeEngineUpdate } from "./protocol/normalize.ts";
 import { parseEngineUpdate } from "./protocol/parse.ts";

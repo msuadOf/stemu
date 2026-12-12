@@ -25,8 +25,10 @@ it("discovers every Web test file deterministically and rejects non-tests", asyn
   assert.ok(files.length > 0);
   assert.deepEqual(files, [...files].sort());
   assert.equal(new Set(files).size, files.length);
-  assert.ok(files.every((file) => /\.test\.tsx?$/.test(file)));
-  assert.ok(files.some((file) => file.endsWith("src/host/worker-host.test.ts")));
+  assert.ok(files.every((file) => /\.test\.(?:tsx?|mjs)$/.test(file)));
+  for (const testPath of ["src/host/worker-host.test.ts", "src/components/StartDateInput.test.tsx", "config/wasm-package-capability.test.mjs"]) {
+    assert.ok(files.includes(path.resolve(REPO_ROOT, "apps/web", testPath)), testPath);
+  }
 });
 
 it("partitions files across real processes without overselling the CPU budget", () => {
@@ -74,7 +76,7 @@ it("每个文件独享十秒期限", async () => {
   assert.deepEqual(calls.map((call) => call.timeoutMs), [10_000, 10_000, 10_000]);
   assert.ok(calls.every((call) => call.timeoutMs <= 10_000));
   assert.ok(calls.every((call) => call.command === process.execPath));
-  assert.ok(calls.every((call) => call.args.includes("--test-force-exit")));
+  assert.ok(calls.every((call) => call.args.includes("node_modules/vitest/vitest.mjs") && call.args.includes("run")));
   assert.deepEqual(calls.flatMap((call) => call.args.filter((arg) => arg.endsWith(".test.ts"))).sort(), [...files].sort());
   assert.equal(result.file_count, 3);
   assert.equal(result.shard_count, 2);
@@ -94,7 +96,7 @@ it("每个测试文件独立进程隔离，禁止同进程共享导致的 mock �
   });
   assert.equal(policy.shard_count, 4);
   assert.equal(calls.length, files.length);
-  assert.ok(calls.every((call) => call.args.includes("--test-isolation=none") && call.args.filter((arg) => arg.endsWith(".test.ts")).length === 1));
+  assert.ok(calls.every((call) => call.args.includes("--isolate") && call.args.filter((arg) => arg.endsWith(".test.ts")).length === 1));
   assert.ok(policy.max_concurrent_processes <= 16);
 });
 
@@ -109,9 +111,9 @@ it("每个文件直接在独立进程运行", async () => {
   });
   const single = calls.find((call) => call.args.includes(files[0]));
   const multiple = calls.find((call) => call.args.includes(files[1]));
-  assert.ok(single.args.includes("--test-isolation=none"));
-  assert.ok(multiple.args.includes("--test-isolation=none"));
-  assert.ok(calls.every((call) => call.args.includes("--test-timeout=10000")));
+  assert.ok(single.args.includes("--isolate"));
+  assert.ok(multiple.args.includes("--isolate"));
+  assert.ok(calls.every((call) => call.args.includes("--testTimeout=10000")));
 });
 
 it("fails fast and aborts in-flight sibling shards", async () => {
@@ -160,7 +162,7 @@ it("完整回归分批覆盖全部文件并保持每文件十秒门禁", async (
     await runWebTestBatch({ webRoot: "/web", cpuCount: 4, batchIndex: index, batchCount: 8,
       discover: async () => files, run: async (options) => {
         assert.ok(options.timeoutMs <= 10000);
-        seen.push(...options.args.filter((arg) => !arg.startsWith("--")));
+        seen.push(...options.args.filter((arg) => /\.test\.(?:tsx?|mjs)$/.test(arg)));
       } });
   }
   assert.deepEqual(seen.sort(), [...files].sort());
@@ -175,21 +177,21 @@ it("完整回归单独执行启动页完整 App SSR，其余文件恰好执行�
   const seen = [];
   for (let index = 0; index < 12; index += 1) {
     await runWebTestBatch({ webRoot: "/web", cpuCount: 8, batchIndex: index, batchCount: 12,
-      discover: async () => files, run: async (options) => { seen.push(...options.args.filter((arg) => !arg.startsWith("--"))); } });
+      discover: async () => files, run: async (options) => { seen.push(...options.args.filter((arg) => /\.test\.(?:tsx?|mjs)$/.test(arg))); } });
   }
   assert.deepEqual(seen.sort(), [...files].sort());
   const calls = [];
   await runWebTestBatch({ cpuCount: 8, batchIndex: 8, batchCount: 12, discover: async () => files,
     run: async (options) => { calls.push(options); } });
-  assert.deepEqual(calls.flatMap((call) => call.args.filter((arg) => !arg.startsWith("--"))), [startup]);
+  assert.deepEqual(calls.flatMap((call) => call.args.filter((arg) => /\.test\.(?:tsx?|mjs)$/.test(arg))), [startup]);
   const schemaCalls = [];
   await runWebTestBatch({ cpuCount: 8, batchIndex: 9, batchCount: 12, discover: async () => files,
     run: async (options) => { schemaCalls.push(options); } });
-  assert.deepEqual(schemaCalls.flatMap((call) => call.args.filter((arg) => !arg.startsWith("--"))), [schema]);
+  assert.deepEqual(schemaCalls.flatMap((call) => call.args.filter((arg) => /\.test\.(?:tsx?|mjs)$/.test(arg))), [schema]);
   const schema2Calls = [];
   await runWebTestBatch({ cpuCount: 8, batchIndex: 10, batchCount: 12, discover: async () => files,
     run: async (options) => { schema2Calls.push(options); } });
-  assert.deepEqual(schema2Calls.flatMap((call) => call.args.filter((arg) => !arg.startsWith("--"))), [schema2]);
+  assert.deepEqual(schema2Calls.flatMap((call) => call.args.filter((arg) => /\.test\.(?:tsx?|mjs)$/.test(arg))), [schema2]);
 });
 
 it("完整回归要求唯一启动页测试，缺失或歧义显式失败", async () => {
@@ -218,7 +220,7 @@ it("浏览器对比度测试独立成批且全部文件恰好执行一次", asyn
   const isolated = [];
   for (let index = 0; index < 12; index += 1) {
     await runWebTestBatch({ cpuCount: 8, batchIndex: index, batchCount: 12, discover: async () => files,
-      run: async ({ args }) => { all.push(...args.filter((arg) => !arg.startsWith("--"))); if (index === 11) isolated.push(...args.filter((arg) => !arg.startsWith("--"))); } });
+      run: async ({ args }) => { all.push(...args.filter((arg) => /\.test\.(?:tsx?|mjs)$/.test(arg))); if (index === 11) isolated.push(...args.filter((arg) => /\.test\.(?:tsx?|mjs)$/.test(arg))); } });
   }
   assert.deepEqual(all.sort(), [...files].sort());
   assert.deepEqual(isolated, [browser]);
@@ -238,7 +240,7 @@ it("完整回归将 TypeScript 检查独立成批且每个文件恰好执行一�
   for (let index = 0; index < 13; index += 1) {
     const batch = [];
     await runWebTestBatch({ cpuCount: 8, batchIndex: index, batchCount: 13, discover: async () => files,
-      run: async ({ args }) => { batch.push(...args.filter((arg) => !arg.startsWith("--"))); } });
+      run: async ({ args }) => { batch.push(...args.filter((arg) => /\.test\.(?:tsx?|mjs)$/.test(arg))); } });
     if (index === 12) assert.deepEqual(batch, [compiler]);
     seen.push(...batch);
   }
@@ -255,7 +257,7 @@ it("排队文件从启动时获得独立十秒期限，受共享长验收期限�
   assert.equal(calls.length, 3);
   assert.deepEqual(calls.map((call) => call.timeoutMs), [10000, 10000, 10000]);
   assert.deepEqual(calls.map((call) => call.args.at(-1)), files);
-  assert.ok(calls.every((call) => call.args.includes("--test-isolation=none")));
+  assert.ok(calls.every((call) => call.args.includes("--isolate")));
 });
 
 it("共享期限耗尽时停止队列，失败时取消在途文件", async () => {
@@ -279,7 +281,7 @@ it("父取消停止排队并等待在途文件清理，子进程继承指定环�
     discover: async () => ["a.test.ts", "b.test.ts", "c.test.ts"],
     run: async (options) => {
       seen.push(options.args.at(-1));
-      assert.equal(options.env, env);
+      assert.deepEqual(options.env, { ...env, RAYON_NUM_THREADS: "1" });
       started.push(options);
       if (started.length === 2) release();
       await new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true }));

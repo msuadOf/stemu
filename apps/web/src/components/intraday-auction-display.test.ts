@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { auctionContinuousJoin, auctionDisplayPoints } from "./intraday-auction-display.ts";
 
 test("无指示价显示昨收参考值，原始null不变且不产生更新点", { timeout: 10000 }, () => {

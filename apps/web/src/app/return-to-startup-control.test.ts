@@ -1,14 +1,6 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
-
-let vite: ViteDevServer;
-let ReturnCandidate: typeof import("./ReturnToStartupControl.tsx");
-before(async () => {
-  vite = await createServer({ root: new URL("../..", import.meta.url).pathname, configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  ReturnCandidate = await vite.ssrLoadModule("/src/app/ReturnToStartupControl.tsx") as typeof import("./ReturnToStartupControl.tsx");
-});
-after(async () => { if (vite) await vite.close(); });
+import * as ReturnCandidate from "./ReturnToStartupControl.tsx";
+import { test } from "vitest";
 
 test("ready 游戏与存档区域的返回控件等待旧局结束，清楚显示提示和失败", { timeout: 10000 }, async () => {
   let release!: () => void;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { exact } from "./primitives.ts";
 
 test("exact 保持缺失优先、首个未知字段及继承字段语义", { timeout: 10000 }, () => {

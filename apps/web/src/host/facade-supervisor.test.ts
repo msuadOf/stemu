@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { mock } from "node:test";
+import { test, vi } from "vitest";
 
 import {
   BUMP, CAPACITY, FREE_HEAD, FREE_HEAD_EMPTY, FREE_LEN, HEADER_WORDS, JOIN_STRIDE, SLOT_JOIN_INDEX, SLOT_STRIDE,
@@ -211,11 +211,13 @@ test("同 pair 重复 workerExit 只入空闲表一次，未知 id 零写", () =
   assert.ok(readAccounts(arena));
 });
 
+const int32Atomics: { compareExchange(words: Int32Array, offset: number, expected: number, replacement: number): number } = Atomics;
+
 test("DEAD 对 join 可见时诊断 code 必须已发布", () => {
   const arena = freshArena();
   publish(arena, 0, 0);
   const compare = Atomics.compareExchange;
-  const patch = mock.method(Atomics, "compareExchange", (words: Int32Array, offset: number, expected: number, replacement: number) => {
+  const patch = vi.spyOn(int32Atomics, "compareExchange").mockImplementation((words: Int32Array, offset: number, expected: number, replacement: number) => {
     const previous = compare(words, offset, expected, replacement);
     if (offset === joinWordOffset(0, CAP) && previous === expected &&
         [encodeJoin(0, JoinState.DeadHardtrap, GEN_BITS), encodeJoin(0, JoinState.DeadPanic, GEN_BITS)].includes(replacement)) {
@@ -224,7 +226,7 @@ test("DEAD 对 join 可见时诊断 code 必须已发布", () => {
     return previous;
   });
   try { assert.equal(writeDead(arena, 0, 0, "hardtrap", 0xD5), "written"); }
-  finally { patch.mock.restore(); }
+  finally { patch.mockRestore(); }
 });
 
 
@@ -232,7 +234,7 @@ test("D5 领写权暂停时重入零载荷写，完成后重复死亡通知幂�
   const arena = freshArena();
   publish(arena, 0, 0);
   const compare = Atomics.compareExchange;
-  const patch = mock.method(Atomics, "compareExchange", (words: Int32Array, offset: number, expected: number, replacement: number) => {
+  const patch = vi.spyOn(int32Atomics, "compareExchange").mockImplementation((words: Int32Array, offset: number, expected: number, replacement: number) => {
     const previous = compare(words, offset, expected, replacement);
     if (offset === joinWordOffset(0, CAP) && previous === expected && replacement === encodeJoin(0, JoinState.DeadWriting, GEN_BITS)) {
       assert.equal(Atomics.load(arena.words, joinFieldOffset(0, CAP, JOIN_DEAD_CODE)), 0);
@@ -242,7 +244,7 @@ test("D5 领写权暂停时重入零载荷写，完成后重复死亡通知幂�
     return previous;
   });
   try { assert.equal(writeDead(arena, 0, 0, "hardtrap", 0xD5), "written"); }
-  finally { patch.mock.restore(); }
+  finally { patch.mockRestore(); }
   const before = Array.from(arena.words);
   assert.equal(writeDead(arena, 0, 0, "panic", 1), "lost-to-dead");
   assert.deepEqual(Array.from(arena.words), before);
@@ -276,7 +278,7 @@ test("H1 前旧门链失效时不得回收新代 REQ", () => {
   publish(arena, 0, 0); answerOk(arena, 0, 0, 1); registerChild(state, 1, 0, 0);
   Atomics.store(arena.words, joinWordOffset(0, CAP), encodeJoin(0, JoinState.Consumed, GEN_BITS));
   const compare = Atomics.compareExchange;
-  const patch = mock.method(Atomics, "compareExchange", (words: Int32Array, offset: number, expected: number, replacement: number) => {
+  const patch = vi.spyOn(int32Atomics, "compareExchange").mockImplementation((words: Int32Array, offset: number, expected: number, replacement: number) => {
     if (offset === H1_LOCK) {
       // 同一主线程事件内，engine可并行复用旧free槽并发布新代REQ。
       publish(arena, 0, 1);
@@ -284,7 +286,7 @@ test("H1 前旧门链失效时不得回收新代 REQ", () => {
     return compare(words, offset, expected, replacement);
   });
   try { assert.equal(onWorkerExit(arena, state, 1, 0, 0), "gates-not-met"); }
-  finally { patch.mock.restore(); }
+  finally { patch.mockRestore(); }
   assert.equal(Atomics.load(arena.words, FREE_LEN), 0);
   assert.equal(readSlot(arena, 0).raw, encodeW(1, SlotState.Req, GEN_BITS));
 });

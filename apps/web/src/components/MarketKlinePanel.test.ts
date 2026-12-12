@@ -1,25 +1,14 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import { ChartSettingsFixture, RequiredChildrenFixture } from "../test-support/ChartSettingsFixture.tsx";
+import { MarketKlinePanel, MacdPanel, KlineDetails } from "./MarketKlinePanel.tsx";
+import { test } from "vitest";
 import { createElement, type ComponentProps } from "react";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import { chartSettingsReducer, setChartAverageSettings } from "../store/chart-settings-slice.ts";
-let ChartSettingsFixture: typeof import("../test-support/ChartSettingsFixture.tsx").ChartSettingsFixture;
-let RequiredChildrenFixture: typeof import("../test-support/ChartSettingsFixture.tsx").RequiredChildrenFixture;
 import { renderToStaticMarkup } from "react-dom/server";
 import { aggregateCandles, MobileKlineProjection } from "../mobile/market-model.ts";
-let KlineDetails: typeof import("./MarketKlinePanel.tsx").KlineDetails;
-let MacdPanel: typeof import("./MarketKlinePanel.tsx").MacdPanel;
-let vite: ViteDevServer;
-let MarketKlinePanel: typeof import("./MarketKlinePanel.tsx").MarketKlinePanel;
 const START_DATE = Date.parse("2030-01-01T00:00:00Z") / 1000;
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  ({ ChartSettingsFixture, RequiredChildrenFixture } = await vite.ssrLoadModule("/src/test-support/ChartSettingsFixture.tsx"));
-  ({ MarketKlinePanel, MacdPanel, KlineDetails } = await vite.ssrLoadModule("/src/components/MarketKlinePanel.tsx"));
-});
-after(async () => { if (vite) await vite.close(); });
 
 test("共用 K 线包含五条可选均线、手机版蜡烛与量柱及缩放控件", { timeout: 10000 }, () => {
   const dailyCandles = Array.from({ length: 75 }, (_, i) => ({ time: (START_DATE + i * 86400) as import("lightweight-charts").UTCTimestamp, open: 10, high: 12, low: 9, close: 11, rawPrices: { open: "1000", high: "1200", low: "900", close: "1100" }, volume: 250 }));

@@ -1,4 +1,4 @@
-import test from "node:test";
+import { afterAll } from "vitest";
 import { MessageChannel as LegacyChannel } from "node:worker_threads";
 import { setImmediate } from "node:timers/promises";
 import { CAPACITY, FREE_HEAD, FREE_HEAD_EMPTY, GEN_BITS, HEADER_WORDS, SLOT_STRIDE, JOIN_STRIDE } from "./facade-slot-protocol.ts";
@@ -11,7 +11,7 @@ const legacyWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
 const legacyPorts = new Set<MessagePort>();
 const legacyPeers = new Map<MessagePort, MessagePort>();
 Object.defineProperty(globalThis, "window", { configurable: true, value: globalThis });
-test.after(() => {
+afterAll(() => {
   for (const port of legacyPorts) port.close();
   legacyPorts.clear();
   legacyPeers.clear();

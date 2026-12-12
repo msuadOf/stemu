@@ -1,6 +1,6 @@
 import { defaultCatalogFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { normalizeMarketHistoryPage, normalizeMarketHistoryRequest, wireMarketHistoryRequest } from "./market-history.ts";
 
 // wire 的 stock 为数值 StockId；600101 ↔ id 3（STOCK_LIST 代码升序，ADR 0041）。

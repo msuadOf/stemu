@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { stepOnceAcrossCivilBoundaryForE2E } from "./e2e-tick-stepping.ts";
 
 test("受控步进在 30→31 日界先显式提交 civil 再继续", { timeout: 10000 }, async () => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { postWorkerProtocol } from "./worker-flush.ts";
 
 test("Given a Worker EngineUpdate, when posted, then it remains one generation-tagged protocol envelope", () => {

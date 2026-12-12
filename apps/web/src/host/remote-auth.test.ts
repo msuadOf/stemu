@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { RemoteAuthClient, credentialServerKey, parseCredentialToken } from "./remote-auth.ts";
 import { parseRemoteMarketContext } from "./remote-market-context.ts";
 import { currentSaveFixture } from "../save/current-save-fixture.ts";

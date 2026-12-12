@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { InitializationDeadline } from "./initialization-deadline.ts";
 
 test("初始化进度只能递进，阶段与总期限不重置且关闭后不可重启", { timeout: 10000 }, () => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
@@ -7,7 +7,7 @@ import { createServer, type ViteDevServer } from "vite";
 let vite: ViteDevServer;
 let screen: typeof import("./StartupScreen.tsx");
 
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({
     configFile: false, appType: "custom", mode: "production",
     server: { middlewareMode: true, ws: false },
@@ -21,7 +21,7 @@ before(async () => {
   screen = await vite.ssrLoadModule("/src/app/StartupScreen.tsx") as typeof screen;
 });
 
-after(async () => { if (vite) await vite.close(); });
+afterAll(async () => { if (vite) await vite.close(); });
 
 const props = {
   mode: "local" as const, remoteAddress: "", error: null, developmentHint: false,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { candleDate } from "./candle-date.ts";
 import { parseDailyCandle as parseHostCandle } from "../host/protocol/wire-values.ts";
 import { parseDailyCandle as parseSaveCandle } from "../save/schema/market.ts";

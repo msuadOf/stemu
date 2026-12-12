@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { remoteRestoreJson, RemoteRestoreFailure, parseRestoreCommit } from "./remote-restore.ts";
 test("typed读档区分提交前拒绝和未知，提交回执不得猜测generation", { timeout: 10000 }, async () => {

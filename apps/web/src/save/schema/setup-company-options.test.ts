@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import type { CompanySystemConfig } from "../../types/generated/CompanySystemConfig"
 import { parseSetupCompanyOptions, SETUP_COMPANY_OPTION_KEYS } from "./setup-company-options.ts"
 

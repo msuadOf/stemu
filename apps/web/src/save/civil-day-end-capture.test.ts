@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { captureCivilDayEndCandidate } from "./civil-day-end-capture.ts";
 
 function deferred<T>() {

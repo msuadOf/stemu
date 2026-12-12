@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import type { MarketSnap } from "../types/engine.ts";
 import { buildMarketRows, diffMarketRows } from "./market-grid-rows.ts";
 

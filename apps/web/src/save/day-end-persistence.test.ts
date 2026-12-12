@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import * as persistence from "./day-end-persistence.ts";
 
 test("day-end persistence writes only captured completed-day candidates", async () => {

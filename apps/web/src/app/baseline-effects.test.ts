@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { applyBaselineEffects } from "./baseline-effects.ts";
 
 test("同游标刷新保留自动交易和在途日终保存，只安装视图", { timeout: 10000 }, () => {

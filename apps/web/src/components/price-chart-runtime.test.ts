@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import type { createChart } from "lightweight-charts";
 import { PriceChartRuntime, type PriceChartRuntimePorts } from "./price-chart-runtime.ts";
 import { buildPriceChartIndicatorSource } from "./price-chart-indicators.ts";

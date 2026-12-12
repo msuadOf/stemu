@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { readQuickArchive } from "./quick-archive-read.ts";
 
 test("Browser 读快速槽前等权威存档围栏，不写入任何内容", async () => {

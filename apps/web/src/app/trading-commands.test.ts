@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { useTradingCommands } from "./useTradingCommands.ts";
 import { commandHostFixture } from "./command-host-test-fixture.ts";
 import { memoryHook } from "./hook-test-runtime.ts";

@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
-import { before, after, test } from "node:test";
+import { PersonalTradeHistoryPanel as Panel } from "./PersonalTradeHistoryPanel.tsx";
+import { test } from "vitest";
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { PersonalTradeHistoryPanelProps } from "./PersonalTradeHistoryPanel.tsx";
 import type { PersonalTradeHistoryRequest, PersonalTradeHistoryPage } from "../host/engine-host.ts";
-
-let vite: ViteDevServer;
-let Panel: typeof import("./PersonalTradeHistoryPanel.tsx").PersonalTradeHistoryPanel;
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  Panel = (await vite.ssrLoadModule("/src/components/PersonalTradeHistoryPanel.tsx")).PersonalTradeHistoryPanel;
-});
-after(async () => { await vite?.close(); });
 
 test("日期复盘面板有明确日期/证券/方向filters及前后页，不伪造盈亏归因", { timeout: 10000 }, () => {
   const props: PersonalTradeHistoryPanelProps = { scopeKey: "1:0", initialDate: "2030-01-04", codes: ["600001"], query: async () => { throw new Error("SSR不能发查询"); } };

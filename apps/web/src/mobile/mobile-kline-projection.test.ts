@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import * as model from "./market-model.ts";
 import type { KlinePoint } from "../components/PriceChart.tsx";
 import type { IndicatorResultState } from "../components/useIndicatorResults.ts";

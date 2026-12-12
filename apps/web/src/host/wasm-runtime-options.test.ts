@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseWasmRuntimeOptions } from "./wasm-runtime-options.ts";
 import { drain, fixture } from "./worker-host-w1.test-support.ts";
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import type { KlinePoint } from "./PriceChart.tsx";
 import { marketQuoteFacts } from "./market-quote-facts.ts";
 

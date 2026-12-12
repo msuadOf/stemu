@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test, vi, afterEach } from "vitest";
 import * as requests from "./worker-request.ts";
 import type { WorkerRequestPort } from "./worker-request.ts";
 
@@ -36,9 +36,9 @@ test("WorkerRequestScope 普通并发查询分配连续 ID，逆序完成只清�
   assert.equal(scope.nextRequestId(), 3);
 });
 
-test("WorkerRequestScope 的 operationError 与 timeout 回收 listener 和登记", async (context) => {
+test("WorkerRequestScope 的 operationError 与 timeout 回收 listener 和登记", async () => {
   assert.equal(typeof requests.WorkerRequestScope, "function", "请求资源应由 WorkerRequestScope 统一拥有");
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const port = new Port();
   const scope = new requests.WorkerRequestScope(port);
   const failed = scope.request({ type: "restore", requestId: scope.nextRequestId(), generation: 1 }, "restored", 20);
@@ -47,14 +47,14 @@ test("WorkerRequestScope 的 operationError 与 timeout 回收 listener 和登�
   await failedAssertion;
   const timedOut = scope.request({ type: "save", requestId: scope.nextRequestId(), generation: 1 }, "saved", 20);
   const timeoutAssertion = assert.rejects(timedOut, /Worker save 操作超时（20ms）/);
-  context.mock.timers.tick(20);
+  vi.advanceTimersByTime(20);
   await timeoutAssertion;
   assert.equal(scope.pendingCount(), 0);
   assert.equal(port.listeners.size, 0);
 });
 
-test("WorkerRequestScope postMessage 同步抛错立即释放资源，晚到 timeout 不影响后续请求", async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("WorkerRequestScope postMessage 同步抛错立即释放资源，晚到 timeout 不影响后续请求", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const sendFailure = new Error("postMessage 失败");
   class ThrowingPort extends Port {
     failing = true;
@@ -71,7 +71,7 @@ test("WorkerRequestScope postMessage 同步抛错立即释放资源，晚到 tim
   port.failing = false;
   const retryId = scope.nextRequestId();
   const retry = scope.request({ type: "save", requestId: retryId, generation: 1 }, "saved", 40);
-  context.mock.timers.tick(20);
+  vi.advanceTimersByTime(20);
   assert.equal(scope.pendingCount(), 1);
   assert.equal(port.listeners.size, 1);
   port.emit({ type: "saved", requestId: retryId, generation: 1, slot: "retried" });
@@ -79,3 +79,5 @@ test("WorkerRequestScope postMessage 同步抛错立即释放资源，晚到 tim
   assert.equal(scope.pendingCount(), 0);
   assert.equal(port.listeners.size, 0);
 });
+
+afterEach(() => { vi.useRealTimers(); });

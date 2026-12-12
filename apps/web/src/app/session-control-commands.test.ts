@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { SessionControlCommands } from "./session-control-commands.ts";
 import { commandHostFixture } from "./command-host-test-fixture.ts";
 

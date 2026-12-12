@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createSeedDraft, changeSeedDraft, editCompanySystemDraft, parseSeedDraft, parseSessionSeed, changeCompanyPreferencesDraft, regenerateSeedDraft, changeSettlementCycleDraft } from "./seed-draft.ts";
 
 test("seed 完整 u64、规范十进制边界，在创建前拒绝非法 seed", () => {

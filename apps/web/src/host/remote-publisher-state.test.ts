@@ -1,12 +1,12 @@
 import { defaultCatalogFixture, catalogFixtureForSnapshot } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createBaselineUpdate } from "./host-update.ts";
 import { parseProtocolSnapshot } from "./protocol/index.ts";
 import { RemotePublisherState } from "./remote-publisher-state.ts";
 import { mirrorOrigin } from "./protocol-test-fixtures.ts";
 
-const options = { concurrency: true, timeout: 10000 };
+const options = { timeout: 10000 };
 const snapshot = parseProtocolSnapshot({ seq: 0, tick: 0, day: 0, phase: "Continuous", mirror_origin: mirrorOrigin(0), markets: {}, accounts: {}, daily_candles: {}, active_daily_candles: {} }, "测试 baseline", defaultCatalogFixture);
 const baseline = (generation: string) => createBaselineUpdate(generation, snapshot, catalogFixtureForSnapshot(snapshot), { civilDate: "2030-01-02", revision: "0" });
 

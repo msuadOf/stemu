@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { abortWasmWait, parseWasmWaitAbortLayout } from "./wasm-wait-abort.ts";
 
 test("fatal 只写同 Memory 的一字节，不覆盖左右哨兵且 grow 后使用当前 buffer", { timeout: 10000 }, () => {

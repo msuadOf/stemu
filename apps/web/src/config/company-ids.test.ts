@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { publicCompanies } from "../components/company/company-catalog.ts";
 import { codeByCompanyId, codeOfCompany, companyIdByCode, companyIdOf } from "./company-ids.ts";
 
-const options = { concurrency: true, timeout: 10000 };
+const options = { timeout: 10000 };
 
 test("公司目录表按代码升序对齐引擎 CompanyId 分配且翻译闭环", options, () => {
   // 引擎 CompanyCatalog::from_metas 按代码升序分配 0..n（packages/engine/src/company/spec.rs）；

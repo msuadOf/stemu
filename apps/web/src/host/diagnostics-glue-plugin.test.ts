@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { test } from "vitest";
 import type { Plugin, ViteDevServer } from "vite";
 import productConfig from "../../vite.config.ts";
 import { DIAGNOSTICS_GLUE_URL, ENGINE_ENV_BROWSER_URL, diagnosticsGluePlugin } from "../../config/diagnostics-glue.ts";

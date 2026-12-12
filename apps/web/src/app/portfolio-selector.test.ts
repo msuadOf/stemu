@@ -1,6 +1,6 @@
 import { defaultCatalogFixture } from "../host/catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { selectPortfolioInput } from "./portfolio-selector.ts";
 import { parseProtocolSnapshot } from "../host/protocol/index.ts";
 import { ProtocolError } from "../host/protocol/types.ts";

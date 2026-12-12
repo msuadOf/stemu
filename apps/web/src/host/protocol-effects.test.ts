@@ -1,6 +1,6 @@
 import { defaultCatalogFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { eventStableKey } from "./protocol/canonical.ts";
 import type { Event } from "../types/generated/Event.ts";
 import { effectsFromFacts } from "./protocol/effects.ts";

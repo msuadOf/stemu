@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { gzipSaveCodec } from "../host/gzip-save-codec.ts"
 import { CompressedLocalStorageSaveRepository, CompressedSaveRepository } from "./save-repository.ts"
 import { parseSaveSlot } from "./save-schema.ts"

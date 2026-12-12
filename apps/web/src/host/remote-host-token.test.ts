@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import type { SessionSetup } from "../types/engine.ts";
 
@@ -8,7 +8,7 @@ const servers: ViteDevServer[] = [];
 let production: RemoteModule;
 let development: RemoteModule;
 
-before(async () => {
+beforeAll(async () => {
   [production, development] = await Promise.all([false, true].map(async (dev) => {
     const vite = await createServer({
       configFile: false, appType: "custom", mode: dev ? "development" : "production",
@@ -23,7 +23,7 @@ before(async () => {
   }));
 });
 
-after(async () => { await Promise.all(servers.map((server) => server.close())); });
+afterAll(async () => { await Promise.all(servers.map((server) => server.close())); });
 
 function requestsFor(sessionToken?: string) {
   const requests: { url: string; init?: RequestInit }[] = [];

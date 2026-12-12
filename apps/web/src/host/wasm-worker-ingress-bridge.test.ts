@@ -1,6 +1,7 @@
+import { importWorker } from "./import-worker.test-support.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import test from "node:test";
+import { test } from "vitest";
 import { snapshot, tickBatch, frame } from "./protocol-test-fixtures.ts";
 import { CAPACITY, GEN_BITS, HEADER_WORDS, SLOT_STRIDE, JOIN_STRIDE } from "./facade-slot-protocol.ts";
 import { WorkerTransportFixture } from "./worker-transport.test-support.ts";
@@ -138,7 +139,7 @@ async function createFixture(
       return loaded;
     },
   }));
-  await import(`./wasm-worker.ts?ingress-bridge-test=${id}`);
+  await importWorker(`./wasm-worker.ts?ingress-bridge-test=${id}`);
   assert.ok(listener);
   transport.bindPrimaryTransport(listener as (event: MessageEvent<unknown>) => void, 1);
   const workerPort = transport.channels[0]!.port2 as unknown as MessagePort;

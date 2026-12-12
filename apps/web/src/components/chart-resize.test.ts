@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { observeChartContainers } from "./chart-resize.ts";
 
 test("chart size observer watches both containers and disconnects on cleanup", () => {

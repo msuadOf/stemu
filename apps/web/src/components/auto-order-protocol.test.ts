@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { AutoOrderManager } from "./auto-order-manager.ts";
 
 test("Given normalized continuous points, when an automatic order crosses its trigger, then it submits exactly once", async () => {

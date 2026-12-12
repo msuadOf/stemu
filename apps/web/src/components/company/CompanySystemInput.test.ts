@@ -1,16 +1,9 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { CompanySystemInput } from "./CompanySystemInput.tsx";
+import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 
-let vite: ViteDevServer;
-let CompanySystemInput: typeof import("./CompanySystemInput.tsx").CompanySystemInput;
-before(async () => {
-  vite = await createServer({ root: new URL("../../../", import.meta.url).pathname, configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  ({ CompanySystemInput } = await vite.ssrLoadModule("/src/components/company/CompanySystemInput.tsx") as typeof import("./CompanySystemInput.tsx"));
-});
-after(async () => { if (vite) await vite.close(); });
 function render(value: string, seed = "42") {
   return renderToStaticMarkup(createElement(CompanySystemInput, { value, seed, origin: "custom", onChange() {}, onSeedChange() {}, onRegenerate() {}, onSettlementCycleChange() {} }));
 }

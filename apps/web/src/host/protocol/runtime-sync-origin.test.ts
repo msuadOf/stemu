@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { defaultCatalogFixture } from "../catalog-test-fixture.ts";
 import { snapshot } from "../protocol-test-fixtures.ts";
 import { parseProtocolSnapshot } from "./parse.ts";

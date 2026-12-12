@@ -36,7 +36,7 @@ test("direct worker retains case deadlines, real process shards and fail-fast si
     run: async (options) => {
       calls.push(options);
       assert.ok(options.timeoutMs <= 10_000);
-      assert.ok(options.args.includes("--test-timeout=10000"));
+      assert.ok(options.args.includes("--testTimeout=10000"));
       if (options.args.includes("/fixture/fail.test.ts")) {
         await siblingStarted;
         throw new Error("deliberate shard failure");
@@ -64,7 +64,7 @@ test("真实 Web batch 将共享剩余时间传给文件进程，耗尽时不启
     run: async (options) => { calls.push(options); } });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].timeoutMs, 4000);
-  assert.ok(calls[0].args.includes("--test-timeout=10000"));
+  assert.ok(calls[0].args.includes("--testTimeout=10000"));
   await assert.rejects(runWebTestBatch({ cpuCount: 1, discover: async () => ["fixture.test.ts"], remainingMs: () => 0,
     run: async () => { assert.fail("截止后不得启动文件进程"); } }), /deadline/);
 });

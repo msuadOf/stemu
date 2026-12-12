@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import { test } from "vitest";
 import { parseCompanySystemState, parseSavedSessionCompanies, parseSessionCorporateActions } from "./state.ts";
 import { parseRawSaveJson } from "../raw-json.ts";
 import { materializeSaveValue } from "../primitives.ts";

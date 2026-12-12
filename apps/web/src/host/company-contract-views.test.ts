@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from "vitest";
 import { parseCompanyCapabilities, parseOwnerRightsOfferings, parsePeriodChangeExplanation } from './company-contract-views.ts';
 
 const kinds = ['CashDividend', 'StockDistribution', 'RightsOffering', 'IssuerRepurchase', 'ShareSplit'];

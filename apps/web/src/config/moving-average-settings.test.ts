@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { DEFAULT_MOVING_AVERAGES, loadMovingAverageSettings, parseMovingAverageSettings, saveMovingAverageSettings } from "./moving-average-settings.ts";
 test("显示偏好默认MA5/10/20/30/60，保存编辑及开关后读取完全一致", { timeout: 10000 }, () => {
   let stored: string | null = null;

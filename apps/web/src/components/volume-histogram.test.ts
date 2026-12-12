@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { volumeHistogramData } from "./volume-histogram.ts";
 
 test("桌面量能柱将权威股数换算为手，保留零股量和无成交槽", () => {

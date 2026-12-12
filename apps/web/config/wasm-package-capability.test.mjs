@@ -3,15 +3,19 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { afterEach, test, vi } from "vitest";
+
+import { WASM_RESTORE_REQUIRED_EXPORTS } from "../../../scripts/wasm-package-capability.mjs";
+import { wasmPackageCapabilityPlugin } from "./wasm-package-capability.ts";
+
+afterEach(() => vi.unstubAllEnvs());
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
-const required = ["restore_json", "facade_slot_init_for_restore_json", "restore_prepared", "clear_prepared_restore", "world_runtime_abi_version", "init_wasm_wait", "wasm_wait_abort_layout", "shutdown_session", "start_wasm_reclaimer", "close_wasm_reclaimer", "wasm_tombstone_bind_ingress", "wasm_tombstone_init_primary", "wasm_wait_death_layout"];
-const provenanceBytes = Buffer.from(`${JSON.stringify({ kind: "wasm-build-provenance", sourceSha256: "a".repeat(64), wasmSha256: "b".repeat(64), glueSha256: "c".repeat(64), profile: "release", toolchain: "nightly-2026-09-05" }, null, 2)}\n`);
-const capabilityBytes = Buffer.from(`${JSON.stringify({ kind: "verified-package", wasmSha256: "b".repeat(64), glueSha256: "c".repeat(64), sourceSha256: "a".repeat(64), buildManifestSha256: hash(provenanceBytes), exports: [...required].sort() }, null, 2)}\n`);
-const { wasmPackageCapabilityPlugin } = await import("./wasm-package-capability.ts");
+const provenanceBytes = Buffer.from(`${JSON.stringify({ kind: "wasm-build-provenance", sourceSha256: "a".repeat(64), wasmSha256: "b".repeat(64), glueSha256: "c".repeat(64), profile: "release", toolchain: "nightly-2026-09-05", buildConfig: { panic: "unwind", wasmPackNoOpt: null } }, null, 2)}\n`);
+const capabilityBytes = Buffer.from(`${JSON.stringify({ kind: "verified-package", wasmSha256: "b".repeat(64), glueSha256: "c".repeat(64), sourceSha256: "a".repeat(64), buildManifestSha256: hash(provenanceBytes), exports: [...WASM_RESTORE_REQUIRED_EXPORTS].sort() }, null, 2)}\n`);
 
 async function fixture(run) {
+  vi.stubEnv("STOCK_GAME_WASM_PKG", undefined);
   const root = await mkdtemp(path.join(os.tmpdir(), "wasm-vite-metadata-"));
   const pkg = path.join(root, "wasm-pkg");
   await mkdir(pkg);

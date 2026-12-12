@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createWorkerHost } from "./worker-host.ts";
 import { WasmHostInitializationError } from "./wasm-host-initialization-error.ts";
 import { commandDayEndArchiveFixture } from "../app/command-host-test-fixture.ts";

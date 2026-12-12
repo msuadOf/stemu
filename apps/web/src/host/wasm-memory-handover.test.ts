@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { commandDayEndArchiveFixture } from "../app/command-host-test-fixture.ts";
 import { currentSaveFixture } from "../save/current-save-fixture.ts";

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { RemoteCommandRegistry } from "./remote-command-registry.ts";
 
-const options = { concurrency: true, timeout: 10000 };
+const options = { timeout: 10000 };
 
 test("RemoteCommandRegistry 按唯一 request ID 关联逆序确认，settle 前删除登记", options, () => {
   const registry = new RemoteCommandRegistry();

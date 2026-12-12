@@ -1,6 +1,6 @@
 import { catalogFixtureForSnapshot, catalogWorkerFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createBaselineUpdate, createProtocolUpdate, UI_UPDATE_INTERVAL_MS } from "./host-update.ts";
 
 const snapshot = {

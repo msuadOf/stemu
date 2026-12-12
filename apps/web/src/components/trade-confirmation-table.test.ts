@@ -1,21 +1,8 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { TradeConfirmationTable } from "./TradeConfirmationTable.tsx";
+import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
-import type { TradeConfirmationTable as TableComponent } from "./TradeConfirmationTable.tsx";
-
-let vite: ViteDevServer;
-let TradeConfirmationTable: typeof TableComponent;
-
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  ({ TradeConfirmationTable } = await vite.ssrLoadModule("/src/components/TradeConfirmationTable.tsx") as typeof import("./TradeConfirmationTable.tsx"));
-});
-
-after(async () => {
-  await vite?.close();
-});
 
 test("成交交割单逐项展示真实成交额与三项实际费用", () => {
   const row = {

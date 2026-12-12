@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseFacadeSupervisorControl } from "./facade-supervisor-control.ts";
 
 test("facade 分流保留新请求身份并放行业务消息", { timeout: 10000 }, () => {

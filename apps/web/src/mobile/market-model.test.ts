@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import type { EngineEvent } from "../types/engine";
 import type { KlinePoint, PricePoint } from "../components/PriceChart";
 import {

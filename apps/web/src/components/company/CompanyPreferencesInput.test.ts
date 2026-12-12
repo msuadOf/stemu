@@ -1,16 +1,8 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import * as module from "./CompanyPreferencesInput.tsx";
+import { test } from "vitest";
 import type { ReactElement } from "react";
-import { createServer, type ViteDevServer } from "vite";
 import { memoryHook } from "../../app/hook-test-runtime.ts";
-
-let vite: ViteDevServer;
-let module: typeof import("./CompanyPreferencesInput.tsx");
-before(async () => {
-  vite = await createServer({ root: new URL("../../../", import.meta.url).pathname, configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  module = await vite.ssrLoadModule("/src/components/company/CompanyPreferencesInput.tsx") as typeof module;
-});
-after(async () => { if (vite) await vite.close(); });
 
 type Element = ReactElement<Record<string, unknown>>;
 function nodes(value: unknown): Element[] {
@@ -43,7 +35,6 @@ test("真实事件保留非法 raw 文本、显示错误、不回写，再修正
   assert.deepEqual(applied, [[17, { ...preference, cash_dividend: { ...preference.cash_dividend, target_payout_bp: 4500 } }]]);
   assert.equal(nodes(render.render()).filter(element => element.props.role === "alert").length, 0);
 });
-
 
 test("送转非法 raw 与 Money 上限保持可见，修正前不回写，外部有效回填重置字段", () => {
   const applied: unknown[] = [];

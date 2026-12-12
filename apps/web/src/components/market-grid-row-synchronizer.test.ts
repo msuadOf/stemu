@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { buildMarketRows, type MarketRowTransaction } from "./market-grid-rows.ts";
 import { MarketGridRowSynchronizer } from "./market-grid-row-synchronizer.ts";
 

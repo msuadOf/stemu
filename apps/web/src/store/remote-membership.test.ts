@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { store, setRemoteMembership, selectPlayerAccount, selectPlayerAccountId, selectCanControl, setSnapshot } from "./store.ts";
 import type { Snapshot } from "../types/engine.ts";
 import { selectPortfolioInput } from "../app/portfolio-selector.ts";

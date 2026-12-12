@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { queryPrivateHistory } from "./private-history-query.ts";
 
 test("本人交割历史缺席账户不能调用Host，真实fullu64本人可查询", { timeout: 10000 }, async () => {

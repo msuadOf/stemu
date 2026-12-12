@@ -1,6 +1,6 @@
 import { defaultCatalogFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseInitialAllocation } from "./initial-allocation.ts";
 
 // wire 的 code 为数值 StockId；id 3 ↔ 代码串 "600101"（ADR 0041）。

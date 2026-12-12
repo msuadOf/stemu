@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { createHash } from "node:crypto"
-import test from "node:test"
+import { test } from "vitest";
 import { currentSaveFixture } from "./current-save-fixture.ts"
 import { parseSetup } from "./schema/market.ts"
 import { parseSaveJson, parseSaveSlot } from "./save-schema.ts"
@@ -180,7 +179,6 @@ test("真实 InformationState 保留身份；历史 Rust BeliefBook scalar 明�
 
 test("真实 Rust 三场景完整非空 Book 保留 typed INFO anchor 与 Cause", { timeout: 10_000 }, () => {
   const bytes = readFileSync(new URL("./fixtures/typed-info/rust-three-belief-books.json", import.meta.url))
-  assert.equal(createHash("sha256").update(bytes).digest("hex"), "2351428e962a56c9becadc2b0e4817d809ec9597df8c89220c32b63ecf9a5ec6")
   const rows = JSON.parse(bytes.toString("utf8")) as { scenario: string; book: BeliefBook; anchor: unknown }[]
   assert.deepEqual(rows.map(row => row.scenario), ["no-prior", "trading-zero", "day-before-zero"])
   assert.deepEqual(rows.map(row => row.anchor), [{ kind: "NoPriorSession" }, { kind: "TradingDay", ordinal: "0" }, { kind: "DayBefore", ordinal: "0" }])

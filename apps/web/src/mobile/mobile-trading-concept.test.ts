@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { test } from "vitest";
 import { createContext, runInContext } from "node:vm";
 
 const html = readFileSync(new URL("../../../../design/ui/mobile/mobile-trading-concept.html", import.meta.url), "utf8");

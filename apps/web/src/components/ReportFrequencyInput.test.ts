@@ -1,17 +1,9 @@
 import assert from "node:assert/strict";
-import { before, after, test } from "node:test";
+import { ReportFrequencyInput } from "./ReportFrequencyInput.tsx";
+import { test } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { ReportFrequencyDraft } from "./ReportFrequencyInput.tsx";
-
-let vite: ViteDevServer;
-let ReportFrequencyInput: typeof import("./ReportFrequencyInput.tsx").ReportFrequencyInput;
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  ({ ReportFrequencyInput } = await vite.ssrLoadModule("/src/components/ReportFrequencyInput.tsx"));
-});
-after(async () => { await vite.close(); });
 
 type Props = { children?: React.ReactNode; "aria-label"?: string; value?: string; onChange?: (event: { currentTarget: { value: string }; target: { value: string } }) => void };
 function nodes(tree: React.ReactNode): React.ReactElement<Props>[] {

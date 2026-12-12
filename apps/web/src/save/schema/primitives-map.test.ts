@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { map } from "./primitives.ts";
 
 test("map 不为每个映射分配 tuple 数组或二次调用 Object.fromEntries", { timeout: 10000 }, () => {

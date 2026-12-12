@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { normalizePublicReportById, normalizePublicReportPage } from "../../host/serde-normalize.ts";
 import { reportStatementRows } from "./company-presentation.ts";
 import { publicReportGold, serdeValue } from "./public-report-fixture.ts";

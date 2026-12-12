@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { WasmMemoryStorageError } from "./wasm-memory-storage.ts";
 import { wasmMemoryLedgerKey } from "./wasm-memory-schema.ts";
 import { fixture, MiB, CHAIN, FORK_A, FORK_B, SNAPSHOT_KEY, ledgerEntry } from "./wasm-memory-storage.test-support.ts";

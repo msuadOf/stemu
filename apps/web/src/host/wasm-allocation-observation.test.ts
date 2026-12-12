@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createEngineSupervisor } from "./engine-supervisor.ts";
 import { CAPACITY, GEN_BITS, HEADER_WORDS, JOIN_STRIDE, SLOT_STRIDE, SLOT_JOIN_INDEX, SlotState, JoinState, encodeW, encodeJoin, slotFieldOffset, slotWordOffset, joinWordOffset } from "./facade-slot-protocol.ts";
 import type { WasmLifecycleObservation } from "./wasm-lifecycle-observation.ts";

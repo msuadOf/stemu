@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { activeMinuteKlineBucketMinute, aggregateMinuteBars, minuteKlineBucketMinute } from "./minute-kline.ts";
 
 const bar = (minute_of_day: number, phase: "OpenAuction" | "Continuous" | "ClosingAuction", open: string, high: string, low: string, close: string, volume_shares: string, turnover_cents: string, trade_count: string) => ({ minute_of_day, phase, open, high, low, close, volume_shares, turnover_cents, trade_count });

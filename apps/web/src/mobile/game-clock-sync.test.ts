@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { syncSnapshotTick } from "../store/snapshot-clock.ts";
 
 test("价格事件把权威游戏 tick 同步到 Redux 时钟", () => {

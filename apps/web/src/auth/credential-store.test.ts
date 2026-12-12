@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { IndexedDbCredentialStore, parseStoredCredential } from "./credential-store.ts";
 
 const stored = { server: "https://example.test", token: "b".repeat(64), subject: { subject_id: "guest", username: null } };

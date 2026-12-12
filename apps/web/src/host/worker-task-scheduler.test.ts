@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { WorkerTaskScheduler } from "./worker-task-scheduler.ts";
 
 test("WorkerTaskScheduler 即时 task 不使用嵌套 timer，保留异步执行机会", { timeout: 10000 }, async () => {

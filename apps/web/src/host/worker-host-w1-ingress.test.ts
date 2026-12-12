@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { drain, fixture } from "./worker-host-w1.test-support.ts";
 
 for (const invalid of [0, -1, 0x100000000, 1.5, "1", undefined]) {

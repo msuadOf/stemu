@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { tradingFieldErrors } from "./trading-field-errors.ts";
 
 test("即时字段错误分别关联价格和股数，符号限价与市价不校验禁用价格", { timeout: 10000 }, () => {

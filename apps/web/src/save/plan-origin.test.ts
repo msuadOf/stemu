@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parsePlanBook } from "./schema/personal/plans.ts";
 import { prepareSaveForWasm } from "../host/serde-normalize.ts";
 import { currentSaveFixture, withSettledDay } from "./current-save-fixture.ts";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseGroups } from "./groups.ts";
 
 test("GroupStructure的CompanyId为独立u32，两个真实母子持股结构无损", {timeout:10000}, () => {

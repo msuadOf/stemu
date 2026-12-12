@@ -1,38 +1,17 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { QuickTradingPanel } from "./QuickTradingPanel.tsx";
+import { QuickTrading } from "./quick-trading.ts";
+import * as views from "./LocalRefreshViews.tsx";
+import { MarketRuntimeProvider } from "./MarketRuntimeProvider.tsx";
+import { RequiredChildrenFixture } from "../test-support/ChartSettingsFixture.tsx";
+import { test } from "vitest";
 import { configureStore } from "@reduxjs/toolkit";
 import { createElement, type ComponentProps, type ReactElement } from "react";
 import { Provider } from "react-redux";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { Snapshot } from "../types/engine.ts";
 import { store, type RootState } from "../store/store.ts";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
-
-let vite: ViteDevServer;
-let views: typeof import("./LocalRefreshViews.tsx");
-let QuickTradingPanel: typeof import("./QuickTradingPanel.tsx").QuickTradingPanel;
-let QuickTrading: typeof import("./quick-trading.ts").QuickTrading;
-let MarketRuntimeProvider: typeof import("./MarketRuntimeProvider.tsx").MarketRuntimeProvider;
-let RequiredChildrenFixture: typeof import("../test-support/ChartSettingsFixture.tsx").RequiredChildrenFixture;
-
-before(async () => {
-  vite = await createServer({
-    configFile: false,
-    appType: "custom",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  ({ QuickTradingPanel } = await vite.ssrLoadModule("/src/app/QuickTradingPanel.tsx"));
-  ({ QuickTrading } = await vite.ssrLoadModule("/src/app/quick-trading.ts"));
-  views = await vite.ssrLoadModule("/src/app/LocalRefreshViews.tsx") as typeof views;
-  ({ MarketRuntimeProvider } = await vite.ssrLoadModule("/src/app/MarketRuntimeProvider.tsx") as typeof import("./MarketRuntimeProvider.tsx"));
-  ({ RequiredChildrenFixture } = await vite.ssrLoadModule("/src/test-support/ChartSettingsFixture.tsx") as typeof import("../test-support/ChartSettingsFixture.tsx"));
-});
-
-after(async () => {
-  if (vite) await vite.close();
-});
 
 const snapshot: Snapshot = {
   seq: 1,

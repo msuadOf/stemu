@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createMemoryHandoverSelection } from "./memory-handover-selection.ts";
 import { commandDayEndArchiveFixture } from "./command-host-test-fixture.ts";
 import type { MemoryHandoverPanelProps } from "./MemoryHandoverPanel.tsx";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { MARKET_GRID_LOCALE, selectMarketByKeyboard } from "./market-grid-accessibility.ts";
 
 test("G64：焦点单元格 Enter/Space 选择对应股票，不拦截方向导航与空行", { timeout: 10000 }, () => {

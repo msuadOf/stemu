@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { CompressedIndexedDbSaveRepository, IndexedDbSaveStorage, QUICK_SAVE_KEY, SAVE_DATABASE } from "./indexed-db-save-repository.ts";
 import { currentSaveFixture } from "./current-save-fixture.ts";
 import { parseSaveSlot } from "./save-schema.ts";

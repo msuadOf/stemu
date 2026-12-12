@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { coordinateTicks, formatCoordinateValue, klineTimeTicks, klineTradingDayLabel, klineVolumeTicks } from "./kline-coordinates.ts";
 import { MobileKlineProjection } from "../mobile/market-model.ts";
 import type { KlinePoint } from "./PriceChart.tsx";

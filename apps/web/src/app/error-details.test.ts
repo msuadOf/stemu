@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 
 test("context.operation 仅展示两个真实宿主操作枚举，不展示任意字符串", async () => {
   const { buildErrorFeedback } = await import("./error-details.ts");

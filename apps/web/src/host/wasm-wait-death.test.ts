@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseWasmWaitDeathLayout, watchWasmDeath } from "./wasm-wait-death.ts";
 
 test("真实 futex 通知唤醒监听，且只报告一次", { timeout: 10000 }, async () => {

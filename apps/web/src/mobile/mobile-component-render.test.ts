@@ -1,34 +1,14 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { ChartSettingsFixture, RequiredChildrenFixture } from "../test-support/ChartSettingsFixture.tsx";
+import { MobileStockDetail } from "./MobileStockDetail.tsx";
+import { MobileDetailLayer } from "./MobileDetailLayer.tsx";
+import { test } from "vitest";
 import { createElement, type ComponentProps } from "react";
-let ChartSettingsFixture: typeof import("../test-support/ChartSettingsFixture.tsx").ChartSettingsFixture;
-let RequiredChildrenFixture: typeof import("../test-support/ChartSettingsFixture.tsx").RequiredChildrenFixture;
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { KlinePoint } from "../components/PriceChart.tsx";
 import type { MarketSnap, TradeEvent } from "../types/engine.ts";
 import type { MobileStockDetail as DetailComponent } from "./MobileStockDetail.tsx";
 import { initialMobileUiState, reduceMobileUi } from "./mobile-ui-state.ts";
-
-let vite: ViteDevServer;
-let MobileStockDetail: typeof DetailComponent;
-let MobileDetailLayer: typeof import("./MobileDetailLayer.tsx").MobileDetailLayer;
-
-before(async () => {
-  vite = await createServer({
-    configFile: false,
-    appType: "custom",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  ({ ChartSettingsFixture, RequiredChildrenFixture } = await vite.ssrLoadModule("/src/test-support/ChartSettingsFixture.tsx"));
-  ({ MobileStockDetail } = await vite.ssrLoadModule("/src/mobile/MobileStockDetail.tsx") as typeof import("./MobileStockDetail.tsx"));
-  ({ MobileDetailLayer } = await vite.ssrLoadModule("/src/mobile/MobileDetailLayer.tsx") as typeof import("./MobileDetailLayer.tsx"));
-});
-
-after(async () => {
-  if (vite) await vite.close();
-});
 
 const market: MarketSnap = {
   last_price: "1000",
@@ -116,6 +96,7 @@ function renderDetail(period: "分时" | "日K" | "周K" | "月K", infoTab: "盘
 
 test("手机信息菜单只提供已接入的财务、盘口和资金，不展示参考软件占位入口", { timeout: 10000 }, () => {
   const html = renderDetail("分时", "资金");
+  assert.match(html, /class="msd-security-title"><strong>测试股份<\/strong>/);
   const list = html.match(/class="msd-info-tabs"[^>]*>([\s\S]*?)<\/div>/)?.[1];
   assert.ok(list);
   assert.deepEqual([...list.matchAll(/role="tab"[\s\S]*?>(.*?)<\/button>/g)].map((item) => item[1]), ["财务", "盘口", "资金"]);
@@ -174,7 +155,6 @@ test("G14：逐笔时间取自身tick，缺失明确显示而不借用当前时�
   const html = renderDetail("分时", "盘口", { trades: [{ ...trade, tick: 901 }, { ...trade, seq: 2, tick: 960 }, { ...trade, seq: 3 }] });
   assert.match(html, /09:30:01/); assert.match(html, /09:31:00/); assert.match(html, /成交时间缺失/);
 });
-
 
 test("分时 projection 经真实组件保留 null 竞价量、阶段独立高度与真实日内均价", () => {
   const html = renderDetail("分时", "盘口", {

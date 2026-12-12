@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { sessionRestorePolicy } from "../host/session-startup.ts";
 import { createSaveCommands, type SaveCommandPorts } from "./useSaveCommands.ts";
 import { InitialSaveSource, SessionReplacementGate } from "../save/session-replacement.ts";

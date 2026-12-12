@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { CompanyWriteRejectedError, createCompanyWriteCommands, parseCompanyWriteFailure, type CompanyWriteCommand } from "./company-write.ts";
 import { prepareCatalogResolver } from "./catalog-resolver.ts";
 

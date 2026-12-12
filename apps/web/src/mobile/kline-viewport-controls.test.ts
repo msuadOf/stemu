@@ -1,26 +1,9 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { KlineViewportControls } from "./KlineViewportControls.tsx";
+import { test } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import { MOBILE_KLINE_DEFAULT_CAPACITY, reduceKlineViewport, type KlineViewportAction } from "./market-model.ts";
-
-let vite: ViteDevServer;
-let KlineViewportControls: typeof import("./KlineViewportControls.tsx").KlineViewportControls;
-
-before(async () => {
-  vite = await createServer({
-    configFile: false,
-    appType: "custom",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  ({ KlineViewportControls } = await vite.ssrLoadModule("/src/mobile/KlineViewportControls.tsx") as typeof import("./KlineViewportControls.tsx"));
-});
-
-after(async () => {
-  if (vite) await vite.close();
-});
 
 test("K 线默认最新窗口不可复位，放大、缩小或左移后可复位", () => {
   const total = 180;

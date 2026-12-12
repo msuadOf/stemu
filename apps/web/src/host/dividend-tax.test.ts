@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from "vitest";
 import {parseOwnerFlatWithholdingReceipts,parseAccountDividendTaxStatus,parseDividendTaxOutstandingViews} from './dividend-tax.ts';
 const flat = () => ({payment_id:'pay1',plan_id:'plan1',account:'18446744073709551615',paid_on:'2030-03-02',gross:'9007199254740993',rate_bp:1000,withheld:'900719925474099'});
 const outstanding = () => ({account:'42',stock:'600101',outstanding:{numerator:'9007199254740993',denominator:'7'},latest_collection:null});

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { commandDayEndArchiveFixture } from "../app/command-host-test-fixture.ts";
 import { WasmMemoryStorageError } from "./wasm-memory-storage.ts";
 import { fixture, seal, snapshot, ledgerEntry, FORK_A, SNAPSHOT_KEY, MiB } from "./wasm-memory-storage.test-support.ts";

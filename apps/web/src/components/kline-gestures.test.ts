@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { KlineGestures, klineTapIndex } from "./kline-gestures.ts";
 test("滚轮累计缩放，Shift切换清除旧累计并左右移动", { timeout: 10000 }, () => {
  const g = new KlineGestures();

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import { it } from "vitest";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { createFacadeThreadBinding } from "./facade-thread-binding.ts";

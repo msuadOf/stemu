@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { parseActiveMinuteBars, parseMinuteBars, parsePersonalTradeConfirmations, parseReceiptWatermark, parseRetainedHistory, validateRetainedHistoryCandles } from "./retained-history.ts"
 
 const bar = { minute_of_day: 570, phase: "Continuous" as const, open: "1000", high: "1000", low: "1000", close: "1000", volume_shares: "100", turnover_cents: "100000", trade_count: "1" }

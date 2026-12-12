@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { InspectorRequestGate } from "./inspector-request-gate.ts";
 
 test("a host change or cleanup invalidates an outstanding inspector response", () => {

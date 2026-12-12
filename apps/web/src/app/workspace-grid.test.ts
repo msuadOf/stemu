@@ -1,28 +1,12 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import * as views from "./WorkspaceGrid.tsx";
+import { RequiredChildrenFixture } from "../test-support/ChartSettingsFixture.tsx";
+import { test } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { ResponsiveGridLayoutProps } from "react-grid-layout";
 import { createWorkspaceLayouts, WORKSPACE_PANEL_IDS, type WorkspaceBreakpoint } from "./workspace-layout.ts";
 import type { WorkspaceGridProps } from "./WorkspaceGrid.tsx";
-
-let vite: ViteDevServer;
-let views: typeof import("./WorkspaceGrid.tsx");
-let RequiredChildrenFixture: typeof import("../test-support/ChartSettingsFixture.tsx").RequiredChildrenFixture;
-
-before(async () => {
-  vite = await createServer({
-    configFile: false,
-    appType: "custom",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  views = await vite.ssrLoadModule("/src/app/WorkspaceGrid.tsx") as typeof views;
-  ({ RequiredChildrenFixture } = await vite.ssrLoadModule("/src/test-support/ChartSettingsFixture.tsx") as typeof import("../test-support/ChartSettingsFixture.tsx"));
-});
-
-after(async () => { if (vite) await vite.close(); });
 
 function panels() {
   return WORKSPACE_PANEL_IDS.map((id) => createElement("article", { key: id, id, className: "panel" },

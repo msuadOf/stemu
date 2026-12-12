@@ -1,6 +1,6 @@
 import { bootstrapLegacy, createLegacyHost, drainLegacyPorts, LegacyWorker } from "./worker-host-legacy.test-support.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { prepareCatalogResolver } from "./catalog-resolver.ts";
 import { parseInitialAllocation } from "./initial-allocation.ts";
 import { parseNpcDecisionTrace } from "./npc-decision-trace.ts";

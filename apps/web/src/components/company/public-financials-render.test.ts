@@ -1,24 +1,13 @@
 import { prepareCatalogResolver } from "../../host/catalog-resolver.ts";
 import { defaultCatalogFixture } from "../../host/catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import * as notes from "./ReportNotes.tsx";
+import * as table from "./FinancialStatementTable.tsx";
+import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import { publicReportGold } from "./public-report-fixture.ts";
 import { reportStatementRows } from "./company-presentation.ts";
-
-let vite: ViteDevServer;
-let notes: typeof import("./ReportNotes.tsx");
-let table: typeof import("./FinancialStatementTable.tsx");
-
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  notes = await vite.ssrLoadModule("/src/components/company/ReportNotes.tsx") as typeof notes;
-  table = await vite.ssrLoadModule("/src/components/company/FinancialStatementTable.tsx") as typeof table;
-});
-
-after(async () => { if (vite) await vite.close(); });
 
 test("附注渲染单体范围、更正原因与已公布行业科目明细", () => {
   const html = renderToStaticMarkup(createElement(notes.ReportNotes, { report: publicReportGold(), catalogResolver: defaultCatalogFixture }));
@@ -41,7 +30,6 @@ test("利润表渲染当季、累计、比较列，缺历史有原因不填零",
   assert.match(html, /营业收入/);
   assert.match(html, /200\.00/);
 });
-
 
 test("ReportNotes 单股实际scope动态显示，未知与已知错公司scope均拒绝渲染", () => {
   const identity = prepareCatalogResolver([{ id: 0, code: "600101" }], [

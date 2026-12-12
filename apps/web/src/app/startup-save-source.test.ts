@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { InitialSaveSource } from "../save/session-replacement.ts";
 
 test("同一次 App 启动取消加载或宿主失败再挂载时复用首次快速槽读取", async () => {

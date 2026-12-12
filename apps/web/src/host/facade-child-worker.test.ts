@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 
 test("真实接收入口的reportError缺失时用独立microtask抛出可见错误", async () => {
   const previousSelf = Object.getOwnPropertyDescriptor(globalThis, "self");

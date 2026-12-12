@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { parseStartDate, setupWithStartDate } from "./start-date.ts";
 

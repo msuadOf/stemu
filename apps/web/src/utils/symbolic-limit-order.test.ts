@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import { test } from "vitest";
 import { buildPlayerOrderIntent, orderPriceInputState, playerOrderDescription } from "./symbolic-limit-order.ts";
 
 test("player limit selection maps to fixed, highest, and lowest limit prices", () => {

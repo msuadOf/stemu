@@ -1,7 +1,7 @@
 import { catalogWireFixture } from "./catalog-test-fixture.ts";
 import { mirrorOrigin } from "./protocol-test-fixtures.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { nextTauriGeneration, TauriTimelineState } from "./tauri-timeline-state.ts";
 
 const snapshot = { seq: 4, tick: 4, day: 0, phase: "Continuous", mirror_origin: mirrorOrigin(4), markets: {}, accounts: {}, daily_candles: {}, active_daily_candles: {} };

@@ -1,17 +1,9 @@
 import assert from "node:assert/strict";
-import { before, after, test } from "node:test";
+import { RetainedHistoryPanel as Panel } from "./RetainedHistoryPanel.tsx";
+import { test } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { MarketHistoryPage, MarketHistoryRequest } from "../host/market-history.ts";
-
-let vite: ViteDevServer;
-let Panel: typeof import("./RetainedHistoryPanel.tsx").RetainedHistoryPanel;
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  Panel = (await vite.ssrLoadModule("/src/components/RetainedHistoryPanel.tsx")).RetainedHistoryPanel;
-});
-after(async () => { await vite.close(); });
 
 test("日期分页只提供归档日K，不提供五日分时或日期分钟成交", { timeout: 10000 }, () => {
   const query = async () => { throw new Error("SSR不能读取宿主"); };

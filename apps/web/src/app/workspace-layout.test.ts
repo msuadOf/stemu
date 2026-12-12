@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { collides, getBreakpointFromWidth } from "react-grid-layout/core";
 import {
   createWorkspaceLayouts,

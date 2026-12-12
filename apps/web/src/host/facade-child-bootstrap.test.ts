@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { createFacadeChildBootstrap, parseFacadeChildBootstrap } from "./facade-child-bootstrap.ts";
 import type { FacadeChildControlMessage, FacadeChildGlue } from "./facade-child-bootstrap.ts";
 import { createFacadeThreadBinding } from "./facade-thread-binding.ts";

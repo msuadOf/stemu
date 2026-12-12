@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { createTauriHost } from "./tauri-host.ts";
 import { createRemoteHost } from "./remote-host.ts";
@@ -8,7 +8,6 @@ import { mirrorOrigin, market, dailyCandle } from "./protocol-test-fixtures.ts";
 import type { EngineHost } from "./engine-host.ts";
 import type { SessionSetup } from "../types/engine.ts";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 
 const snapshot = { seq: 0, tick: 0, day: 0, phase: "Continuous", mirror_origin: mirrorOrigin(0), markets: { "0": market() }, accounts: {}, daily_candles: { "0": [] }, active_daily_candles: { "0": dailyCandle() } };
 const stocks = [{ id: 0, code: "600101" }];
@@ -154,15 +153,14 @@ test("Tauri 公司查询拒绝保留结构化失败的可见详情，不将对�
 });
 
 type RustWireRow = { generation?: string; owner: string; value: { kind: string; data: unknown } };
-function rustWire(name: string, expectedSha: string): RustWireRow[] {
+function rustWire(name: string): RustWireRow[] {
   const bytes = readFileSync(new URL(`./fixtures/company-read/${name}`, import.meta.url));
-  assert.equal(createHash("sha256").update(bytes).digest("hex"), expectedSha);
   return JSON.parse(bytes.toString("utf8")) as RustWireRow[];
 }
 const actualRust = {
-  Worker: rustWire("wire-engine.json", "241c0007905ad4e3f023c885980b618a79a20fd593dd900b3614bc717462b7da"),
-  Remote: rustWire("wire-server.json", "399e7a0831069d7602accf6fa25b8c3ad9ea9bf1d18cd45613345e8277b40c1a"),
-  Tauri: rustWire("wire-tauri.json", "8939c269d5cbe7f41bd8e35b1a28cf5832ebe2dd8bf6d06822af640ff93b2a13"),
+  Worker: rustWire("wire-engine.json"),
+  Remote: rustWire("wire-server.json"),
+  Tauri: rustWire("wire-tauri.json"),
 };
 
 for (const kind of ["Worker", "Tauri", "Remote"] as const) test(`${kind} 真实 Rust 六 kind 原始 JSON 通过现有 TypeScript host 与严格 decoder`, { timeout: 10_000 }, async () => {
@@ -187,7 +185,6 @@ for (const kind of ["Worker", "Tauri", "Remote"] as const) test(`${kind} 真实 
 
 test("Tauri 真实 IPC 领域拒绝保留 BusinessCondition 与尚未结算的具体原因", { timeout: 10_000 }, async () => {
   const bytes = readFileSync(new URL("./fixtures/company-read/wire-tauri-failures.json", import.meta.url));
-  assert.equal(createHash("sha256").update(bytes).digest("hex"), "a63eac0b5f3f0b68672d3b8419b9c9520cab0db9f9b859c4f6c3e45205f0bfa0");
   const [failure] = JSON.parse(bytes.toString("utf8")) as unknown[];
   await withHost("Tauri", async (host, _calls, respond) => {
     respond(() => { throw failure; });

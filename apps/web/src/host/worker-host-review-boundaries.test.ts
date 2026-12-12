@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { fixture, drain } from "./worker-host-w1.test-support.ts";
 import { catalogWorkerFixture } from "./catalog-test-fixture.ts";
 import { snapshot } from "./protocol-test-fixtures.ts";

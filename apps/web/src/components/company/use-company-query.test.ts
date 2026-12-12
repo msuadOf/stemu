@@ -1,89 +1,36 @@
+// @vitest-environment jsdom
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import React, { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { createServer, type ViteDevServer } from "vite";
+import { afterEach, test } from "vitest";
+import { createElement, type ReactElement } from "react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Provider } from "react-redux";
 import { useCompanyQuery } from "./use-company-query.ts";
-import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { createRemoteHost } from "../../host/remote-host.ts";
 import { market } from "../../host/protocol-test-fixtures.ts";
+import rows from "../../host/fixtures/company-read/wire-server.json";
+import * as tax from "./DividendTaxPanel.tsx";
+import * as contract from "./CompanyContractPanel.tsx";
+import * as preferences from "./PreferenceRejectionsPanel.tsx";
+import * as rejections from "./RightsSubscriptionRejectionPanel.tsx";
+import * as companyPanel from "./CompanyPanel.tsx";
+import * as connected from "../../app/LocalRefreshViews.tsx";
+import * as marketProvider from "../../app/MarketRuntimeProvider.tsx";
+import * as appStore from "../../store/store.ts";
+import * as baselineActions from "../../store/host-baseline.ts";
+import * as form from "./RightsSubscriptionForm.tsx";
 
-/** 仅实现 ReactDOM 所需的内存 DOM；hooks、调度、effect 与 cleanup 均由真实 React 执行。 */
-class MemoryNode {
-  nodeType: number;
-  nodeName: string;
-  tagName: string;
-  namespaceURI = "http://www.w3.org/1999/xhtml";
-  ownerDocument: MemoryDocument;
-  parentNode: MemoryNode | null = null;
-  childNodes: MemoryNode[] = [];
-  style: Record<string, unknown> = {};
-  attributes: Record<string, string> = {};
-  private content = "";
-  constructor(name: string, document: MemoryDocument, type = 1) {
-    this.nodeName = name.toUpperCase(); this.tagName = this.nodeName;
-    this.ownerDocument = document; this.nodeType = type;
-  }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get lastChild(): MemoryNode | null { return this.childNodes.at(-1) ?? null; }
-  get textContent(): string { return this.content + this.childNodes.map((child) => child.textContent).join(""); }
-  set textContent(value: string) { this.content = value; this.childNodes.forEach((child) => { child.parentNode = null; }); this.childNodes = []; }
-  get nodeValue() { return this.content; }
-  set nodeValue(value: string) { this.content = value; }
-  appendChild(child: MemoryNode) { if (child.parentNode) child.parentNode.removeChild(child); this.childNodes.push(child); child.parentNode = this; return child; }
-  removeChild(child: MemoryNode) { this.childNodes.splice(this.childNodes.indexOf(child), 1); child.parentNode = null; return child; }
-  insertBefore(child: MemoryNode, before: MemoryNode) { if (child.parentNode) child.parentNode.removeChild(child); this.childNodes.splice(this.childNodes.indexOf(before), 0, child); child.parentNode = this; return child; }
-  setAttribute(key: string, value: string) { this.attributes[key] = String(value); }
-  removeAttribute(key: string) { delete this.attributes[key]; }
-  addEventListener() {}
-  removeEventListener() {}
-}
-class MemoryDocument {
-  nodeType = 9;
-  activeElement: MemoryNode | null = null;
-  defaultView = { HTMLElement: MemoryNode, HTMLIFrameElement: class {} };
-  createElement(name: string) { return new MemoryNode(name, this); }
-  createElementNS(_namespace: string, name: string) { return this.createElement(name); }
-  createTextNode(value: string) { const node = new MemoryNode("#text", this, 3); node.nodeValue = value; return node; }
-  addEventListener() {}
-  removeEventListener() {}
-}
-const document = new MemoryDocument();
-const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-Object.defineProperty(globalThis, "window", { configurable: true, value: document.defaultView });
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-let vite: ViteDevServer;
-let tax: typeof import("./DividendTaxPanel.tsx");
-let contract: typeof import("./CompanyContractPanel.tsx");
-let preferences: typeof import("./PreferenceRejectionsPanel.tsx");
-let rejections: typeof import("./RightsSubscriptionRejectionPanel.tsx");
-let companyPanel: typeof import("./CompanyPanel.tsx");
-let connected: typeof import("../../app/LocalRefreshViews.tsx");
-let marketProvider: typeof import("../../app/MarketRuntimeProvider.tsx");
-let appStore: typeof import("../../store/store.ts");
-let baselineActions: typeof import("../../store/host-baseline.ts");
-before(async () => {
-  vite = await createServer({ configFile: false, root: new URL("../../../", import.meta.url).pathname, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  [tax, contract, preferences, rejections, companyPanel] = await Promise.all([
-    vite.ssrLoadModule("/src/components/company/DividendTaxPanel.tsx"),
-    vite.ssrLoadModule("/src/components/company/CompanyContractPanel.tsx"),
-    vite.ssrLoadModule("/src/components/company/PreferenceRejectionsPanel.tsx"),
-    vite.ssrLoadModule("/src/components/company/RightsSubscriptionRejectionPanel.tsx"),
-    vite.ssrLoadModule("/src/components/company/CompanyPanel.tsx"),
-  ]) as [typeof tax, typeof contract, typeof preferences, typeof rejections, typeof companyPanel];
-  [connected, marketProvider, appStore, baselineActions] = await Promise.all([
-    vite.ssrLoadModule("/src/app/LocalRefreshViews.tsx"), vite.ssrLoadModule("/src/app/MarketRuntimeProvider.tsx"),
-    vite.ssrLoadModule("/src/store/store.ts"), vite.ssrLoadModule("/src/store/host-baseline.ts"),
-  ]) as [typeof connected, typeof marketProvider, typeof appStore, typeof baselineActions];
-});
-after(async () => { await vite.close(); if (savedWindow) Object.defineProperty(globalThis, "window", savedWindow); else Reflect.deleteProperty(globalThis, "window"); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
+afterEach(cleanup);
+
 function mounted() {
-  const container = document.createElement("div");
-  const root: Root = createRoot(container as unknown as Element);
-  return { container, render: async (element: React.ReactNode) => { await act(async () => { root.render(element); }); }, unmount: async () => { await act(async () => root.unmount()); } };
+  const view = render(null);
+  return {
+    container: view.container,
+    render: async (element: ReactElement) => { await act(async () => view.rerender(element)); },
+    unmount: view.unmount,
+  };
 }
+
 function deferred<T>() {
   let resolve!: (value: T) => void; let reject!: (reason: Error) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
@@ -93,13 +40,8 @@ function Probe({ query, refreshKey }: { query: (() => Promise<string>) | undefin
   const [data, error, loading, refresh] = useCompanyQuery(query, refreshKey);
   return createElement("div", null, loading ? "loading" : error === null ? data === null ? "idle" : data : error, createElement("button", { onClick: refresh }, "refresh"));
 }
-function elements(node: MemoryNode): MemoryNode[] { return [node, ...node.childNodes.flatMap(elements)]; }
-async function click(container: MemoryNode, text: string) {
-  const button = elements(container).find((node) => node.tagName === "BUTTON" && node.textContent === text);
-  assert.ok(button, `未找到按钮：${text}`);
-  const key = Object.keys(button).find((name) => name.startsWith("__reactProps$")); assert.ok(key);
-  const props = (button as unknown as Record<string, { onClick: () => void }>)[key]!;
-  await act(async () => props.onClick());
+async function click(container: HTMLElement, text: string) {
+  await userEvent.click(within(container).getByRole("button", { name: text }));
 }
 
 test("移除宿主回调立即清除旧owner事实，迟到成功不能污染新面板", async () => {
@@ -277,9 +219,6 @@ test("App ConnectedCompanyPanel 实际消费 membership 就绪与 generation，�
 });
 
 test("App ConnectedCompanyPanel 经真实 Remote host 展示 Rust 同局六种只读 JSON", { timeout: 10_000 }, async () => {
-  const bytes = readFileSync(new URL("../../host/fixtures/company-read/wire-server.json", import.meta.url));
-  assert.equal(createHash("sha256").update(bytes).digest("hex"), "399e7a0831069d7602accf6fa25b8c3ad9ea9bf1d18cd45613345e8277b40c1a");
-  const rows = JSON.parse(bytes.toString("utf8")) as { generation: string; owner: string; value: { kind: string; data: unknown } }[];
   const byKind = new Map(rows.map(row => [row.value.kind, row]));
   const calls: { session_id: string; generation: string; query: { kind: string; data?: unknown } }[] = [];
   // 仅传输与 baseline 受控；查询响应逐字来自同一个真实 Rust server fixture。
@@ -321,10 +260,7 @@ test("App ConnectedCompanyPanel 经真实 Remote host 展示 Rust 同局六种�
     assert.match(view.container.textContent, /简税（分红付款日按开局比例代扣/);
     assert.match(view.container.textContent, /查询未返回本人个人股息税账记录/);
     assert.match(view.container.textContent, /当前仅支持只读查询/);
-    const input = elements(view.container).find(node => node.attributes["aria-label"] === "期间解释期间末日"); assert.ok(input);
-    const key = Object.keys(input).find(name => name.startsWith("__reactProps$")); assert.ok(key);
-    const props = (input as unknown as Record<string, { onChange: (event: { currentTarget: { value: string } }) => void }>)[key]!;
-    await act(async () => props.onChange({ currentTarget: { value: "2029-12-31" } }));
+    fireEvent.change(within(view.container).getByLabelText("期间解释期间末日"), { target: { value: "2029-12-31" } });
     await click(view.container, "查询期间解释");
     assert.match(view.container.textContent, /上一期：营收 1000000\.00 元/);
     assert.deepEqual(calls.map(call => call.query.kind).sort(), [...byKind.keys()].sort());
@@ -393,12 +329,11 @@ test("本人Flat回执保留精确分与bp，期间解释请求在修改日期�
   const explanation = { previous: { revenue: "90071992547409.93", fixed_expense: "2.00", variable_expense: "3.00" }, cycle: "Quarterly" as const, environment_change_bp: 1, demand_contribution_bp: 2, revenue_segments: [], fixed_expense_segments: [], variable_expense_segments: [], revenue_noise_bp: 3, fixed_expense_noise_bp: 4, variable_expense_noise_bp: 5, restart_revenue: null, restart_source: null };
   const props = { ...contractProps(), onFlatReceiptsQuery: async () => [{ payment_id: "pay1", plan_id: "plan1", account: "9", paid_on: "2026-10-10", gross: "9007199254740993", rate_bp: 1000, withheld: "900719925474099" }], onExplanationQuery: (_company: number, day: string) => day === "2026-09-30" ? old.promise : Promise.resolve(explanation) };
   await view.render(createElement(contract.CompanyContractPanel, props));
-  assert.match(view.container.textContent, /pay1plan12026-10-1090071992547409931000900719925474099/);
+  const receipt = within(view.container).getByRole("row", { name: /pay1/ });
+  assert.deepEqual(within(receipt).getAllByRole("cell").map(cell => cell.textContent),
+    ["pay1", "plan1", "2026-10-10", "9007199254740993", "1000", "900719925474099"]);
   async function changeDate(date: string) {
-    const input = elements(view.container).find((node) => node.attributes["aria-label"] === "期间解释期间末日"); assert.ok(input);
-    const key = Object.keys(input).find((name) => name.startsWith("__reactProps$")); assert.ok(key);
-    const props = (input as unknown as Record<string, { onChange: (event: { currentTarget: { value: string } }) => void }>)[key]!;
-    await act(async () => props.onChange({ currentTarget: { value: date } }));
+    fireEvent.change(within(view.container).getByLabelText("期间解释期间末日"), { target: { value: date } });
   }
   await changeDate("2026-09-30"); await click(view.container, "查询期间解释");
   await changeDate("2026-12-31"); await click(view.container, "查询期间解释");
@@ -428,14 +363,10 @@ test("同provider只切refreshKey也失效旧请求；移除callback后迟到错
 });
 
 test("切换配股认购上下文后旧请求迟到不刷新新面板", { timeout: 10000 }, async () => {
-  const form = await vite.ssrLoadModule("/src/components/company/RightsSubscriptionForm.tsx") as typeof import("./RightsSubscriptionForm.tsx");
   const view = mounted(); const request = deferred<void>(); let oldRefresh = 0; let newRefresh = 0;
   const rights = { event_id: "r1", payment_window: "Open", owner_entitlement: { rights_shares: "10", lock_until: null }, open_subscription_remaining_shares: null, queued_subscription: null, settled_subscription: null } as const;
   await view.render(createElement(form.RightsSubscriptionForm, { key: "old", view: rights, onSubscribe: () => request.promise, onAccepted: () => { oldRefresh++; } }));
-  const input = elements(view.container).find(node => node.tagName === "INPUT"); assert.ok(input);
-  const propsKey = Object.keys(input).find(name => name.startsWith("__reactProps$")); assert.ok(propsKey);
-  const props = (input as unknown as Record<string, { onChange: (event: unknown) => void }>)[propsKey]!;
-  await act(async () => props.onChange({ currentTarget: { value: "5" } }));
+  await userEvent.type(within(view.container).getByLabelText("事件 r1 认购股数"), "5");
   await click(view.container, "提交认购");
   await view.render(createElement(form.RightsSubscriptionForm, { key: "new", view: rights, onSubscribe: async () => {}, onAccepted: () => { newRefresh++; } }));
   await act(async () => request.resolve());

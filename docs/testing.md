@@ -58,7 +58,7 @@
 | 层 | 测试重点 | 工具（建议） | 备注 |
 |----|----------|--------------|------|
 | `engine`（核心逻辑） | 规则正确性、边界、不变量 | Rust `cargo test` | **重中之重**，纯逻辑与状态机测试 |
-| `web`（前端） | 输入规则、宿主契约、状态流转 | Node test runner + TypeScript | 测行为与协议，不用源码快照替代行为测试 |
+| `web`（前端） | 输入规则、宿主契约、状态流转 | Vitest + React Testing Library | 测行为与协议，不用源码快照替代行为测试 |
 | `web`（浏览器 E2E） | 桌面/移动真实交互、可访问性、存读档 | Playwright + Chromium | production preview，少量关键旅程 |
 | `server`（后端，可选） | API 契约、并发、错误响应 | Rust 集成测试 + Tokio | router、actor 与真实 WebSocket 链路 |
 | `desktop`（Tauri） | 壳与核心的集成 | Rust 测试 + 前端宿主契约测试 | 薄壳，重点测桥接与存档原子性 |
@@ -86,6 +86,14 @@ POSIX 帮助脚本进行 `.nvmrc` 诊断。CI 或隔离环境可将 `NODE_BIN` �
 `bash scripts/corepack-pnpm.sh types:check` 会生成并检查
 `apps/web/src/types/generated/` 是否与仓库一致。
 
+### Web 单元、组件和接口测试
+
+用 `corepack pnpm --filter web test` 运行全部 Vitest 用例。默认使用 Node 环境，React 交互测试在文件首行声明 `// @vitest-environment jsdom`，用 React Testing Library 的 `render` 或 `renderHook`，并用 `afterEach(cleanup)` 隔离用例。需要真实尺寸、绘制或浏览器原生交互时使用 Playwright。构建工具自身的 `scripts/**/*.test.mjs` 继续用 Node Test。
+
+- 先说清输入、可观察结果和禁止的副作用。例如输入越界时保留原文、关联错误提示，失焦不能提交，修正后允许提交。优先按可访问名称定位，避免依赖 React 私有字段。
+- 协议测试直接检查请求、单位、时序、错误和资源释放。固定期望值需来自独立规则、边界或跨语言约定。不能把运行结果复制成期望值，也不以 fixture 文件摘要代替语义断言。
+- 需要自定义 `registerHooks` 的 Worker 用例通过 `import-worker.test-support.ts` 调用 Node 原生加载器。普通 React 测试直接导入组件，只有需要验证特定构建配置时才另起 Vite。
+
 ### Web 浏览器验收
 
 首次安装、查看 HTML 报告和单独复现用例见 [Web 验证](../apps/web/README.md#验证)。
@@ -101,7 +109,7 @@ Playwright Test 使用 2 个 worker，每批共享 300000ms 外部时限。浏�
 - 普通自动化测试的单命令、单 case 硬上限都是 10 秒；超过时必须缩小代表性 fixture、拆分测试或去掉重复准备工作。
 - Node 普通测试同时使用 `--test-timeout=10000` 的 case 门禁和
   `scripts/run-with-deadline.mjs 10000 -- <command>` 的整命令进程树门禁；不允许通过参数把这一上限调大。
-- Web 测试聚合属于长验收，由 `scripts/run-web-tests.mjs` 直接启动满足 `>=24.18.0` 的 Node，并由进程外 300000ms supervisor 约束。runner 递归发现 `apps/web/src/**/*.test.ts(x)`，拒绝零测试或重复路径。每个文件独立进程执行，使用 10000ms case 和进程树门禁；等待队列只消耗长验收共享期限。文件进程并发不超过 CPU 预算和 4，失败即取消在途进程并停止队列。`apps/web` 的 package `test` script 与完整回归共用该入口。
+- Web 测试聚合属于长验收，由 `scripts/run-web-tests.mjs` 直接启动满足 `>=24.18.0` 的 Node，并由进程外 300000ms supervisor 约束。runner 递归发现 `apps/web/src` 和 `apps/web/config` 中的 `*.test.ts`、`*.test.tsx`、`*.test.mjs`，拒绝零测试或重复路径。每个文件独立进程执行，使用 10000ms case 和进程树门禁；等待队列只消耗长验收共享期限。文件进程并发不超过 CPU 预算和 4，失败即取消在途进程并停止队列。`apps/web` 的 package `test` script 与完整回归共用该入口。
   完整回归保留 TypeScript 编译器先独立执行，以及启动页 SSR、两个 complete-save-schema 和浏览器对比度测试独立批次；其余文件按稳定顺序分为八批。每个文件恰好执行一次，所有批次共享完整回归执行期限。
 - 确有必要的长测试，其每个 child 进程和整个批次 wall-clock 均设 300000ms 硬上限；批次截止时间覆盖结果校验、manifest 发布、进程树终止与临时文件清理，不能只给 child 设置 timeout。`simulation-acceptance` 固定把前 299000ms 用于执行/校验/发布，最后 1000ms 只用于 kill、等待 close 和删除 staged 文件。runner 内部第二截止负责异步清理收敛；正式命令同时由进程外 deadline supervisor 约束总 wall，不能只依赖被测 Node 进程自己的事件循环计时器。
 - 可并行测试必须使用真实多进程或多线程，资源预算需显式记录并避免超卖；长测试不得单核串跑。

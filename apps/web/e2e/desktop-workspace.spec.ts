@@ -453,6 +453,8 @@ test("盘口买卖展开底部交易栏，保留看盘与草稿，Escape收起�
   await expect(order.locator('.trade-ticket[data-side="Buy"]').getByPlaceholder("委托价")).toHaveValue("10.75");
   await expect(order.locator('.trade-ticket[data-side="Buy"]').getByPlaceholder("买入按手；零股一次卖完")).toHaveValue("3");
   await page.getByRole("button", { name: "资金持仓", exact: true }).click();
+  await page.setViewportSize({ width: 1020, height: 768 });
+  await expect(page.locator(".workspace-desktop #section-positions")).toBeVisible();
   await expect(page.locator("#section-positions")).toBeVisible();
   await expect(page.locator("#section-order")).toBeVisible();
   expect(await page.locator("#section-order").count()).toBe(1);

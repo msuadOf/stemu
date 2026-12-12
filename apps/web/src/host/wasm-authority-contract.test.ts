@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { readAuthorityContractSnapshot } from "./wasm-authority-contract.ts";
 
 test("验证snapshot按真实serde嵌套Map读取，保留key与诊断", { timeout: 10000 }, () => {

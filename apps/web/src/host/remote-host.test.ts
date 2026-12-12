@@ -1,7 +1,7 @@
 import { mirrorOrigin, market, dailyCandle } from "./protocol-test-fixtures.ts";
 import { catalogWireFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { fileURLToPath } from "node:url";
 import type { SessionSetup } from "../types/engine.ts";
 import type { HostFailure } from "./host-update.ts";

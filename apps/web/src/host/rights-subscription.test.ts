@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createRightsSubscription } from "./rights-subscription.ts";
 const receipt = { event_id: "r1", requested_shares: "5", submitted_on: "2030-01-02" };
 test("认购入口验证请求和本人回执", { timeout: 10000 }, async () => {

@@ -1,6 +1,7 @@
+import { importWorker } from "./import-worker.test-support.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import test from "node:test";
+import { test } from "vitest";
 import { CAPACITY, GEN_BITS, HEADER_WORDS, SLOT_STRIDE, JOIN_STRIDE } from "./facade-slot-protocol.ts";
 import { WorkerTransportFixture } from "./worker-transport.test-support.ts";
 
@@ -30,7 +31,7 @@ async function fixture(run: (f: { send(value: Record<string, unknown>): Promise<
     },
   });
   try {
-    await import(`./wasm-ingress-worker.ts?substrate=${id}`);
+    await importWorker(`./wasm-ingress-worker.ts?substrate=${id}`);
     const ownerPort = transport.bindIngressTransport(listener as (event: MessageEvent<unknown>) => void, 1, substrate);
     const workerPort = transport.channels[0]!.port2 as unknown as MessagePort;
     const originalPost = workerPort.postMessage.bind(workerPort);

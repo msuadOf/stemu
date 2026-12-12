@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import type { Snapshot } from "../types/engine.ts";
 import { candlesFromSnapshot, reduceCandleEvents } from "./kline-sync.ts";
 

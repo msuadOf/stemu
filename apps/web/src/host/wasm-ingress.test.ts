@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { WasmIngressReceiver } from "./wasm-ingress.ts";
 
 test("Browser ingress 不等待 engine worker 返回便把完整 Intent 交给共享 receiver", { timeout: 10000 }, () => {

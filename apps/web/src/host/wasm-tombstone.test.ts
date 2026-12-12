@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { readWasmTombstone } from "./wasm-tombstone.ts";
 
 test("只读取匹配 Worker 的完整记录", { timeout: 10000 }, () => {

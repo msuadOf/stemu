@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { representativeCompanyOperationsFixture } from "./company-slice-test-fixture.ts"
 import { record } from "./schema/primitives.ts"
 import { parseFlowParams } from "./schema/company/policies/flow.ts"

@@ -1,25 +1,8 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import * as views from "./HostStatusViews.tsx";
+import { test } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
-
-let vite: ViteDevServer;
-let views: typeof import("./HostStatusViews.tsx");
-
-before(async () => {
-  vite = await createServer({
-    configFile: false,
-    appType: "custom",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  views = await vite.ssrLoadModule("/src/app/HostStatusViews.tsx") as typeof views;
-});
-
-after(async () => {
-  if (vite) await vite.close();
-});
 
 const failure = {
   code: "STEP_FATAL",

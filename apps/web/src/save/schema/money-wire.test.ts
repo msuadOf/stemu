@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { accountingAmount, integer, money, SaveSchemaError } from "./primitives.ts";
 import { parseMoney, parseDepth, parseMarket } from "../../host/protocol/wire-values.ts";
 import { ProtocolError } from "../../host/protocol/types.ts";

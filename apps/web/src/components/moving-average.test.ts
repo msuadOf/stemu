@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { exactMovingAverage } from "./moving-average.ts";
 import type { KlinePoint } from "./PriceChart.tsx";
 function candles(closes: string[]): KlinePoint[] { return closes.map((close, index) => ({ time: index as KlinePoint["time"], open: 0, high: 0, low: 0, close: 0, rawPrices: { open: close, high: close, low: close, close } })); }

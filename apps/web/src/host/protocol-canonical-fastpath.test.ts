@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { canonicalJson } from "./protocol/canonical.ts";
 import { isRecord } from "./protocol/guards.ts";
 import { ProtocolError } from "./protocol/types.ts";

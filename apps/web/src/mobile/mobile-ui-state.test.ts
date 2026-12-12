@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { MOBILE_SPEED_OPTIONS, formatMeasuredSpeed, initialMobileUiState, mobilePrimaryTitle, mobileSpeedLabel, reduceMobileUi } from "./mobile-ui-state.ts";
 
 test("审计G45：详情返回保留行情或自选原列表身份", () => {

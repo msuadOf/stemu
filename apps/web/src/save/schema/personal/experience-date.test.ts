@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseCivilInstant } from "./experience.ts";
 
 test("CivilInstant 保持公历窗口及闰年边界", { timeout: 10000 }, () => {

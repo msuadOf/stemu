@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { applyPriceTickMarket } from "../store/market-depth-sync.ts";
 import type { MarketSnap, PriceTickEvent } from "../types/engine.ts";
 

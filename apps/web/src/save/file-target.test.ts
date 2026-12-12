@@ -1,28 +1,20 @@
 import assert from "node:assert/strict";
-import { after, before, test, type TestContext } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import { afterAll, beforeAll, test, type TestContext } from "vitest";
 import { currentSaveFixture } from "./current-save-fixture.ts";
 import { DayEndPersistence } from "./day-end-persistence.ts";
 
-let vite: ViteDevServer;
 let files: ReturnType<typeof import("./save-file.ts").createSaveFileCommands>;
 const initialWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
 const originalWindows = new WeakMap<TestContext, PropertyDescriptor | undefined>();
 
-before(async () => {
-  vite = await createServer({
-    configFile: false,
-    appType: "custom",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  const { createSaveFileCommands } = await vite.ssrLoadModule("/src/save/save-file.ts") as typeof import("./save-file.ts");
-  const { platformSaveFiles } = await vite.ssrLoadModule("/src/host/save-file-platform.ts") as typeof import("../host/save-file-platform.ts");
+beforeAll(async () => {
+  const { createSaveFileCommands } = await import("./save-file.ts") as typeof import("./save-file.ts");
+  const { platformSaveFiles } = await import("../host/save-file-platform.ts") as typeof import("../host/save-file-platform.ts");
   files = createSaveFileCommands(platformSaveFiles);
 });
 
-after(async () => {
-  if (vite) await vite.close();
+afterAll(async () => {
+
   assert.deepEqual(Object.getOwnPropertyDescriptor(globalThis, "window"), initialWindow);
 });
 
@@ -30,7 +22,7 @@ function installWindowMock(context: TestContext, value: object): void {
   if (!originalWindows.has(context)) {
     const original = Object.getOwnPropertyDescriptor(globalThis, "window");
     originalWindows.set(context, original);
-    context.after(() => {
+    context.onTestFinished(() => {
       if (original === undefined) Reflect.deleteProperty(globalThis, "window");
       else Object.defineProperty(globalThis, "window", original);
       originalWindows.delete(context);
@@ -266,7 +258,7 @@ test("日终文件写入屏障失败明确拒绝读取旧内容", { timeout: 100
 
 test("上传读档选中文件后等待屏障，屏障失败不读，取消不进入屏障", { timeout: 10000 }, async (context) => {
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
-  context.after(() => {
+  context.onTestFinished(() => {
     if (originalDocument === undefined) Reflect.deleteProperty(globalThis, "document");
     else Object.defineProperty(globalThis, "document", originalDocument);
   });

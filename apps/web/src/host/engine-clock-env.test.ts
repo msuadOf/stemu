@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { host_clock_now, hostClockDegradation } from "./engine-clock-env.ts";
 
 // host 时钟门面 bootstrap（R4a 阶段 1，设计 §7.3.2/§8.3）：

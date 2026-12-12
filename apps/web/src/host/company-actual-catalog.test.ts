@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { prepareCatalogResolver } from "./catalog-resolver.ts";
 import { CompanyQueryCoordinator } from "./company-query-coordinator.ts";
 import { companyReducer } from "../store/company-slice.ts";

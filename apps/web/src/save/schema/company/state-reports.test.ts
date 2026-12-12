@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import { test } from "vitest";
 import { parseSessionCorporateActions } from "./state.ts";
 import { parseSaveJson, parseSaveSlot } from "../../save-schema.ts";
 import { raw, syntheticCorrectionOperationsProjection, syntheticPolicyProjection, syntheticBindingsProjection, sample, system } from "./state-test-fixture.ts";

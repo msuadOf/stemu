@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createEngineSupervisor, type FacadeSubstrate } from "./engine-supervisor.ts";
 import { Clock, WorkerHandle } from "./worker-host-w1.test-support.ts";
 import { CAPACITY, GEN_BITS, HEADER_WORDS, SLOT_STRIDE, JOIN_STRIDE } from "./facade-slot-protocol.ts";

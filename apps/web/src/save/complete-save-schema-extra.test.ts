@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { boundarySave, mutateBoundary } from "./complete-save-test-helper.ts"
 import { parseSaveSlot } from "./save-schema.ts"
 

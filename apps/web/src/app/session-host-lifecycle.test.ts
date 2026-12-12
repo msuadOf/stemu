@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createSessionHostLifecycle as createLifecycle, type SessionHostLifecyclePorts } from "./useSessionHostLifecycle.ts";
 import { createSessionHostAdapter } from "../host/session-host-adapter.ts";
 import { InitialSaveSource, SessionReplacementGate } from "../save/session-replacement.ts";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "vitest";
 import { fileURLToPath } from "node:url";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -9,13 +9,13 @@ import { commandDayEndArchiveFixture } from "./command-host-test-fixture.ts";
 let vite: import("vite").ViteDevServer;
 let panel: typeof import("./MemoryHandoverPanel.tsx");
 
-before(async () => {
+beforeAll(async () => {
   const { createServer } = await import("vite");
   vite = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), configFile: false, appType: "custom", mode: "production", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
   panel = await vite.ssrLoadModule("/src/app/MemoryHandoverPanel.tsx") as typeof panel;
 });
 
-after(async () => { if (vite) await vite.close(); });
+afterAll(async () => { if (vite) await vite.close(); });
 
 const frozen = {
   kind: "frozen" as const,

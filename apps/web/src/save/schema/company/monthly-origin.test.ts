@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { parsePublicLibrary } from "./reports.ts"
 import { SaveSchemaError } from "../primitives.ts"
 

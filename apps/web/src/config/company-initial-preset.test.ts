@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createCompanyInitialPreset } from "./company-initial-preset.ts";
 
 function simpleTemplate() {

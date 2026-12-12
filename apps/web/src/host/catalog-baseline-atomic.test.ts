@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { configureStore } from "@reduxjs/toolkit";
 import { companyReducer } from "../store/company-slice.ts";
 import { store as referenceStore } from "../store/store.ts";

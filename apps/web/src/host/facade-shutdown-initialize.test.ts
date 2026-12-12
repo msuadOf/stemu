@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { createFacadeEngineInitializer } from "./facade-engine-initialize.ts";
 import { createEngineSupervisor } from "./engine-supervisor.ts";
 import { HEADER_WORDS, JOIN_STRIDE, SLOT_STRIDE } from "./facade-slot-protocol.ts";

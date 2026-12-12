@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { logoutRemoteIdentity } from "./remote-logout.ts";
 
 test("Server已撤销credential后本地存储失败仍断连接，明确报告清理失败", { timeout: 10000 }, async () => {

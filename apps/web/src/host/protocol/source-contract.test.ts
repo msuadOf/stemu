@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { frame, tickBatch } from "../protocol-test-fixtures.ts";
 import { parseEngineUpdate } from "./parse.ts";
 

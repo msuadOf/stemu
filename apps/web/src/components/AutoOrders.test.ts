@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { AutoOrderManager } from "./auto-order-manager.ts";
 function continuousPoint(price: number, tick = 1) {
   return { code: "600101", tick, phase: "Continuous" as const, last_price: String(price), cumulative_volume: 0, bids: [], asks: [] };

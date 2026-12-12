@@ -8,7 +8,7 @@
 
 本原件的非空完成操作为 `session-correction-1`；公司0的 `finance.closing.restatements` 含 BusinessEventId 裸数 `900000001`。真实 Rust `RestatementRows=Vec<(ScopeId,Vec<(BusinessEventId,AccountingPeriod)>)>`、透明 u64 BusinessEventId 不带字符串 codec；Web 使用安全整数 number 共同域，超 MAX_SAFE 显式拒绝，不能宣称 Rust 完整 u64 与 JS 同域。会计期间仍为 YYYY-MM，未改变任何元/分金额。
 
-该原件产生于 `runtime_sync_policy` 成为当前存档必填字段之前，`setup` 中没有该字段。当前 main 的 Web `parseSaveJson` 与 Rust `deserialize_saved_setup`（已有测试 `session::runtime_sync_tests::current_save_requires_explicit_runtime_sync_policy`）都会显式拒绝缺少该字段的 setup；Web 测试只固定原件 SHA 与这一拒绝行为，不再在测试内补字段后冒充当前完整 SaveSlot。
+该原件产生于 `runtime_sync_policy` 成为当前存档必填字段之前，`setup` 中没有该字段。当前 main 的 Web `parseSaveJson` 与 Rust `deserialize_saved_setup`（已有测试 `session::runtime_sync_tests::current_save_requires_explicit_runtime_sync_policy`）都会显式拒绝缺少该字段的 setup；Web 测试验证这一拒绝行为，不再在测试内补字段后冒充当前完整 SaveSlot。
 
 分支 `fix/web-correction-restatement-2026-10-28` 的 `real-wire-v2` 证据（提交 `11ff9010`，2026-10-28）确实用这份原件和旧 producer 二进制 `f897ce27…` 完成了当时契约下的 Web strict 消费、Rust serde 与 normal restore。它早于 2026-10-29 引入 `runtime_sync_policy` 的契约变更，因此只能作为旧版本 codec/wire 的历史证据，不能证明当前 main 的 raw Web→Rust reader/restore。
 
@@ -21,7 +21,7 @@
 - 由当前集成分支 `codex/branch-convergence-final-20261102` 的真实 `GameSession` producer 生成：同一更正受理与 18:00 日终完成流程，`runtime_sync_policy="every_tick"`，完成表非空；仅为缩短测试时间把 Simple 前史缩为 6 期、市场历史缩为 1，不拼装存档字段。
 - 该档的 `civil_clock` 携带当前默认政策的 `policy_digest="e39b4ae1f109313d"`，以及 SSE/SZSE 2026 各一条 `official_coverage`；历史原件 `rust-completed-save.json` 保持原字节不变。
 - `packages/engine/src/session/company_corrections_tests.rs::current_completed_correction_fixture_matches_producer_and_restores` 每次都重新生成并逐字节比较该 fixture，随后走 `decode_save_slot` 与 `GameSession::restore`。producer 或 schema 漂移时测试失败，必须重新生成 fixture，不能手改 JSON。显式重生成命令见下文。
-- `apps/web/src/save/schema/company/closing.test.ts` 直接读取这份 raw 字节，不再注入 `runtime_sync_policy`；历史原件另有独立测试固定 SHA 并断言当前契约拒绝缺少该字段。
+- `apps/web/src/save/schema/company/closing.test.ts` 直接读取这份 raw 字节，不再注入 `runtime_sync_policy`；历史原件另有独立测试断言当前契约拒绝缺少该字段。
 - 设置 `SMG_CURRENT_CORRECTION_WEB_ROUNDTRIP_SAVE` 指向 Web `parseSaveJson` 后的回写文件时，同一 Rust 测试还会执行完整 `SaveSlot` 反序列化、`decode_save_slot`、normal restore 与 completed status 相等，并输出 `CURRENT_CORRECTION_WEB_ROUNDTRIP_OK`。该跨语言回读是独立验收证据，不由普通单测自动宣称。
 
 验证入口（编译与执行分开，执行受 10000ms 进程树 deadline）：
@@ -29,7 +29,7 @@
 ```sh
 node scripts/run-long-validation.mjs 300000 -- cargo test -p engine --no-run
 node scripts/run-with-deadline.mjs 10000 -- target/debug/deps/engine-<hash> session::company_corrections_tests::current_completed_correction_fixture_matches_producer_and_restores --exact --test-threads=1
-node scripts/run-with-deadline.mjs 10000 -- node --test --test-timeout=10000 --test-isolation=none --test-concurrency=1 apps/web/src/save/schema/company/closing.test.ts
+node scripts/run-with-deadline.mjs 10000 -- corepack pnpm --filter web exec vitest run src/save/schema/company/closing.test.ts
 ```
 
 producer 或 schema 变更后，确认 diff 符合预期，再用显式环境变量重写 fixture（该模式仍会执行 read/restore 断言）：

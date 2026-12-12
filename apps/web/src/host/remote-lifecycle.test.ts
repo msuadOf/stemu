@@ -1,11 +1,11 @@
 import { mirrorOrigin, market, dailyCandle } from "./protocol-test-fixtures.ts";
 import { catalogWireFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test, vi, afterEach } from "vitest";
 import { createRemoteHost } from "./remote-host.ts";
 import type { SessionSetup, Intent } from "../types/engine.ts";
 
-const options = { timeout: 10000, concurrency: true };
+const options = { timeout: 10000 };
 const baseline = JSON.stringify({ Baseline: { ...catalogWireFixture({ seq: 0, tick: 0, day: 0, phase: "Continuous", mirror_origin: mirrorOrigin(0), markets: { "3": market() }, accounts: {}, daily_candles: { "3": [] }, active_daily_candles: { "3": dailyCandle() } }), timeline_generation: 1, snapshot: { seq: 0, tick: 0, day: 0, phase: "Continuous", mirror_origin: mirrorOrigin(0), markets: { "3": market() }, accounts: {}, daily_candles: { "3": [] }, active_daily_candles: { "3": dailyCandle() } }, civil_date: "2030-01-02", public_revision: 0, public_report_ids: [] } });
 
 async function fixture(loadResponse?: () => Promise<Response>, typedRestore = false, lookup?: (url: URL, init?: RequestInit) => Promise<Response>) {
@@ -185,15 +185,15 @@ test("已中断的写请求迟到 queued 不冒充完成，不关闭同 socket �
   await context.host.dispose();
 });
 
-test("无入队确认的写请求在 5000ms 结果未知，真实未发送的 ID 仍协议失败", { timeout: 10000 }, async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("无入队确认的写请求在 5000ms 结果未知，真实未发送的 ID 仍协议失败", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const fixtureContext = await fixture();
   const failures: unknown[] = [];
   await fixtureContext.host.start(() => {}, (failure) => failures.push(failure));
   fixtureContext.receive(0, baseline);
   const command = fixtureContext.host.submitIntent({ PlaceLimit: { code: "600101", side: "Buy", price: { Fixed: "1000" }, qty: 100 } } as Intent);
   const rejected = assert.rejects(command, /5000ms.*结果未知/);
-  context.mock.timers.tick(5000);
+  vi.advanceTimersByTime(5000);
   await rejected;
   fixtureContext.receive(0, JSON.stringify({ CommandQueued: { request_id: 1 } }));
   assert.equal(failures.length, 0);
@@ -202,20 +202,20 @@ test("无入队确认的写请求在 5000ms 结果未知，真实未发送的 ID
   await fixtureContext.host.dispose();
 });
 
-test("连续三次自动恢复失败后显式 fatal，不无限重连", { timeout: 10000 }, async (context) => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("连续三次自动恢复失败后显式 fatal，不无限重连", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const fixtureContext = await fixture();
   const failures: unknown[] = [];
   await fixtureContext.host.start(() => {}, (failure) => failures.push(failure));
   fixtureContext.receive(0, baseline);
   for (const [index, delay] of [[0, 100], [1, 200], [2, 400]] as const) {
     fixtureContext.sockets[index].onclose!({} as CloseEvent);
-    context.mock.timers.tick(delay);
+    vi.advanceTimersByTime(delay);
   }
   assert.equal(fixtureContext.sockets.length, 4);
   fixtureContext.sockets[3].onclose!({} as CloseEvent);
   assert.equal(failures.length, 1);
-  context.mock.timers.tick(10000);
+  vi.advanceTimersByTime(10000);
   assert.equal(fixtureContext.sockets.length, 4);
   await fixtureContext.host.dispose();
 });
@@ -485,3 +485,5 @@ test("本地序列化失败零请求，派发前明确未受理也可直接重�
     assert.deepEqual(methods, ["POST", "POST"]);
   } finally { await context.host.dispose(); }
 });
+
+afterEach(() => { vi.useRealTimers(); });

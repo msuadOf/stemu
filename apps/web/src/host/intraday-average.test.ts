@@ -1,6 +1,6 @@
 import { defaultCatalogFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseDailyCandle as parseWireCandle } from "./protocol/wire-values.ts";
 import { parseDailyCandle as parseSavedCandle } from "../save/schema/market.ts";
 import { parseTurnoverCents, U128_MAX } from "../utils/turnover.ts";

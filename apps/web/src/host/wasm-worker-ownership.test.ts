@@ -1,8 +1,9 @@
+import { importWorker } from "./import-worker.test-support.ts";
 import { catalogWorkerFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { MessagePort as NodeMessagePort, receiveMessageOnPort } from "node:worker_threads";
-import test from "node:test";
+import { test } from "vitest";
 import { setImmediate } from "node:timers/promises";
 import { commandDayEndArchiveFixture } from "../app/command-host-test-fixture.ts";
 import { currentSaveFixture } from "../save/current-save-fixture.ts";
@@ -218,7 +219,7 @@ async function createFixture(
       return loaded;
     },
   }));
-  await import(`./wasm-worker.ts?owner-test=${id}`);
+  await importWorker(`./wasm-worker.ts?owner-test=${id}`);
   assert.ok(listener);
   const control = new MessageChannel();
   control.port1.addEventListener("message", (event) => {

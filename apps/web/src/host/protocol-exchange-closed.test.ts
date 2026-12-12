@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseEngineUpdate } from "./protocol/parse.ts";
 import { reduceEngineUpdate } from "./protocol/reduce.ts";
 import { ProtocolError } from "./protocol/types.ts";

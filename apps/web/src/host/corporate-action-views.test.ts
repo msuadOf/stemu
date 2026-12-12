@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from "vitest";
 import {parseQueuedRightsSubscriptions,parseRejectedRightsSubscriptions,parseSimplePreferenceRejections} from './corporate-action-views.ts';
 const queued=()=>({event_id:'r1',account:'42',requested_shares:'9007199254740993',submitted_on:'2030-03-02'});
 const rejected=()=>({...queued(),rejected_on:'2030-03-03',reason:'公开配售剩余额度耗尽'});

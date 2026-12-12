@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseHostFailure } from "./protocol-failure.ts";
 
 const failure = (fault: unknown) => ({ code: "CATALOG_BASELINE_FAILED", where: "server.actor.public_baseline", message: "不可信 wire 说明", context: { operation: "public_baseline", generation: "2", fault }, recoverable: false, recoveryActions: ["重新同步"] });

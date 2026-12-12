@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { acceptAuthorityContractResult, authorityContractCleanupLease } from "./authority-contract-result.ts";
 
 test("合同换代后失败先接纳真实代际并等待 ingress，再保留主错误", { timeout: 10000 }, async () => {

@@ -1,6 +1,6 @@
 import { catalogWireFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { createTauriHost } from "./tauri-host.ts";
 import type { SessionSetup } from "../types/engine.ts";

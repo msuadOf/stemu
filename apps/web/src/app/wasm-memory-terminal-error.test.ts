@@ -1,19 +1,10 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import * as views from "./WasmMemoryTerminalError.tsx";
+import { test } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
 import type { FeedbackCopyStatus } from "./error-details.ts";
 import type { WasmMemoryTerminalFailure } from "./WasmMemoryTerminalError.tsx";
-
-let vite: ViteDevServer;
-let views: typeof import("./WasmMemoryTerminalError.tsx");
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom",
-    server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  views = await vite.ssrLoadModule("/src/app/WasmMemoryTerminalError.tsx") as typeof views;
-});
-after(async () => { if (vite) await vite.close(); });
 
 function failure(code: WasmMemoryTerminalFailure["code"]): WasmMemoryTerminalFailure {
   return { code, where: "wasm-memory-storage.recovery", message: "残留账不能继续安全继承",
@@ -84,10 +75,10 @@ test("复用反馈复制回调，成功与失败均如实给状态并保原原�
 });
 
 test("main真实 owner/storage 终局错误对象进入同一终局面", async () => {
-  const owner = await vite.ssrLoadModule("/src/host/wasm-document-memory-owner.ts") as {
+  const owner = await import("../host/wasm-document-memory-owner.ts") as {
     WasmDocumentMemoryError: new (code: string, message: string, context?: Record<string, unknown>) => Error & { code: string; where: string };
   };
-  const storage = await vite.ssrLoadModule("/src/host/wasm-memory-storage.ts") as {
+  const storage = await import("../host/wasm-memory-storage.ts") as {
     WasmMemoryStorageError: new (code: string, where: string, message: string, context: Record<string, unknown>) => Error & { code: string; where: string };
   };
   const cases = [

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { parseSaveJson, parseSaveSlot } from "./save-schema.ts"
 import { parseSaveSnapshot } from "./schema/save-snapshot.ts"
 import { parseSaveRuntime } from "./schema/runtime-state.ts"

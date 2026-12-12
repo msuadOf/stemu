@@ -1,21 +1,12 @@
 import assert from "node:assert/strict";
+import * as terminal from "./WasmMemoryTerminalError.tsx";
+import * as host from "./HostStatusViews.tsx";
 import { readFileSync } from "node:fs";
-import { after, before, test } from "node:test";
+import { test } from "vitest";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { createServer, type ViteDevServer } from "vite";
 import type { HostFailure } from "../host/host-update.ts";
-
-let vite: ViteDevServer;
-let terminal: typeof import("./WasmMemoryTerminalError.tsx");
-let host: typeof import("./HostStatusViews.tsx");
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  terminal = await vite.ssrLoadModule("/src/app/WasmMemoryTerminalError.tsx") as typeof terminal;
-  host = await vite.ssrLoadModule("/src/app/HostStatusViews.tsx") as typeof host;
-});
-after(async () => { if (vite) await vite.close(); });
 
 // 执行 AppShell 真实 early-return AST，避免为了错误页启动完整行情与宿主副作用。
 function renderError(error: HostFailure | string, returningToStartup = false, memoryHandoverPanel: unknown = null, startupTarget: {kind: "wasm" | "remote"} = {kind: "wasm"}): string {

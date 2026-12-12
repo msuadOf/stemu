@@ -1,16 +1,8 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { KlinePeriodSelector as Selector } from "./KlinePeriodSelector.tsx";
+import { test } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
-
-let vite: ViteDevServer;
-let Selector: typeof import("./KlinePeriodSelector.tsx").KlinePeriodSelector;
-before(async () => {
-  vite = await createServer({ configFile: false, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  ({ KlinePeriodSelector: Selector } = await vite.ssrLoadModule("/src/components/KlinePeriodSelector.tsx"));
-});
-after(async () => { if (vite) await vite.close(); });
 
 test("Desktop和Mobile同一个折叠周期表单包含所有已定周期，没有5/20交易日口径", { timeout: 10000 }, () => {
   const html = renderToStaticMarkup(createElement(Selector, { value: "季K", onChange() {} }));

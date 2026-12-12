@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { buildMarketRows } from "../components/market-grid-rows.ts";
 import type { MarketSnap } from "../types/engine.ts";
 import { adjacentSecurityCode } from "./security-browser-model.ts";

@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import * as form from "./RightsSubscriptionForm.tsx";
+import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
-let vite: ViteDevServer;
-let form: typeof import("./RightsSubscriptionForm.tsx");
-before(async () => {
-  vite = await createServer({ configFile: false, root: new URL("../../../", import.meta.url).pathname, appType: "custom", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  form = await vite.ssrLoadModule("/src/components/company/RightsSubscriptionForm.tsx") as typeof form;
-});
-after(async () => { await vite.close(); });
+
 const view = { event_id: "event-1", payment_window: "Open", owner_entitlement: { rights_shares: "10", lock_until: null }, open_subscription_remaining_shares: null, queued_subscription: null, settled_subscription: null } as const;
 test("认购数量严格使用正数及 u64 十进制股数", { timeout: 10000 }, () => {
   for (const value of ["1", "18446744073709551615"]) assert.equal(form.validSubscriptionShares(value), true);

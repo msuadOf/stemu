@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { WASM_SHUTDOWN_BUDGET_MS } from "./wasm-shutdown-budget.ts";
-import test from "node:test";
+import { test } from "vitest";
 import { drain, fixture, setup } from "./worker-host-w1.test-support.ts";
 import { commandDayEndArchiveFixture } from "../app/command-host-test-fixture.ts";
 import { WasmDocumentMemoryOwner } from "./wasm-document-memory-owner.ts";

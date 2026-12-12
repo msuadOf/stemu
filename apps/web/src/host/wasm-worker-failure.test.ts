@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
+import { test, afterAll } from "vitest";
 import { setImmediate } from "node:timers/promises";
 import { parseWorkerFailure } from "./worker-host.ts";
 import { classifyWasmFailure, describeWasmFailure } from "./wasm-failure.ts";
@@ -19,7 +19,7 @@ globalThis.MessageChannel = class extends originalMessageChannel {
     channels.push(this);
   }
 };
-after(() => {
+afterAll(() => {
   transport.close();
   for (const channel of channels) {
     channel.port1.close();

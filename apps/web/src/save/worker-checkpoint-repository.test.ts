@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { gzipSaveCodec } from "../host/gzip-save-codec.ts";
 import { chooseCheckpointWrite, WorkerCheckpointRepository } from "./worker-checkpoint-repository.ts";
 import { QUICK_SAVE_KEY, SAVE_DATABASE } from "./save-storage-keys.ts";

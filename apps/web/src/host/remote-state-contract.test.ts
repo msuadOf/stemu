@@ -1,7 +1,7 @@
 import { mirrorOrigin, market, dailyCandle } from "./protocol-test-fixtures.ts";
 import { catalogWireFixture, defaultStockCatalogFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test, vi, afterEach } from "vitest";
 import type { Intent, SessionSetup } from "../types/engine.ts";
 import type { HostFailure, HostUpdate } from "./host-update.ts";
 import { createRemoteHost } from "./remote-host.ts";
@@ -54,7 +54,7 @@ function commandId(socket: FakeSocket, position: number): number {
   return (socket.sent[position] as { SubmitIntent: { request_id: number } }).SubmitIntent.request_id;
 }
 
-const options = { timeout: 10000, concurrency: true };
+const options = { timeout: 10000 };
 
 test("Remote SubmitIntent 严格携带权威 generation，不用默认值且旧代确认拒绝", options, async () => {
   const { host, socket } = await fixture();
@@ -197,28 +197,28 @@ test("generation mismatch 和 ResyncRequired 请求重同步且同步前丢弃 p
   await host.dispose();
 });
 
-test("load 新连接的 5000ms timer 在 baseline 到达后清除，超时显式失败", { timeout: 10000 }, async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("load 新连接的 5000ms timer 在 baseline 到达后清除，超时显式失败", { timeout: 10000 }, async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const successful = await fixture();
   successful.socket.receive(baseline());
   await successful.host.stop();
   successful.socket.onclose?.();
-  t.mock.timers.tick(100);
+  vi.advanceTimersByTime(100);
   const loaded = successful.host.load({});
   await new Promise<void>((resolve) => setImmediate(resolve));
   successful.sockets[1]!.receive(baseline(2));
   await loaded;
-  t.mock.timers.tick(5000);
+  vi.advanceTimersByTime(5000);
   assert.equal(successful.failures.length, 0);
 
   const expired = await fixture();
   await expired.host.stop();
   expired.socket.onclose?.();
-  t.mock.timers.tick(100);
+  vi.advanceTimersByTime(100);
   const loading = expired.host.load({});
   const rejected = assert.rejects(loading, /连接中断.*结果未知/);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  t.mock.timers.tick(5000);
+  vi.advanceTimersByTime(5000);
   await rejected;
   assert.equal(expired.failures.length, 0);
   await expired.host.dispose();
@@ -298,3 +298,5 @@ test("真实双Remote host的submitIntent按A/B/A实际目录隔离", options, a
   }
   await Promise.all([a.host.dispose(), b.host.dispose()]);
 });
+
+afterEach(() => { vi.useRealTimers(); });

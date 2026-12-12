@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { CheckpointCloseError } from "./wasm-checkpoint-client.ts";
 import { closeCheckpointAndCleanup } from "./wasm-checkpoint-shutdown.ts";
 

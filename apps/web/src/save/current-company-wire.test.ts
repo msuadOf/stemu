@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import fs from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
-import test from "node:test"
+import { test } from "vitest";
 import { currentSaveFixture } from "./current-save-fixture.ts"
 import { parseCompanySpec } from "./schema/company/accounting/spec.ts"
 import { parseCompanyOperations } from "./schema/company/operations.ts"

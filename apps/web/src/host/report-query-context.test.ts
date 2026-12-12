@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { publicReportGold } from "../components/company/public-report-fixture.ts";
 import { ReportQueryContext } from "./report-query-context.ts";
 
-const options = { concurrency: true, timeout: 10000 };
+const options = { timeout: 10000 };
 
 test("ReportQueryContext 拒绝冲突页且不登记有效前缀，opaque ID 保持精确归属", options, () => {
   const context = new ReportQueryContext();

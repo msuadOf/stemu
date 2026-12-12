@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import type { FacadeSubstrate } from "./engine-supervisor.ts";
 import { WasmCheckpointClient, type CheckpointBindings } from "./wasm-checkpoint-client.ts";
 

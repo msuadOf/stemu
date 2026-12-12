@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { parseSaveRuntime } from "./schema/runtime-state.ts"
 
 const ONE = "3ff0000000000000"

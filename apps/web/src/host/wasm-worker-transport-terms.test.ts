@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
+import { test, afterAll } from "vitest";
 // 锁定 bindPrimaryTransport 的守卫文案必须与它校验的 wire type「bindPrimaryTransport」
 // 同术语：宿主把整个 WASM 引擎称作 engine 是宿主自有词汇，但这里描述的是共享契约对象，
 // 文案与 wire type 对不上会让读报错的人找不到对应消息。
@@ -15,7 +15,7 @@ Object.defineProperty(globalThis, "self", {
   },
 });
 await import("./wasm-worker.ts");
-after(() => {
+afterAll(() => {
   if (originalSelf === undefined) Reflect.deleteProperty(globalThis, "self");
   else Object.defineProperty(globalThis, "self", originalSelf);
 });

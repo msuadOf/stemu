@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseVerifiedRestoreCapability } from "./wasm-restore-package-capability.ts";
 
 test("restore capability 强制共享 replacement ABI，不接受仅能创建第二会话的旧包", { timeout: 10000 }, () => {

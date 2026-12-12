@@ -1,7 +1,7 @@
 import { market, dailyCandle, mirrorOrigin } from "./protocol-test-fixtures.ts";
 import { catalogWireFixture, defaultStockCatalogFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { fileURLToPath } from "node:url";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { emit as emitNative } from "@tauri-apps/api/event";

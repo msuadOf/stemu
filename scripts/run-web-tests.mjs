@@ -34,7 +34,7 @@ async function collectTests(directory, files) {
     if (entry.isSymbolicLink()) throw new Error(`Web test source must not contain a symbolic link: ${entryPath}`);
     if (entry.isDirectory()) {
       await collectTests(entryPath, files);
-    } else if (entry.isFile() && /\.test\.tsx?$/.test(entry.name)) {
+    } else if (entry.isFile() && /\.test\.(?:tsx?|mjs)$/.test(entry.name)) {
       files.push(entryPath);
     }
   }
@@ -42,13 +42,13 @@ async function collectTests(directory, files) {
 
 export async function discoverWebTestFiles(webRoot) {
   const resolvedWebRoot = await fsp.realpath(path.resolve(webRoot));
-  const sourceRoot = path.join(resolvedWebRoot, "src");
-  const sourceStat = await fsp.lstat(sourceRoot);
-  if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
-    throw new Error(`Web test source root must be a real directory: ${sourceRoot}`);
-  }
   const files = [];
-  await collectTests(sourceRoot, files);
+  for (const directory of ["src", "config"]) {
+    const root = path.join(resolvedWebRoot, directory);
+    const stat = await fsp.lstat(root);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`Web 测试目录无效：${root}`);
+    await collectTests(root, files);
+  }
   files.sort();
   return files;
 }
@@ -147,8 +147,8 @@ export async function runWebTestBatch({
         const timeoutMs = Math.min(ORDINARY_TEST_MAX_MS, remainingMs(file));
         await run({
           command: process.execPath,
-          args: ["--test", "--test-timeout=10000", "--test-concurrency=1", "--test-isolation=none", "--test-force-exit", file],
-          cwd: webRoot, env, timeoutMs,
+          args: ["node_modules/vitest/vitest.mjs", "run", "--testTimeout=10000", "--maxWorkers=1", "--isolate", file],
+          cwd: webRoot, env: { ...env, RAYON_NUM_THREADS: "1" }, timeoutMs,
           cleanupReserveMs: Math.min(COMMAND_CLEANUP_RESERVE_MAX_MS, timeoutMs - 1),
           signal: combinedSignal,
         });

@@ -1,6 +1,6 @@
 import { defaultCatalogFixture } from "./catalog-test-fixture.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { normalizePlayerWorkingOrders } from "./player-working-orders.ts";
 
 test("preserves raw Money minor units in the read-only player order DTO", () => {

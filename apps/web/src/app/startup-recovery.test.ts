@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "vitest";
 import * as React from "react";
 import type { ReactElement } from "react";
 import { createServer, type ViteDevServer } from "vite";
@@ -10,12 +10,12 @@ import type { SessionSetup } from "../types/engine.ts";
 let vite: ViteDevServer;
 let AppRoot: typeof import("./AppRoot.tsx").AppRoot;
 
-before(async () => {
+beforeAll(async () => {
   vite = await createServer({ configFile: false, appType: "custom", mode: "production", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true }, define: { "import.meta.env.DEV": "false" } });
   AppRoot = (await vite.ssrLoadModule("/src/app/AppRoot.tsx") as typeof import("./AppRoot.tsx")).AppRoot;
 });
 
-after(async () => { if (vite) await vite.close(); });
+afterAll(async () => { if (vite) await vite.close(); });
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void;

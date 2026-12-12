@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import React from "react";
 import { useIndicatorResults } from "./useIndicatorResults.ts";
 import type { IndicatorCalculator, IndicatorInput, IndicatorResults } from "./indicator-results.ts";

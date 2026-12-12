@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest";
 import { parseBeliefBook } from "./beliefs.ts"
 import { parseRawSaveJson } from "../raw-json.ts"
 import { materializeSaveValue, SaveSchemaError } from "../primitives.ts"

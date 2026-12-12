@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { acceptAuthorityExtensionResult } from "./authority-extension-result.ts";
 
 test("扩展失败仍先接纳真实代际与已消费owner", () => {
