@@ -89,9 +89,11 @@ POSIX 帮助脚本进行 `.nvmrc` 诊断。CI 或隔离环境可将 `NODE_BIN` �
 ### Web 浏览器验收
 
 首次安装、查看 HTML 报告和单独复现用例见 [Web 验证](../apps/web/README.md#验证)。
-两套 Playwright 验收都使用独立的 Vite preview、Chromium 和 2 个 worker，每批共享 300000ms 外部时限。
+Playwright Test 使用 2 个 worker，每批共享 300000ms 外部时限。浏览器使用 Vite preview 和 Chromium，Tauri 直接嵌入同一份 production 前端。
 
-- `bash scripts/corepack-pnpm.sh test:smoke` 从正式首页开始，覆盖启动选择、默认本地引擎和基本交互。新用例放在 `apps/web/e2e-smoke/`，每项限时 10 秒，仅通过玩家界面操作。
+- `corepack pnpm test:smoke` 从正式首页启动，每项限时 10 秒，不重试。`apps/web/e2e-smoke/player.spec.ts` 由 `wasm` 和 `remote` 两个 project 原样执行。新增浏览器联调用例写在这里。`session.ts` 负责启动本地 Worker，或连接真实 Server、匿名登录、确认创建共享市场并检查 WebSocket。非法地址切回本地的用例只跑一次。
+- `corepack pnpm test:smoke:all` 增加 Tauri 真实窗口。三端共有的桌面操作和断言放在 `market.ts`，通过 `MarketControls` 操作页面。浏览器使用 Playwright，三种操作系统的 Tauri 共用 `desktop.spec.ts`，通过 HTTP 调用[内嵌 WebDriver](https://v2.tauri.app/develop/tests/webdriver/)。驱动依赖 Tauri WebView，无法直接控制独立 Chromium。
+- `apps/desktop/ui-smoke` 独立锁定 Tauri 2.10.3 和 `tauri-plugin-wdio-webdriver` 1.4.0，复用正式应用命令和初始化流程，使用单独存档。正式应用保留 Tauri 2.9.5，不引入驱动。此项验收不覆盖发行安装包。
 - `bash scripts/corepack-pnpm.sh test:e2e` 使用 e2e 模式，自动进入 WASM。需要精确推进 tick、构造交易场景或控制归档时序的用例放在 `apps/web/e2e/`。
 
 ### 运行时限与并行约束

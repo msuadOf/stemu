@@ -41,6 +41,7 @@ thiserror = { workspace = true }
 uuid = { version = "1", features = ["v4"] }
 
 [features]
+ui-smoke = []
 # 默认携带 custom-protocol，使打包产物走嵌入式 frontend（而非 devUrl）。
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]

@@ -49,11 +49,26 @@ corepack pnpm --filter web exec playwright install chromium
 corepack pnpm test:smoke
 ```
 
-日常改动先跑 `test:smoke`。Playwright 从正式构建的首页启动本地游戏，使用默认 NPC 规模。
-它会验证桌面行情推进、暂停和交易面板，手机触屏看盘，以及远程地址填错后改回本地。
-可用 `corepack pnpm test:smoke -g 手机 --headed` 在有图形界面的机器上只看手机流程。
+在 Linux、macOS 和 Windows 上使用相同命令。浏览器使用 Chromium，手机流程使用触屏模拟。
 
-每次运行生成 HTML 报告，失败时附截图和 trace。在仓库根目录执行以下命令查看。
+| 仓库根目录命令 | 运行范围 |
+| --- | --- |
+| `corepack pnpm test:smoke` | 全部浏览器用例，共 5 项 |
+| `corepack pnpm test:smoke:wasm` | 本地 WASM 的桌面、手机流程和非法地址改回本地 |
+| `corepack pnpm test:smoke:remote` | 真实 Server 的桌面、手机流程 |
+| `corepack pnpm test:smoke:desktop` | Tauri 真实窗口的桌面流程 |
+| `corepack pnpm test:smoke:all` | 以上全部，共 6 项 |
+
+用 `corepack pnpm test:smoke -g 手机 --headed` 可以在图形环境中只看两种浏览器模式的手机流程。
+每次调用都构建一次 production 前端。需要 Rust 的目标使用仓库指定的 Rust 1.96.1，自动编译对应程序。
+可将 `SMOKE_SERVER_BIN` 设为现有 Server 可执行文件的绝对路径来跳过 Server 编译。每个远程用例独立启动进程，使用随机本地端口和单独的 SQLite 文件。
+
+桌面测试还需安装 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)，无需安装 tauri-driver。
+macOS 和 Windows 需要图形会话。无显示器的 Linux 还需 Xvfb、xauth 和 D-Bus，脚本自动启动虚拟显示器。
+冷编译计入整批 5 分钟时限，首次使用可先分别运行单目标命令预热缓存。
+
+每次运行生成 HTML 报告，浏览器失败时附截图和 trace。Tauri 使用 WebDriver 请求记录排查失败。
+在仓库根目录执行以下命令查看。
 
 ```bash
 corepack pnpm --filter web exec playwright show-report .tmp/smoke/report

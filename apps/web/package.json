@@ -9,7 +9,7 @@
     "lint": "oxlint --deny-warnings",
     "test": "node ../../scripts/run-web-tests.mjs",
     "test:e2e": "playwright test",
-    "test:smoke": "playwright test --config playwright.smoke.config.ts",
+    "test:smoke": "node ../../scripts/run-long-validation.mjs 300000 -- node ../../scripts/run-ui-smoke.mjs browser",
     "preview": "vite preview"
   },
   "dependencies": {

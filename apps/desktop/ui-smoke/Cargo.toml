@@ -1,0 +1,18 @@
+# 独立解析测试依赖，避免 WebDriver 要求的 Tauri 版本改变正式 WASM 的 js-sys。
+[workspace]
+
+[package]
+name = "ui-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+stock-market-game = { path = "../src-tauri", features = ["ui-smoke"] }
+tauri = "~2.10"
+tauri-plugin-wdio-webdriver = "=1.4.0"
+
+[profile.smoke]
+inherits = "dev"
+debug = 0
+opt-level = 1

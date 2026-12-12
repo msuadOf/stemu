@@ -853,19 +853,36 @@ fn command_builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> 
 ///
 /// 注册命令 + 注入状态。失败时 panic（防御式：Tauri 启动失败属不可恢复，应显式崩溃而非静默）。
 pub fn run() {
-    command_builder(tauri::Builder::default())
-        .setup(|app| {
+    run_app(tauri::Builder::default(), None);
+}
+
+/// 仅测试程序传入带内嵌 WebDriver 的 Builder，使用独立存档。
+#[cfg(feature = "ui-smoke")]
+pub fn run_ui_smoke(builder: tauri::Builder<tauri::Wry>, archive: std::path::PathBuf) {
+    run_app(builder, Some(archive));
+}
+
+fn run_app(builder: tauri::Builder<tauri::Wry>, archive: Option<std::path::PathBuf>) {
+    let mut context = tauri::generate_context!();
+    if archive.is_some() {
+        context.config_mut().identifier.push_str(".smoke");
+    }
+    command_builder(builder)
+        .setup(move |app| {
             engine::runtime::validate_production_step_runtime(
                 std::env::var_os("ENGINE_STEP_RUNTIME").as_deref(),
             )?;
-            let path = app.path().app_data_dir()?.join("archive.sqlite3");
+            let path = match archive {
+                Some(path) => path,
+                None => app.path().app_data_dir()?.join("archive.sqlite3"),
+            };
             let database = native_store::NativeDatabase::open(&path)?;
             app.state::<DesktopState>()
                 .manager
                 .initialize_archive(database)?;
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("启动 Tauri 应用失败（见上方错误）—— 不可恢复，显式崩溃。");
 }
 

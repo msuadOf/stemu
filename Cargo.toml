@@ -35,3 +35,9 @@ debug = 0
 # repository's bounded multi-core validation policy.
 lto = "thin"
 codegen-units = 16
+
+# 真窗口和真实 Server 的默认市场需要在冒烟测试时限内推进。
+[profile.smoke]
+inherits = "dev"
+debug = 0
+opt-level = 1

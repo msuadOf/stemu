@@ -89,3 +89,9 @@ it("library preparation failures preserve progress without pretending a sealed b
   assert.match(ready, /isDirectory\(\) === true/);
   assert.match(steps[stepContaining("Save sealed Cargo cache")], /steps.sealed-cache-ready.outputs.exists == 'true'/);
 });
+
+it("浏览器联调复用本轮构建的正式 Server", () => {
+  const smoke = stepContaining("pnpm --filter web test:smoke");
+  assert.ok(smoke > stepContaining("run: bash scripts/build.sh server"));
+  assert.ok(steps[smoke].includes('SMOKE_SERVER_BIN: ${{ github.workspace }}/target/build-artifacts/server/server'));
+});
