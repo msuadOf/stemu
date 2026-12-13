@@ -50,6 +50,11 @@ export class CompressedSaveRepository {
   }
 
   async load(): Promise<StrictSaveEnvelope | null> {
+    const json = await this.loadJson()
+    return json === null ? null : parseSaveJson(json)
+  }
+
+  async loadJson(): Promise<string | null> {
     let raw: string | null
     try {
       raw = await this.storage.getItem(this.key)
@@ -64,7 +69,7 @@ export class CompressedSaveRepository {
     } catch (error) {
       throw new Error(`解压浏览器存档失败：${error instanceof Error ? error.message : String(error)}`)
     }
-    return parseSaveJson(json)
+    return json
   }
 }
 

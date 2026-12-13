@@ -39,7 +39,9 @@ Server、Desktop 与浏览器产品只使用 [ADR-0043](decisions/0043-std-threa
 
 LibOS 收件合同：协调者通过 `CoordinatorReceiver::recv_deadline` 使用相位预算；worker 正常空闲没有自退出时限，消息与普通断连按 FIFO 交付缓冲。永久停止优先于业务交付，必须同时发送唤醒哨兵；正常 `Drain → Shutdown → Final` 与可重试 tick Abort 不置永久停止标记。时钟逆序差值饱和为零，严格顺序检查用 `checked_duration_since`。相同合同不等于同一 OS 原语、时钟原点或诊断精度。两个宿主的 `deferred_drop` 在正常和拥塞时共用同一有界队列策略，满队列只允许显式内联。Native owner 随进程存活。Browser owner 随共享 Memory 存活，只有 owner 线程可以提交。同一 Memory 内更换会话时保留 owner。最终关闭时先停止提交、排空并 join，再由 supervisor 验证池退出。WASM 的 join 等待任务实例释放回执，执行任务的 Worker 仍可复用。启动和死亡诊断因底座而不同；性能需按同底座对照独立验证。
 
-新局和读档都由浏览器加载同一个 WASM 文件。Worker 使用 `WebAssembly.compileStreaming` 边下载边编译，并向其他 Worker 共享编译后的 Module。启动进度只用于显示，重复或缺失的通知不影响启动。Web 客户端不读取构建清单，也不计算 WASM 或存档的摘要。构建工具的复用收据留在仓库的 `.tmp/`。
+新局和读档都由浏览器加载同一个 WASM 文件。Pages 在跨源隔离就绪后、显示启动选择页时用 `WebAssembly.compileStreaming` 边下载边编译，并把 Module 共享给 Worker。其他 Web 构建由 Worker 加载。启动页显示当前步骤、耗时和历史记录，在浏览器 Console 中搜索 `[游戏启动]` 可查看下载、实例化、线程配置和读档明细。重复或缺失的进度通知不影响启动。Web 客户端不读取构建清单，也不计算 WASM 或存档的摘要。构建工具的复用收据留在仓库的 `.tmp/`。
+
+浏览器从 IndexedDB 快速槽启动时，页面解压后读取 setup 和 seed，向 Worker 传递存档 JSON 原文，由 Rust 解码恢复。外部导入仍走完整的 SaveSlot 解析。
 
 Web WASM 每个 document 同时只持有一个游戏实例。共享 `WebAssembly.Memory` 的 initial 为 64 MiB，maximum 沿用发布包 import 声明的 32768 页（2 GiB）。这项声明不预分配整个上限。开局不依赖浏览器的 JS Heap 观测、历史分配总量或跨页面内存台账。上一实例须停止增长并释放强引用，收到最终回执后才能创建下一实例。分配、Worker 启动和释放的实际错误由宿主报告。
 

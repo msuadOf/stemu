@@ -1,5 +1,5 @@
 import { validateDayEndArchive } from "../save/day-end-candidate.ts";
-import type { StrictSaveEnvelope } from "../save/schema/root.ts";
+import type { InitialArchive } from "../save/quick-start.ts";
 import type { FacadeSlotLayout, FacadeThreadConfiguration } from "./facade-thread-binding.ts";
 import type { FacadeArenaView } from "./facade-supervisor.ts";
 import type { FacadeSubstrate } from "./engine-supervisor.ts";
@@ -73,7 +73,7 @@ export function createFacadeEngineInitializer(options: {
   readonly allowE2ERuntimeTopology?: boolean;
   readonly createMemory?: () => WebAssembly.Memory;
   readonly environment: EngineEnvironment;
-  readonly load: () => Promise<{ readonly module: WebAssembly.Module; readonly diagnostics: boolean; readonly glue: FacadeEngineGlue }>;
+  readonly load: (pageModule?: WebAssembly.Module) => Promise<{ readonly module: WebAssembly.Module; readonly diagnostics: boolean; readonly glue: FacadeEngineGlue }>;
   readonly onFailure: (error: unknown) => void;
 }) {
   let started = false, disposed = false;
@@ -90,7 +90,9 @@ export function createFacadeEngineInitializer(options: {
     handshake?.dispose(); handshake = undefined;
   }
   return {
-    async initialize(value: unknown): Promise<FacadeSubstrate> {
+    async initialize(value: unknown, pageModule?: WebAssembly.Module): Promise<FacadeSubstrate> {
+      const start = performance.now();
+      const trace = (message: string) => console.info("[游戏启动] Worker", Math.round(performance.now() - start), "ms", message);
       let receivedPort: MessagePort | undefined;
       try {
         if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("engine init 必须为对象");
@@ -115,22 +117,27 @@ export function createFacadeEngineInitializer(options: {
         ownedPort = receivedPort;
         // Worker 的 MessagePort 已创建独占副本；直接调用方仍须克隆以隔离嵌套引用。
         restoring = hasArchive;
-        let initialArchive: StrictSaveEnvelope | null = null;
+        let initialArchive: InitialArchive | null = null;
         if (hasArchive) {
-          initialArchive = validateDayEndArchive((options.ownsIncomingArchive === true ? source.initialArchive : structuredClone(source.initialArchive)) as StrictSaveEnvelope);
+          const received = (options.ownsIncomingArchive === true ? source.initialArchive : structuredClone(source.initialArchive)) as InitialArchive;
+          initialArchive = "json" in received ? received : validateDayEndArchive(received);
           setup = initialArchive.setup;
         } else setup = structuredClone(source.setup);
         const isolated = options.isolated();
         if (isolated !== true) throw new Error("engine 需要 crossOriginIsolated 隔离环境");
+        trace("创建共享内存");
         const memory = options.createMemory === undefined ? createFacadeSharedMemory({ isolated }) : options.createMemory();
         await handshake.registerMemory(memory);
         if (disposed) throw new Error("Memory 登记后实例已 dispose");
         options.environment.bindFacadeThreadEnvironment({ memory, role: "primary", postControl: handshake.postControl });
-        const loaded = await options.load();
+        trace("共享内存已登记，加载引擎模块");
+        const loaded = await options.load(pageModule);
         if (disposed) throw new Error("engine 加载完成时实例已 dispose");
+        trace("实例化 WASM");
         instantiateFacadeModule(loaded.glue, loaded.module, memory);
         if (typeof loaded.glue.wasm_tombstone_init_primary !== "function") throw new Error("facade glue 缺少 wasm_tombstone_init_primary");
         const primary = loaded.glue.wasm_tombstone_init_primary();
+        trace("WASM 已实例化，登记线程状态");
         await handshake.registerDeath(primary);
         if (disposed) throw new Error("DEAD 登记后实例已 dispose");
         let waitAbort: WasmWaitAbortLayout | undefined;
@@ -164,6 +171,7 @@ export function createFacadeEngineInitializer(options: {
             waitDeath = parseWasmWaitDeathLayout(deathLayout.call(loaded.glue), memory);
           }
         }
+        trace(restoring ? "正在向 Rust 传入日终存档" : "正在创建市场配置");
         if (initialArchive !== null) {
           const initializeRestore = loaded.glue.facade_slot_init_for_restore_json;
           if (typeof initializeRestore !== "function") throw Object.assign(new Error("facade glue 缺少 String restore topology initializer"), {
@@ -172,7 +180,7 @@ export function createFacadeEngineInitializer(options: {
           const clear = loaded.glue.clear_prepared_restore;
           if (typeof clear !== "function") throw new Error("facade glue 缺少初始档释放接口");
           clearPrepared = clear;
-          const archive = JSON.stringify(initialArchive);
+          const archive = "json" in initialArchive ? initialArchive.json : JSON.stringify(initialArchive);
           if (e2eRuntimeGroups === undefined) initializeRestore(archive);
           else initializeRestore(archive, e2eRuntimeGroups);
         } else if (e2eRuntimeGroups === undefined) loaded.glue.facade_slot_init_for_setup(setup);
@@ -180,8 +188,10 @@ export function createFacadeEngineInitializer(options: {
         const layout = loaded.glue.facade_slot_layout();
         options.environment.installFacadeSlotLayout(layout); options.environment.getArenaView();
         const candidate = Object.freeze({ module: loaded.module, memory, layout, diagnostics: loaded.diagnostics });
+        trace("等待控制线程确认配置");
         await handshake.configure(candidate, waitAbort, waitDeath);
         if (disposed) throw new Error("engine configured 到达时实例已 dispose");
+        trace("控制线程已确认配置");
         current = candidate;
         return candidate;
       } catch (error) {

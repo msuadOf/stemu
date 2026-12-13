@@ -3,14 +3,16 @@ import type { HostFailure } from "./host-update.ts";
 import { fatalDesktopInitializationMessage, fatalRemoteInitializationMessage, fatalWasmInitializationMessage, type StartupTarget } from "./startup-policy.ts";
 import { WasmDocumentMemoryError, type DocumentHostTransitionOutcome, type WasmDocumentMemoryOwner, type WasmMemoryAdmissionTicket } from "./wasm-document-memory-owner.ts";
 import { WasmHostInitializationError } from "./wasm-host-initialization-error.ts";
+import type { InitialArchive } from "../save/quick-start.ts";
 import type { StrictSaveEnvelope } from "../save/schema/root.ts";
 import type { SessionSetup } from "../types/engine.ts";
 
 export type HostTransitionOutcome = DocumentHostTransitionOutcome;
-type SessionSelection = { setup: SessionSetup; seed: bigint; archive: StrictSaveEnvelope | null };
+type SessionSelection = { setup: SessionSetup; seed: bigint; archive: InitialArchive | null };
 
 export interface SessionHostAdapter {
   hostTransitionRef: { current: Promise<HostTransitionOutcome> };
+  readQuickStart?: () => Promise<InitialArchive | null>;
   checkEnvironment(): void;
   admit?(): void;
   createHost(selection: SessionSelection, onSpawnFailure: (failure: HostFailure) => void, onProgress: (message: string) => void): Promise<EngineHost>;
@@ -24,10 +26,11 @@ export interface SessionHostAdapter {
 interface HostAdapterOptions {
   target: StartupTarget;
   hostTransitionRef: SessionHostAdapter["hostTransitionRef"];
+  readQuickStart?: SessionHostAdapter["readQuickStart"];
   checkWasmEnvironment(): void;
   memoryOwner?: WasmDocumentMemoryOwner;
   createHost(setup: SessionSetup, seed: bigint, target: StartupTarget, onSpawnFailure: (failure: HostFailure) => void,
-    archive: StrictSaveEnvelope | null, ticket?: WasmMemoryAdmissionTicket, onProgress?: (message: string) => void): Promise<EngineHost>;
+    archive: InitialArchive | null, ticket?: WasmMemoryAdmissionTicket, onProgress?: (message: string) => void): Promise<EngineHost>;
 }
 
 export function createSessionHostAdapter(options: HostAdapterOptions): SessionHostAdapter {
@@ -36,6 +39,7 @@ export function createSessionHostAdapter(options: HostAdapterOptions): SessionHo
   let ticket: WasmMemoryAdmissionTicket | undefined;
   return {
     hostTransitionRef: options.hostTransitionRef,
+    readQuickStart: options.readQuickStart,
     checkEnvironment() {
       if (target.kind === "wasm") options.checkWasmEnvironment();
     },

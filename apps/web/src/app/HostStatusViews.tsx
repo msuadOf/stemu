@@ -1,5 +1,5 @@
 import { Button, HTMLSelect } from "@blueprintjs/core";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { DeliveryMode } from "../host/engine-host.ts";
 import type { HostFailure } from "../host/host-update.ts";
 import { buildErrorFeedback, copyErrorFeedback, redactFeedbackText, type FeedbackClipboard, type FeedbackCopyStatus } from "./error-details.ts";
@@ -8,6 +8,7 @@ export interface FatalHostErrorProps {
   readonly error: string | HostFailure;
   readonly onRetry: () => void;
   readonly clipboard?: FeedbackClipboard | null;
+  readonly startupLog?: readonly string[];
   readonly title?: string;
   readonly description?: string;
   readonly gameTick?: number;
@@ -22,14 +23,14 @@ export function FeedbackCopyButton({ onCopy }: { onCopy: (report: (status: Feedb
   </div>;
 }
 
-export function FatalHostError({ error, onRetry, clipboard, title = "游戏已崩溃", description = "行情引擎或协议无法继续。请查看真实错误详情并反馈；刷新重试不保证解决原因，且会丢失未保存的日内进度。", gameTick, gameGeneration }: FatalHostErrorProps) {
+export function FatalHostError({ error, onRetry, clipboard, startupLog, title = "游戏已崩溃", description = "行情引擎或协议无法继续。请查看真实错误详情并反馈；刷新重试不保证解决原因，且会丢失未保存的日内进度。", gameTick, gameGeneration }: FatalHostErrorProps) {
   return <div className="app-error" role="alert" aria-live="assertive" data-game-tick={gameTick} data-game-generation={gameGeneration}>
     <h2>{title}</h2>
     <p>{description}</p>
     <Button intent="primary" onClick={onRetry}>刷新页面重试</Button>
-    <FeedbackCopyButton onCopy={(report) => copyErrorFeedback(error, report, clipboard)} />
+    <FeedbackCopyButton onCopy={(report) => copyErrorFeedback(error, report, clipboard, startupLog)} />
     {typeof error === "string" && <pre>{redactFeedbackText(error)}</pre>}
-    <pre aria-label="错误反馈详情">{buildErrorFeedback(error)}</pre>
+    <pre aria-label="错误反馈详情">{buildErrorFeedback(error, startupLog)}</pre>
   </div>;
 }
 
@@ -76,5 +77,22 @@ export function HostSpawnFailureReport({ failures, onDismiss, children }: {
       </div>)}
     </section>}
     {children}
+  </>;
+}
+
+export function StartupStatus({ startedAt, log }: { startedAt: number; log: readonly { message: string; line: string }[] }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+  const latest = log.at(-1);
+  return <>
+    <p role="status" aria-live="polite">{latest?.message ?? "正在加载行情引擎"}…</p>
+    <span>已用 {seconds} 秒</span>
+    {log.length > 1 && <div role="log" aria-label="启动记录" className="startup-log">
+      {log.slice(0, -1).map(({ line }, index) => <div key={index}>{line}</div>)}
+    </div>}
+    {seconds >= 5 && <Button onClick={() => window.location.reload()}>刷新页面重试</Button>}
   </>;
 }

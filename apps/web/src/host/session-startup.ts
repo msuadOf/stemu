@@ -1,15 +1,16 @@
-import { readDesktopStartupSave } from "./startup-save-storage.ts";
+import { readDesktopStartupSave, readQuickStart } from "./startup-save-storage.ts";
 import { createSessionHostAdapter } from "./session-host-adapter.ts";
 import { getDocumentWasmMemoryOwner, type WasmMemoryAdmissionTicket } from "./wasm-document-memory-owner.ts";
 import { createTauriHost } from "./tauri-host.ts";
 import { attachRemoteHost } from "./remote-host.ts";
+import { pagesEngine } from "./pages-engine.ts";
 import { createWorkerHost } from "./worker-host.ts";
 import { parseWasmRuntimeOptions } from "./wasm-runtime-options.ts";
 import { assertWasmEnvironment, browserWasmEnvironment, isDesktopShell, resolveStartupTarget, type StartupTarget } from "./startup-policy.ts";
 import type { EngineHost } from "./engine-host.ts";
 import type { HostFailure } from "./host-update.ts";
 import type { SessionSetup } from "../types/engine.ts";
-import type { StrictSaveEnvelope } from "../save/schema/root.ts";
+import type { InitialArchive } from "../save/quick-start.ts";
 
 export interface SessionRestorePolicy {
   readonly mode: "replace" | "in-place";
@@ -30,6 +31,7 @@ export function createSessionStartup(tradingE2EMode: boolean) {
       const owner = getDocumentWasmMemoryOwner(document);
       return createSessionHostAdapter({
         target,
+        readQuickStart: target.kind === "wasm" ? readQuickStart : undefined,
         hostTransitionRef: owner.hostTransitionRef,
         memoryOwner: owner,
         createHost: (setup, seed, target, onSpawnFailure, archive, ticket, onProgress) =>
@@ -41,7 +43,7 @@ export function createSessionStartup(tradingE2EMode: boolean) {
   };
 }
 
-export function createSessionHost(setup: SessionSetup, seed: bigint, startupTarget: StartupTarget, tradingE2EMode: boolean, onSpawnFailure: (failure: HostFailure) => void, initialArchive: StrictSaveEnvelope | null, memoryAdmissionTicket?: WasmMemoryAdmissionTicket, onInitializationProgress?: (message: string) => void): Promise<EngineHost> {
+export function createSessionHost(setup: SessionSetup, seed: bigint, startupTarget: StartupTarget, tradingE2EMode: boolean, onSpawnFailure: (failure: HostFailure) => void, initialArchive: InitialArchive | null, memoryAdmissionTicket?: WasmMemoryAdmissionTicket, onInitializationProgress?: (message: string) => void): Promise<EngineHost> {
   if (startupTarget.kind === "tauri") return createTauriHost(setup, seed);
   if (startupTarget.kind === "remote") {
     if (startupTarget.market === undefined) throw new Error("远程市场尚未登录或选定");
@@ -57,6 +59,6 @@ export function createSessionHost(setup: SessionSetup, seed: bigint, startupTarg
     }
     throw error;
   }
-  const options = { enableE2EStepping: tradingE2EMode, onSpawnFailure, initialArchive, memoryAdmissionTicket, onInitializationProgress, ...wasmRuntimeOptions };
+  const options = { pageModule: pagesEngine(), enableE2EStepping: tradingE2EMode, onSpawnFailure, initialArchive, memoryAdmissionTicket, onInitializationProgress, ...wasmRuntimeOptions };
   return createWorkerHost(setup, seed, options);
 }

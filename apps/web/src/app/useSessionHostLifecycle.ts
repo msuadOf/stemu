@@ -12,6 +12,7 @@ import type { SessionSetup } from "../types/engine.ts";
 import { AutoOrderManager } from "../components/auto-order-manager.ts";
 import type { IndicatorCalculator } from "../components/indicator-results.ts";
 import type { PlayerOrderRefreshGate } from "../components/player-orders.ts";
+import type { InitialArchive } from "../save/quick-start.ts";
 import type { StrictSaveEnvelope } from "../save/schema/root.ts";
 import { validateDayEndArchive } from "../save/day-end-candidate.ts";
 import type { InitialSaveSource, SessionReplacementGate } from "../save/session-replacement.ts";
@@ -22,7 +23,7 @@ import { stepOnceAcrossCivilBoundaryForE2E } from "./e2e-tick-stepping.ts";
 export interface SessionHostLifecyclePorts {
   hostRef: MutableRefObject<EngineHost | null>;
   hostSession: SessionHostAdapter;
-  initialSaveSourceRef: MutableRefObject<InitialSaveSource<StrictSaveEnvelope>>;
+  initialSaveSourceRef: MutableRefObject<InitialSaveSource<InitialArchive>>;
   dayEndPersistenceRef: MutableRefObject<DayEndPersistence>;
   autoOrderMgrRef: MutableRefObject<AutoOrderManager | null>;
   sessionReplacementGateRef: MutableRefObject<SessionReplacementGate>;
@@ -52,6 +53,7 @@ export interface SessionHostLifecyclePorts {
   setInitialAllocation(allocation: InitialAllocation | null): void;
   setDeliveryModes(modes: readonly DeliveryMode[]): void;
   setDeliveryModeState(mode: DeliveryMode | null): void;
+  setStartupProgress(message: string): void;
   setNotice(notice: string): void;
   pendingSessionNoticeRef: MutableRefObject<string | null>;
   setReady(ready: boolean): void;
@@ -188,8 +190,10 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
       ownerEntered = true;
       setInitialAllocation(null);
       hostSession.checkEnvironment();
+      if (sharedMarket === undefined) ports.setStartupProgress("正在读取本地进度");
       const initialSlot = sharedMarket !== undefined ? null : await initialSaveSourceRef.current.read(async () => {
         if (TRADING_E2E_MODE) return null;
+        if (hostSession.readQuickStart) return hostSession.readQuickStart();
         const slot = await getQuickArchive().load();
         return slot === null ? null : validateDayEndArchive(slot);
       });
@@ -207,7 +211,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
       let host: EngineHost;
       try {
         const onSpawnFailure = (failure: HostFailure) => { if (!cancelled) ports.onSpawnFailure(failure); };
-        const onInitializationProgress = (message: string) => { if (!cancelled) ports.setNotice(message); };
+        const onInitializationProgress = (message: string) => { if (!cancelled) ports.setStartupProgress(message); };
         host = await hostSession.createHost({ setup, seed, archive: initialSlot }, onSpawnFailure, onInitializationProgress);
       } finally { createPending = false; }
       ownedHost = host;
@@ -216,7 +220,11 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
         await releaseOwnedHost();
         return;
       }
-      if (initialSlot !== null && hostSession.loadArchive !== undefined) await hostSession.loadArchive(host, initialSlot);
+      if (initialSlot !== null && hostSession.loadArchive !== undefined) {
+        if ("json" in initialSlot) throw new Error("当前宿主不支持直接恢复快速槽 JSON");
+        ports.setStartupProgress("正在恢复日终存档");
+        await hostSession.loadArchive(host, initialSlot);
+      }
       if (cancelled) return;
       const existingSharedMarket = sharedMarket !== undefined && (!sharedMarket.created || initializedSharedMarkets.has(sharedMarket));
       if (initialSlot === null && !existingSharedMarket) {
@@ -224,6 +232,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
         if (cancelled) return;
         setInitialAllocation(allocation);
       }
+      ports.setStartupProgress("正在同步行情和账户");
       setActiveSetup(setup);
       configureMarketTiming(setup);
       setStartDateDraft(setup.start_date);
@@ -339,6 +348,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
       if (!cancelled) {
         if (sharedMarket === undefined) initialSaveSourceRef.current.complete();
         if (initialSlot !== null) setNotice(`已读档（第 ${host.day() + 1} 个交易日）`);
+        ports.setStartupProgress("市场会话已就绪");
         setReady(true);
         const pendingSessionNotice = pendingSessionNoticeRef.current;
         if (pendingSessionNotice !== null) {

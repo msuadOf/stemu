@@ -130,3 +130,42 @@ test("同一 tick 仅行情引用变化不重渲染根 Shell，时钟推进仍�
   act(() => { store.dispatch(setSnapshot({ ...snapshot, tick: snapshot.tick + 1 })); });
   assert.ok(lifecycle.mock.calls.length > renders);
 });
+
+test("加载时只播报当前阶段，超时后不再显示进度或建议替换存档", () => {
+  mount();
+  act(() => session().setStartupProgress("正在初始化行情引擎"));
+  assert.equal(screen.getByRole("status").textContent, "正在初始化行情引擎…");
+  act(() => session().fatalHostErrorRef.current({ code: "WASM_WORKER_INIT_TIMEOUT", where: "worker-host.initialize", message: "启动超时" }));
+  screen.getByRole("heading", { name: "游戏启动超时" });
+  screen.getByRole("button", { name: "刷新页面重试" });
+  assert.equal(screen.queryByRole("status"), null);
+  assert.equal(screen.queryByRole("button", { name: "创建新游戏" }), null);
+});
+
+test("启动记录包含先后阶段和耗时，出错时复制同一份记录", async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+  mount();
+  act(() => {
+    session().setStartupProgress("正在启动 Worker");
+    session().setStartupProgress("正在建立市场会话");
+  });
+  assert.match(screen.getByRole("log").textContent!, /\d+ ms.*正在启动 Worker/);
+  act(() => session().fatalHostErrorRef.current({ code: "WASM_WORKER_INIT_TIMEOUT", where: "worker-host.initialize", message: "启动超时" }));
+  const details = screen.getByLabelText("错误反馈详情").textContent!;
+  assert.match(details, /启动记录[\s\S]*正在启动 Worker[\s\S]*正在建立市场会话/);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "复制错误反馈" })));
+  assert.equal(writeText.mock.calls[0][0], details);
+});
+
+test("启动超过五秒可手动刷新，等待中的进度仍可继续更新", () => {
+  vi.useFakeTimers();
+  try {
+    mount();
+    assert.equal(screen.queryByRole("button", { name: "刷新页面重试" }), null);
+    act(() => vi.advanceTimersByTime(5000));
+    screen.getByRole("button", { name: "刷新页面重试" });
+    act(() => session().setStartupProgress("正在建立市场会话"));
+    assert.equal(screen.getByRole("status").textContent, "正在建立市场会话…");
+  } finally { cleanup(); vi.useRealTimers(); }
+});

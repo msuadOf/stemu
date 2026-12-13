@@ -24,7 +24,7 @@ import { PriceCageInput } from "./components/PriceCageInput.tsx";
 import { FloatAllocationInput } from "./components/FloatAllocationInput.tsx";
 import { InitialAllocationSummary } from "./components/InitialAllocationSummary.tsx";
 import type { InitialAllocation } from "./host/initial-allocation.ts";
-import { FatalHostError, SpeedMetricsAlert } from "./app/HostStatusViews.tsx";
+import { FatalHostError, SpeedMetricsAlert, StartupStatus } from "./app/HostStatusViews.tsx";
 import type { DesktopView } from "./app/DesktopTerminal.tsx";
 import { WorkspaceGrid } from "./app/WorkspaceGrid.tsx";
 import type { SessionSetup } from "./types/engine";
@@ -140,6 +140,13 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const pauseBeforeOpen = useSelector((s: RootState) => s.settings.pauseBeforeOpen);
   const autoOrders = useSelector((s: RootState) => s.autoOrders.items);
   const orientation = useOrientation();
+  const [startedAt] = useState(() => performance.now());
+  const [startupLog, setStartupLog] = useState<{ message: string; line: string }[]>([]);
+  const setStartupProgress = useCallback((message: string) => {
+    const line = Math.round(performance.now() - startedAt) + " ms · " + message;
+    console.info("[游戏启动]", line);
+    setStartupLog(log => [...log, { message, line }]);
+  }, [startedAt]);
   const [ready, setReady] = useState(false);
   const [hostBaselineReady, setHostBaselineReady] = useState(false);
   const [showNpcInspector, setShowNpcInspector] = useState(false);
@@ -408,7 +415,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     startupTarget, sessionSetup, speed, pauseAfterClose, pauseBeforeOpen, TRADING_E2E_MODE, pausePreferencesReady,
     malformedProtocolFixture,
     setIndicatorCalculator, configureMarketTiming, setActiveSetup, setStartDateDraft, setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setDeliveryModes, setDeliveryModeState,
-    setNotice, pendingSessionNoticeRef, setReady, setError, onSpawnFailure, setHostBaselineReady, refreshPlayerOrders, getQuickArchive, connectProtocol,
+    setStartupProgress, setNotice, pendingSessionNoticeRef, setReady, setError, onSpawnFailure, setHostBaselineReady, refreshPlayerOrders, getQuickArchive, connectProtocol,
     disconnectProtocol() {
       companyCoordinatorRef.current?.dispose();
       companyCoordinatorRef.current = null;
@@ -505,14 +512,19 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     return <div className="app-loading"><p role="status" aria-live="polite">正在结束当前启动，等待已提交的日终存档写入完成；完成前不会启动另一局…</p></div>;
   }
   if (error) {
+    const timeout = typeof error !== "string" && error.code === "WASM_WORKER_INIT_TIMEOUT";
+    const engineFailure = timeout || (typeof error !== "string" && error.code === "WASM_MODULE_LOAD");
     return <>
-      <FatalHostError error={error} onRetry={() => window.location.reload()} gameTick={snapshotTick} gameGeneration={snapshotGeneration === null ? undefined : snapshotGeneration} />
-      <section aria-label="宿主启动恢复">
+      <FatalHostError error={error} startupLog={ready ? undefined : startupLog.map(entry => entry.line)}
+        title={timeout ? "游戏启动超时" : engineFailure ? "行情引擎加载失败" : undefined}
+        description={engineFailure ? "请刷新页面重试。如果仍然无法启动，请复制错误反馈。无需删除存档。" : undefined}
+        onRetry={() => window.location.reload()} gameTick={snapshotTick} gameGeneration={snapshotGeneration === null ? undefined : snapshotGeneration} />
+      {!engineFailure && <section aria-label="宿主启动恢复">
         <p>重新选择将结束当前内存会话，丢失未保存的日内进度；不会重读快速槽，也不会无缝迁移。</p>
         <Button onClick={selectHost}>返回启动选择</Button>
         {startupReturnError !== null && <p role="alert">{startupReturnError}</p>}
-      </section>
-      {startupTarget.kind !== "remote" && <section aria-label="存档错误恢复">
+      </section>}
+      {!engineFailure && startupTarget.kind !== "remote" && <section aria-label="存档错误恢复">
         <p>不会自动忽略坏档或改写原档；可明确创建新游戏，或选择另一份日终存档。</p>
         <Button onClick={handleNewGame}>创建新游戏</Button>
         <Button onClick={() => void recoverFromFile()}>选择其他日终存档</Button>
@@ -522,7 +534,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   }
   if (!ready || !hostBaselineReady || !hasSnapshot) {
     return <div className="app-loading">
-      <p role="status" aria-live="polite">正在加载行情引擎…</p>
+      <StartupStatus startedAt={startedAt} log={startupLog} />
       {notice !== null && <p role="status" aria-live="polite">{notice}</p>}
       <Button onClick={selectHost}>取消加载，返回启动选择</Button>
       {startupReturnError !== null && <p role="alert">{startupReturnError}</p>}

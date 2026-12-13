@@ -1,3 +1,4 @@
+import { preparePagesEngine } from "./host/pages-engine.ts";
 import { isDesktopShell } from "./host/startup-policy.ts";
 import { ensurePagesIsolation } from "./pages-isolation";
 import "./index.css";
@@ -24,6 +25,7 @@ async function start(): Promise<void> {
       cleanUrl: (url) => window.history.replaceState(window.history.state, "", url),
     });
     if (!ready) return;
+    preparePagesEngine();
   }
   const { renderApp } = await import("./render-app");
   renderApp(root!);

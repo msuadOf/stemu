@@ -1,7 +1,14 @@
 import { scheduleDeadline } from "../../../../packages/libos/browser/browser-transport.ts";
 import { monotonicNow } from "../../../../packages/libos/browser/host-time.ts";
-export type InitializationPhase = "loading" | "engine" | "restore";
-const labels: Record<InitializationPhase, string> = { loading: "正在加载行情引擎", engine: "正在初始化行情引擎", restore: "正在建立市场会话" };
+export type InitializationPhase = "loading" | "engine" | "restore" | "archive" | "worker" | "baseline";
+const labels: Record<InitializationPhase, string> = {
+  loading: "正在加载行情引擎",
+  worker: "WASM 已编译，正在等待 Worker 就绪",
+  engine: "正在初始化行情引擎",
+  restore: "正在建立市场会话",
+  archive: "正在恢复日终存档",
+  baseline: "正在等待首帧行情和交易通道",
+};
 type Timers = { now(): number; schedule: typeof scheduleDeadline };
 const timers: Timers = { now: monotonicNow, schedule: scheduleDeadline };
 const INITIALIZATION_TIMEOUT_MS = 120_000;

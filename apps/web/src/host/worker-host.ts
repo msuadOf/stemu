@@ -22,7 +22,7 @@ import type {
 import { wireIntentOf } from "./protocol/stock-identity.ts";
 import type { PausePreferences } from "../types/generated/PausePreferences.ts";
 import { parseSaveSlot } from "../save/save-schema.ts";
-import type { StrictSaveEnvelope } from "../save/schema/root.ts";
+import type { InitialArchive } from "../save/quick-start.ts";
 import type { EngineHost, IndicatorCapabilities, SpeedMetrics } from "./engine-host.ts";
 import type { IntradayAverageCurveInput, IntradayAverageInput, IntradayAverageResult, PersonalTradeConfirmation } from "./engine-host.ts";
 import type { CurrentMinuteHistoryRequest, CurrentMinuteHistoryResponse } from "./current-minute-history.ts";
@@ -250,18 +250,31 @@ type WorkerHostOptions = {
   readonly e2eRuntimeGroups?: 2;
   readonly onSpawnFailure: (failure: HostFailure) => void;
   readonly onInitializationProgress?: (message: string) => void;
-  readonly initialArchive?: StrictSaveEnvelope | null;
+  readonly pageModule?: Promise<WebAssembly.Module>;
+  readonly initialArchive?: InitialArchive | null;
 } & WasmRuntimeOptions;
 
-export function createWorkerHost(
+export async function createWorkerHost(
   setup: SessionSetup,
   seed: bigint,
   options: WorkerHostOptions,
 ): Promise<EngineHost & WorkerE2EHost & CompanyWriteCommands> {
+  let pageModule: WebAssembly.Module | undefined;
+  if (options?.pageModule !== undefined) {
+    try {
+      options.onInitializationProgress?.("正在加载行情引擎");
+      pageModule = await options.pageModule;
+    } catch (error) {
+      // 下载失败发生在 Worker 创建前，此时还没有分配共享内存。
+      options.memoryAdmissionTicket?.registerRelease(Promise.resolve({ kind: "not-allocated" }));
+      throw new WasmHostInitializationError({ code: "WASM_MODULE_LOAD", where: "worker-host.initialize",
+        message: `加载行情引擎失败：${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
   return new Promise((resolve, reject) => {
     let resolveRelease: ((result: WasmFinalRelease) => void) | undefined;
     let rejectRelease: ((error: Error) => void) | undefined;
-    let initialArchive: StrictSaveEnvelope | null = null;
+    let initialArchive: InitialArchive | null = null;
     let runtimeOptions: WasmRuntimeOptions;
     let e2eRuntimeGroups: 2 | undefined;
     try {
@@ -385,7 +398,7 @@ export function createWorkerHost(
     let pendingFailure: HostFailure | null = null;
     let pendingDeadline: number | null = null;
     const deadline = new InitializationDeadline((phase) => {
-      if (!initialized) notifyFailure({ code: "WASM_WORKER_INIT_TIMEOUT", where: "worker-host.initialize", message: `行情引擎初始化在${phase}超时，请反馈详情。` });
+      if (!initialized) notifyFailure({ code: "WASM_WORKER_INIT_TIMEOUT", where: "worker-host.initialize", message: `启动超时，最后一步为「${phase}」。请刷新页面重试。` });
     }, (message) => onInitializationProgress?.(message));
 
     const beginFailurePending = (failure: HostFailure) => {
@@ -750,10 +763,11 @@ export function createWorkerHost(
             sessionRequested = true;
             await controlClient.configured;
             if (disposed || closing) return;
-            deadline.advance("restore");
+            deadline.advance(restoring ? "archive" : "restore");
             worker.postMessage(restoring ? { type: "restoreInitial" } : { type: "create", seed });
             return;
           case "created":
+            deadline.advance("baseline");
             currentGeneration = generation(incoming.generation, "Worker created generation");
             {
               const workerCapabilities = record(incoming.capabilities, "Worker capabilities");
@@ -839,9 +853,10 @@ export function createWorkerHost(
         if (rejectRelease !== undefined) rejectRelease(error instanceof Error ? error : new Error("controlWorker release 失败", { cause: error }));
       });
       controlClient.start();
-      deadline.advance("loading");
+      deadline.advance(pageModule === undefined ? "loading" : "worker");
       controlClient.sendInitialization({
         type: "init",
+        ...(pageModule === undefined ? {} : { pageModule }),
         ...(initialArchive === null ? { setup } : { initialArchive }),
         ...(runtimeOptions.runtimeOverride === undefined ? {} : { runtimeOverride: runtimeOptions.runtimeOverride }),
         ...(runtimeOptions.waitSettings === undefined ? {} : { waitSettings: runtimeOptions.waitSettings }),

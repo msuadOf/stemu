@@ -113,7 +113,7 @@ function detailsText(value: unknown, mode: "cause" | "context"): string {
   return value === null || value === undefined ? "未提供" : JSON.stringify(diagnosticDetails(value, mode), null, 2);
 }
 
-export function buildErrorFeedback(error: string | HostFailure): string {
+export function buildErrorFeedback(error: string | HostFailure, startupLog: readonly string[] = []): string {
   const failure = typeof error === "string" ? null : error;
   const recovery = failure?.recoverable === true
     ? "宿主声明可恢复（不保证刷新可解决）"
@@ -128,6 +128,7 @@ export function buildErrorFeedback(error: string | HostFailure): string {
     `上下文：${detailsText(failure?.context, "context")}`,
     `恢复能力：${recovery}`,
     `宿主建议动作：${actions === null || actions === undefined || actions.length === 0 ? "未提供" : actions.map(redactFeedbackText).join("；")}`,
+    ...(startupLog.length ? ["启动记录", ...startupLog.map(redactFeedbackText)] : []),
     "反馈方式：复制此详情并附上触发操作；公开诊断字段以外的 context 内容已脱敏，不包含完整存档或调用栈。",
     "刷新前注意：日内进度未保存，仅自然日日结成功后更新存档。刷新不保证恢复当前日内进度。",
   ].join("\n");
@@ -137,6 +138,7 @@ export async function copyErrorFeedback(
   error: string | HostFailure,
   report: (status: FeedbackCopyStatus) => void,
   clipboard?: FeedbackClipboard | null,
+  startupLog?: readonly string[],
 ): Promise<void> {
   report({ kind: "copying", message: "正在复制错误反馈…" });
   try {
@@ -144,7 +146,7 @@ export async function copyErrorFeedback(
     if (target === null || target === undefined || typeof target.writeText !== "function") {
       throw new Error("浏览器 Clipboard 不可用（需安全上下文及剪贴板权限）");
     }
-    await target.writeText(buildErrorFeedback(error));
+    await target.writeText(buildErrorFeedback(error, startupLog));
   } catch (copyError) {
     const reason = copyError instanceof Error ? redactFeedbackText(copyError.message) : detailsText(copyError, "cause");
     report({ kind: "failed", message: `复制失败 @ error-feedback.clipboard：${reason}。请手动复制下方错误详情反馈。` });

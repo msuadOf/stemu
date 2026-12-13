@@ -6,6 +6,7 @@ import type { FloatAllocation, SessionSetup, Snapshot } from "../types/engine.ts
 import type { AutoOrderManager } from "../components/auto-order-manager.ts";
 import type { PlayerOrderRefreshGate } from "../components/player-orders.ts";
 import type { DayEndFileTarget } from "../save/save-file.ts";
+import type { InitialArchive } from "../save/quick-start.ts";
 import type { StrictSaveEnvelope } from "../save/schema/root.ts";
 import type { InitialSaveSource, SessionReplacementGate } from "../save/session-replacement.ts";
 import { synchronizeCurrentBaseline } from "../save/session-replacement.ts";
@@ -20,7 +21,7 @@ export interface SaveCommandPorts {
   isSharedMarket: boolean;
   restorePolicy: SessionRestorePolicy;
   hostRef: MutableRefObject<EngineHost | null>;
-  initialSaveSourceRef: MutableRefObject<InitialSaveSource<StrictSaveEnvelope>>;
+  initialSaveSourceRef: MutableRefObject<InitialSaveSource<InitialArchive>>;
   dayEndPersistenceRef: MutableRefObject<DayEndPersistence>;
   autoOrderMgrRef: MutableRefObject<AutoOrderManager | null>;
   sessionReplacementGateRef: MutableRefObject<SessionReplacementGate>;

@@ -60,7 +60,7 @@ test("真实WorkerHost关闭时处理在途 TickBatch 且不重拉 baseline，UI
       onSpawnFailure: no, createSeed: () => 42n, isDocumentHidden: () => false,
       getQuickArchive: () => ({ load: async () => null }), setActiveSetup: no, configureMarketTiming: no, setStartDateDraft: no,
       setPriceCageEnabledDraft: no, setFloatAllocationDraft: no, setInitialAllocation: no, setDeliveryModes: no, setDeliveryModeState: no,
-      setNotice: no, pendingSessionNoticeRef: { current: null }, setReady: no, setError: no, onRunning: no, onAutoTriggered: no,
+      setStartupProgress: no, setNotice: no, pendingSessionNoticeRef: { current: null }, setReady: no, setError: no, onRunning: no, onAutoTriggered: no,
     };
     lifecycle = createSessionHostLifecycle(ports); await lifecycle.start();
     assert.deepEqual(delivered.map(update => update.type), ["baseline"], "启动应向UI交付缓存baseline");

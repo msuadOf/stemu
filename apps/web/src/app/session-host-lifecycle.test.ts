@@ -57,7 +57,7 @@ function fixture(overrides: Partial<FixturePorts> = {}) {
     isDocumentHidden: () => true, getQuickArchive: () => ({ load: async () => { calls.push("read"); return null; } }),
     setActiveSetup: () => { calls.push("setup"); }, configureMarketTiming: () => { calls.push("timing"); }, setStartDateDraft: () => {}, setPriceCageEnabledDraft: () => {},
     setFloatAllocationDraft: () => {}, setInitialAllocation: () => {},
-    setDeliveryModes: () => {}, setDeliveryModeState: () => {}, setNotice: (value) => calls.push(value), pendingSessionNoticeRef: { current: null }, setReady: () => { calls.push("ready"); },
+    setDeliveryModes: () => {}, setDeliveryModeState: () => {}, setStartupProgress: () => {}, setNotice: (value) => calls.push(value), pendingSessionNoticeRef: { current: null }, setReady: () => { calls.push("ready"); },
     onSpawnFailure: () => { calls.push("spawn-failure"); },
     setError: (value) => { calls.push(typeof value === "string" ? value : `${value.message} ${value.cause instanceof Error ? value.cause.message : String(value.cause)}`); }, onRunning: (value) => { calls.push(`running:${value}`); }, onAutoTriggered: () => {}, ...overrides,
   };
@@ -869,11 +869,13 @@ test("释放清理相位仅内部ACK同宿主transport，取消UI不消费且相
 });
 
 test("取消旧启动后迟到的初始化进度不覆盖当前提示", { timeout: 10000 }, async () => {
-  const f = fixture(); const gate = deferred<EngineHost>(); let progress!: (message: string) => void;
+  const f = fixture({ setStartupProgress: value => f.calls.push(value) }); const gate = deferred<EngineHost>(); let progress!: (message: string) => void;
   f.ports.createHost = async (_setup, _seed, _target, _failure, _archive, _ticket, onProgress) => { progress = onProgress!; return gate.promise; };
   const runtime = createSessionHostLifecycle(f.ports); const starting = runtime.start();
   for (let i = 0; i < 20 && progress === undefined; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(typeof progress, "function");
+  progress("加载中");
+  assert.ok(f.calls.includes("加载中"));
   const stopping = runtime.stopCurrentSession();
   f.calls.length = 0; progress("旧进度");
   assert.equal(f.calls.includes("旧进度"), false);

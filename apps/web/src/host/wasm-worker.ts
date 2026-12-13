@@ -345,7 +345,7 @@ let initRequested = false;
 let memoryInitializationStarted = false;
 let engineQuiescentReported = false;
 
-async function loadEngineModule(): Promise<LoadedEngineModule> {
+async function loadEngineModule(pageModule?: WebAssembly.Module): Promise<LoadedEngineModule> {
   let diagnosticsWasm = false;
   let wasmUrl: URL;
   if (import.meta.env.DEV) {
@@ -363,6 +363,7 @@ async function loadEngineModule(): Promise<LoadedEngineModule> {
     wasmModule = await import("../../wasm-pkg/web_wasm.js");
     wasmUrl = new URL("../../wasm-pkg/web_wasm_bg.wasm", import.meta.url);
   }
+  if (pageModule !== undefined) return { module: pageModule, diagnostics: false, glue: wasmModule as unknown as FacadeEngineGlue };
   const response = await fetch(wasmUrl);
   if (!response.ok) throw new Error(`加载 WASM 二进制失败：HTTP ${response.status}`);
   const module = await WebAssembly.compileStreaming(response);
@@ -601,7 +602,8 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
           memoryInitializationStarted = true;
           ctx.postMessage({ type: "initializationProgress", phase: "engine" });
           if (engineControlPort === undefined) throw new Error("engine transport controlPort 尚未绑定");
-          await engineInitializer.initialize({ ...message, controlPort: engineControlPort });
+          const { pageModule: compiled, ...input } = message;
+          await engineInitializer.initialize({ ...input, controlPort: engineControlPort }, compiled as WebAssembly.Module | undefined);
           if (closingSession) throw new Error("WASM 装配完成时实例已经关闭");
           if (import.meta.env.DEV && E2E_STEP_ENABLED && import.meta.env.VITE_LIBOS_THREAD_CONTRACT === "1") {
             const contract = wasmModule as unknown as { verification_product_thread_contract(): void };

@@ -131,3 +131,10 @@ test("compressed browser save repository reports storage and decoding failures",
   }, { encode: async (text) => text, decode: async () => { throw new Error("bad gzip") } }, "save")
   await assert.rejects(decodeFailure.load(), /解压浏览器存档失败.*bad gzip/)
 })
+
+test("gzip 跨块解压保留中文和换行，损坏的数据明确报错", async () => {
+  const text = "玩家进度 📈\n".repeat(10000);
+  const encoded = await gzipSaveCodec.encode(text);
+  assert.equal(await gzipSaveCodec.decode(encoded), text);
+  await assert.rejects(gzipSaveCodec.decode(encoded.slice(0, -12)));
+});

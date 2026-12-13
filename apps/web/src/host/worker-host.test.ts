@@ -104,7 +104,7 @@ for (const scenario of ["consumerReject", "initializationTimeout", "staleEnqueue
       await drainLegacyPorts();
       const intake = IntakeWorker.instances[1];
       if (scenario === "initializationTimeout") {
-        const rejected = assert.rejects(creating, /WASM_WORKER_INIT_TIMEOUT.*初始化在.*超时/);
+        const rejected = assert.rejects(creating, /WASM_WORKER_INIT_TIMEOUT.*启动超时.*正在等待首帧行情和交易通道/);
         intake.emit({ type: "ingressBound", requestId: intake.sent[0].requestId, generation: 1 });
         await drainLegacyPorts();
         vi.advanceTimersByTime(30_000);

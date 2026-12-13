@@ -151,3 +151,21 @@ test("MessagePort 初始档无效时仍在 Memory 分配前拒绝", { timeout: 1
     assert.deepEqual(f.calls, []);
   } finally { f.close(); }
 });
+
+test("快速槽只把原始 JSON 和开局参数交给 Worker，Rust 收到相同文本", async () => {
+  const value = dayEndArchive();
+  const json = JSON.stringify(value, null, 2);
+  const { decodeQuickStart } = await import("../save/quick-start.ts");
+  const archive = decodeQuickStart(json);
+  assert.deepEqual(Object.keys(archive).sort(), ["json", "seed", "setup"]);
+  assert.throws(() => decodeQuickStart(JSON.stringify(currentSaveFixture())), /日终/);
+  assert.throws(() => decodeQuickStart(JSON.stringify({ ...value, seed: "错误" })), /seed/);
+  let raw;
+  const f = fixture({ restore: text => { raw = text; } });
+  try {
+    await f.initializer.initialize({ type: "init", initialArchive: archive, controlPort: f.channel.port2 });
+    assert.equal(raw, json);
+    assert.deepEqual(f.initializer.requireConfigured().setup, value.setup);
+    assert.deepEqual(f.setups, []);
+  } finally { f.close(); }
+});
