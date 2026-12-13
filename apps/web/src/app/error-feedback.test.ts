@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import assert from "node:assert/strict";
 import * as views from "./HostStatusViews.tsx";
-import { test } from "vitest";
-import { createElement, type ReactElement } from "react";
+import { afterEach, test } from "vitest";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const failure = {
@@ -19,6 +21,8 @@ const failure = {
   recoverable: false,
   recoveryActions: ["复制反馈后检查运行环境"],
 };
+
+afterEach(cleanup);
 
 test("结构化错误显示真实详情、原因链与建议，context 脱敏且不改变原对象", () => {
   let html = "";
@@ -53,40 +57,39 @@ test("仅三字段或字符串的错误仍可见，未提供的原因和恢复�
   assert.match(legacy, /刷新页面重试/);
 });
 
-type CopyStatus = { readonly kind: string; readonly message: string };
-type CopyProps = { onCopy?: (report: (status: CopyStatus) => void) => Promise<void> };
-
-function copyCallback(props: Parameters<typeof views.FatalHostError>[0]): NonNullable<CopyProps["onCopy"]> {
-  const children = views.FatalHostError(props).props.children as ReactElement<CopyProps>[];
-  const copy = children.find((child) => typeof child.props.onCopy === "function");
-  assert.ok(copy, "FatalHostError 必须提供可调用的一键复制反馈回调");
-  return copy.props.onCopy!;
-}
-
 test("复制回调使用注入 Clipboard 并报告真实成功，不把敏感 context 放入剪贴板", async () => {
   const copied: string[] = [];
-  const statuses: CopyStatus[] = [];
-  const copy = copyCallback({
-    error: failure,
-    onRetry: () => {},
-    clipboard: { writeText: async (value: string) => { copied.push(value); } },
-  });
-  await copy((status) => statuses.push(status));
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const view = render(createElement(views.FatalHostError, {
+    error: failure, onRetry: () => {},
+    clipboard: { writeText: async value => { copied.push(value); await pending; } },
+  }));
+  const button = view.getByRole("button", { name: "复制错误反馈" });
+  fireEvent.click(button);
+  assert.ok(button.hasAttribute("disabled"));
+  assert.match(view.getByRole("status").textContent, /正在复制/);
+  fireEvent.click(button);
+  release();
+  await view.findByText(/错误反馈已复制/);
+  assert.ok(!button.hasAttribute("disabled"));
   assert.equal(copied.length, 1);
   assert.match(copied[0]!, /STEP_FATAL/);
   assert.match(copied[0]!, /engine\.commit_tick/);
   assert.match(copied[0]!, /内部收据不一致/);
   assert.doesNotMatch(copied[0]!, /private-token|private-password|private-save-contents/);
-  assert.deepEqual(statuses.map((status) => status.kind), ["copying", "copied"]);
 });
 
 test("剪贴板拒绝或不可用显式提示失败、真实原因与手动反馈动作", async () => {
   for (const clipboard of [null, { writeText: async () => { throw new Error("Permission denied"); } }]) {
-    const statuses: CopyStatus[] = [];
-    await copyCallback({ error: "可见错误", onRetry: () => {}, clipboard })((status) => statuses.push(status));
-    assert.deepEqual(statuses.map((status) => status.kind), ["copying", "failed"]);
-    assert.match(statuses[1]!.message, /复制失败/);
-    assert.match(statuses[1]!.message, /手动复制/);
-    assert.match(statuses[1]!.message, clipboard === null ? /Clipboard.*不可用/ : /Permission denied/);
+    const view = render(createElement(views.FatalHostError, { error: "可见错误", onRetry: () => {}, clipboard }));
+    const button = view.getByRole("button", { name: "复制错误反馈" });
+    fireEvent.click(button);
+    const error = await view.findByText(/复制失败/);
+    assert.equal(error.getAttribute("role"), "alert");
+    assert.match(error.textContent, /手动复制/);
+    assert.match(error.textContent, clipboard === null ? /Clipboard.*不可用/ : /Permission denied/);
+    assert.ok(!button.hasAttribute("disabled"));
+    view.unmount();
   }
 });

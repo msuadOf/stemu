@@ -60,3 +60,14 @@ for (const width of [320, 390]) {
     }
   });
 }
+
+test("相同视口内报价字号随容器可用宽度增大", async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 844 });
+  await page.setContent(`<style>${css}</style><div id="panel">${renderQuote(100)}</div>`);
+  const price = page.locator(".msd-last strong");
+  async function size(width: number) {
+    await page.locator("#panel").evaluate((panel, value) => { panel.style.width = value + "px"; }, width);
+    return price.evaluate(node => parseFloat(node.ownerDocument.defaultView!.getComputedStyle(node).fontSize));
+  }
+  expect(await size(420)).toBeGreaterThan(await size(320));
+});

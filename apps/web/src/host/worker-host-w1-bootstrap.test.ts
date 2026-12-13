@@ -9,7 +9,7 @@ import { fixture as storageFixture, MiB } from "./wasm-memory-storage.test-suppo
 import { createEngineSupervisor } from "./engine-supervisor.ts";
 
 for (const invalid of [undefined, {}, { onSpawnFailure: null }, { onSpawnFailure: 7 }]) {
-  test(`W1 在分配资源前拒绝无效 onSpawnFailure ${String(invalid)}`, { timeout: 10000 }, async () => {
+  test(`W1 在分配资源前拒绝无效 onSpawnFailure ${JSON.stringify(invalid)}`, { timeout: 10000 }, async () => {
     const f = fixture();
     try {
       // 显式传 undefined 用来检查运行时调用者；fixture 的缺省 sink 不参与本用例。

@@ -235,7 +235,10 @@ test("rejects a TickFrame coverage gap so the host can deliver a fresh baseline"
 test("accepts a multi-event TickFrame whose exclusive coverage cursor is continuous", () => {
   const coordinator = new CompanyQueryCoordinator(host, () => {});
   coordinator.installBaseline({ catalogResolver: numericCompanyCatalogFixture, civilDate: "2030-01-01", revision: "1", seq: 1 });
-  coordinator.acceptFrame(normalizedFrame([disclosure(2, "600001"), civil(3)], 1, 3));
+  const accepted = normalizedFrame([disclosure(2, "600001"), civil(3)], 1, 3);
+  coordinator.acceptFrame(accepted);
+  assert.throws(() => coordinator.acceptFrame(accepted), /期望前序 seq 3/);
+  coordinator.acceptFrame(normalizedFrame([civil(4)], 3, 4));
 });
 
 test("rejects a reversed empty TickFrame range before it can desynchronize the coordinator", () => {
@@ -255,7 +258,10 @@ test("accepts reordered TickFrame events after protocol normalization restores c
     facts: [...recordArray(wireFrame.facts, "facts")].reverse(),
   }], runtime_snapshot: null } }, defaultCatalogFixture);
   if (normalized.kind !== "tick-batch") throw new Error("test fixture invalid");
-  coordinator.acceptFrame(normalized.frames[0]!);
+  const accepted = normalized.frames[0]!;
+  coordinator.acceptFrame(accepted);
+  assert.throws(() => coordinator.acceptFrame(accepted), /期望前序 seq/);
+  coordinator.acceptFrame(normalizedFrame([civil(accepted.seqTo + 1)], accepted.seqTo, accepted.seqTo + 1));
 });
 
 test("accepts reordered CivilUpdate events and facts after protocol normalization", () => {

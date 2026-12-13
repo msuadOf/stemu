@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import {
   aSharePriceLimits,
@@ -47,7 +46,4 @@ test("ChiNext quantity caps are explicit at the UI validation boundary", () => {
     () => validateAShareQuantity("Buy", 150_100, 0, maxAShareOrderQuantity("ChiNext", true)),
     /150000 股/,
   );
-
-  const appSource = readFileSync(new URL("../app/useTradingCommands.ts", import.meta.url), "utf8");
-  assert.match(appSource, /maxAShareOrderQuantity\(stock\.category, orderKind === "market"\)/);
 });

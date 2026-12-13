@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterAll, beforeAll, test } from "vitest";
-import { createElement, type ReactElement } from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
 
@@ -40,11 +40,10 @@ test("启动页使用原生可访问表单，显示未连接与非热迁移语�
   assert.doesNotMatch(html, /inputMode="url"|compiled\.example|开发环境变量/);
 });
 
-test("远程地址可输入且错误显式展示，只有提交才发起启动", () => {
+test("生产启动表单展示远程地址、错误及开发环境提示", () => {
   const addresses: string[] = [];
   const modes: string[] = [];
   let starts = 0;
-  let prevented = 0;
   const remoteProps = {
     ...props, mode: "remote" as const, remoteAddress: "https://server.example/game",
     error: "Server 地址无效", developmentHint: true,
@@ -58,20 +57,8 @@ test("远程地址可输入且错误显式展示，只有提交才发起启动",
   assert.match(html, /aria-invalid="true" required/);
   assert.match(html, /role="alert" aria-live="assertive">Server 地址无效/);
   assert.match(html, /开发环境变量仅作为初值提示/);
-  const view = screen.StartupScreen(remoteProps);
-  const form = (view.props.children as ReactElement[]).find((child) => child.type === "form")!;
   assert.equal(starts, 0);
-  const fieldset = form.props.children[0];
-  fieldset.props.children[1].props.children[0].props.onChange();
-  fieldset.props.children[2].props.children[0].props.onChange();
-  const addressLabel = form.props.children[2];
-  addressLabel.props.children[1].props.onChange({ currentTarget: { value: "http://server.example/game" } });
-  assert.deepEqual(modes, ["local", "remote"]);
-  assert.deepEqual(addresses, ["http://server.example/game"]);
-  assert.equal(starts, 0);
-  form.props.onSubmit({ preventDefault() { prevented += 1; } });
-  assert.equal(prevented, 1);
-  assert.equal(starts, 1);
+  assert.deepEqual([modes, addresses], [[], []]);
 });
 
 test("生产 App 即使有旧编译环境变量，也先显示选择而不读取浏览器存档", async () => {

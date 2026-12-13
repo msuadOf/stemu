@@ -68,9 +68,24 @@ function fixture(overrides: Partial<FixturePorts> = {}) {
   return { calls, host, source, ports, runtime: createSessionHostLifecycle(ports), update: () => update, failure: () => failure };
 }
 
+function callIndex(calls: string[], name: string) {
+  const index = calls.indexOf(name);
+  assert.notEqual(index, -1, `缺少调用：${name}`);
+  return index;
+}
+
 test("SessionHostLifecycle 先校验环境和读取，再创建/注册/启动；后台补暂停", async () => {
   const f = fixture(); await f.runtime.start();
-  assert.deepEqual(f.calls, ["environment", "read", "create", "setup", "timing", "register", "connect", "speed", "preferences", "start", "stop", "running:true", "ready"]);
+  for (const step of ["environment", "read", "create", "setup", "timing", "register", "connect", "speed", "preferences", "start", "stop", "running:true", "ready"]) {
+    assert.equal(f.calls.filter(call => call === step).length, 1, step);
+  }
+  const index = (step: string) => callIndex(f.calls, step);
+  assert.ok(index("environment") < index("read") && index("read") < index("create"));
+  for (const step of ["setup", "timing", "register", "connect", "speed", "preferences"]) {
+    assert.ok(index("create") < index(step) && index(step) < index("start"), step);
+  }
+  assert.ok(index("start") < index("stop") && index("stop") < index("ready"));
+  assert.ok(!f.calls.includes("load") && !f.calls.includes("failure"));
   assert.equal(f.ports.hostRef.current, f.host);
   let reads = 0; await f.source.read(async () => { reads++; return null; }); assert.equal(reads, 0);
 });
@@ -79,9 +94,8 @@ test("新局成功通知保留到新宿主就绪后发布，并与初始化进�
   f.ports.pendingSessionNoticeRef.current = "已按 2031-01-01 创建新模拟会话";
   await f.runtime.start();
   assert.equal(f.ports.pendingSessionNoticeRef.current, null);
-  const noticeIndex = f.calls.indexOf("已按 2031-01-01 创建新模拟会话");
-  assert.ok(noticeIndex >= 0, "新宿主就绪后必须发布待确认的新局通知");
-  assert.ok(f.calls.indexOf("ready") < noticeIndex, "业务成功通知必须在 setReady(true) 后发布");
+  const noticeIndex = callIndex(f.calls, "已按 2031-01-01 创建新模拟会话");
+  assert.ok(callIndex(f.calls, "ready") < noticeIndex, "业务成功通知必须在 setReady(true) 后发布");
   await f.runtime.dispose();
 });
 
@@ -89,9 +103,9 @@ test("新局在同一宿主开跑前取得真实分配，读档不查询初始�
   const f = fixture({ setInitialAllocation: (value) => { f.calls.push(value === null ? "clear-allocation" : "show-allocation"); } });
   f.host.initialAllocation = async () => { f.calls.push("query-allocation"); return { stocks: [] }; };
   await f.runtime.start();
-  assert.ok(f.calls.indexOf("create") < f.calls.indexOf("query-allocation"));
-  assert.ok(f.calls.indexOf("query-allocation") < f.calls.indexOf("show-allocation"));
-  assert.ok(f.calls.indexOf("show-allocation") < f.calls.indexOf("start"));
+  assert.ok(callIndex(f.calls, "create") < callIndex(f.calls, "query-allocation"));
+  assert.ok(callIndex(f.calls, "query-allocation") < callIndex(f.calls, "show-allocation"));
+  assert.ok(callIndex(f.calls, "show-allocation") < callIndex(f.calls, "start"));
   await f.runtime.dispose();
   const restored = fixture({ startupTarget: { kind: "remote", baseUrl: "http://localhost" } });
   restored.source.select(commandDayEndArchiveFixture());
@@ -186,13 +200,13 @@ test("读档成功通知等待恢复、start 与后台 stop 全部确认并完�
   confirmStop();
   await starting;
 
-  const completeIndex = f.calls.indexOf("complete");
+  const completeIndex = callIndex(f.calls, "complete");
   const successNoticeIndex = f.calls.findIndex((call) => /已读档/.test(call));
   assert.ok(completeIndex >= 0);
-  assert.ok(f.calls.indexOf("create-archive") >= 0);
+  callIndex(f.calls, "create-archive");
   assert.equal(f.calls.includes("load"), false, "WASM 恢复必须通过 factory initialArchive");
-  assert.ok(f.calls.indexOf("start-confirmed") < completeIndex);
-  assert.ok(f.calls.indexOf("stop-confirmed") < completeIndex);
+  assert.ok(callIndex(f.calls, "start-confirmed") < completeIndex);
+  assert.ok(callIndex(f.calls, "stop-confirmed") < completeIndex);
   assert.ok(completeIndex < successNoticeIndex);
   assert.equal(f.calls[successNoticeIndex], "已读档（第 31 个交易日）");
   await runtime.dispose();
@@ -271,11 +285,11 @@ test("宿主创建期间进入后台，就绪必须等待暂停确认后再发�
   hidden = true;
   created(f.host);
   await stopping;
-  assert.ok(f.calls.indexOf("start") < f.calls.indexOf("stop-pending"));
+  assert.ok(callIndex(f.calls, "start") < callIndex(f.calls, "stop-pending"));
   assert.equal(f.calls.includes("ready"), false);
   confirmStop();
   await starting;
-  assert.ok(f.calls.indexOf("stop-confirmed") < f.calls.indexOf("ready"));
+  assert.ok(callIndex(f.calls, "stop-confirmed") < callIndex(f.calls, "ready"));
   await f.runtime.dispose();
 });
 test("停止共享会话先失效令牌再 stop，释放 registration/coordinator/manager/host；晚到消息丢弃", async () => {
@@ -309,9 +323,9 @@ test("启动档 setup/seed 优先于默认配置，load 完成后安装时间配
   f.ports.createHost = async (setup, seed) => { assert.equal(setup, archive.setup); seenSeed = seed; return f.host; };
   f.ports.configureMarketTiming = (setup) => { assert.equal(setup, archive.setup); f.calls.push("timing"); };
   const runtime = createSessionHostLifecycle(f.ports); await runtime.start();
-  assert.equal(seenSeed, 9007199254740993n); assert.ok(f.calls.indexOf("load") < f.calls.indexOf("connect"));
-  assert.ok(f.calls.indexOf("load") < f.calls.indexOf("timing"));
-  assert.ok(f.calls.indexOf("timing") < f.calls.indexOf("connect"));
+  assert.equal(seenSeed, 9007199254740993n); assert.ok(callIndex(f.calls, "load") < callIndex(f.calls, "connect"));
+  assert.ok(callIndex(f.calls, "load") < callIndex(f.calls, "timing"));
+  assert.ok(callIndex(f.calls, "timing") < callIndex(f.calls, "connect"));
 });
 test("初始化失败释放已创建资源并显式报告当前宿主错误", async () => {
   const f = fixture(); f.host.setPausePreferences = async () => { throw new Error("偏好 IPC 失败"); };
@@ -379,7 +393,7 @@ test("初始存档恢复失败显式释放宿主并保留启动源，重试仍�
   assert.equal(f.ports.hostRef.current, retryHost);
   assert.equal(f.calls.filter((value) => value === "load-retried").length, 1);
   assert.equal(f.calls.filter((value) => value === "register").length, 1);
-  assert.ok(f.calls.indexOf("load-retried") < f.calls.indexOf("register"));
+  assert.ok(callIndex(f.calls, "load-retried") < callIndex(f.calls, "register"));
   assert.equal(f.calls.includes("ready"), true);
 });
 

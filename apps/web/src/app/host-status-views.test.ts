@@ -1,8 +1,12 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import assert from "node:assert/strict";
 import * as views from "./HostStatusViews.tsx";
-import { test } from "vitest";
-import { createElement, type ReactElement } from "react";
+import { afterEach, test } from "vitest";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+
+afterEach(cleanup);
 
 test("致命错误显示完整上下文并提供可调用的恢复操作", () => {
   let retries = 0;
@@ -15,10 +19,8 @@ test("致命错误显示完整上下文并提供可调用的恢复操作", () =>
   assert.match(html, /行情引擎或协议无法继续/);
   assert.match(html, /<pre>协议错误 SequenceGap @ remote\.ws: 缺少事件 12<\/pre>/);
   assert.match(html, /刷新页面重试/);
-  const children = views.FatalHostError(props).props.children as ReactElement<{ onClick?: () => void }>[];
-  const retry = children.find((child) => typeof child.props.onClick === "function");
-  assert.ok(retry);
-  retry.props.onClick!();
+  const view = render(createElement(views.FatalHostError, props));
+  fireEvent.click(view.getByRole("button", { name: "刷新页面重试" }));
   assert.equal(retries, 1);
 });
 
@@ -47,15 +49,12 @@ test("Publisher 控件只展示宿主提供的模式并将操作交付上层回�
   assert.match(html, /<option label="拉取" value="pull">拉取<\/option>/);
   const singleMode = renderToStaticMarkup(createElement(views.DeliveryModeControl, { ...props, modes: ["push"] }));
   assert.doesNotMatch(singleMode, /value="pull"/);
-  const control = views.DeliveryModeControl(props);
-  assert.ok(control);
-  const select = control.props.children[1];
-  select.props.onChange({ target: { value: "pull" } });
+  const view = render(createElement(views.DeliveryModeControl, props));
+  fireEvent.change(view.getByRole("combobox", { name: "客户端 Publisher 刷新模式" }), { target: { value: "pull" } });
   assert.deepEqual(changes, ["pull"]);
 });
 
 test("spawn failure 报告逐条显示结构化详情，与 fatal 同时可见，关闭动作交给用户", { timeout: 10000 }, () => {
-  assert.equal(typeof views.HostSpawnFailureReport, "function", "必须有立即可见的报告组件");
   const failures = [1, 2].map((requestId) => ({ code: "WORKER_SPAWN_FAILED", where: "wasm.spawn", message: `spawn错误${requestId}`,
     cause: { name: "Error", message: `原因${requestId}` }, context: { requestId, token: "private-value" }, recoverable: true }));
   let dismissed = 0;
@@ -71,11 +70,8 @@ test("spawn failure 报告逐条显示结构化详情，与 fatal 同时可见�
   assert.match(html, /复制错误反馈/);
   assert.doesNotMatch(html, /private-value/);
   assert.match(html, /fatal错误/);
-  const tree = views.HostSpawnFailureReport(props);
-  const panel = tree.props.children[0];
-  const close = (panel.props.children as ReactElement<{ onClick?: () => void }>[]).find((child) => child?.props?.onClick);
-  assert.ok(close);
-  close.props.onClick!();
+  const view = render(createElement(views.HostSpawnFailureReport, props));
+  fireEvent.click(view.getByRole("button", { name: "关闭报告" }));
   assert.equal(dismissed, 1);
   const empty = renderToStaticMarkup(createElement(views.HostSpawnFailureReport, { ...props, failures: [] }));
   assert.doesNotMatch(empty, /spawn错误|关闭报告/);

@@ -71,13 +71,15 @@ test("恢复换代后旧写者和重复序列均不能覆盖快速槽", () => {
 });
 
 test("归档副实例在首次日结前不新建数据库", async () => {
+  let queries = 0;
   const factory = {
-    databases: async () => [{ name: "无关数据库", version: 1 }],
+    databases: async () => { queries++; return [{ name: "无关数据库", version: 1 }]; },
     open: () => { throw new Error("不存在的快速槽不得在启动时打开"); },
   } as unknown as IDBFactory;
   const repository = new WorkerCheckpointRepository(factory, "initial", gzipSaveCodec);
   await repository.activate();
   await repository.close();
+  assert.equal(queries, 1);
 });
 
 test("快速槽写入只读取一次已解析存档的根 snapshot", async () => {

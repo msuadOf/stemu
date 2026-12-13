@@ -1,21 +1,12 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import assert from "node:assert/strict";
-import { afterAll, beforeAll, test } from "vitest";
-import { fileURLToPath } from "node:url";
-import { createElement, type ReactElement } from "react";
+import { afterEach, test } from "vitest";
+import * as panel from "./MemoryHandoverPanel.tsx";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { commandDayEndArchiveFixture } from "./command-host-test-fixture.ts";
-
-let vite: import("vite").ViteDevServer;
-let panel: typeof import("./MemoryHandoverPanel.tsx");
-
-beforeAll(async () => {
-  const { createServer } = await import("vite");
-  vite = await createServer({ root: fileURLToPath(new URL("../..", import.meta.url)), configFile: false, appType: "custom", mode: "production", server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true } });
-  panel = await vite.ssrLoadModule("/src/app/MemoryHandoverPanel.tsx") as typeof panel;
-});
-
-afterAll(async () => { if (vite) await vite.close(); });
 
 const frozen = {
   kind: "frozen" as const,
@@ -43,6 +34,8 @@ function props(overrides: Partial<Parameters<typeof panel.MemoryHandoverPanel>[0
     ...overrides,
   };
 }
+
+afterEach(cleanup);
 
 test("分开显示冻结目标X与当前选择Y的存档/新局摘要", () => {
   const archive = commandDayEndArchiveFixture();
@@ -78,24 +71,24 @@ test("冻结新局与lost目标均有明确摘要", () => {
 });
 
 test("按钮回调可直接触发，busy期间与无选择时禁用重复动作", () => {
-  let continued = 0;
-  let selected = 0;
-  let cancelled = 0;
-  let selectedNew = 0;
-  const view = panel.MemoryHandoverPanel(props({ onContinue: () => { continued += 1; }, onSelectFile: () => { selected += 1; }, onSelectNew: () => { selectedNew += 1; }, onCancel: () => { cancelled += 1; } }));
-  const buttons = (view.props.children as ReactElement[]).find((child) => child.type === "div")!.props.children as ReactElement[];
-  buttons[0].props.onClick();
-  buttons[1].props.onClick();
-  buttons[2].props.onClick();
-  buttons[3].props.onClick();
-  assert.deepEqual([continued, selected, selectedNew, cancelled], [1, 1, 1, 1]);
-
-  const busyView = panel.MemoryHandoverPanel(props({ busy: true }));
-  const busyButtons = (busyView.props.children as ReactElement[]).find((child) => child.type === "div")!.props.children as ReactElement[];
-  assert.deepEqual(busyButtons.map((button) => button.props.disabled), [true, true, true, true]);
-  const noSelectionView = panel.MemoryHandoverPanel(props({ selectedIntent: null }));
-  const noSelectionButtons = (noSelectionView.props.children as ReactElement[]).find((child) => child.type === "div")!.props.children as ReactElement[];
-  assert.equal(noSelectionButtons[0].props.disabled, true);
+  const actions: string[] = [];
+  const initial = props({
+    onContinue: () => actions.push("继续"), onSelectFile: () => actions.push("文件"),
+    onSelectNew: () => actions.push("新局"), onCancel: () => actions.push("取消"),
+  });
+  const view = render(createElement(panel.MemoryHandoverPanel, initial));
+  const buttons = ["继续所选目标", "选择其他日终存档", "选择当前配置新局", "取消，返回启动选择"]
+    .map(name => view.getByRole("button", { name }));
+  for (const button of buttons) fireEvent.click(button);
+  assert.deepEqual(actions, ["继续", "文件", "新局", "取消"]);
+  view.rerender(createElement(panel.MemoryHandoverPanel, { ...initial, busy: true }));
+  for (const button of buttons) {
+    assert.ok(button.hasAttribute("disabled"));
+    fireEvent.click(button);
+  }
+  assert.equal(actions.length, 4);
+  view.rerender(createElement(panel.MemoryHandoverPanel, { ...initial, selectedIntent: null }));
+  assert.deepEqual(buttons.map(button => button.hasAttribute("disabled")), [true, false, false, false]);
 });
 
 test("错误以 alert 展示，固定操作文案保持可访问", () => {

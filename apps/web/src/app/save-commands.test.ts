@@ -27,16 +27,32 @@ function fixture(archive = commandDayEndArchiveFixture()) {
     activeSetup: DEFAULT_SETUP, startDateDraft: "2031-02-03", priceCageEnabledDraft: false, floatAllocationDraft: DEFAULT_SETUP.float_allocation,
     loadFromFile: async beforeRead => { await beforeRead?.(); return archive; }, selectDayEndFileTarget: async () => ({ write: async () => { calls.push("file-write"); } }),
     getQuickArchive: () => ({ load: async () => archive }), resetMarketHistory: () => { calls.push("history"); },
-    configureMarketTiming: () => { calls.push("timing"); },
+    configureMarketTiming: setup => { assert.deepEqual(setup, archive.setup); calls.push("timing"); },
     refreshPlayerOrders: async () => { calls.push("orders-refresh"); }, clearPlayerOrders: () => { calls.push("orders-clear"); },
     setNotice: (value) => { notices.push(value); }, setError: (value) => { calls.push(`error:${String(value)}`); }, setReady: (value) => { calls.push(`ready:${value}`); },
     pendingSessionNoticeRef: { current: null },
     setSessionSetup: (value) => { assert.equal(typeof value, "object"); setup = typeof value === "function" ? value(DEFAULT_SETUP) : value; calls.push("session-setup"); },
-    setActiveSetup: () => { calls.push("active-setup"); }, setStartDateDraft: () => { calls.push("date-draft"); }, setPriceCageEnabledDraft: () => { calls.push("cage-draft"); }, setFloatAllocationDraft: () => { calls.push("allocation-draft"); }, setInitialAllocation: () => {},
+    setActiveSetup: setup => { assert.deepEqual(setup, archive.setup); calls.push("active-setup"); },
+    setStartDateDraft: date => { assert.equal(date, archive.setup.start_date); calls.push("date-draft"); },
+    setPriceCageEnabledDraft: enabled => { assert.equal(enabled, archive.setup.config.price_cage_enabled); calls.push("cage-draft"); },
+    setFloatAllocationDraft: allocation => { assert.deepEqual(allocation, archive.setup.float_allocation); calls.push("allocation-draft"); },
+    setInitialAllocation: () => {},
     setStartDateError: (value) => { calls.push(`date-error:${String(value)}`); }, setSpeedMetricsPollingGeneration: (value) => { calls.push(`poll:${value}`); },
     setSpeedMetrics: (value) => { calls.push(`metrics:${value}`); }, setSpeedMetricsError: (value) => { calls.push(`metrics-error:${value}`); },
   };
   return { calls, notices, archive, host, ports, commands: createSaveCommands(ports), setup: () => setup };
+}
+
+// 同步各编辑字段的顺序互不影响，读档确认、旧请求失效和订单刷新之间有明确的先后关系。
+function assertRestored(calls: string[], load: "load" | "load-retried", poll: number) {
+  const before = [`poll:${poll}`, "metrics:null", "metrics-error:null"];
+  const after = [`poll:${poll + 1}`, "timing", "active-setup", "date-draft", "cage-draft", "allocation-draft", "history", "orders-clear", "orders-refresh"];
+  const boundary = calls.indexOf(load);
+  assert.notEqual(boundary, -1);
+  assert.deepEqual(calls.slice(0, boundary).sort(), before.sort());
+  assert.deepEqual(calls.slice(boundary + 1).sort(), after.sort());
+  assert.ok(calls.indexOf("timing") < calls.indexOf("history"));
+  assert.ok(calls.indexOf("orders-clear") < calls.indexOf("orders-refresh"));
 }
 
 test("共享市场拒绝读取浏览器快速槽，但保留明确选择文件的入口", async () => {
@@ -141,7 +157,7 @@ test("快速槽与文件 load 共用宿主/metrics 令牌；成功只更新当�
       assert.equal(f.ports.playerOrderRefreshGateRef.current.isCurrent(refresh), false); f.calls.push("load");
     };
     await f.commands[kind]();
-    assert.deepEqual(f.calls, ["poll:1", "metrics:null", "metrics-error:null", "load", "poll:2", "timing", "active-setup", "date-draft", "cage-draft", "allocation-draft", "history", "orders-clear", "orders-refresh"]);
+    assertRestored(f.calls, "load", 1);
     assert.equal(f.setup(), null); assert.equal(f.ports.speedMetricsLoadInProgressRef.current, false);
     assert.match(f.notices.at(-1)!, /第 4 个交易日/); assert.ok(f.ports.sessionReplacementGateRef.current.begin() !== null);
   }
@@ -251,7 +267,7 @@ test("快速槽与文件 load 失败释放替换屏障和 metrics 状态，同�
     f.calls.length = 0;
     f.host.load = async (slot) => { assert.equal(slot, f.archive); f.calls.push("load-retried"); };
     await f.commands[kind]();
-    assert.deepEqual(f.calls, ["poll:3", "metrics:null", "metrics-error:null", "load-retried", "poll:4", "timing", "active-setup", "date-draft", "cage-draft", "allocation-draft", "history", "orders-clear", "orders-refresh"]);
+    assertRestored(f.calls, "load-retried", 3);
     assert.match(f.notices.at(-1)!, /第 4 个交易日/);
   }
 });

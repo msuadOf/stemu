@@ -16,9 +16,11 @@ test('双侧草稿隔离，手机复用；零手有字段错误，全部含费�
   await ticket(page, 'Sell').getByRole('button', { name: '卖出', exact: true }).click();
   await expect(ticket(page, 'Sell').getByLabel('数量（手）')).toHaveAttribute('aria-invalid', 'true');
   await expect(page.locator('.player-order-item')).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 320, height: 844 });
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '交易', exact: true }).click();
   await expect(ticket(page).getByLabel('数量（手）')).toHaveValue('3');
+  await expect(page.locator('.order-panel.mobile-sheet')).toHaveCSS('transition-duration', '0s');
   await ticket(page).getByRole('button', { name: '全部', exact: true }).click();
   await expect(ticket(page).getByLabel('数量（手）')).toHaveValue('10000');
   expect(await page.locator('.app-root').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -47,8 +49,12 @@ test('价格错误只关联价格字段，提交聚焦错误字段', async ({ pa
   await expect(ticket(page).getByLabel('价格（元）')).toHaveAttribute('aria-invalid', 'true');
   await expect(ticket(page).getByLabel('数量（手）')).toHaveAttribute('aria-invalid', 'false');
   await expect(ticket(page).getByLabel('价格（元）')).toBeFocused();
+  await expect(ticket(page).getByLabel('价格（元）')).toHaveAccessibleDescription(/价格/);
+  await expect(ticket(page).getByLabel('数量（手）')).not.toHaveAccessibleDescription(/价格输入无效/);
   await expect(ticket(page).getByLabel('价格（元）')).toHaveCSS('outline-style', 'solid');
   await expect(ticket(page).getByLabel('价格（元）')).toHaveCSS('outline-width', '2px');
+  await ticket(page).getByLabel('价格（元）').fill('10.00');
+  await expect(ticket(page).getByLabel('数量（手）')).toHaveAccessibleDescription(/可买/);
 });
 test('符号选价解释受理时解析，市价不显示确定价格', async ({ page }) => {
   await open(page);

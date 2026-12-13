@@ -3,7 +3,6 @@ import { test } from "vitest";
 import * as persistence from "./day-end-persistence.ts";
 
 test("day-end persistence writes only captured completed-day candidates", async () => {
-  assert.equal(typeof persistence.DayEndPersistence, "function");
   const writes: unknown[] = [];
   const queue = new persistence.DayEndPersistence();
   queue.install("a");
@@ -12,7 +11,6 @@ test("day-end persistence writes only captured completed-day candidates", async 
 });
 
 test("day-end persistence rejects stale capture and serializes completed days", async () => {
-  assert.equal(typeof persistence.DayEndPersistence, "function");
   const queue = new persistence.DayEndPersistence();
   const writes: unknown[] = [];
   queue.install("a");
@@ -31,7 +29,6 @@ test("day-end persistence rejects stale capture and serializes completed days", 
 });
 
 test("day-end persistence reports failure and allows the next completed day", async () => {
-  assert.equal(typeof persistence.DayEndPersistence, "function");
   const queue = new persistence.DayEndPersistence();
   queue.install("a");
   await assert.rejects(queue.completed("a", Promise.resolve({ day: 1 }), async () => { throw new Error("disk full"); }), /disk full/);
@@ -41,7 +38,6 @@ test("day-end persistence reports failure and allows the next completed day", as
 });
 
 test("day-end persistence invalidates an in-flight writer before its commit", async () => {
-  assert.equal(typeof persistence.DayEndPersistence, "function");
   const queue = new persistence.DayEndPersistence();
   queue.install("a");
   let started: () => void = () => { throw new Error("missing start"); };
@@ -85,7 +81,6 @@ test("day-end persistence exposes capture failures without blocking later days",
 
 test("session replacement waits for a submitted atomic commit to finish", async () => {
   const queue = new persistence.DayEndPersistence();
-  assert.equal(typeof queue.idle, "function");
   queue.install("a");
   let release: () => void = () => { throw new Error("missing release"); };
   const commit = new Promise<void>((resolve) => { release = resolve; });
@@ -127,12 +122,15 @@ test("读档屏障只等待调用前的队列，不被后来产生的日终无�
   let releaseSecond!: () => void;
   const firstCommit = new Promise<void>(resolve => { releaseFirst = resolve; });
   const secondCommit = new Promise<void>(resolve => { releaseSecond = resolve; });
-  const first = queue.completed("a", Promise.resolve({ day: 1 }), async () => { await firstCommit; });
+  const committed: number[] = [];
+  const first = queue.completed("a", Promise.resolve({ day: 1 }), async () => { await firstCommit; committed.push(1); });
   const reading = queue.beforeRead();
-  const second = queue.completed("a", Promise.resolve({ day: 2 }), async () => { await secondCommit; });
+  const second = queue.completed("a", Promise.resolve({ day: 2 }), async () => { await secondCommit; committed.push(2); });
   releaseFirst();
   await reading;
+  assert.deepEqual(committed, [1]);
   await first;
   releaseSecond();
   await second;
+  assert.deepEqual(committed, [1, 2]);
 });

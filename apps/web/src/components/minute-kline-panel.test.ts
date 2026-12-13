@@ -1,10 +1,14 @@
+// @vitest-environment jsdom
+import { act, render, cleanup } from "@testing-library/react";
 import assert from "node:assert/strict";
 import { MinuteKlinePanel as Panel, MinuteKlineDay } from "./MinuteKlinePanel.tsx";
 import { minuteVolumeBarHeight } from "./minute-kline.ts";
-import { test } from "vitest";
+import { afterEach, test } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CurrentMinuteHistoryResponse } from "../host/current-minute-history.ts";
+
+afterEach(cleanup);
 
 test("分钟K面板只提供当天实时数据，不提供历史日期表单", { timeout: 10000 }, () => {
   const html = renderToStaticMarkup(React.createElement(Panel, { scopeKey: "1:0", code: "600001", currentDate: "2030-01-10", period: 15 }));
@@ -24,29 +28,17 @@ function liveResponse(date: string, bars: LiveResponse["bars"] = []): LiveRespon
   return { code: "600001", date, live: true, trading: true, phase: "Continuous", bars };
 }
 function mountLive(currentMinuteOfDay: number | null = null) {
-  const slots: { value: unknown; deps?: readonly unknown[] }[] = [];
-  const effects: (() => void)[] = [];
-  const cleanups = new Map<number, () => void>();
   const requests: { code: string; resolve: (value: LiveResponse) => void; reject: (error: Error) => void }[] = [];
   const queryCurrentMinuteHistory = ({ code }: { code: string }) => new Promise<LiveResponse>((resolve, reject) => requests.push({ code, resolve, reject }));
-  let currentDate = "2030-01-02", tickRefreshKey = 1, cursor = 0, tree: React.ReactNode;
-  const internal = (React as unknown as { __SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED: { ReactCurrentDispatcher: { current: unknown } } }).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED;
-  const dispatcher = {
-    useState(initial: unknown) { const index = cursor++; if (slots[index] === undefined) slots[index] = { value: typeof initial === "function" ? (initial as () => unknown)() : initial }; return [slots[index].value, (value: unknown) => { slots[index].value = typeof value === "function" ? (value as (previous: unknown) => unknown)(slots[index].value) : value; }]; },
-    useRef(initial: unknown) { const index = cursor++; if (slots[index] === undefined) slots[index] = { value: { current: initial } }; return slots[index].value; },
-    useMemo(factory: () => unknown, deps: readonly unknown[]) { const index = cursor++; const slot = slots[index]; if (slot === undefined || slot.deps === undefined || deps.some((value, position) => !Object.is(value, slot.deps![position]))) slots[index] = { value: factory(), deps }; return slots[index].value; },
-    useEffect(effect: () => void | (() => void), deps: readonly unknown[]) { const index = cursor++; const previous = slots[index]?.deps; if (previous === undefined || deps.some((value, position) => !Object.is(value, previous[position]))) { slots[index] = { value: undefined, deps }; effects.push(() => { cleanups.get(index)?.(); const cleanup = effect(); if (cleanup !== undefined) cleanups.set(index, cleanup); }); } },
+  const element = (currentDate: string, tickRefreshKey: number) => React.createElement(Panel, {
+    queryCurrentMinuteHistory, tickRefreshKey, scopeKey: "market:1", code: "600001", currentDate, period: 5, currentMinuteOfDay,
+  });
+  const view = render(element("2030-01-02", 1));
+  return {
+    requests, content: () => view.container.innerHTML, dispose: view.unmount,
+    changeDate(date: string) { view.rerender(element(date, 2)); },
   };
-  function render() {
-    const previous = internal.ReactCurrentDispatcher.current;
-    cursor = 0; internal.ReactCurrentDispatcher.current = dispatcher;
-    try { tree = Panel({ queryCurrentMinuteHistory, tickRefreshKey, scopeKey: "market:1", code: "600001", currentDate, period: 5, currentMinuteOfDay }); } finally { internal.ReactCurrentDispatcher.current = previous; }
-    while (effects.length) effects.shift()!();
-  }
-  render(); render();
-  return { requests, render, content: () => renderToStaticMarkup(tree), changeDate(date: string) { currentDate = date; tickRefreshKey += 1; render(); render(); }, dispose() { cleanups.forEach((cleanup) => cleanup()); } };
 }
-async function settleLive() { for (let index = 0; index < 8; index++) await Promise.resolve(); }
 
 test("实时分钟使用真实空bar、不合成K线，切换日期丢弃迟到响应且失败不显示旧日", { timeout: 10000 }, async () => {
   const ui = mountLive();
@@ -54,11 +46,9 @@ test("实时分钟使用真实空bar、不合成K线，切换日期丢弃迟到�
     assert.equal(ui.requests.length, 1);
     ui.changeDate("2030-01-03");
     assert.equal(ui.requests.length, 2);
-    ui.requests[0].resolve(liveResponse("2030-01-02"));
-    await settleLive(); ui.render();
+    await act(async () => { ui.requests[0].resolve(liveResponse("2030-01-02")); });
     assert.doesNotMatch(ui.content(), /2030-01-02（实时）/);
-    ui.requests[1].reject(new Error("当前查询失败"));
-    await settleLive(); ui.render();
+    await act(async () => { ui.requests[1].reject(new Error("当前查询失败")); });
     assert.match(ui.content(), /当前查询失败/);
     assert.doesNotMatch(ui.content(), /2030-01-02（实时）/);
   } finally { ui.dispose(); }
@@ -67,8 +57,7 @@ test("实时分钟使用真实空bar、不合成K线，切换日期丢弃迟到�
 test("当前分钟查询返回空成交列表时不生成分时或K线柱", { timeout: 10000 }, async () => {
   const ui = mountLive();
   try {
-    ui.requests[0].resolve(liveResponse("2030-01-02", []));
-    await settleLive(); ui.render();
+    await act(async () => { ui.requests[0].resolve(liveResponse("2030-01-02", [])); });
     assert.match(ui.content(), /当前尚无真实分钟成交，不生成K线柱/);
     assert.doesNotMatch(ui.content(), /<svg/);
   } finally { ui.dispose(); }
@@ -77,11 +66,10 @@ test("当前分钟查询返回空成交列表时不生成分时或K线柱", { ti
 test("形成中分钟桶按 engine 墙钟分钟匹配并显示09:30而非00:00", { timeout: 10000 }, async () => {
   const ui = mountLive(570);
   try {
-    ui.requests[0].resolve(liveResponse("2030-01-02", [{
+    await act(async () => { ui.requests[0].resolve(liveResponse("2030-01-02", [{
       minute_of_day: 570, phase: "Continuous", open: "100", high: "110", low: "90", close: "105",
       volume_shares: "100", turnover_cents: "10250", trade_count: "2",
-    }]));
-    await settleLive(); ui.render();
+    }])); });
     const content = ui.content();
     assert.match(content, /观察时刻 09:30/);
     assert.match(content, /09:30 连续竞价（形成中）/);
@@ -92,8 +80,7 @@ test("形成中分钟桶按 engine 墙钟分钟匹配并显示09:30而非00:00",
 test("当前分钟宿主返回其他自然日时显式拒绝", { timeout: 10000 }, async () => {
   const ui = mountLive();
   try {
-    ui.requests[0].resolve(liveResponse("2030-01-01"));
-    await settleLive(); ui.render();
+    await act(async () => { ui.requests[0].resolve(liveResponse("2030-01-01")); });
     assert.match(ui.content(), /自然日错配/);
     assert.doesNotMatch(ui.content(), /2030-01-01（实时）/);
   } finally { ui.dispose(); }

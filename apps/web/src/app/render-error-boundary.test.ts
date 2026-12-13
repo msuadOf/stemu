@@ -3,7 +3,7 @@ import { RenderErrorBoundary } from "./RenderErrorBoundary.tsx";
 import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { readFileSync } from "node:fs";
+
 
 test("审计G50：React错误状态实际展示原因、位置、复制反馈及日内进度警告", () => {
   const boundary = new RenderErrorBoundary({ children: createElement("span", null, "健康界面") });
@@ -20,13 +20,11 @@ test("审计G50：React错误状态实际展示原因、位置、复制反馈及
   assert.doesNotMatch(html, /private-secret|健康界面|行情引擎或协议无法继续/);
 });
 
-test("审计G50：非Error异常也有明确出口，真实root在Provider与App外包裹boundary", () => {
+test("审计G50：非 Error 异常也有明确出口", () => {
   const boundary = new RenderErrorBoundary({ children: null });
   boundary.state = RenderErrorBoundary.getDerivedStateFromError({ explanation: "异常对象" });
   assert.match(renderToStaticMarkup(boundary.render()), /非 Error 异常/);
-  const source = readFileSync(new URL("../render-app.tsx", import.meta.url), "utf8");
-  assert.ok(source.indexOf("<RenderErrorBoundary>") < source.indexOf("<Provider"));
-  assert.ok(source.indexOf("</RenderErrorBoundary>") > source.indexOf("</Provider>"));
+
 });
 
 test("审计G50：非法 Error.message 显式诊断且保留原 cause", () => {

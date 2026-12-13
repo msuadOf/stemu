@@ -812,3 +812,42 @@ test("Tauri restore 的新故障状态在消费者拒绝之前安装，重订阅
     failure: { code: "DAY_END_ARCHIVE_FAILED", where: "session.authority.save_day_end", message: "旧代归档失败", recoverable: true, context: {operation:"saveDayEnd",generation:"1",tick:0,seq:42,day:0} },
   } : undefined);
 });
+
+test("Tauri 倍速用 JSON 可传输的枚举，拒绝不完整的宿主统计", async () => {
+  const requests: unknown[] = [];
+  await withTauriHost(async host => {
+    await host.setSpeed(Infinity);
+    await host.setSpeed(2);
+    await assert.rejects(host.readSpeedMetrics(), /必须包含 requested/);
+    assert.deepEqual(requests, [
+      { sessionId: "session-1", speed: "Fastest" },
+      { sessionId: "session-1", speed: { Fixed: 2 } },
+      { sessionId: "session-1" },
+    ]);
+  }, (command, args) => {
+    if (command === "set_speed" || command === "speed_metrics") requests.push(args);
+  });
+});
+
+test("Tauri 公开报告分页与详情在读档后使用新 generation", async () => {
+  const requests: unknown[] = [];
+  const query = { company_id: 3, cursor: null, page_size: 10 };
+  const page = { reports: [], next_cursor: null };
+  await withTauriHost(async host => {
+    assert.equal(host.capabilities.publicCompanyReports, true);
+    assert.deepEqual({ ...await host.queryPublicReports!(query) }, { reports: [], next_cursor: null });
+    await host.load({});
+    assert.deepEqual({ ...await host.queryPublicReports!(query) }, { reports: [], next_cursor: null });
+    await assert.rejects(host.publicReportById!("7"), /报告|report/i);
+    assert.deepEqual(requests, [
+      { sessionId: "session-1", generation: "1", query },
+      { sessionId: "session-1", generation: "2", query },
+      { sessionId: "session-1", generation: "2", id: "7" },
+    ]);
+  }, (command, args) => {
+    if (command === "public_reports" || command === "public_report_by_id") {
+      requests.push(args);
+      return { value: command === "public_reports" ? page : null };
+    }
+  });
+});

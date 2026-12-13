@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
+import { act, renderHook, cleanup } from "@testing-library/react";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { catalogFixtureForSnapshot, defaultCatalogFixture } from "../host/catalog-test-fixture.ts";
 import assert from "node:assert/strict";
 import * as probe from "./market-chart-runtime.test-support.tsx";
-import { test } from "vitest";
+import { afterEach, test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { HostUpdate } from "../host/host-update.ts";
@@ -13,7 +15,7 @@ import { civilUpdate, dailyCandle, frame, market, mirrorOrigin, snapshot, timese
 import type { ChartRuntimeObservation } from "./market-chart-runtime.test-support.tsx";
 import type { EngineHost } from "../host/engine-host.ts";
 import type { HistoricalStockData } from "../types/engine.ts";
-import { createMarketChartRuntimeHarness } from "./market-chart-runtime.hook-test.ts";
+import { useMarketChartRuntime } from "./useMarketChartRuntime.ts";
 import type { TradingTiming } from "../components/trading-timeline.ts";
 
 function baseline() {
@@ -60,6 +62,8 @@ function render(updates: readonly Extract<HostUpdate, { type: "protocol" }>[], o
   assert.ok(observed.updated);
   return { before: observed.baseline, after: observed.updated };
 }
+
+afterEach(cleanup);
 
 test("production delta updates selected daily K and mobile active K cache while retaining completed history", () => {
   const active = { ...dailyCandle(), high: "1250", close: "1200", volume: 250, trade_stats: { turnover_cents: "300000", trade_count: 2 } };
@@ -137,22 +141,23 @@ test("successive production deltas use final authoritative active candles and re
 test("详情历史查询丢弃换股前响应，并在 hook rerender 后交付日 K consumer", { timeout: 10000 }, async () => {
   const pending = new Map<string, (value: HistoricalStockData) => void>();
   const host = { queryStockHistory: (code: string) => new Promise<HistoricalStockData>((resolve) => pending.set(code, resolve)) } as unknown as EngineHost;
-  const harness = createMarketChartRuntimeHarness({ hostRef: { current: host }, setNotice: () => {} });
-  let runtime = harness.render();
-  runtime.installBaseline(createProtocolState(baseline().snapshot, "1", catalogFixtureForSnapshot(baseline().snapshot)));
+  const ports: Parameters<typeof useMarketChartRuntime>[0] = { autoOrderManagerRef: { current: null }, hostRef: { current: host }, setNotice: () => {} };
+  const { result } = renderHook(() => useMarketChartRuntime(ports));
+  let runtime = result.current;
+  act(() => runtime.installBaseline(createProtocolState(baseline().snapshot, "1", catalogFixtureForSnapshot(baseline().snapshot))));
   const oldRequest = runtime.queryChartHistory("600101");
-  runtime.selectChart("600610");
-  runtime = harness.render();
+  act(() => runtime.selectChart("600610"));
+  runtime = result.current;
   const currentRequest = runtime.queryChartHistory("600610");
   const candle = (time: number, close: string) => ({ time, open: close, high: close, low: close, close, volume: 0 });
   pending.get("600610")!({ code: "600610", daily_candles: [candle(1893283200, "800")], active_daily_candle: null });
-  await currentRequest;
-  runtime = harness.render();
+  await act(async () => { await currentRequest; });
+  runtime = result.current;
   assert.ok(runtime.dailyChartData.some((item) => item.time === 1893283200 && item.close === 8));
   assert.ok(runtime.dailyChartData.some((item) => item.time === 1893456000 && item.close === 10));
   pending.get("600101")!({ code: "600101", daily_candles: [candle(1893283200, "700")], active_daily_candle: null });
-  await oldRequest;
-  runtime = harness.render();
+  await act(async () => { await oldRequest; });
+  runtime = result.current;
   assert.ok(runtime.dailyChartData.some((item) => item.time === 1893283200 && item.close === 8));
   assert.equal(runtime.chartCode, "600610");
 });
@@ -160,8 +165,9 @@ test("详情历史查询丢弃换股前响应，并在 hook rerender 后交付�
 test("历史查询错误通过 notice 明确呈现", { timeout: 10000 }, async () => {
   const host = { queryStockHistory: async () => { throw new Error("history transport unavailable"); } } as unknown as EngineHost;
   let notice: string | null = null;
-  const harness = createMarketChartRuntimeHarness({ hostRef: { current: host }, setNotice: (value) => { notice = typeof value === "function" ? value(notice) : value; } });
-  const runtime = harness.render();
+  const ports: Parameters<typeof useMarketChartRuntime>[0] = { autoOrderManagerRef: { current: null }, hostRef: { current: host }, setNotice: (value) => { notice = typeof value === "function" ? value(notice) : value; } };
+  const { result } = renderHook(() => useMarketChartRuntime(ports));
+  const runtime = result.current;
   await runtime.queryChartHistory("600101");
   assert.match(notice ?? "", /读取 600101 历史日 K 失败.*history transport unavailable/);
 });

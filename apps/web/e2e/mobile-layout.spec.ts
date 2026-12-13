@@ -15,6 +15,13 @@ test("移动详情显示真实分时午休轴、倍率和共享暂停状态", as
 
   const detail = page.locator(".mobile-detail-page");
   await expect(detail).toBeVisible();
+  await expect(detail.getByRole("button", { name: "返回股票列表" })).toBeFocused();
+  for (const name of ["上一只", "下一只"]) {
+    await expect(detail.getByRole("button", { name })).toHaveCSS("width", "44px");
+  }
+  const speed = detail.getByRole("combobox", { name: "模拟速度" });
+  await speed.selectOption("2");
+  await expect(page.locator(".mobile-brand-bar select")).toHaveValue("2");
   await expect(detail.getByRole("timer")).toContainText("第1日");
   await expect(detail.getByLabel("五档盘口，数量单位为手")).toBeVisible();
   const axis = detail.locator(".msd-time-axis");
@@ -39,6 +46,7 @@ test("移动我的页面与桌面控制区均可操作自然日暂停偏好", as
   await openControlledGame(page, 390);
   await page.getByRole("button", { name: "打开我的与存档" }).click();
   const mobileState = page.locator(".mobile-game-state");
+  await expect(page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "我的", exact: true })).toHaveAttribute("aria-current", "page");
   const afterClose = mobileState.getByRole("checkbox", { name: "收盘后暂停复盘" });
   const beforeOpen = mobileState.getByRole("checkbox", { name: "开盘前暂停查看资讯" });
   await afterClose.click();

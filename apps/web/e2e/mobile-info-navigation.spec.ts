@@ -16,11 +16,13 @@ for (const width of [320, 390]) {
     await expect(detail.getByRole("tabpanel", { name: "盘口", exact: true }).getByLabel("五档盘口，数量单位为手")).toBeVisible();
     await tabs.getByRole("tab", { name: "盘口", exact: true }).press("Home");
     await expect(tabs.getByRole("tab", { name: "财务", exact: true })).toBeFocused();
+    await expect(tabs.getByRole("tab", { name: "财务", exact: true })).toHaveCSS("outline-color", "rgb(18, 111, 209)");
     await expect(tabs.getByRole("tab", { name: "盘口", exact: true })).toHaveAttribute("aria-selected", "true");
     await tabs.getByRole("tab", { name: "财务", exact: true }).press("End");
     await expect(tabs.getByRole("tab", { name: "资金", exact: true })).toBeFocused();
     await tabs.getByRole("tab", { name: "资金", exact: true }).press("ArrowRight");
     await expect(tabs.getByRole("tab", { name: "财务", exact: true })).toBeFocused();
+    await expect(tabs.getByRole("tab", { name: "财务", exact: true })).toHaveCSS("outline-color", "rgb(18, 111, 209)");
     await tabs.getByRole("tab", { name: "财务", exact: true }).press("ArrowLeft");
     await expect(tabs.getByRole("tab", { name: "资金", exact: true })).toBeFocused();
     await tabs.getByRole("tab", { name: "资金", exact: true }).press("Home");

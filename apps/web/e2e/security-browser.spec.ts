@@ -230,3 +230,17 @@ test("行情表真实表头使用中文排序提示，不产生 LocaleModule 缺
   await expect(grid).toContainText("没有匹配股票");
   expect(localeErrors).toEqual([]);
 });
+
+test("行情单元格可用键盘预览和打开指定证券", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?tradingE2E=1");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+  const cell = page.locator('.ag-row[row-id="002156"] [col-id="code"]');
+  await cell.focus();
+  await expect(cell).toBeFocused();
+  await cell.press("Space");
+  await expect(page.locator(".stock-detail-header")).toContainText("002156");
+  await cell.press("Enter");
+  await expect(page.locator('.desktop-terminal[data-view="stock"]')).toBeVisible();
+  await expect(page.locator(".stock-detail-header")).toContainText("002156");
+});

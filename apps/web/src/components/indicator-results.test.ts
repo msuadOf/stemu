@@ -44,7 +44,6 @@ test("指标请求绑定引用身份并仅提交当前 generation 的转换结�
   const calculator = async () => result(2, 1);
   const input: IndicatorInput = { prices: [10, 11], candles: [{ high: 11, low: 10, close: 11 }] };
   const { IndicatorResultRequest } = indicatorResults;
-  assert.equal(typeof IndicatorResultRequest, "function");
   const first = IndicatorResultRequest.capture(gate, calculator, input);
   assert.equal(first.matches(calculator, input), true);
   assert.equal(first.matches(calculator, { ...input }), false);
