@@ -51,8 +51,8 @@ export function normalizeIntradayAverageResult(value: unknown): IntradayAverageR
 }
 
 export function normalizeIntradayAverageCurveInput(input: IntradayAverageCurveInput): IntradayAverageCurveInput {
-  if (typeof input.seriesKey !== "string" || input.seriesKey.length === 0 || input.seriesKey.length > 256) throw new Error("VWAP seriesKey 必须是 1 至 256 个字符");
-  if (!Array.isArray(input.samples) || input.samples.length > 600) throw new Error("VWAP curve 样本数必须在 0 至 600 之间");
+  if (typeof input.seriesKey !== "string" || input.seriesKey.length === 0) throw new Error("VWAP seriesKey 必须是 非空字符串");
+  if (!Array.isArray(input.samples)) throw new Error("VWAP curve 样本必须为数组");
   return { seriesKey: input.seriesKey, samples: input.samples.map(normalizeIntradayAverageInput) };
 }
 

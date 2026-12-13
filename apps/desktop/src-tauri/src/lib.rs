@@ -77,8 +77,8 @@ fn calculate_intraday_average_curve(
     series_key: String,
     samples: Vec<engine::IntradayAverageInput>,
 ) -> Result<serde_json::Value, String> {
-    if series_key.is_empty() || series_key.chars().count() > 256 || samples.len() > 600 {
-        return Err("VWAP 曲线 series_key 或样本数无效".to_owned());
+    if series_key.is_empty() {
+        return Err("VWAP 曲线 series_key 不能为空".to_owned());
     }
     let results =
         engine::calculate_intraday_average_curve(&samples).map_err(|error| error.to_string())?;

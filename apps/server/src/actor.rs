@@ -2437,11 +2437,6 @@ impl SessionActor {
                             .map_err(|e| SendCommandError::Rejected(e.to_string()))?,
                     ),
                     HostQuery::IntradayAverageCurve(samples) => {
-                        if samples.len() > 600 {
-                            return Err(SendCommandError::Rejected(
-                                "均价曲线样本数超过 600".into(),
-                            ));
-                        }
                         serde_json::to_value(
                             engine::calculate_intraday_average_curve(&samples)
                                 .map_err(|e| SendCommandError::Rejected(e.to_string()))?,

@@ -779,9 +779,6 @@ pub fn calculate_intraday_average(
 #[wasm_bindgen]
 pub fn calculate_intraday_average_curve(samples: JsValue) -> Result<JsValue, JsValue> {
     let samples: Vec<engine::IntradayAverageInput> = serde_wasm_bindgen::from_value(samples)?;
-    if samples.len() > 600 {
-        return Err(JsValue::from_str("VWAP curve 样本数不能超过 600"));
-    }
     let curve = engine::calculate_intraday_average_curve(&samples)
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
     to_js(&curve)
