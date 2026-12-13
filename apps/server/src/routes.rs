@@ -1778,13 +1778,6 @@ async fn api_load_inner(state: AppState, headers: HeaderMap, body: Bytes, typed:
                     serde_json::json!({"error":"operation conflict"}),
                 )
             }
-            Admission::Full => {
-                return api_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "RESTORE_CAPACITY",
-                    "restore operation capacity reached",
-                )
-            }
         };
         return operation_receipt(&body.session_id, id, &entry);
     }
@@ -1885,13 +1878,6 @@ pub async fn api_restore_operation(
             return *response;
         }
     };
-    if !handles.restore_operations.allow_query() {
-        return operation_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "unknown",
-            serde_json::json!({"error":"LOOKUP_RATE_LIMIT"}),
-        );
-    }
     if query.instance_id == query.session_id {
         if let Ok(id) = uuid::Uuid::parse_str(&id) {
             if let Some(entry) = handles.restore_operations.get(subject, id) {

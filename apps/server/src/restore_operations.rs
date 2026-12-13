@@ -9,9 +9,6 @@ use std::{
 use uuid::Uuid;
 
 const RETENTION: Duration = Duration::from_secs(300);
-const MARKET_LIMIT: usize = 256;
-const SUBJECT_LIMIT: usize = 32;
-
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Committed(CommitReceipt),
@@ -41,15 +38,12 @@ pub struct Entry {
 #[derive(Default)]
 pub struct Operations {
     entries: Mutex<BTreeMap<(OpaqueSubjectId, Uuid), Entry>>,
-    // Count authenticated GETs, including misses. The limiter allocates no per-query state.
-    query_window: Mutex<Option<(Instant, u16)>>,
 }
 
 pub enum Admission {
     New(Completion),
     Existing(Entry),
     Conflict,
-    Full,
 }
 
 impl Operations {
@@ -65,11 +59,6 @@ impl Operations {
                 Admission::Conflict
             };
         }
-        if entries.len() >= MARKET_LIMIT
-            || entries.keys().filter(|(owner, _)| owner == &key.0).count() >= SUBJECT_LIMIT
-        {
-            return Admission::Full;
-        }
         let completion = Completion::default();
         entries.insert(
             key,
@@ -79,21 +68,6 @@ impl Operations {
             },
         );
         Admission::New(completion)
-    }
-
-    pub fn allow_query(&self) -> bool {
-        let at = now();
-        let mut window = self.query_window.lock().unwrap();
-        let (start, count) = window.get_or_insert((at, 0));
-        if at.saturating_duration_since(*start) >= Duration::from_secs(1) {
-            *start = at;
-            *count = 0;
-        }
-        if *count >= 128 {
-            return false;
-        }
-        *count += 1;
-        true
     }
 
     pub fn get(&self, subject: OpaqueSubjectId, id: Uuid) -> Option<Entry> {
@@ -118,17 +92,6 @@ fn live(entry: &Entry, now: Instant) -> bool {
 mod tests {
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn lookup_budget_reopens_after_window() {
-        let operations = Operations::default();
-        for _ in 0..128 {
-            assert!(operations.allow_query());
-        }
-        assert!(!operations.allow_query());
-        tokio::time::advance(Duration::from_secs(1)).await;
-        assert!(operations.allow_query());
-    }
-
     #[test]
     fn pending_is_private_and_reserved_until_completion_or_expiry() {
         let operations = Operations::default();
@@ -151,16 +114,15 @@ mod tests {
             operations.reserve(a.clone(), id, "one".into()),
             Admission::Existing(_)
         ));
-        for _ in 1..SUBJECT_LIMIT {
+        for _ in 0..300 {
             assert!(matches!(
                 operations.reserve(a.clone(), Uuid::new_v4(), "new".into()),
                 Admission::New(_)
             ));
         }
-        assert!(matches!(
-            operations.reserve(a.clone(), Uuid::new_v4(), "full".into()),
-            Admission::Full
-        ));
+        for _ in 0..300 {
+            assert!(operations.get(a.clone(), id).is_some());
+        }
         first.0.set((now() - RETENTION, Outcome::Rejected)).unwrap();
         assert!(operations.get(a.clone(), id).is_none());
         assert!(matches!(
