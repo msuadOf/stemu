@@ -24,20 +24,26 @@ test("日终写盘失败保持 blocked，迟到较晚成功不得冒充耐久，
   };
   const substrate = { module: {}, memory: {}, layout: {}, diagnostics: false } as unknown as FacadeSubstrate;
   try {
-    await client.attach(1, bindings, 2, substrate, error => warnings.push(error.message));
+    let resumes = 0;
+    await client.attach(1, bindings, 2, substrate, error => warnings.push(error.message), () => resumes++);
+    FakeWorker.instance.deliver({ type: "stored", seq: "5" });
+    FakeWorker.instance.deliver({ type: "stored", seq: "5" });
+    assert.equal(resumes, 1, "重复收据只能唤醒一次");
     const inFlight = client.waitIdle(1, bindings);
     FakeWorker.instance.deliver({ type: "writeFailed", seq: "10", message: "磁盘暂不可用" });
     await assert.rejects(inFlight, /10.*磁盘暂不可用/);
     await assert.rejects(client.waitIdle(1, bindings), /10.*磁盘暂不可用/);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /10.*磁盘暂不可用/);
-    assert.deepEqual(receipts, [10n]);
+    assert.deepEqual(receipts, [5n, 10n]);
+    assert.equal(resumes, 1);
 
     latest = "20";
     await assert.rejects(client.waitIdle(1, bindings), /10.*磁盘暂不可用/);
     FakeWorker.instance.deliver({ type: "stored", seq: "20" });
     await assert.rejects(client.waitIdle(1, bindings), /blocked/);
-    assert.deepEqual(receipts, [10n]);
+    assert.deepEqual(receipts, [5n, 10n]);
+    assert.equal(resumes, 1);
     await assert.rejects(async () => { await client.close(); }, /blocked/);
   } finally {
     if (original === undefined) Reflect.deleteProperty(globalThis, "Worker");

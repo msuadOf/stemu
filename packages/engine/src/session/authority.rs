@@ -579,6 +579,13 @@ where
         };
         return reject_manual(error, failure);
     }
+    // 手工命令不能占住处理归档收据的线程，也不能先提交再丢失候选。
+    if port.archive_backpressured() {
+        return reject_manual(
+            SessionError::InvalidSave(crate::error::ValidationFault::bare(1291)),
+            None,
+        );
+    }
     match runner::manual::manual_civil(port.session_mut(), pause) {
         Ok((update, paused)) => {
             port.authority().civil_committed();

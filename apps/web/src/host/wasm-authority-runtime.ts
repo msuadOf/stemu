@@ -111,6 +111,10 @@ export class WasmAuthorityRuntime {
     this.timer = null;
   }
 
+  archiveReady(): void {
+    if (this.running && this.timer === null) this.wake();
+  }
+
   private wake(): void {
     if (!this.running) return;
     this.cancelPending();
@@ -131,10 +135,11 @@ export class WasmAuthorityRuntime {
       const [handle, wasm] = this.requireMarket();
       const result = wasm.market_runner_turn(handle);
       if (result === null || typeof result !== "object" || Array.isArray(result)) throw new Error("Rust 推进回执不是对象");
-      const { delayMs, running, committedTicks } = result as Record<string, unknown>;
+      const { delayMs, running, committedTicks, waitingForArchive } = result as Record<string, unknown>;
       if (typeof running !== "boolean" || typeof committedTicks !== "number" || !Number.isSafeInteger(committedTicks) || committedTicks < 0
         || (delayMs !== null && (typeof delayMs !== "number" || !Number.isFinite(delayMs) || delayMs < 0))
-        || running !== (delayMs !== null)) {
+        || (waitingForArchive !== undefined && typeof waitingForArchive !== "boolean")
+        || (waitingForArchive === true ? !running || delayMs !== null : running !== (delayMs !== null))) {
         throw new Error("Rust 推进回执的 WakePlan 非法");
       }
       this.running = running;

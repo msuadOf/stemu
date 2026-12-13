@@ -562,6 +562,12 @@ impl DrivePort for DriverPort<'_> {
     fn session_mut(&mut self) -> &mut ProtocolSession {
         self.session
     }
+    fn archive_backpressured(&self) -> bool {
+        self.drive
+            .archive
+            .as_ref()
+            .is_some_and(|archive| archive.backpressured())
+    }
     fn command_pending(&self) -> bool {
         self.drive.handled_control != self.drive.control.load()
     }
@@ -595,6 +601,7 @@ fn stage_civil_checkpoint(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TurnResult {
+    waiting_for_archive: bool,
     delay_ms: Option<f64>,
     running: bool,
     committed_ticks: u64,
@@ -620,7 +627,13 @@ pub fn market_runner_turn(handle: u32) -> Result<JsValue, JsValue> {
                     }
                 }
             }
+            let waiting_for_archive = drive.pacing.is_running()
+                && drive
+                    .archive
+                    .as_ref()
+                    .is_some_and(|archive| archive.backpressured());
             let delay_ms = match drive.pacing.cadence.wake_plan() {
+                _ if waiting_for_archive => None,
                 WakePlan::Idle => None,
                 WakePlan::Immediate => Some(0.0),
                 WakePlan::At(deadline) => Some(
@@ -631,6 +644,7 @@ pub fn market_runner_turn(handle: u32) -> Result<JsValue, JsValue> {
                 ),
             };
             to_js(&TurnResult {
+                waiting_for_archive,
                 delay_ms,
                 running: drive.pacing.is_running(),
                 committed_ticks: session.tick() - before,

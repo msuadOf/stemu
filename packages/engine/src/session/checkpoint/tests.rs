@@ -232,3 +232,29 @@ fn earlier_success_remains_durable_when_a_later_enqueue_is_blocked() {
     assert!(authority.is_blocked());
     assert!(authority.ensure_drained().is_err());
 }
+
+#[test]
+fn 归档空位只由有效的队头耐久回执释放() {
+    let (_, _, mut captured) = captured_days();
+    let first = captured.key;
+    let mut authority = ArchiveAuthority::new(first.generation, first.writer_epoch);
+    for _ in 0..MAX_PENDING_CHECKPOINTS {
+        assert!(!authority.backpressured());
+        authority
+            .stage_captured(captured.clone(), |_| Ok(()))
+            .unwrap();
+        captured.key.seq += 1;
+        captured.key.settled_date = captured.key.settled_date.next().unwrap();
+    }
+    assert!(authority.backpressured());
+    assert!(!authority.is_blocked());
+    let mut stale = first;
+    stale.generation += 1;
+    assert_eq!(authority.complete(stale, Ok(())), ReceiptOutcome::Stale);
+    assert!(authority.backpressured());
+    assert_eq!(authority.complete(first, Ok(())), ReceiptOutcome::Durable);
+    assert!(!authority.backpressured());
+    authority.stage_captured(captured, |_| Ok(())).unwrap();
+    assert!(authority.backpressured());
+    assert!(!authority.is_blocked());
+}

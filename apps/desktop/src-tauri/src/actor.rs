@@ -1226,6 +1226,7 @@ impl<R: Runtime> SessionActor<R> {
     async fn run(mut self) {
         loop {
             let plan = match self.pacing.cadence.wake_plan() {
+                _ if self.archive_backpressured() => WaitPlan::Idle,
                 WakePlan::Idle => WaitPlan::Idle,
                 WakePlan::At(deadline) => WaitPlan::At(deadline),
                 WakePlan::Immediate => WaitPlan::Yield,
@@ -2005,6 +2006,9 @@ impl<R: Runtime> DrivePort for SessionActor<R> {
         &mut self.game
     }
 
+    fn archive_backpressured(&self) -> bool {
+        self.archive_order.backpressured()
+    }
     fn command_pending(&self) -> bool {
         self.cmd_rx.is_closed() || !self.cmd_rx.is_empty()
     }

@@ -122,6 +122,8 @@ function attachCheckpoint(): Promise<void> | undefined {
     if (closingSession || generation !== slot.readGeneration()) return;
     // 归档客户端已将故障交回 Rust authority，并按发布序列交付；这里只取消 JS 唤醒。
     loop.suspend();
+  }, () => {
+    if (!closingSession && generation === slot.readGeneration()) loop.archiveReady();
   });
 }
 

@@ -49,7 +49,7 @@ class CheckpointConnection {
 
   constructor(
     worker: Worker, handle: number, bindings: CheckpointBindings, generation: number, writerEpoch: bigint,
-    substrate: FacadeSubstrate, report: ReportArchiveError,
+    substrate: FacadeSubstrate, report: ReportArchiveError, onDurable?: () => void,
   ) {
     this.report = report;
     let ready!: () => void, failReady!: (error: Error) => void, exit!: () => void;
@@ -117,6 +117,7 @@ class CheckpointConnection {
           else waiter.reject(writeFailure);
         }
         if (writeFailure !== null) this.report(writeFailure, "item");
+        else onDurable?.();
       } else if (value.type === "closed" && this.phase === "closing") {
         this.phase = "closed";
         this.clean = true;
@@ -190,7 +191,7 @@ export class WasmCheckpointClient {
 
   attach(
     handle: number, wasm: unknown, generation: number, substrate: FacadeSubstrate,
-    report: ReportArchiveError,
+    report: ReportArchiveError, onDurable?: () => void,
   ): Promise<void> | undefined {
     // 直接执行的 Node 桩没有 Worker；Vite 浏览器构建的真实路径必须具备完整 ABI。
     if (import.meta.env === undefined && typeof Worker === "undefined") return;
@@ -203,7 +204,7 @@ export class WasmCheckpointClient {
     const worker = spawnModuleWorker(browserWorkerEntry(source, import.meta.url, workerAssets), "stock-game:checkpoint");
     if (this.writerEpoch === 0xffffffffffffffffn) throw new Error("归档 writer epoch 已耗尽");
     this.writerEpoch += 1n;
-    this.current = new CheckpointConnection(worker, handle, bindings as CheckpointBindings, generation, this.writerEpoch, substrate, report);
+    this.current = new CheckpointConnection(worker, handle, bindings as CheckpointBindings, generation, this.writerEpoch, substrate, report, onDurable);
     return this.current.waitReady();
   }
 

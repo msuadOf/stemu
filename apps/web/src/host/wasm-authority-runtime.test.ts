@@ -101,3 +101,18 @@ test("换代仅暂停JS唤醒，不改旧Rust运行意图或覆盖新authority�
   f.runtime.bind(8, f.bindings);
   assert.deepEqual(f.controls, ["bind:8"]);
 });
+
+test("归档积压时等待真实收据，不空转，暂停后迟到收据不能重启", () => {
+  const f = fixture();
+  f.runtime.start();
+  f.result({ delayMs: null, running: true, waitingForArchive: true, committedTicks: 2 });
+  f.next().callback();
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.work.size, 0);
+  f.runtime.archiveReady();
+  assert.equal(f.work.size, 1);
+  f.next().callback();
+  f.runtime.stop();
+  f.runtime.archiveReady();
+  assert.equal(f.work.size, 0);
+});

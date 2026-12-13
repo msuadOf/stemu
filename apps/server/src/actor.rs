@@ -1758,6 +1758,7 @@ impl SessionActor {
         info!(session = %self.session_id, "session actor started");
         loop {
             let wait_plan = match self.pacing.cadence.wake_plan() {
+                _ if self.archive_backpressured() => WaitPlan::Idle,
                 WakePlan::Idle => WaitPlan::Idle,
                 WakePlan::At(deadline) => WaitPlan::At(deadline),
                 WakePlan::Immediate => WaitPlan::Yield,
@@ -3108,6 +3109,9 @@ impl DrivePort for SessionActor {
         &mut self.game
     }
 
+    fn archive_backpressured(&self) -> bool {
+        self.archive_order.backpressured()
+    }
     fn command_pending(&self) -> bool {
         !self.cmd_rx.is_empty()
     }

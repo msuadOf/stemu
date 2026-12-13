@@ -255,6 +255,10 @@ pub trait DrivePort {
     fn session(&self) -> &ProtocolSession;
     fn session_mut(&mut self) -> &mut ProtocolSession;
     fn command_pending(&self) -> bool;
+    /// 日终归档暂时没有空位时，等待收据后再提交下一自然日。
+    fn archive_backpressured(&self) -> bool {
+        false
+    }
     fn stage_tick_batch(&mut self, batch: TickBatch) -> Result<(), Self::Error>;
     fn stage_civil(&mut self, update: CivilUpdate, barrier_paused: bool)
         -> Result<(), Self::Error>;
@@ -320,7 +324,7 @@ pub fn run_cycle<P: DrivePort>(
         port.stage_tick_batch(batch).map_err(CycleError::Stage)?;
     }
 
-    while !port.command_pending() {
+    while !port.command_pending() && !port.archive_backpressured() {
         match port.session().civil_day_ready() {
             Ok(false) => break,
             Ok(true) => (),

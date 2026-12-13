@@ -233,6 +233,10 @@ impl ArchiveAuthority {
     pub fn is_blocked(&self) -> bool {
         self.blocked.is_some()
     }
+    /// 已入队的候选收到回执就释放空位，不改变运行意图或故障状态。
+    pub fn backpressured(&self) -> bool {
+        self.order.pending.len() >= MAX_PENDING_CHECKPOINTS
+    }
     pub fn blocked_reason(&self) -> Option<&str> {
         self.blocked.as_deref()
     }

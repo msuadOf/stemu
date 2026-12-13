@@ -61,6 +61,7 @@ struct Probe {
     tick_cost: Duration,
     staged: Vec<super::super::protocol::EngineUpdate>,
     control_after: Option<u64>,
+    archive_full: bool,
     fail_after: Option<u64>,
 }
 
@@ -74,6 +75,7 @@ impl Probe {
             tick_cost: ms(5),
             staged: Vec::new(),
             control_after: None,
+            archive_full: false,
             fail_after: None,
         }
     }
@@ -87,6 +89,9 @@ impl DrivePort for Probe {
     }
     fn session_mut(&mut self) -> &mut ProtocolSession {
         &mut self.session
+    }
+    fn archive_backpressured(&self) -> bool {
+        self.archive_full
     }
     fn command_pending(&self) -> bool {
         self.control_after == Some(self.session.tick())
@@ -301,4 +306,23 @@ fn 共同完成阶段暂停重置采样而失败保留最后采样() {
         pacing.refresh_metrics(4, later).actual_multiplier,
         Some(0.0)
     );
+}
+
+#[test]
+fn 归档积压时停在日界且收到回执后只结算一次() {
+    let mut port = Probe::new(2);
+    let pause = PausePreferences {
+        pause_after_close: true,
+        pause_before_open: false,
+    };
+    port.archive_full = true;
+    let permit = Permit::for_explicit_limit(10);
+    run_cycle(&mut port, permit, pause).unwrap();
+    assert_eq!(port.session.tick(), 2);
+    assert!(port.session.civil_day_ready().unwrap());
+    assert_eq!(port.staged.len(), 1);
+    port.archive_full = false;
+    assert!(run_cycle(&mut port, permit, pause).unwrap().paused);
+    assert_eq!(port.staged.len(), 2);
+    assert_eq!(port.session.tick(), 2);
 }

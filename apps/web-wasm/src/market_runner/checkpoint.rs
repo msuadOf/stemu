@@ -74,6 +74,9 @@ impl ArchivePort {
     pub fn trace(&self) -> engine::session::checkpoint::ArchiveTrace {
         self.order.trace()
     }
+    pub fn backpressured(&self) -> bool {
+        self.order.backpressured()
+    }
     pub fn is_blocked(&self) -> bool {
         self.order.is_blocked()
     }
