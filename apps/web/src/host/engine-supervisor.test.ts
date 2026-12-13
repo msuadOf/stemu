@@ -102,6 +102,8 @@ test("main 端监听与 start 先于 child bootstrap，真实句柄在 ready 前
   const bootstrap = f.children[0].sent[0] as Record<string, unknown>;
   assert.equal(bootstrap.controlPort, f.channels[1].port2);
   assert.equal(bootstrap.memory, f.memory);
+  f.clock.advance(15000);
+  assert.equal(f.failures.length, 0);
   f.ready();
   assert.equal(Atomics.load(f.words, slotWordOffset(0)) >>> 0, encodeW(0, SlotState.Ok, 29));
   f.supervisor.dispose();

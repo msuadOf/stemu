@@ -154,7 +154,6 @@ export function createPrimarySupervisor(options: PrimarySupervisorOptions) {
     if (!resources.delete(resource.worker)) return;
     const errors: unknown[] = [];
     function attempt(action: () => void): void { try { action(); } catch (error) { errors.push(error); } }
-    if (resource.readyTimer !== undefined) { const timer = resource.readyTimer; resource.readyTimer = undefined; attempt(() => timers.clearTimeout(timer)); }
     for (const [target, type, listener] of resource.listeners) attempt(() => target.removeEventListener(type, listener));
     resource.listeners.length = 0;
     attempt(() => resource.port?.close());
@@ -417,7 +416,7 @@ export function createPrimarySupervisor(options: PrimarySupervisorOptions) {
     const identity = Object.freeze({ workerId: allocated.workerId, slot, gen });
     if (recordAddr !== undefined) records.push({ address: recordAddr, identity });
     if (!substrate) throw new Error("槽位 Worker 缺少 substrate");
-    startSlotWorker({ options, timers, resources, substrate, attach, spawnFailed }, identity, runtimeName, recordAddr);
+    startSlotWorker({ options, substrate, attach, spawnFailed }, identity, runtimeName, recordAddr);
   }
   async function configurePool(port: MessagePort, substrate: FacadeSubstrate): Promise<void> {
     const adapter = options.poolAdapter?.(substrate.diagnostics);
@@ -537,7 +536,6 @@ export function createPrimarySupervisor(options: PrimarySupervisorOptions) {
       }
       case "facadeChildReady": {
         if (!identityMatches(resource, message) || resource.ready) throw new Error("child ready 身份不匹配或重复");
-        if (resource.readyTimer !== undefined) { timers.clearTimeout(resource.readyTimer); resource.readyTimer = undefined; }
         registerChild(protocol, message.workerId, message.slot, message.gen);
         const outcome = answerOk(arena(), message.slot, message.gen, message.workerId, {
           onMessageEntry() {}, onAfterAcquire() {}, onTerminateLateChild() { cleanup(resource, true); },
@@ -777,7 +775,7 @@ export function createPrimarySupervisor(options: PrimarySupervisorOptions) {
       return { disposed, children: [...resources.values()].filter((resource) => resource.role === "child").length,
         workers: resources.size, ports: [...resources.values()].reduce((count, resource) => count + (resource.port === undefined ? 0 : 1) + (resource.localPort === undefined ? 0 : 1), 0),
         protocolEntries: protocol.manifest.size, pendingRecovery: protocol.pendingRecovery.length,
-        timers: (sweepTimer === undefined ? 0 : 1) + (deathTimer === undefined ? 0 : 1) + [...resources.values()].filter((resource) => resource.readyTimer !== undefined).length };
+        timers: (sweepTimer === undefined ? 0 : 1) + (deathTimer === undefined ? 0 : 1) };
     },
   };
 }

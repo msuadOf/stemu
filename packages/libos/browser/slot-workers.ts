@@ -13,7 +13,6 @@ export interface Resource {
   readonly port?: MessagePort;
   localPort?: MessagePort;
   readonly listeners: Array<readonly [EventTarget, string, EventListener]>;
-  readyTimer?: number;
   ready: boolean;
   quiescent?: boolean;
   doneObservedAt?: number;
@@ -21,15 +20,13 @@ export interface Resource {
 
 interface SlotOwner {
   options: PrimarySupervisorOptions;
-  timers: SupervisorTimers;
-  resources: ReadonlyMap<Worker, Resource>;
   substrate: FacadeSubstrate;
   attach(worker: Worker, role: "child", identity: FacadeThreadIdentity): Resource;
   spawnFailed(resource: Resource | undefined, identity: FacadeThreadIdentity, code: keyof typeof FacadeSpawnError, error: unknown): void;
 }
 
 export function startSlotWorker(
-  { options, timers, resources, substrate, attach, spawnFailed }: SlotOwner,
+  { options, substrate, attach, spawnFailed }: SlotOwner,
   identity: FacadeThreadIdentity, runtimeName: string, recordAddr?: number,
 ): void {
   const { slot, gen, workerId } = identity;
@@ -44,10 +41,6 @@ export function startSlotWorker(
   if (resource.localPort === undefined) throw new Error("child bootstrap 资源不完整");
   options.onLifecycleObservation?.({ type: "childSpawn", ...identity, name: childName, runtimeName });
   const message: FacadeChildBootstrapMessage = { type: "facadeChildBootstrap", ...substrate, ...identity, controlPort: resource.localPort };
-  resource.readyTimer = timers.setTimeout(() => {
-    resource.readyTimer = undefined;
-    if (resources.has(worker)) spawnFailed(resource, identity, "SCRIPT_LOAD", new Error("child ready 超过 10000ms"));
-  }, 10000);
   try {
     worker.postMessage(message, [resource.localPort]);
     resource.localPort = undefined;

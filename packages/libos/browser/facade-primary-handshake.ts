@@ -5,27 +5,17 @@ import { parseFacadePrimaryConfigured } from "./facade-primary-protocol.ts";
 import type { WasmWaitAbortLayout } from "./wasm-wait-abort.ts";
 import type { WasmWaitDeathLayout } from "./wasm-wait-death.ts";
 
-interface HandshakeTimers {
-  setTimeout(callback: () => void, milliseconds: number): number;
-  clearTimeout(id: number): void;
-}
 /** 只在 primary 初始化期等一次主线程确认；运行期 spawn/join 不依赖 JS 收件。 */
-export function createFacadePrimaryHandshake(options: { readonly port: MessagePort; readonly onFailure: (error: unknown) => void; readonly timers?: HandshakeTimers }) {
+export function createFacadePrimaryHandshake(options: { readonly port: MessagePort; readonly onFailure: (error: unknown) => void; }) {
   const { port, onFailure } = options;
-  const timers = options.timers === undefined ? {
-    setTimeout: (callback: () => void, milliseconds: number) => globalThis.setTimeout(callback, milliseconds) as unknown as number,
-    clearTimeout: (id: number) => globalThis.clearTimeout(id),
-  } : options.timers;
   let poolMemory: WebAssembly.Memory | undefined;
   let started = false, configured = false, poolConfigured = false, closed = false;
   let memoryStarted = false, memoryRegistered = false;
   let deathStarted = false, deathRegistered = false;
-  let timer: number | undefined;
   let resolve: (() => void) | undefined, reject: ((error: unknown) => void) | undefined;
   function close(): void {
     if (closed) return;
     closed = true; configured = false; poolConfigured = false;
-    if (timer !== undefined) { timers.clearTimeout(timer); timer = undefined; }
     port.removeEventListener("message", receive); port.removeEventListener("messageerror", messageError); port.close();
   }
   function fail(error: unknown): void {
@@ -42,7 +32,6 @@ export function createFacadePrimaryHandshake(options: { readonly port: MessagePo
         const source = value as Record<string, unknown>;
         if (!memoryStarted || memoryRegistered || started || Object.keys(source).sort().join(",") !== "allocationId,type" || source.allocationId !== 1) throw new Error("Memory 登记确认提前、重复或身份错误");
         memoryRegistered = true;
-        if (timer !== undefined) { timers.clearTimeout(timer); timer = undefined; }
         const done = resolve; resolve = undefined; reject = undefined; done?.();
         return;
       }
@@ -50,7 +39,6 @@ export function createFacadePrimaryHandshake(options: { readonly port: MessagePo
         const source = value as Record<string, unknown>;
         if (!deathStarted || deathRegistered || started || Object.keys(source).sort().join(",") !== "allocationId,type" || source.allocationId !== 1) throw new Error("primary DEATH 登记确认提前、重复或身份错误");
         deathRegistered = true;
-        if (timer !== undefined) { timers.clearTimeout(timer); timer = undefined; }
         const done = resolve; resolve = undefined; reject = undefined; done?.();
         return;
       }
@@ -62,7 +50,6 @@ export function createFacadePrimaryHandshake(options: { readonly port: MessagePo
         poolConfigured = true;
       }
       configured = true;
-      if (timer !== undefined) { timers.clearTimeout(timer); timer = undefined; }
       const done = resolve; resolve = undefined; reject = undefined; done?.();
     } catch (error) { fail(error); }
   }
@@ -77,7 +64,6 @@ export function createFacadePrimaryHandshake(options: { readonly port: MessagePo
       memoryStarted = true;
       return new Promise<void>((done, failed) => {
         resolve = done; reject = failed;
-        timer = timers.setTimeout(() => fail(new Error("primary Memory 登记等待超过 10000ms")), 10000);
         try { port.postMessage({ type: "facadePrimaryMemory", allocationId: 1, memory }); }
         catch (error) { fail(error); }
       });
@@ -87,7 +73,6 @@ export function createFacadePrimaryHandshake(options: { readonly port: MessagePo
       deathStarted = true;
       return new Promise<void>((done, failed) => {
         resolve = done; reject = failed;
-        timer = timers.setTimeout(() => fail(new Error("primary DEATH 登记等待超过 10000ms")), 10000);
         try { port.postMessage({ type: "facadePrimaryDeath", allocationId: 1, primary }); }
         catch (error) { fail(error); }
       });
@@ -100,7 +85,6 @@ export function createFacadePrimaryHandshake(options: { readonly port: MessagePo
       started = true;
       return new Promise<void>((done, failed) => {
         resolve = done; reject = failed;
-        timer = timers.setTimeout(() => fail(new Error("primary configured 等待超过 10000ms")), 10000);
         try {
           // 已登记 Memory 时不再跨消息 clone wrapper；控制端阶段就是一次分配权威。
           port.postMessage(memoryRegistered

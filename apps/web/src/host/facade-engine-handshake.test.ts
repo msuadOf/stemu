@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import { createFacadePrimaryHandshake } from "./facade-engine-handshake.ts";
 import { HEADER_WORDS, SLOT_STRIDE, JOIN_STRIDE } from "./facade-slot-protocol.ts";
 
@@ -11,21 +11,20 @@ class Port extends EventTarget {
   emit(value: unknown) { this.dispatchEvent(new MessageEvent("message", { data: value })); }
 }
 function fixture() {
-  const port = new Port(), failures: unknown[] = [], timers = new Map<number, () => void>();
-  let id = 0;
-  const handshake = createFacadePrimaryHandshake({ port: port as unknown as MessagePort, onFailure: (error) => { failures.push(error); }, timers: { setTimeout: (callback) => { timers.set(++id, callback); return id; }, clearTimeout: (timer) => { timers.delete(timer); } } });
+  const port = new Port(), failures: unknown[] = [];
+  const handshake = createFacadePrimaryHandshake({ port: port as unknown as MessagePort, onFailure: (error) => { failures.push(error); } });
   const substrate = { module: new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])), memory: new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true }), layout: { baseAddr: 0, headerWords: HEADER_WORDS, slotStride: SLOT_STRIDE, joinStride: JOIN_STRIDE, capacity: 4, genBits: 29 }, diagnostics: false };
-  return { port, failures, timers, handshake, substrate };
+  return { port, failures, handshake, substrate };
 }
 
-test("engine 未 configured 时不可 create/ingress；确认前有界等待且保持同一共享身份", { timeout: 10000 }, async () => {
+test("engine 未 configured 时不可 create/ingress；确认前等待且保持同一共享身份", { timeout: 10000 }, async () => {
   const f = fixture(); assert.throws(() => f.handshake.assertConfigured(), /configured/);
   const waiting = f.handshake.configure(f.substrate);
-  assert.equal(f.port.starts, 1); assert.equal(f.timers.size, 1);
+  assert.equal(f.port.starts, 1);
   assert.equal((f.port.sent[0] as Record<string, unknown>).memory, f.substrate.memory);
   assert.throws(() => f.handshake.assertConfigured(), /configured/);
   f.port.emit({ type: "facadePrimaryConfigured" }); await waiting;
-  assert.doesNotThrow(() => f.handshake.assertConfigured()); assert.equal(f.timers.size, 0);
+  assert.doesNotThrow(() => f.handshake.assertConfigured());
   f.handshake.dispose(); assert.equal(f.port.closes, 1);
 });
 
@@ -48,13 +47,21 @@ test("engine 重复 configured 立即可见失败并关闭本人控制端", { ti
   assert.throws(() => f.handshake.assertConfigured()); assert.equal(f.port.closes, 1);
 });
 
-test("engine configured 等待超时或发送抛错均显式 reject 并清端/计时器", { timeout: 10000 }, async () => {
-  const f = fixture(), waiting = f.handshake.configure(f.substrate);
-  [...f.timers.values()][0](); await assert.rejects(waiting, /10000ms/);
-  assert.equal(f.timers.size, 0); assert.equal(f.port.closes, 1);
+test("engine configured 慢确认仍有效，发送抛错须显式失败", { timeout: 10000 }, async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture(), waiting = f.handshake.configure(f.substrate);
+    vi.advanceTimersByTime(15_000);
+    f.port.emit({ type: "facadePrimaryConfigured" });
+    await waiting;
+    f.handshake.dispose();
+    assert.equal(f.port.closes, 1);
+  } finally {
+    vi.useRealTimers();
+  }
   const g = fixture(); g.port.postError = new Error("substrate post failed");
   await assert.rejects(g.handshake.configure(g.substrate), /substrate post failed/);
-  assert.equal(g.timers.size, 0); assert.equal(g.port.closes, 1);
+ assert.equal(g.port.closes, 1);
 });
 
 test("不可字符串化的 post 异常在 reject 前仍关闭端与计时器", { timeout: 10000 }, async () => {
@@ -65,7 +72,7 @@ test("不可字符串化的 post 异常在 reject 前仍关闭端与计时器", 
   // 此层尚未跨消息边界；保留原值交既有 a29 reporter，而不先字符串化丢型。
   await assert.rejects(f.handshake.configure(f.substrate), (failure) => failure === error);
   assert.equal(conversions, 0);
-  assert.equal(f.port.closes, 1); assert.equal(f.timers.size, 0);
+  assert.equal(f.port.closes, 1);
 });
 
 test("确认后 failure callback 抛错前已清理，dispose 后迟到确认不复活", { timeout: 10000 }, async () => {
@@ -74,7 +81,6 @@ test("确认后 failure callback 抛错前已清理，dispose 后迟到确认不
   const handshake = createFacadePrimaryHandshake({
     port: { addEventListener: (type: string, listener: (event: { data?: unknown }) => void) => { listeners.set(type, listener); }, removeEventListener: (type: string) => { listeners.delete(type); }, start() {}, close() { closes++; }, postMessage() {} } as unknown as MessagePort,
     onFailure() { assert.equal(closes, 1); throw expected; },
-    timers: { setTimeout: () => 1, clearTimeout() {} },
   });
   const receive = listeners.get("message")!;
   const waiting = handshake.configure(fixture().substrate);
@@ -88,10 +94,10 @@ test("等待中 dispose 显式 reject，重复 configure/messageerror 不留下�
   const f = fixture(); const waiting = f.handshake.configure(f.substrate);
   assert.throws(() => f.handshake.configure(f.substrate), /一次/);
   f.handshake.dispose(); await assert.rejects(waiting, /dispose/);
-  f.port.emit({ type: "facadePrimaryConfigured" }); assert.equal(f.port.closes, 1); assert.equal(f.timers.size, 0);
+  f.port.emit({ type: "facadePrimaryConfigured" }); assert.equal(f.port.closes, 1);
   const g = fixture(), pending = g.handshake.configure(g.substrate);
   g.port.dispatchEvent(new Event("messageerror")); await assert.rejects(pending, /messageerror/);
-  assert.equal(g.port.closes, 1); assert.equal(g.timers.size, 0);
+  assert.equal(g.port.closes, 1);
 });
 
 test("configured 含真实 pool 时才发布 poolReady 证明", { timeout: 10000 }, async () => {

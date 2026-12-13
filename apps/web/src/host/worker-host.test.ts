@@ -109,6 +109,10 @@ for (const scenario of ["consumerReject", "initializationTimeout", "staleEnqueue
         await drainLegacyPorts();
         vi.advanceTimersByTime(30_000);
         await drainLegacyPorts();
+        assert.equal(engine.terminations, 0);
+        assert.equal(intake.terminations, 0);
+        vi.advanceTimersByTime(90_000);
+        await drainLegacyPorts();
         vi.advanceTimersByTime(2_001);
         await drainLegacyPorts();
         await rejected;
