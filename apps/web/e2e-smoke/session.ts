@@ -11,7 +11,7 @@ export const test = base.extend<{ game: Locator }>({
     expect((await page.pageErrors()).map(error => error.message), "页面出现未捕获异常").toEqual([]);
   },
   game: async ({ page }, runTest, info) => {
-    const server = info.project.name === "remote" ? await startServer(info.outputPath("market.sqlite")) : null;
+    const server = ["remote", "remote-days"].includes(info.project.name) ? await startServer(info.outputPath("market.sqlite")) : null;
     try {
       if (server) {
         await page.getByRole("radio", { name: "远程 Server" }).check();

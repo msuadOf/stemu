@@ -9,13 +9,14 @@ const web = resolve(root, "apps/web");
 const dist = resolve(web, ".tmp/smoke/dist");
 const [target, ...args] = process.argv.slice(2);
 const projects = {
+  days: ["wasm-days", "remote-days"],
   wasm: ["startup", "wasm"],
   remote: ["remote"],
   browser: ["startup", "wasm", "remote"],
   desktop: ["desktop"],
   all: ["startup", "wasm", "remote", "desktop"],
 };
-if (!Object.hasOwn(projects, target)) throw new Error("请选择 wasm、remote、browser、desktop 或 all");
+if (!Object.hasOwn(projects, target)) throw new Error("请选择 days、wasm、remote、browser、desktop 或 all");
 const selected = projects[target];
 const desktop = selected.includes("desktop");
 const env = { ...process.env, SMOKE_TARGET: target, CARGO_TARGET_DIR: resolve(root, "target") };
@@ -30,7 +31,7 @@ function run(command, argv, cwd = root, overrides = {}) {
 run(process.execPath, ["node_modules/vite/bin/vite.js", "build", "--mode", "production", "--outDir", dist], web);
 const jobs = Math.min(12, availableParallelism());
 const cargo = ["build", "--locked", "--profile", "smoke", "--jobs", String(jobs)];
-if (selected.includes("remote") && !env.SMOKE_SERVER_BIN) {
+if (selected.some(name => name === "remote" || name === "remote-days") && !env.SMOKE_SERVER_BIN) {
   console.log(`Server 编译并发数 ${jobs}`);
   run("cargo", [...cargo, "-p", "server", "--bin", "server"]);
 }

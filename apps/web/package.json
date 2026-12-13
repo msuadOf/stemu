@@ -10,6 +10,7 @@
     "test": "node ../../scripts/run-web-tests.mjs",
     "test:e2e": "playwright test",
     "test:smoke": "node ../../scripts/run-long-validation.mjs 300000 -- node ../../scripts/run-ui-smoke.mjs browser",
+    "test:days": "node ../../scripts/run-long-validation.mjs 300000 -- node ../../scripts/run-ui-smoke.mjs days",
     "preview": "vite preview"
   },
   "dependencies": {
