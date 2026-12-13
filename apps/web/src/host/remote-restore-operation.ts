@@ -1,6 +1,4 @@
 import { fillRandomBytes, scheduleTimeout } from "../../../../packages/libos/browser/browser-transport.ts";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
 import { remotePost } from "./remote-request.ts";
 import type { RemoteRequestScope } from "./remote-request-scope.ts";
 import { RemoteRestoreFailure, parseRestoreCommit } from "./remote-restore.ts";
@@ -9,21 +7,17 @@ function operationId(): string {
   const bytes = fillRandomBytes(new Uint8Array(16));
   bytes[6] = (bytes[6] & 15) | 64;
   bytes[8] = (bytes[8] & 63) | 128;
-  const hex = bytesToHex(bytes);
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
 export async function trackedRestore(scope: RemoteRequestScope, fetcher: typeof fetch, base: string, token: string,
   session: string, slot: unknown, disposed: () => boolean): Promise<string> {
   const operation_id = operationId();
-  let raw: string | undefined;
-  try { raw = JSON.stringify(slot); }
+  if (slot === undefined) throw new RemoteRestoreFailure("rejected", "读档缺少 slot");
+  let post: RequestInit;
+  try { post = remotePost({ session_id: session, instance_id: session, operation_id, slot }, token); }
   catch (cause) { throw new RemoteRestoreFailure("rejected", "读档 slot 无法序列化，请求未发送", { cause }); }
-  if (raw === undefined) throw new RemoteRestoreFailure("rejected", "读档缺少 slot");
-  const digest = bytesToHex(sha256(new TextEncoder().encode(raw)));
-  const identity = { session_id: session, instance_id: session, operation_id };
-  const post = remotePost(identity, token);
-  post.body = JSON.stringify(identity).slice(0, -1) + ',"slot":' + raw + '}';
   post.headers = { ...post.headers, "x-session-restore-outcome": "commit-receipt-v1" };
 
   async function receipt(fetchFn: typeof fetch, url: string, init: RequestInit): Promise<string> {
@@ -37,7 +31,7 @@ export async function trackedRestore(scope: RemoteRequestScope, fetcher: typeof 
       throw new RemoteRestoreFailure("rejected", "服务端未受理读档：" + body.message);
     }
     if (!body || body.operation_id !== operation_id || body.session_id !== session ||
-      body.instance_id !== session || body.digest !== digest || body.outcome !== outcome) {
+      body.instance_id !== session || body.outcome !== outcome) {
       throw new RemoteRestoreFailure("unknown", "未取得属于本次读档的回执");
     }
     if (response.status === 409 && outcome === "rejected") throw new RemoteRestoreFailure("rejected", "服务端确认本次读档被拒绝");

@@ -43,7 +43,6 @@ test("Given CivilUpdate refresh history, when reduced, then it does not replay h
   assert.deepEqual(barrier.effects.map((effect) => effect.kind), ["civil-barrier", "civil-barrier"]);
   assert.deepEqual(barrier.state.intraday, []);
   assert.equal(barrier.state.accepted.size, 1, "日界只保留本次屏障，而非昨日的交易帧");
-  assert.match([...barrier.state.accepted.values()].join(""), /^[0-9a-f]{64}$/, "日界仅保留重放摘要");
 });
 
 test("日界清理旧帧以后，同游标的日界包仍可严格判重", () => {

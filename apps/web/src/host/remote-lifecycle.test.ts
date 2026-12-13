@@ -369,7 +369,6 @@ for (const scenario of ["own", "superseded", "wrong-instance", "expired", "rejec
       const outcome = scenario === "rejected" ? "rejected" : "committed";
       return Response.json({
         instance_id: scenario === "wrong-instance" ? "other" : "s", session_id: "s", operation_id: operation,
-        digest: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
         outcome, replacement: { previous_generation: "1", generation: "2" },
       }, { status: outcome === "rejected" ? 409 : 200, headers: { "x-session-restore-outcome": outcome } });
     });
@@ -404,9 +403,8 @@ function deferredResult<T>() {
   return { promise, resolve };
 }
 
-const emptySlotDigest = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 function operationReceipt(identity: object, outcome: "committed" | "rejected") {
-  return Response.json({ digest: emptySlotDigest, ...identity, outcome,
+  return Response.json({ ...identity, outcome,
     replacement: outcome === "committed" ? { previous_generation: "1", generation: "2" } : null },
   { status: outcome === "committed" ? 200 : 409, headers: { "x-session-restore-outcome": outcome } });
 }

@@ -1,5 +1,3 @@
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
 import { effectsFromFacts, civilBarrierEffects } from "./effects.ts";
 import { normalizeEngineUpdate } from "./normalize.ts";
 import { parseEngineUpdate } from "./parse.ts";
@@ -108,7 +106,7 @@ function appliedState(state: ProtocolState, generation: string, update: WireEngi
     snapshot: normalized.refresh.snapshot,
     securities: civil.refresh.securities,
     publicPublicationIds: civil.refresh.public_publication_ids,
-    // 日界只留下本次屏障的摘要用于重传验真，旧分时和重放正文一并释放。
+    // 日界清空旧分时与重放记录，只保留本次更新用于判重。
     intraday: [],
     accepted: new Map([[replayKey, canonical]]),
     playerWorkingOrders: {},
@@ -127,16 +125,15 @@ export function reduceEngineUpdate(
   validateEngineUpdate(update, state.catalogResolver);
   const range = updateRange(update);
   const canonical = canonicalEngineUpdate(update);
-  const replayValue = range.civil ? bytesToHex(sha256(new TextEncoder().encode(canonical))) : canonical;
   const normalizedUpdate = normalizeEngineUpdate(translateEngineUpdate(update, "EngineUpdate", state.catalogResolver));
-  if (exactRetry(state, range, replayValue)) {
+  if (exactRetry(state, range, canonical)) {
     return { kind: "exact-retry", state, update: normalizedUpdate, effects: [] };
   }
   validateMirrorOriginTransition(state, update);
   expectedCursor(state, range);
   return {
     kind: "applied",
-    state: appliedState(state, generation, update, replayValue, normalizedUpdate),
+    state: appliedState(state, generation, update, canonical, normalizedUpdate),
     update: normalizedUpdate,
     effects: updateEffects(normalizedUpdate),
   };
