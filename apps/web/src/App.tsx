@@ -25,7 +25,6 @@ import { FloatAllocationInput } from "./components/FloatAllocationInput.tsx";
 import { InitialAllocationSummary } from "./components/InitialAllocationSummary.tsx";
 import type { InitialAllocation } from "./host/initial-allocation.ts";
 import { FatalHostError, SpeedMetricsAlert } from "./app/HostStatusViews.tsx";
-import { isWasmMemoryTerminalFailure, WasmMemoryTerminalError } from "./app/WasmMemoryTerminalError.tsx";
 import type { DesktopView } from "./app/DesktopTerminal.tsx";
 import { WorkspaceGrid } from "./app/WorkspaceGrid.tsx";
 import type { SessionSetup } from "./types/engine";
@@ -44,7 +43,6 @@ import {
 } from "./store/store";
 import type { SessionRestorePolicy } from "./host/session-startup.ts";
 import { useSessionHostLifecycle, type SessionHostPlatform } from "./app/useSessionHostLifecycle.ts";
-import { MemoryHandoverPanel } from "./app/MemoryHandoverPanel.tsx";
 import { useSaveCommands } from "./app/useSaveCommands.ts";
 import { useTradingCommands } from "./app/useTradingCommands.ts";
 import { useSpeedMetricsPolling } from "./app/useSpeedMetricsPolling.ts";
@@ -404,14 +402,12 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     });
   }
 
-  const memoryHandoverPanel = useSessionHostLifecycle({ hostRef, initialSaveSourceRef, dayEndPersistenceRef, platform: startup, autoOrderMgrRef, sessionReplacementGateRef,
+  useSessionHostLifecycle({ hostRef, initialSaveSourceRef, dayEndPersistenceRef, platform: startup, autoOrderMgrRef, sessionReplacementGateRef,
     saveSelectionGenerationRef, playerOrderRefreshGateRef, hostUpdateRef, fatalHostErrorRef, stopStartupRef, returningToStartupRef,
     startupTarget, sessionSetup, speed, pauseAfterClose, pauseBeforeOpen, TRADING_E2E_MODE, pausePreferencesReady,
     malformedProtocolFixture,
     setIndicatorCalculator, configureMarketTiming, setActiveSetup, setStartDateDraft, setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setDeliveryModes, setDeliveryModeState,
     setNotice, pendingSessionNoticeRef, setReady, setError, onSpawnFailure, setHostBaselineReady, refreshPlayerOrders, getQuickArchive, connectProtocol,
-    onMemoryHandoverCancelled: () => onSelectHost(stopStartupRef.current),
-    loadMemoryHandoverFile: () => loadFromFile(() => dayEndPersistenceRef.current.beforeRead()),
     disconnectProtocol() {
       companyCoordinatorRef.current?.dispose();
       companyCoordinatorRef.current = null;
@@ -504,11 +500,9 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
 
   const selectHost = () => { void onSelectHost(stopStartupRef.current); };
 
-  if (isWasmMemoryTerminalFailure(error)) return <WasmMemoryTerminalError error={error} />;
   if (returningToStartup) {
     return <div className="app-loading"><p role="status" aria-live="polite">正在结束当前启动，等待已提交的日终存档写入完成；完成前不会启动另一局…</p></div>;
   }
-  if (memoryHandoverPanel !== null) return <div className="app-loading"><MemoryHandoverPanel {...memoryHandoverPanel} /></div>;
   if (error) {
     return <>
       <FatalHostError error={error} onRetry={() => window.location.reload()} gameTick={snapshotTick} gameGeneration={snapshotGeneration === null ? undefined : snapshotGeneration} />

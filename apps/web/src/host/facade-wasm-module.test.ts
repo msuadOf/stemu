@@ -40,7 +40,7 @@ function moduleImportingSharedMemory(maximumPages: number): WebAssembly.Module {
   return new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 2, body.length, ...body]));
 }
 
-test("1GiB 产品 shared memory 可链接到2GiB import，上界不兼容时显式 LinkError", () => {
+test("产品 shared memory 可链接到2GiB import，上界不兼容时显式 LinkError", () => {
   const productMemory = new WebAssembly.Memory({ initial: 1, maximum: WASM_PRODUCT_MEMORY_CAPACITY_PAGES, shared: true });
   const productModule = moduleImportingSharedMemory(32768);
   assert.doesNotThrow(() => new WebAssembly.Instance(productModule, { env: { memory: productMemory } }));

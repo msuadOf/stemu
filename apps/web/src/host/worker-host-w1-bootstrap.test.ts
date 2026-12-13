@@ -4,8 +4,7 @@ import { test } from "vitest";
 import { drain, fixture, setup } from "./worker-host-w1.test-support.ts";
 import { commandDayEndArchiveFixture } from "../app/command-host-test-fixture.ts";
 import { WasmDocumentMemoryOwner } from "./wasm-document-memory-owner.ts";
-import { WasmMemoryStorage } from "./wasm-memory-storage.ts";
-import { fixture as storageFixture, MiB } from "./wasm-memory-storage.test-support.ts";
+const MiB = 1024 ** 2;
 import { createEngineSupervisor } from "./engine-supervisor.ts";
 
 for (const invalid of [undefined, {}, { onSpawnFailure: null }, { onSpawnFailure: 7 }]) {
@@ -129,12 +128,11 @@ for (const initial of ["create", "restoreInitial"] as const) {
     try {
       if (initial === "create") f.launch();
       else {
-        const storage = storageFixture();
         // 可信 producer 的传输 fixture，不作为真实发布包能力证据。
-        const owner = new WasmDocumentMemoryOwner({ maximumBytes: storage.options.maximumBytes, reclaimBytes: storage.options.reclaimBytes,
+        const owner = new WasmDocumentMemoryOwner({
           readCapacity: () => ({ kind: "enforced-capacity", initialPages: 1024, maximumPages: 4096, liveUpperBoundBytes: 256 * MiB }),
           restoreCapabilities: { forArchive: () => ({ kind: "verified-package", wasmSha256: "a".repeat(64), glueSha256: "b".repeat(64), sourceSha256: "c".repeat(64), buildManifestSha256: "d".repeat(64), exports: ["restore_json", "facade_slot_init_for_restore_json", "restore_prepared", "clear_prepared_restore", "commit_session_replacement", "prepare_session_replacement", "fence_session_replacement", "wasm_tombstone_init_primary", "wasm_tombstone_bind_ingress", "start_wasm_reclaimer", "close_wasm_reclaimer", "world_runtime_abi_version", "init_wasm_wait", "wasm_wait_abort_layout", "wasm_wait_death_layout", "shutdown_session"] }) },
-          createStorage: (liveUpperBoundBytes) => new WasmMemoryStorage({ ...storage.options, liveUpperBoundBytes }) });
+        });
         const admission = owner.admit({ kind: "load", archive: commandDayEndArchiveFixture() });
         if (admission.kind !== "admitted" || admission.intent.kind !== "load") throw new Error("需要载入票");
         f.launch({ onSpawnFailure() {}, initialArchive: admission.intent.archive, memoryAdmissionTicket: admission.ticket });

@@ -42,10 +42,6 @@ export function createSessionStartup(tradingE2EMode: boolean) {
         checkWasmEnvironment: () => assertWasmEnvironment(browserWasmEnvironment()),
       });
     },
-    async waitAndReload() {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      window.location.reload();
-    },
     isDocumentHidden: () => document.hidden,
   };
 }

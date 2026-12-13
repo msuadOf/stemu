@@ -1,8 +1,6 @@
 import { setSpeed, store } from "../store/store.ts";
-import { useEffect, useState, type MutableRefObject } from "react";
-import { createMemoryHandoverSelection } from "./memory-handover-selection.ts";
-import type { MemoryHandoverPanelProps } from "./MemoryHandoverPanel.tsx";
-import type { HostTransitionOutcome, MemoryHandoverUI, SessionHostAdapter, SessionReload } from "../host/session-host-adapter.ts";
+import { useEffect, type MutableRefObject } from "react";
+import type { HostTransitionOutcome, SessionHostAdapter } from "../host/session-host-adapter.ts";
 import type { DeliveryMode, EngineHost } from "../host/engine-host.ts";
 import type { HostFailure, HostUpdate } from "../host/host-update.ts";
 import { createProtocolUpdate } from "../host/host-update.ts";
@@ -21,10 +19,9 @@ import type { DayEndPersistence } from "../save/day-end-persistence.ts";
 import type { InitialAllocation } from "../host/initial-allocation.ts";
 import { stepOnceAcrossCivilBoundaryForE2E } from "./e2e-tick-stepping.ts";
 
-export interface SessionHostLifecyclePorts extends MemoryHandoverUI {
+export interface SessionHostLifecyclePorts {
   hostRef: MutableRefObject<EngineHost | null>;
   hostSession: SessionHostAdapter;
-  onMemoryHandoverCancelled?(): void | Promise<void>;
   initialSaveSourceRef: MutableRefObject<InitialSaveSource<StrictSaveEnvelope>>;
   dayEndPersistenceRef: MutableRefObject<DayEndPersistence>;
   autoOrderMgrRef: MutableRefObject<AutoOrderManager | null>;
@@ -123,7 +120,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
         }
         await releasingHost;
       } catch (error) {
-        hostReleaseFailure = { error: hostReleaseFailure === undefined ? error : new AggregateError([hostReleaseFailure.error, error], "读取提交边界与宿主释放均失败") };
+        hostReleaseFailure = { error: hostReleaseFailure === undefined ? error : new AggregateError([hostReleaseFailure.error, error], "停止宿主与释放资源均失败") };
       }
       // 未结束的 create 仍可能晚到一个 host；该次 cleanup 不提前确认 Memory 释放。
       try {
@@ -173,18 +170,6 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
     return teardownTask;
   };
   const playerOrderRefreshGate = playerOrderRefreshGateRef.current;
-  const cancelMemoryHandover = async () => {
-    ending = true;
-    onRunning(false);
-    await releaseOwnedHost();
-    await ports.onMemoryHandoverCancelled?.();
-  };
-  const reloadWithNotice = async (reload: SessionReload) => {
-    onRunning(false);
-    setNotice(reload.notice);
-    await reload.proceed(ports.reloadAfterMemoryNotice, () => cancelled);
-    ending = true;
-  };
   const start = async () => {
     if (started) throw new Error("同一 lifecycle 只允许 start 一次");
     started = true;
@@ -203,45 +188,23 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
       ownerEntered = true;
       setInitialAllocation(null);
       hostSession.checkEnvironment();
-      const confirmation = hostSession.confirmSelection?.({
-        confirmMemoryHandover: ports.confirmMemoryHandover,
-        confirmMemoryReloadRetry: ports.confirmMemoryReloadRetry,
-        isCancelled: () => cancelled,
-        readExplicitSelection() {
-          if (!initialSaveSourceRef.current.hasExplicitSelection()) return undefined;
-          return initialSaveSourceRef.current.read(async () => { throw new Error("明确选择不允许读取快速槽"); }).then((selected) => {
-            if (cancelled) return undefined;
-            return selected === null ? { kind: "new", setup: sessionSetup, seed: createSeed().toString() } : { kind: "load", archive: selected };
-          });
-        },
-      });
-      const handover = confirmation === undefined ? undefined : await confirmation;
-      if (cancelled) return;
-      if (handover?.kind === "cancelled") { await cancelMemoryHandover(); return; }
-      if (handover?.kind === "reload") { await reloadWithNotice(handover); return; }
-      const confirmedIntent = handover?.intent;
-      if (confirmedIntent?.kind === "load") initialSaveSourceRef.current.select(confirmedIntent.archive);
-      else if (confirmedIntent?.kind === "new") initialSaveSourceRef.current.reset();
-      let initialSlot = sharedMarket !== undefined ? null : confirmedIntent === undefined ? await initialSaveSourceRef.current.read(async () => {
+      let initialSlot = sharedMarket !== undefined ? null : await initialSaveSourceRef.current.read(async () => {
         if (TRADING_E2E_MODE) return null;
         const slot = await getQuickArchive().load();
         return slot === null ? null : validateDayEndArchive(slot);
-      }) : confirmedIntent.kind === "load" ? confirmedIntent.archive : null;
+      });
       if (cancelled) return;
       if (initialSlot !== null && hostSession.prepareArchive !== undefined) {
         await hostSession.prepareArchive(initialSlot);
         if (cancelled) return;
       }
       let setup = sharedMarket?.context.setup ?? (initialSlot === null ? sessionSetup : initialSlot.setup);
-      let seed = sharedMarket !== undefined ? BigInt(sharedMarket.context.seed) : confirmedIntent?.kind === "new" ? BigInt(confirmedIntent.seed)
+      let seed = sharedMarket !== undefined ? BigInt(sharedMarket.context.seed)
         : initialSlot === null ? (TRADING_E2E_MODE ? DEFAULT_SEED : createSeed()) : BigInt(initialSlot.seed);
-      if (confirmedIntent?.kind === "new") setup = confirmedIntent.setup;
       if (hostSession.admit !== undefined) {
         await dayEndPersistenceRef.current.idle();
         if (cancelled) return;
-        const admission = hostSession.admit({ setup, seed, archive: initialSlot }, confirmedIntent !== undefined);
-        if (admission.kind === "reload") { await reloadWithNotice(admission); return; }
-        ({ setup, seed, archive: initialSlot } = admission.selection);
+        ({ setup, seed, archive: initialSlot } = hostSession.admit({ setup, seed, archive: initialSlot }));
       }
       // 此 sink 属于本次 lifecycle；构造期尚无 hostRef，也必须立即交付。
       createPending = true;
@@ -427,41 +390,22 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
 export interface SessionHostPlatform {
   createHostSession(target: StartupTarget): SessionHostAdapter;
   isDocumentHidden(): boolean;
-  waitAndReload(): Promise<void>;
 }
 
-interface Options extends Omit<SessionHostLifecyclePorts, keyof MemoryHandoverUI | "hostSession" | "isDocumentHidden"> {
+interface Options extends Omit<SessionHostLifecyclePorts, "hostSession" | "isDocumentHidden"> {
   platform: SessionHostPlatform;
   stopStartupRef: MutableRefObject<() => Promise<void>>;
   returningToStartupRef: MutableRefObject<boolean>;
   pausePreferencesReady: boolean;
   setHostBaselineReady(ready: boolean): void;
   refreshPlayerOrders(): Promise<void>;
-  loadMemoryHandoverFile(): Promise<StrictSaveEnvelope | null>;
 }
 
-export function useSessionHostLifecycle(options: Options): MemoryHandoverPanelProps | null {
-  const [memoryHandoverPanel, setMemoryHandoverPanel] = useState<MemoryHandoverPanelProps | null>(null);
+export function useSessionHostLifecycle(options: Options): void {
   const { sessionSetup, startupTarget, pausePreferencesReady, refreshPlayerOrders, setIndicatorCalculator } = options;
   useEffect(() => {
-    const selection = createMemoryHandoverSelection({
-      loadFromFile: options.loadMemoryHandoverFile,
-      createNewIntent: () => ({ kind: "new", setup: options.sessionSetup, seed: (options.createSeed === undefined ? createNewSessionSeed() : options.createSeed()).toString() }),
-      onChange: setMemoryHandoverPanel,
-    });
-    setMemoryHandoverPanel(null);
     const lifecycle = createSessionHostLifecycle({ ...options,
       hostSession: options.platform.createHostSession(startupTarget),
-      confirmMemoryHandover: selection.request,
-      confirmMemoryReloadRetry: async (handover) => {
-        const intent = handover.pendingIntent;
-        const target = intent === null ? "原冻结选择" : intent.kind === "load" ? `原日终存档（seed ${intent.archive.seed}）` : `原新局（seed ${intent.seed}）`;
-        return window.confirm(`上次交接尚未持久化。是否明确重试${target}？本次其他选择尚未受理。`);
-      },
-      reloadAfterMemoryNotice: async (degraded) => {
-        if (degraded) window.alert("灾备台账写入失败，本次交接仅由单通道保护。确认此提示后将重载，并再次确认已冻结目标。");
-        await options.platform.waitAndReload();
-      },
       isDocumentHidden: options.platform.isDocumentHidden,
     });
     options.stopStartupRef.current = lifecycle.stopCurrentSession;
@@ -469,10 +413,8 @@ export function useSessionHostLifecycle(options: Options): MemoryHandoverPanelPr
     options.setHostBaselineReady(false);
     void lifecycle.start();
     return () => {
-      selection.dispose();
       void lifecycle.dispose().catch((failure) => options.setError(`释放宿主失败：${failure instanceof Error ? failure.message : String(failure)}；请反馈此错误。`));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionSetup, startupTarget, pausePreferencesReady, refreshPlayerOrders, setIndicatorCalculator]);
-  return memoryHandoverPanel;
 }

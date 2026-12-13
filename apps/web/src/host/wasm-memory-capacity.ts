@@ -1,5 +1,6 @@
 const WASM_PAGE_BYTES = 64 * 1024;
-const productCapacityBytes = 1024 * 1024 * 1024;
+// shared Memory 必须声明 maximum，与发布包的 import 保持一致。
+const productCapacityBytes = 32768 * WASM_PAGE_BYTES;
 
 export const WASM_PRODUCT_MEMORY_INITIAL_BYTES = 64 * 1024 * 1024;
 export const WASM_PRODUCT_MEMORY_CAPACITY_BYTES = productCapacityBytes;
