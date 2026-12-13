@@ -161,7 +161,8 @@ export class WorkerRequestScope {
       this.drainQueued();
     };
     this.port.addEventListener("message", resource.listener);
-    resource.timeout = scheduleTimeout(() => {
+    // archiveFence 由写入收据、连接失败或会话取消结束。
+    if (request.type !== "archiveFence") resource.timeout = scheduleTimeout(() => {
       const error = new Error(`Worker ${request.type} 操作超时（${timeoutMs}ms）`);
       this.finish(resource);
       resource.reject(error);

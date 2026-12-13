@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import type { FacadeSubstrate } from "./engine-supervisor.ts";
 import { WasmCheckpointClient, type CheckpointBindings } from "./wasm-checkpoint-client.ts";
 
@@ -137,4 +137,37 @@ test("退出预算耗尽保留旧连接且禁止重复挂接", async () => {
 
 test("真实归档 Worker 强退注入在非验证环境不可用", () => {
   assert.throws(() => new WasmCheckpointClient().forceUnknownExitForVerification(), /验证|归档连接/);
+});
+
+test("写盘超过退出预算仍等真实收据，关闭时结束尚未确认的等待", async () => {
+  class FakeWorker extends EventTarget {
+    static instance: FakeWorker;
+    constructor() { super(); FakeWorker.instance = this; }
+    postMessage() { this.deliver({ type: "ready" }); }
+    deliver(data: unknown) { this.dispatchEvent(new MessageEvent("message", { data })); }
+  }
+  vi.stubGlobal("Worker", FakeWorker);
+  vi.useFakeTimers();
+  let latest = "1";
+  const bindings: CheckpointBindings = {
+    market_archive_attach() {}, market_archive_latest() { return latest; }, market_archive_tombstone() { return 1; },
+    market_archive_receipt() { return "durable"; }, market_archive_failed() {}, market_archive_finish() {},
+    market_archive_detach() { FakeWorker.instance.deliver({ type: "closed" }); },
+  };
+  const client = new WasmCheckpointClient();
+  try {
+    await client.attach(1, bindings, 1, {} as FacadeSubstrate, () => {});
+    const writing = client.waitIdle(1, bindings).then(() => "已写入", error => String(error));
+    await vi.advanceTimersByTimeAsync(15_000);
+    assert.equal(await Promise.race([writing, Promise.resolve("等待中")]), "等待中");
+    FakeWorker.instance.deliver({ type: "stored", seq: "1" });
+    assert.equal(await writing, "已写入");
+    latest = "2";
+    const pending = assert.rejects(client.waitIdle(1, bindings), /关闭/);
+    await client.close(true);
+    await pending;
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 });

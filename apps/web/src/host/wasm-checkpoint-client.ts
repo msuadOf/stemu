@@ -111,7 +111,7 @@ class CheckpointConnection {
         const writeFailure = value.type === "writeFailed" ? new Error(`日终归档 ${after} 写入失败：${value.message}`) : null;
         if (writeFailure !== null && this.writeFailure === null) this.writeFailure = writeFailure;
         if (writeFailure === null) this.stored = after;
-        for (const waiter of this.waiting) if (waiter.seq <= after) {
+        for (const waiter of this.waiting) if (writeFailure !== null || waiter.seq <= after) {
           this.waiting.delete(waiter);
           if (writeFailure === null) waiter.resolve();
           else waiter.reject(writeFailure);
@@ -151,17 +151,17 @@ class CheckpointConnection {
     if (wanted === null || wanted === undefined) return;
     const seq = BigInt(wanted);
     if (seq <= this.stored) return;
-    let pending!: Pending;
-    const result = new Promise<void>((resolve, reject) => { pending = { seq, resolve, reject }; this.waiting.add(pending); });
-    try { await bounded(result, "归档写入未在期限内完成"); }
-    finally { this.waiting.delete(pending); }
+    if (this.closeRequested) throw new Error("归档连接正在关闭");
+    return new Promise<void>((resolve, reject) => this.waiting.add({ seq, resolve, reject }));
   }
 
   async close(abandon: boolean, deadline: number): Promise<void> {
     this.closeRequested = true;
+    for (const waiter of this.waiting) waiter.reject(new Error("归档连接关闭，取消等待写入收据"));
+    this.waiting.clear();
     try {
-      this.detach();
       if (this.phase !== "closed") this.phase = "closing";
+      this.detach();
       if (!this.clean) await bounded(this.exited, "归档 Worker 尚未证明释放共享 Memory 中的资源，需重开运行环境", Math.max(0, Math.min(CHECKPOINT_EXIT_BUDGET_MS, deadline - shutdownClock() - 1_000)));
     } catch (error) { throw new CheckpointCloseError(this.clean ? "confirmed" : "unknown", error); }
     let primary: unknown = abandon ? undefined : this.failure ?? this.writeFailure ?? undefined;

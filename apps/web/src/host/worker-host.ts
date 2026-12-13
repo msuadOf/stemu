@@ -1276,7 +1276,7 @@ export function createWorkerHost(
         async waitCheckpointIdle() {
           const generation = currentGeneration;
           if (disposed || closing || restoringGeneration !== null) throw new Error("快速槽围栏需要当前 Browser 会话");
-          await requests.request({ type: "archiveFence", requestId: requests.nextRequestId(), generation }, "archiveFenced", 60_000);
+          await requests.request({ type: "archiveFence", requestId: requests.nextRequestId(), generation }, "archiveFenced");
           if (disposed || closing || currentGeneration !== generation) throw new Error("快速槽围栏属于已过期会话");
         },
         async save(candidate?: { readonly seq: number; readonly settledDate: string }): Promise<unknown> {

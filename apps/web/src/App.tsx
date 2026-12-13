@@ -359,10 +359,11 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             settledDate: reduction.update.update.boundary.settled_date,
           });
           const civilGeneration = reduction.state.cursor.generation;
+          const settledDate = reduction.update.update.boundary.settled_date;
           const waitCheckpointIdle = host.waitCheckpointIdle?.bind(host);
           if (dayEndFileTargetRef.current === null && waitCheckpointIdle !== undefined) {
             void waitCheckpointIdle().then(() => {
-              if (host === hostRef.current && checkpointGeneration === civilGeneration) setNotice("日终存档已更新（浏览器快速槽）");
+              if (host === hostRef.current && checkpointGeneration === civilGeneration) setNotice(`日终存档已更新（浏览器快速槽） · ${settledDate}`);
             }, (saveError: unknown) => {
               if (host === hostRef.current && checkpointGeneration === civilGeneration) setNotice(`日终存档更新失败：${saveError instanceof Error ? saveError.message : String(saveError)}`);
             });

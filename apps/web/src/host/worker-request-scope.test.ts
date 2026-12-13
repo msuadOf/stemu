@@ -81,3 +81,16 @@ test("WorkerRequestScope postMessage 同步抛错立即释放资源，晚到 tim
 });
 
 afterEach(() => { vi.useRealTimers(); });
+
+test("archiveFence 等待真实写入，换代时取消并回收监听器", async () => {
+  vi.useFakeTimers();
+  const port = new Port();
+  const scope = new requests.WorkerRequestScope(port);
+  const pending = scope.request({ type: "archiveFence", generation: 1, requestId: scope.nextRequestId() }, "archiveFenced")
+    .then(() => "已确认", error => String(error));
+  await vi.advanceTimersByTimeAsync(61_000);
+  assert.equal(scope.pendingCount(), 1);
+  scope.cancelGeneration(1, new Error("已换代"));
+  assert.match(await pending, /已换代/);
+  assert.equal(port.listeners.size, 0);
+});
