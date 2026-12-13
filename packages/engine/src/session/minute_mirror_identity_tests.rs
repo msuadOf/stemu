@@ -51,7 +51,7 @@ fn reserve_minute_storage(game: &mut GameSession) {
 }
 
 /// 复用 retained_history 的真实买卖夹具，但延长交易日，避免第二拍立即日结清空分钟数据。
-fn minute_mirror_fixture_with_ticks(ticks_per_day: u64) -> GameSession {
+fn first_continuous_trade(ticks_per_day: u64) -> GameSession {
     let mut setup = super::npc_working_quote_tests::quote_setup(1);
     setup.start_date = crate::calendar::CivilDate::from_ymd(2026, 1, 5).unwrap();
     setup.ticks_per_day = ticks_per_day;
@@ -103,6 +103,11 @@ fn minute_mirror_fixture_with_ticks(ticks_per_day: u64) -> GameSession {
     assert!(continuous
         .iter()
         .any(|event| matches!(event, Event::Trade { .. })));
+    game
+}
+
+fn minute_mirror_fixture_with_ticks(ticks_per_day: u64) -> GameSession {
+    let game = first_continuous_trade(ticks_per_day);
     assert!(!game.state.market_minute_closes[&TEST_STOCK].is_empty());
     assert!(!game.state.market_minute_bars[&TEST_STOCK].is_empty());
     game
@@ -1068,4 +1073,56 @@ fn minute_mirror_multi_stock_second_stock_error_rolls_back_atomically() {
         driver.administrative_cache_snapshot_for_test(),
         cache_before
     );
+}
+
+#[test]
+fn 同一分钟的后续成交更新末根而不重复追加() {
+    let mut game = first_continuous_trade(14_401);
+    assert!(game.state.market_minute_closes[&TEST_STOCK].is_empty());
+    let first = game.state.market_minute_bars[&TEST_STOCK][0];
+    for (account, side) in [(SELLER, crate::Side::Sell), (BUYER, crate::Side::Buy)] {
+        game.enqueue_player_intent(
+            account,
+            Intent::PlaceLimit {
+                code: TEST_STOCK,
+                side,
+                price: crate::LimitPrice::Fixed(Money::from_cents(996)),
+                qty: 100,
+            },
+        )
+        .unwrap();
+    }
+    let events = game.step_via_runtime().unwrap();
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, Event::Trade { .. })));
+    let bars = &game.state.market_minute_bars[&TEST_STOCK];
+    assert_eq!(bars.len(), 1);
+    assert_eq!(bars[0].minute_of_day, first.minute_of_day);
+    assert_eq!(bars[0].open, first.open);
+    assert_eq!(bars[0].low, first.low);
+    assert_eq!(bars[0].high, Money::from_cents(996));
+    assert_eq!(bars[0].close, Money::from_cents(996));
+    assert_eq!(bars[0].volume_shares, 200);
+    assert_eq!(bars[0].turnover_cents, (995 + 996) * 100);
+    assert_eq!(bars[0].trade_count, 2);
+}
+
+#[test]
+fn 同步跨分钟时仅旧末根可以增长() {
+    let mut view = minute_public_view();
+    let phase = crate::runtime::MinuteBarPhase::Continuous;
+    let first = minute_bar(570, phase, 100);
+    let mut current = vec![first];
+    crate::runtime::minute_bar_apply(&mut current, 570, phase, Money::from_cents(994), 100)
+        .unwrap();
+    let next = minute_bar(571, phase, 100);
+    current.push(next);
+    view.minute_bars = std::sync::Arc::new(current);
+    let prepare = |old: &[crate::runtime::MinuteBarFact]| {
+        super::runtime_mirror::prepare_runtime_minute_tail_for_test(TEST_STOCK, &view, &[], old)
+    };
+    let (_, changed) = prepare(&[first]).unwrap().unwrap();
+    assert_eq!(changed, *view.minute_bars);
+    assert!(prepare(&[first, next]).unwrap_err().contains("前缀漂移"));
 }

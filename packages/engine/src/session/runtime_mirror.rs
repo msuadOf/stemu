@@ -91,13 +91,14 @@ fn runtime_book_cache_entry_matches(
 
 #[derive(Debug)]
 struct PreparedRuntimeMinuteTail {
+    bars_from: usize,
     closes: Vec<MarketMinuteClose>,
     bars: Vec<crate::runtime::MinuteBarFact>,
 }
 
 #[derive(Debug)]
 enum PreparedRuntimeMinutePatch {
-    Append(BTreeMap<StockId, PreparedRuntimeMinuteTail>),
+    UpdateTail(BTreeMap<StockId, PreparedRuntimeMinuteTail>),
     Clear,
 }
 
@@ -163,6 +164,9 @@ fn prepare_runtime_minute_tail(
         previous_minute = Some(*minute);
     }
 
+    // minute_closes 只发布已收盘的分钟。minute_bars 会在首笔成交时发布，
+    // 两次同步之间，原末根可以继续累积成交，也可能同时出现后续分钟。
+    let mut bars_from = old_bars.len();
     let mut previous_bar = None;
     for (index, bar) in view.minute_bars.iter().enumerate() {
         let key = (bar.minute_of_day, bar.phase);
@@ -174,7 +178,19 @@ fn prepare_runtime_minute_tail(
             }
         }
         if let Some(old) = old_bars.get(index) {
-            if old != bar {
+            if old != bar
+                && index + 1 == old_bars.len()
+                && key == (old.minute_of_day, old.phase)
+                && bar.open == old.open
+                && bar.high >= old.high
+                && bar.low <= old.low
+                && (bar.low..=bar.high).contains(&bar.close)
+                && bar.trade_count > old.trade_count
+                && bar.volume_shares > old.volume_shares
+                && bar.turnover_cents > old.turnover_cents
+            {
+                bars_from = index;
+            } else if old != bar {
                 return Err(format!(
                     "分钟 bars 来源前缀漂移：{code:?} index={index} old={old:?} view={bar:?}"
                 ));
@@ -183,10 +199,11 @@ fn prepare_runtime_minute_tail(
         previous_bar = Some(key);
     }
 
-    if closes_view_len == old_closes.len() && bars_view_len == old_bars.len() {
+    if closes_view_len == old_closes.len() && bars_view_len == bars_from {
         return Ok(None);
     }
     Ok(Some(PreparedRuntimeMinuteTail {
+        bars_from,
         closes: view
             .minute_closes
             .iter()
@@ -196,12 +213,7 @@ fn prepare_runtime_minute_tail(
                 close: Money::from_cents((*close).max(1)),
             })
             .collect(),
-        bars: view
-            .minute_bars
-            .iter()
-            .skip(old_bars.len())
-            .copied()
-            .collect(),
+        bars: view.minute_bars[bars_from..].to_vec(),
     }))
 }
 
@@ -777,7 +789,7 @@ impl GameSession {
         let mut minute_patch = if is_day_end {
             PreparedRuntimeMinutePatch::Clear
         } else {
-            PreparedRuntimeMinutePatch::Append(BTreeMap::new())
+            PreparedRuntimeMinutePatch::UpdateTail(BTreeMap::new())
         };
         let mut active = self.state.candle_book.active().clone();
         let setup = &self.state.setup;
@@ -820,7 +832,7 @@ impl GameSession {
                         .map(|price| Money::from_cents((*price).max(1)))
                         .collect()
                 });
-                if let PreparedRuntimeMinutePatch::Append(tails) = &mut minute_patch {
+                if let PreparedRuntimeMinutePatch::UpdateTail(tails) = &mut minute_patch {
                     let old_closes = self
                         .state
                         .market_minute_closes
@@ -1442,7 +1454,7 @@ impl GameSession {
         self.state.markets = prepared.markets;
         self.state.price_history = prepared.histories;
         match prepared.minute_patch {
-            PreparedRuntimeMinutePatch::Append(tails) => {
+            PreparedRuntimeMinutePatch::UpdateTail(tails) => {
                 for (code, tail) in tails {
                     if !tail.closes.is_empty() {
                         self.state
@@ -1452,11 +1464,9 @@ impl GameSession {
                             .extend(tail.closes);
                     }
                     if !tail.bars.is_empty() {
-                        self.state
-                            .market_minute_bars
-                            .entry(code)
-                            .or_default()
-                            .extend(tail.bars);
+                        let bars = self.state.market_minute_bars.entry(code).or_default();
+                        bars.truncate(tail.bars_from);
+                        bars.extend(tail.bars);
                     }
                 }
             }
