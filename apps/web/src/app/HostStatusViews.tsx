@@ -1,3 +1,5 @@
+import { runtimeLog } from "./runtime-log.ts";
+import { RuntimeDiagnostics } from "./RuntimeDiagnostics.tsx";
 import { Button, HTMLSelect } from "@blueprintjs/core";
 import { useEffect, useState, type ReactNode } from "react";
 import type { DeliveryMode } from "../host/engine-host.ts";
@@ -24,12 +26,14 @@ export function FeedbackCopyButton({ onCopy }: { onCopy: (report: (status: Feedb
 }
 
 export function FatalHostError({ error, onRetry, clipboard, startupLog, title = "游戏已崩溃", description = "行情引擎或协议无法继续。请查看真实错误详情并反馈；刷新重试不保证解决原因，且会丢失未保存的日内进度。", gameTick, gameGeneration }: FatalHostErrorProps) {
+  useEffect(() => { runtimeLog?.failure(buildErrorFeedback(error)); }, [error]);
   return <div className="app-error" role="alert" aria-live="assertive" data-game-tick={gameTick} data-game-generation={gameGeneration}>
     <h2>{title}</h2>
     <p>{description}</p>
     <Button intent="primary" onClick={onRetry}>刷新页面重试</Button>
     <FeedbackCopyButton onCopy={(report) => copyErrorFeedback(error, report, clipboard, startupLog)} />
     {typeof error === "string" && <pre>{redactFeedbackText(error)}</pre>}
+    <RuntimeDiagnostics />
     <pre aria-label="错误反馈详情">{buildErrorFeedback(error, startupLog)}</pre>
   </div>;
 }

@@ -1,3 +1,5 @@
+import { RuntimeAlerts } from "./app/RuntimeDiagnostics.tsx";
+import { startRuntimeLog } from "./app/runtime-log.ts";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Provider } from "react-redux";
@@ -23,8 +25,10 @@ const persistence = {
 const startup = createSessionStartup(TRADING_E2E_MODE);
 
 export function renderApp(root: HTMLElement): void {
+  startRuntimeLog(window);
   createRoot(root).render(
     <StrictMode>
+      <RuntimeAlerts />
       <RenderErrorBoundary>
         <Provider store={store}>
           <App persistence={persistence} startup={startup} />

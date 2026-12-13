@@ -1114,3 +1114,33 @@
 .field-error { display: block; color: #a62020; font-size: .85em; }
 .auto-form > label { min-width: 0; flex: 1; }
 .auto-form > label .auto-input { width: 100%; }
+
+.runtime-diagnostics {
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.runtime-diagnostics summary { cursor: pointer; font-weight: 600; }
+.runtime-diagnostics label { display: block; margin-top: 10px; }
+.runtime-diagnostics button { margin: 4px; }
+.runtime-diagnostics pre {
+  max-height: 32vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+  font: 12px/1.6 monospace;
+}
+.runtime-alert {
+  position: fixed;
+  z-index: 10000;
+  inset: auto 12px 12px auto;
+  width: min(620px, calc(100vw - 24px));
+  max-height: 85vh;
+  overflow: auto;
+  color: #172b40;
+  background: #fff;
+  border: 2px solid #b53131;
+  box-shadow: 0 4px 24px #0003;
+}

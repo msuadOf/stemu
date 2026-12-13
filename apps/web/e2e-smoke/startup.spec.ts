@@ -12,3 +12,24 @@ test("远程地址非法时留在启动选择，允许改选本地", async ({ pa
   await startLocal(page);
   await readyGame(page);
 });
+
+test("运行异常显示文件行列，刷新后仍可查看上一次记录并关闭详细日志", async ({ page }) => {
+  await page.locator(".runtime-diagnostics summary").click();
+  const verbose = page.getByRole("checkbox", { name: /Console/ });
+  await verbose.check();
+  await page.evaluate(`
+    window.dispatchEvent(new ErrorEvent("error", {
+      filename: "chart.js", lineno: 27, colno: 8, message: "图表异常演练",
+    }));
+  `);
+  await expect(page.getByRole("alert")).toContainText("chart.js:27:8");
+  await page.getByRole("button", { name: "关闭提示" }).click();
+  await page.reload();
+  await page.locator(".runtime-diagnostics summary").click();
+  await expect(verbose).toBeChecked();
+  await expect(page.locator(".runtime-diagnostics pre")).toContainText("图表异常演练");
+  await verbose.uncheck();
+  await page.reload();
+  await page.locator(".runtime-diagnostics summary").click();
+  await expect(verbose).not.toBeChecked();
+});

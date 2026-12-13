@@ -113,8 +113,33 @@ function detailsText(value: unknown, mode: "cause" | "context"): string {
   return value === null || value === undefined ? "未提供" : JSON.stringify(diagnosticDetails(value, mode), null, 2);
 }
 
+// 保留构建文件名、行列和调用位置，去掉网址参数和本机目录。
+export function errorLocation(value: unknown): string {
+  if (!value || typeof value !== "object") return "";
+  try {
+    const fields = Object.getOwnPropertyDescriptors(value);
+    const file = fields.filename?.value;
+    const line = fields.lineno?.value;
+    const column = fields.colno?.value;
+    if (typeof file === "string" && file && typeof line === "number") {
+      const name = file.split(/[?#]/)[0]!.split(/[\\/]/).at(-1);
+      return redactFeedbackText(name + ":" + line + (typeof column === "number" ? ":" + column : ""));
+    }
+    const stack = value instanceof Error && !fields.message?.get ? value.stack : fields.stack?.value;
+    if (typeof stack !== "string") return "";
+    return stack.split("\n").flatMap(frame => {
+      const location = frame.match(/([\w.-]+\.[cm]?[jt]sx?)(?:[?#][^\s)]*)?:(\d+):(\d+)\)?$/);
+      if (location) return [location[1] + ":" + location[2] + ":" + location[3]];
+      return frame.match(/wasm-function\[\d+\]:0x[\da-f]+/i)?.[0] ?? [];
+    }).join("\n");
+  } catch (error) {
+    return "无法读取错误位置：" + redactFeedbackText(String(error));
+  }
+}
+
 export function buildErrorFeedback(error: string | HostFailure, startupLog: readonly string[] = []): string {
   const failure = typeof error === "string" ? null : error;
+  const location = errorLocation(failure?.cause);
   const recovery = failure?.recoverable === true
     ? "宿主声明可恢复（不保证刷新可解决）"
     : failure?.recoverable === false ? "不可直接恢复" : "未知";
@@ -124,6 +149,7 @@ export function buildErrorFeedback(error: string | HostFailure, startupLog: read
     `错误码：${failure === null ? "未提供" : redactFeedbackText(failure.code)}`,
     `位置：${failure === null ? "未提供" : redactFeedbackText(failure.where)}`,
     `错误：${redactFeedbackText(typeof error === "string" ? error : error.message)}`,
+    ...(location ? ["调用位置", location] : []),
     `原因链：${detailsText(failure?.cause, "cause")}`,
     `上下文：${detailsText(failure?.context, "context")}`,
     `恢复能力：${recovery}`,

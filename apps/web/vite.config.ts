@@ -46,6 +46,8 @@ export default defineConfig({
     ],
   },
   build: {
+    // DevTools 按需加载映射，将发布包行列还原到 TypeScript。
+    sourcemap: true,
     // AG Grid 的不可再分核心模块约 532 kB（gzip 约 147 kB）；其余依赖均按组拆分。
     chunkSizeWarningLimit: 550,
     rolldownOptions: {

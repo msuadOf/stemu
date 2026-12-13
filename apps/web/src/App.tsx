@@ -1,3 +1,6 @@
+import { redactFeedbackText } from "./app/error-details.ts";
+import { runtimeLog } from "./app/runtime-log.ts";
+import { RuntimeDiagnostics } from "./app/RuntimeDiagnostics.tsx";
 import { applyBaselineEffects } from "./app/baseline-effects.ts";
 /**
  * 应用根组件（WS-4 完整版）。
@@ -145,9 +148,13 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const setStartupProgress = useCallback((message: string) => {
     const line = Math.round(performance.now() - startedAt) + " ms · " + message;
     console.info("[游戏启动]", line);
+    runtimeLog?.record(line);
     setStartupLog(log => [...log, { message, line }]);
   }, [startedAt]);
   const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready) runtimeLog?.record(running ? "行情运行" : "行情暂停");
+  }, [ready, running]);
   const [hostBaselineReady, setHostBaselineReady] = useState(false);
   const [showNpcInspector, setShowNpcInspector] = useState(false);
   const [error, setError] = useState<string | HostFailure | null>(null);
@@ -331,6 +338,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         return company.prepareBaseline({ civilDate: baseline.civilDate, revision: baseline.revision, seq: protocolState.snapshot.seq, catalogResolver: baseline.catalogResolver }, companyGeneration);
       },
       onBaseline(protocolState, baseline) {
+        runtimeLog?.market(protocolState.snapshot, "baseline");
         const resync = checkpointGeneration === baseline.generation && baseline.continuation !== true;
         applyBaselineEffects(baseline.continuation === true, {
           replaceSession() {
@@ -354,6 +362,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         }
       },
       onApplied(reduction, metadata) {
+        runtimeLog?.market(reduction.state.snapshot, reduction.update.kind);
         const companyCoordinator = companyCoordinatorRef.current;
         if (reduction.update.kind === "tick-batch") {
           for (const frame of reduction.update.frames) companyCoordinator?.acceptFrame(frame, metadata);
@@ -370,9 +379,16 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
           const waitCheckpointIdle = host.waitCheckpointIdle?.bind(host);
           if (dayEndFileTargetRef.current === null && waitCheckpointIdle !== undefined) {
             void waitCheckpointIdle().then(() => {
-              if (host === hostRef.current && checkpointGeneration === civilGeneration) setNotice(`日终存档已更新（浏览器快速槽） · ${settledDate}`);
+              if (host === hostRef.current && checkpointGeneration === civilGeneration) {
+                runtimeLog?.record(`快速槽写入完成 · ${settledDate}`);
+                setNotice(`日终存档已更新（浏览器快速槽） · ${settledDate}`);
+              }
             }, (saveError: unknown) => {
-              if (host === hostRef.current && checkpointGeneration === civilGeneration) setNotice(`日终存档更新失败：${saveError instanceof Error ? saveError.message : String(saveError)}`);
+              if (host === hostRef.current && checkpointGeneration === civilGeneration) {
+                const message = `日终存档更新失败：${saveError instanceof Error ? saveError.message : String(saveError)}`;
+                runtimeLog?.failure(redactFeedbackText(message));
+                setNotice(message);
+              }
             });
           }
         }
@@ -724,6 +740,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
 
         <Card className="panel user-panel" id="section-user">
           <h3 className="panel-title">我的</h3>
+          <RuntimeDiagnostics />
           <ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} />
           {startupTarget.kind === "remote" ? <section className="new-game-panel" aria-label="共享市场管理">
             <h4>共享市场</h4>
