@@ -12,8 +12,7 @@ type SessionSelection = { setup: SessionSetup; seed: bigint; archive: StrictSave
 export interface SessionHostAdapter {
   hostTransitionRef: { current: Promise<HostTransitionOutcome> };
   checkEnvironment(): void;
-  prepareArchive?(archive: StrictSaveEnvelope): Promise<void>;
-  admit?(selection: SessionSelection): SessionSelection;
+  admit?(): void;
   createHost(selection: SessionSelection, onSpawnFailure: (failure: HostFailure) => void, onProgress: (message: string) => void): Promise<EngineHost>;
   loadArchive?(host: EngineHost, archive: StrictSaveEnvelope): Promise<void>;
   stopBeforeRelease(host: EngineHost): Promise<void> | undefined;
@@ -27,7 +26,6 @@ interface HostAdapterOptions {
   hostTransitionRef: SessionHostAdapter["hostTransitionRef"];
   checkWasmEnvironment(): void;
   memoryOwner?: WasmDocumentMemoryOwner;
-  prepareWasmRestoreCapability?(archive: StrictSaveEnvelope): Promise<void>;
   createHost(setup: SessionSetup, seed: bigint, target: StartupTarget, onSpawnFailure: (failure: HostFailure) => void,
     archive: StrictSaveEnvelope | null, ticket?: WasmMemoryAdmissionTicket, onProgress?: (message: string) => void): Promise<EngineHost>;
 }
@@ -41,15 +39,7 @@ export function createSessionHostAdapter(options: HostAdapterOptions): SessionHo
     checkEnvironment() {
       if (target.kind === "wasm") options.checkWasmEnvironment();
     },
-    prepareArchive: target.kind === "wasm" ? options.prepareWasmRestoreCapability : undefined,
-    admit: memoryOwner === undefined ? undefined : ({ setup, seed, archive }) => {
-      const admitted = memoryOwner.admit(archive === null ? { kind: "new", setup, seed: seed.toString() } : { kind: "load", archive });
-      ticket = admitted.ticket;
-      const intent = admitted.intent;
-      return intent.kind === "load"
-        ? { setup: intent.archive.setup, seed: BigInt(intent.archive.seed), archive: intent.archive }
-        : { setup: intent.setup, seed: BigInt(intent.seed), archive: null };
-    },
+    admit: memoryOwner === undefined ? undefined : () => { ticket = memoryOwner.admit(); },
     createHost({ setup, seed, archive }, onSpawnFailure, onProgress) {
       return options.createHost(setup, seed, target, onSpawnFailure, archive, ticket, onProgress);
     },

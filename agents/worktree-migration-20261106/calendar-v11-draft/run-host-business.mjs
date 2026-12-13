@@ -78,7 +78,6 @@ const server = await createServer({ root, configFile: false, mode: 'e2e', logLev
     let bytes;
     if (req.url === '/__c2c_fixture.json') bytes = fixture;
     else if (req.url === '/__c2c_script.json') bytes = script;
-    else if (req.url?.startsWith('/wasm-metadata/')) { const name = req.url.slice('/wasm-metadata/'.length); assert(['wasm-build-provenance.json', 'verified-restore-capability.json'].includes(name)); bytes = await readFile(path.join(artifact, name)); }
     if (bytes) { served.push({ url: req.url, bytes: bytes.length, sha256: hash(bytes) }); res.setHeader('Content-Type', 'application/json'); res.end(bytes); return; }
     next();
   } catch (error) { res.statusCode = 500; res.end(String(error)); }

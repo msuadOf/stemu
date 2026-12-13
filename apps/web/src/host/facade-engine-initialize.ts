@@ -1,5 +1,4 @@
 import { validateDayEndArchive } from "../save/day-end-candidate.ts";
-import { parseSaveSlot } from "../save/save-schema.ts";
 import type { StrictSaveEnvelope } from "../save/schema/root.ts";
 import type { FacadeSlotLayout, FacadeThreadConfiguration } from "./facade-thread-binding.ts";
 import type { FacadeArenaView } from "./facade-supervisor.ts";
@@ -79,14 +78,14 @@ export function createFacadeEngineInitializer(options: {
 }) {
   let started = false, disposed = false;
   let setup: unknown;
-  let initialArchive: StrictSaveEnvelope | null = null;
+  let restoring = false;
   let current: FacadeSubstrate | undefined;
   let ownedPort: MessagePort | undefined;
   let clearPrepared: (() => void) | undefined;
   let handshake: ReturnType<typeof createFacadePrimaryHandshake> | undefined;
   function dispose(): void {
     if (disposed) return;
-    disposed = true; current = undefined; setup = undefined; initialArchive = null;
+    disposed = true; current = undefined; setup = undefined;
     clearPrepared?.(); clearPrepared = undefined;
     handshake?.dispose(); handshake = undefined;
   }
@@ -115,8 +114,10 @@ export function createFacadeEngineInitializer(options: {
         handshake = createFacadePrimaryHandshake({ port: receivedPort, onFailure: (error) => { dispose(); options.onFailure(error); } });
         ownedPort = receivedPort;
         // Worker 的 MessagePort 已创建独占副本；直接调用方仍须克隆以隔离嵌套引用。
+        restoring = hasArchive;
+        let initialArchive: StrictSaveEnvelope | null = null;
         if (hasArchive) {
-          initialArchive = validateDayEndArchive(parseSaveSlot(options.ownsIncomingArchive === true ? source.initialArchive : structuredClone(source.initialArchive)));
+          initialArchive = validateDayEndArchive((options.ownsIncomingArchive === true ? source.initialArchive : structuredClone(source.initialArchive)) as StrictSaveEnvelope);
           setup = initialArchive.setup;
         } else setup = structuredClone(source.setup);
         const isolated = options.isolated();
@@ -188,9 +189,9 @@ export function createFacadeEngineInitializer(options: {
         dispose(); throw error;
       }
     },
-    requireConfigured(): { readonly substrate: FacadeSubstrate; readonly setup: unknown; readonly initialArchive: StrictSaveEnvelope | null } {
+    requireConfigured(): { readonly substrate: FacadeSubstrate; readonly setup: unknown; readonly restoring: boolean } {
       if (disposed || current === undefined || handshake === undefined) throw new Error("engine 尚未 configured 或已 dispose");
-      handshake.assertConfigured(); return { substrate: current, setup, initialArchive };
+      handshake.assertConfigured(); return { substrate: current, setup, restoring };
     },
     dispose,
   };

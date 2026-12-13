@@ -1,5 +1,4 @@
 import { test, expect, vi } from "vitest";
-import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { getDocumentWasmMemoryOwner } from "./wasm-document-memory-owner.ts";
 import { normalizeIntradayAverageCurveInput } from "./intraday-average.ts";
 
@@ -10,11 +9,9 @@ test("浏览器堆较大且无存储时，释放后可连续重新开局", async
   vi.stubGlobal("localStorage", undefined);
   try {
     for (let i = 0; i < 20; i++) {
-      const admission = owner.admit({ kind: "new", setup: DEFAULT_SETUP, seed: String(i + 1) });
-      expect(admission.kind).toBe("admitted");
-      if (admission.kind !== "admitted") throw new Error("无法开局");
-      admission.ticket.registerRelease(Promise.resolve({ kind: "released", finalBytes: 512 * 1024 ** 2, growthStopped: true, referencesDropped: true }));
-      await owner.finish(admission.ticket);
+      const ticket = owner.admit();
+      ticket.registerRelease(Promise.resolve({ kind: "released", finalBytes: 512 * 1024 ** 2, growthStopped: true, referencesDropped: true }));
+      await owner.finish(ticket);
     }
   } finally {
     vi.unstubAllGlobals();

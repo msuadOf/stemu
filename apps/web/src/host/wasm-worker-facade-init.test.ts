@@ -16,10 +16,10 @@ test("生产 Worker init 把原输入交唯一initializer，配置前create拒�
   const saved = new Map<PropertyKey, PropertyDescriptor | undefined>();
   function replace(name: PropertyKey, value: unknown) { saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name)); Object.defineProperty(globalThis, name, { value, configurable: true }); }
   const transport = new WorkerTransportFixture();
-  const state = { initialized, created, setup, substrate, load: async (): Promise<unknown> => { throw new Error("load 未接线"); }, async initialize(input: unknown) { initialized.push(input); await this.load(); await wait; configured = true; return substrate; }, requireConfigured() { if (!configured) throw new Error("fixture not configured"); return { setup, substrate, initialArchive: null }; }, dispose() {} };
+  const state = { initialized, created, setup, substrate, load: async (): Promise<unknown> => { throw new Error("load 未接线"); }, async initialize(input: unknown) { initialized.push(input); await this.load(); await wait; configured = true; return substrate; }, requireConfigured() { if (!configured) throw new Error("fixture not configured"); return { setup, substrate, restoring: false }; }, dispose() {} };
   replace(key, state);
   replace("self", { crossOriginIsolated: true, postMessage(message: Record<string, unknown>) { posted.push(message); }, addEventListener(_type: string, callback: typeof handler) { handler = callback; } });
-  replace("fetch", async () => ({ ok: true, arrayBuffer: async () => new Uint8Array([0,97,115,109,1,0,0,0]).buffer }));
+  replace("fetch", async () => new Response(Uint8Array.from([0,97,115,109,1,0,0,0]), { headers: { "Content-Type": "application/wasm" } }));
   let readyTimer: ReturnType<typeof setTimeout> | undefined;
   let readyListener: ((event: MessageEvent<unknown>) => void) | undefined;
   const hooks = registerHooks({

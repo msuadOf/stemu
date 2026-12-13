@@ -22,7 +22,6 @@ import type {
 import { wireIntentOf } from "./protocol/stock-identity.ts";
 import type { PausePreferences } from "../types/generated/PausePreferences.ts";
 import { parseSaveSlot } from "../save/save-schema.ts";
-import { validateDayEndArchive } from "../save/day-end-candidate.ts";
 import type { StrictSaveEnvelope } from "../save/schema/root.ts";
 import type { EngineHost, IndicatorCapabilities, SpeedMetrics } from "./engine-host.ts";
 import type { IntradayAverageCurveInput, IntradayAverageInput, IntradayAverageResult, PersonalTradeConfirmation } from "./engine-host.ts";
@@ -49,10 +48,8 @@ import { parseInitialAllocation } from "./initial-allocation.ts";
 import { WasmHostInitializationError } from "./wasm-host-initialization-error.ts";
 import type { WasmLifecycleObservation } from "./wasm-lifecycle-observation.ts";
 import { InitializationDeadline } from "./initialization-deadline.ts";
-import { parseVerifiedRestoreCapability } from "./wasm-restore-package-capability.ts";
 import { parseWasmSessionShutdown, type WasmSessionShutdown } from "./wasm-shutdown-report.ts";
-import { requireAdmittedLoadArchive } from "./wasm-document-memory-owner.ts";
-import type { VerifiedWasmRestoreCapability, WasmFinalRelease, WasmMemoryAdmissionTicket } from "./wasm-document-memory-owner.ts";
+import type { WasmFinalRelease, WasmMemoryAdmissionTicket } from "./wasm-document-memory-owner.ts";
 import { parseWasmRuntimeOptions, type WasmRuntimeOptions } from "./wasm-runtime-options.ts";
 
 type WorkerMessage = {
@@ -264,17 +261,14 @@ export function createWorkerHost(
   return new Promise((resolve, reject) => {
     let resolveRelease: ((result: WasmFinalRelease) => void) | undefined;
     let rejectRelease: ((error: Error) => void) | undefined;
-    let memoryTicket: WasmMemoryAdmissionTicket | undefined;
     let initialArchive: StrictSaveEnvelope | null = null;
-    let restoreCapability: VerifiedWasmRestoreCapability | undefined;
     let runtimeOptions: WasmRuntimeOptions;
     let e2eRuntimeGroups: 2 | undefined;
     try {
       const ticket = options !== null && typeof options === "object" ? options.memoryAdmissionTicket : undefined;
-      memoryTicket = ticket;
       if (ticket !== undefined) {
         const release = new Promise<WasmFinalRelease>((resolve, reject) => { resolveRelease = resolve; rejectRelease = reject; });
-        // admission 先登记唯一 release，再允许任何 preflight/Worker/Memory 分配。
+        // admission 先登记唯一 release，再创建 Worker 和 Memory。
         ticket.registerRelease(release);
       }
       if (options === null || typeof options !== "object" || typeof options.onSpawnFailure !== "function") throw new Error("WorkerHost 必须提供 onSpawnFailure callback");
@@ -288,24 +282,15 @@ export function createWorkerHost(
       const waitSettings = options.waitSettings;
       if (override === undefined && waitSettings !== undefined) throw new Error("waitSettings 必须与显式 runtimeOverride 一同提供");
       runtimeOptions = override === undefined ? parseWasmRuntimeOptions("") : { runtimeOverride: override, waitSettings };
-      // 只读一次外部 getter；失败明确发生在 Worker/Memory 之前。
-      const suppliedArchive = options.initialArchive;
-      if (suppliedArchive !== null && suppliedArchive !== undefined) {
-        const ticket = memoryTicket;
-        if (ticket === undefined) validateDayEndArchive(parseSaveSlot(structuredClone(suppliedArchive)));
-        const candidate = ticket?.restoreCapability;
-        if (ticket === undefined || candidate === undefined || candidate === null) throw new WasmHostInitializationError({
-          code: "WASM_RESTORE_TOPOLOGY_NOT_READY", where: "worker-host.initial-archive", message: "WASM 日终存档恢复所需的宿主拓扑尚未就绪", context: { operation: "restore" },
-        });
-        initialArchive = requireAdmittedLoadArchive(ticket, suppliedArchive);
-        restoreCapability = parseVerifiedRestoreCapability(candidate, runtimeOptions.runtimeOverride);
-      }
+      initialArchive = options.initialArchive ?? null;
     } catch (error) { resolveRelease?.({ kind: "not-allocated" }); reject(error); return; }
+    const restoring = initialArchive !== null;
+    const { lifecycleObserver, onSpawnFailure, onInitializationProgress, enableE2EStepping } = options;
     let controlClient: ReturnType<typeof createEngineControlClient>;
     try {
       controlClient = createEngineControlClient({ runtimeOverride: runtimeOptions.runtimeOverride === true,
-        onLifecycleObservation: options.lifecycleObserver,
-        onSpawnFailure(failure) { options.onSpawnFailure(parseWorkerFailure(failure)); },
+        onLifecycleObservation: lifecycleObserver,
+        onSpawnFailure(failure) { onSpawnFailure(parseWorkerFailure(failure)); },
         onFailurePending(failure) { beginFailurePending(failure); },
         onPublisherObserverFailure(generation, error) {
           if (generation === currentGeneration && generation === publisherGeneration && callback !== null) reportPublicationFailure(error);
@@ -386,6 +371,7 @@ export function createWorkerHost(
     let baselineEpoch = 0;
     let deliveredGeneration: string | null = null;
     let initialized = false;
+    let sessionRequested = false;
     let disposed = false;
     let closing = false;
     let closingCancellation: Error | null = null;
@@ -400,7 +386,7 @@ export function createWorkerHost(
     let pendingDeadline: number | null = null;
     const deadline = new InitializationDeadline((phase) => {
       if (!initialized) notifyFailure({ code: "WASM_WORKER_INIT_TIMEOUT", where: "worker-host.initialize", message: `行情引擎初始化在${phase}超时，请反馈详情。` });
-    }, (message) => options.onInitializationProgress?.(message));
+    }, (message) => onInitializationProgress?.(message));
 
     const beginFailurePending = (failure: HostFailure) => {
       if (disposed || pendingFailure !== null) return;
@@ -439,7 +425,7 @@ export function createWorkerHost(
           cleanupRequests.push(requestActualShutdown(until).then((response) => {
             archiveShutdownFailure = readArchiveShutdownFailure(response);
             const report = parseWasmSessionShutdown(response.report);
-            options.lifecycleObserver?.({ type: "rustShutdown", report: structuredClone(report) });
+            lifecycleObserver?.({ type: "rustShutdown", report: structuredClone(report) });
             if (report.kind === "failure" && (report.completion === null || report.completion.joinedWorkers !== report.completion.ownedWorkers)) throw new Error(`Rust shutdown 失败：${report.primary.stage}: ${report.primary.detail}`, { cause: report });
           }));
         } catch (shutdownError) { cleanupRequests.push(Promise.reject(shutdownError)); }
@@ -757,14 +743,15 @@ export function createWorkerHost(
             return;
           }
           case "initializationProgress":
-            if (Object.keys(incoming).sort().join(",") !== "phase,type" || incoming.phase !== "engine") throw new Error("初始化进度无效");
             deadline.advance("engine");
             return;
           case "ready":
+            if (sessionRequested) return;
+            sessionRequested = true;
             await controlClient.configured;
             if (disposed || closing) return;
             deadline.advance("restore");
-            worker.postMessage(initialArchive === null ? { type: "create", seed } : { type: "restoreInitial" });
+            worker.postMessage(restoring ? { type: "restoreInitial" } : { type: "create", seed });
             return;
           case "created":
             currentGeneration = generation(incoming.generation, "Worker created generation");
@@ -821,7 +808,7 @@ export function createWorkerHost(
             throw new Error("引擎控制端禁止投递发布消息，必须使用独立 publisher port");
           case "failure": {
             if (Object.hasOwn(incoming, "engineQuiescent")) {
-              if (initialized || !(incoming.engineQuiescent === "initialization-failed" && currentGeneration === 0 || incoming.engineQuiescent === "initial-session-failed" && initialArchive !== null)) throw new Error("engine initialization quiescence 阶段或字段无效");
+              if (initialized || !(incoming.engineQuiescent === "initialization-failed" && currentGeneration === 0 || incoming.engineQuiescent === "initial-session-failed" && restoring)) throw new Error("engine initialization quiescence 阶段或字段无效");
               if (Object.hasOwn(incoming, "memoryAllocation")) {
                 if (incoming.engineQuiescent !== "initialization-failed" || incoming.memoryAllocation !== "not-allocated" || currentGeneration !== 0) throw new Error("pre-Memory 分配证明阶段或字段无效");
               }
@@ -852,10 +839,10 @@ export function createWorkerHost(
         if (rejectRelease !== undefined) rejectRelease(error instanceof Error ? error : new Error("controlWorker release 失败", { cause: error }));
       });
       controlClient.start();
-      deadline.advance("package");
+      deadline.advance("loading");
       controlClient.sendInitialization({
         type: "init",
-        ...(initialArchive === null ? { setup } : { initialArchive, restoreCapability }),
+        ...(initialArchive === null ? { setup } : { initialArchive }),
         ...(runtimeOptions.runtimeOverride === undefined ? {} : { runtimeOverride: runtimeOptions.runtimeOverride }),
         ...(runtimeOptions.waitSettings === undefined ? {} : { waitSettings: runtimeOptions.waitSettings }),
         ...(e2eRuntimeGroups === undefined ? {} : { e2eRuntimeGroups }),
@@ -990,7 +977,7 @@ export function createWorkerHost(
                   archiveFailure = readArchiveShutdownFailure(response);
                   const report = parseWasmSessionShutdown(response.report);
                   observedReport = report;
-                  options.lifecycleObserver?.({ type: "rustShutdown", report: structuredClone(report) });
+                  lifecycleObserver?.({ type: "rustShutdown", report: structuredClone(report) });
                   return report;
                 });
               const ingressQuiescent = ingressRequests === null || ingressWorker === null ? Promise.resolve() : (() => {
@@ -1135,7 +1122,7 @@ export function createWorkerHost(
           return currentResult(() => requestWorkerIntradayAverageCurve(requests, requests.nextRequestId(), currentGeneration, input));
         },
         async authorityContractExtensionForE2E(id: string) {
-          assertWorkerE2EStepAllowed(import.meta.env.DEV && import.meta.env.MODE === "e2e", options.enableE2EStepping === true);
+          assertWorkerE2EStepAllowed(import.meta.env.DEV && import.meta.env.MODE === "e2e", enableE2EStepping === true);
           if (disposed || closing || restoringGeneration !== null || verificationShutdownResponse !== null || verificationShutdownUnknown !== null) throw new Error("扩展必须使用全新有效隔离owner");
           await control("stop", "stopped");
           if (id === "disconnect-resync-stale") {
@@ -1198,7 +1185,7 @@ export function createWorkerHost(
           } finally { restoringGeneration = null; }
         },
         async authorityContractForE2E() {
-          assertWorkerE2EStepAllowed(import.meta.env.MODE === "e2e", options.enableE2EStepping === true);
+          assertWorkerE2EStepAllowed(import.meta.env.MODE === "e2e", enableE2EStepping === true);
           if (disposed || closing || restoringGeneration !== null) throw new Error("合同验收需要有效的隔离会话");
           await control("stop", "stopped");
           // 先结束真实发布 Worker 的等待及线程副实例，再由验证脚本独占 Outbound。
@@ -1220,12 +1207,12 @@ export function createWorkerHost(
         },
         async stepOnceForE2E(onDiagnostics?: WorkerStepDiagnostics) {
           requireWritableAuthority();
-          assertWorkerE2EStepAllowed(import.meta.env.MODE === "e2e", options.enableE2EStepping === true);
+          assertWorkerE2EStepAllowed(import.meta.env.MODE === "e2e", enableE2EStepping === true);
           return currentResult(() => stepWorkerOnce(requests, requests.nextRequestId(), currentGeneration, onDiagnostics));
         },
         async endCivilForE2E() {
           requireWritableAuthority();
-          assertWorkerE2EStepAllowed(import.meta.env.MODE === "e2e", options.enableE2EStepping === true);
+          assertWorkerE2EStepAllowed(import.meta.env.MODE === "e2e", enableE2EStepping === true);
           const requestedGeneration = currentGeneration;
           await requests.request({ type: "endCivilDay", requestId: requests.nextRequestId(), generation: requestedGeneration }, "civilDayEnded");
           if (disposed || closing || currentGeneration !== requestedGeneration) throw new Error("Worker 日界响应属于已过期或已销毁 generation");

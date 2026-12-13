@@ -93,6 +93,7 @@ POSIX 帮助脚本进行 `.nvmrc` 诊断。CI 或隔离环境可将 `NODE_BIN` �
 - 先说清输入、可观察结果和禁止的副作用。例如输入越界时保留原文、关联错误提示，失焦不能提交，修正后允许提交。优先按可访问名称定位，避免依赖 React 私有字段。
 - 协议测试直接检查请求、单位、时序、错误和资源释放。固定期望值需来自独立规则、边界或跨语言约定。不能把运行结果复制成期望值，也不以 fixture 文件摘要代替语义断言。
 - 需要自定义 `registerHooks` 的 Worker 用例通过 `import-worker.test-support.ts` 调用 Node 原生加载器。普通 React 测试直接导入组件，只有需要验证特定构建配置时才另起 Vite。
+- WASM、Server + Browser 和 Desktop 共用 `validateDayEndArchive`。对已经解码的存档，格式与日终状态检查须在 100 ms 内完成，不能重新遍历历史行情。计时不含存储读取、解压、JSON 解码和 Rust 恢复。用例见 `apps/web/src/save/archive-compatibility.test.ts`。
 
 ### Web 浏览器验收
 

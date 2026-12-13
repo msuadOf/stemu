@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { WASM_SHUTDOWN_BUDGET_MS } from "./wasm-shutdown-budget.ts";
 import { test } from "vitest";
 import { drain, fixture, setup } from "./worker-host-w1.test-support.ts";
 import { commandDayEndArchiveFixture } from "../app/command-host-test-fixture.ts";
@@ -123,36 +122,25 @@ test("W1 dispose 收回仍在 bootstrap 的 child 和在途 query", { timeout: 1
 });
 
 for (const initial of ["create", "restoreInitial"] as const) {
-  test(`W1 重复 ready 显式失败，${initial} 只发送一次并清理 Worker/timer`, { timeout: 10000 }, async () => {
+  test(`W1 重复 ready 不打断启动，${initial} 只发送一次`, { timeout: 10000 }, async () => {
     const f = fixture();
     try {
       if (initial === "create") f.launch();
       else {
-        // 可信 producer 的传输 fixture，不作为真实发布包能力证据。
         const owner = new WasmDocumentMemoryOwner({
           readCapacity: () => ({ kind: "enforced-capacity", initialPages: 1024, maximumPages: 4096, liveUpperBoundBytes: 256 * MiB }),
-          restoreCapabilities: { forArchive: () => ({ kind: "verified-package", wasmSha256: "a".repeat(64), glueSha256: "b".repeat(64), sourceSha256: "c".repeat(64), buildManifestSha256: "d".repeat(64), exports: ["restore_json", "facade_slot_init_for_restore_json", "restore_prepared", "clear_prepared_restore", "commit_session_replacement", "prepare_session_replacement", "fence_session_replacement", "wasm_tombstone_init_primary", "wasm_tombstone_bind_ingress", "start_wasm_reclaimer", "close_wasm_reclaimer", "world_runtime_abi_version", "init_wasm_wait", "wasm_wait_abort_layout", "wasm_wait_death_layout", "shutdown_session"] }) },
         });
-        const admission = owner.admit({ kind: "load", archive: commandDayEndArchiveFixture() });
-        if (admission.kind !== "admitted" || admission.intent.kind !== "load") throw new Error("需要载入票");
-        f.launch({ onSpawnFailure() {}, initialArchive: admission.intent.archive, memoryAdmissionTicket: admission.ticket });
+        f.launch({ onSpawnFailure() {}, initialArchive: commandDayEndArchiveFixture(), memoryAdmissionTicket: owner.admit() });
       }
       await drain();
       const engine = f.workers[0];
       assert.deepEqual(engine.sent.filter(message => ["create", "restoreInitial"].includes(String(message.type))), initial === "create" ? [{ type: "create", seed: 42n }] : [{ type: "restoreInitial" }]);
-      assert.equal(f.outcome.status, "pending", "保持初始化中以覆盖重复 ready 的阶段拒绝");
+      assert.equal(f.outcome.status, "pending", "初始化尚未完成");
       engine.dataPort!.postMessage({ type: "ready" });
       await drain();
-      const rejected = f.readOutcome();
-      assert.equal(rejected.status, "rejected");
-      if (rejected.status !== "rejected") throw new Error("重复 ready 没有拒绝初始化");
-      assert.match(String(rejected.error), /初始化阶段顺序无效/);
-      // restoreInitial fixture 尚无 handle，清理须经过控制层的 bounded shutdown deadline。
-      f.clock.advance(WASM_SHUTDOWN_BUDGET_MS + 1); await drain();
+      assert.equal(f.outcome.status, "pending");
       assert.equal(engine.sent.filter(message => message.type === initial).length, 1);
-      assert.ok(f.workers.every(worker => worker.terminations === 1));
-      assert.ok(f.workers.every(worker => worker.listenerCount() === 0));
-      assert.equal(f.clock.tasks.size, 0);
+      assert.equal(engine.terminations, 0);
     } finally { await f.cleanup(); }
   });
 }

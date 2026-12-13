@@ -1,8 +1,7 @@
 import { scheduleDeadline } from "../../../../packages/libos/browser/browser-transport.ts";
 import { monotonicNow } from "../../../../packages/libos/browser/host-time.ts";
-export type InitializationPhase = "package" | "engine" | "restore";
-const phases: readonly InitializationPhase[] = ["package", "engine", "restore"];
-const labels: Record<InitializationPhase, string> = { package: "正在校验行情引擎", engine: "正在初始化行情引擎", restore: "正在建立市场会话" };
+export type InitializationPhase = "loading" | "engine" | "restore";
+const labels: Record<InitializationPhase, string> = { loading: "正在加载行情引擎", engine: "正在初始化行情引擎", restore: "正在建立市场会话" };
 type Timers = { now(): number; schedule: typeof scheduleDeadline };
 const timers: Timers = { now: monotonicNow, schedule: scheduleDeadline };
 const INITIALIZATION_TIMEOUT_MS = 120_000;
@@ -21,10 +20,8 @@ export class InitializationDeadline {
     this.cancelTotal = clock.schedule(INITIALIZATION_TIMEOUT_MS, () => this.expire());
   }
   advance(phase: InitializationPhase): void {
-    if (this.disposed) throw new Error("初始化 deadline 已关闭");
+    if (this.disposed) return;
     if (this.clock.now() >= this.totalAt) throw new Error(`初始化在${this.expire()}超时`);
-    const index = phases.indexOf(phase);
-    if (index < 0 || index !== (this.phase === undefined ? 0 : phases.indexOf(this.phase) + 1)) throw new Error("初始化阶段顺序无效");
     this.phase = phase;
     this.progress(labels[phase]);
   }

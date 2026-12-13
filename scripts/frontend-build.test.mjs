@@ -143,7 +143,7 @@ test("native UI builds use the same frontend command factory with isolated stagi
   const plan = createBuildPlan(parseBuildArgs(["webui", "--jobs", "4"]), { host: "linux", buildId: "fixture" });
   const commands = createFrontendCommands({ root: plan.root, host: plan.host, jobs: plan.jobs,
     frontend: plan.frontend, wasmPackage: plan.wasmPackage, staged: true,
-    env: { CARGO_BUILD_JOBS: "4", CARGO_TARGET_DIR: plan.cargoDirectory, STOCK_GAME_WASM_METADATA_MODULE: path.join(plan.work, "scripts/wasm-package-capability.mjs") } });
+    env: { CARGO_BUILD_JOBS: "4", CARGO_TARGET_DIR: plan.cargoDirectory } });
   assert.deepEqual(plan.commands.slice(1, 1 + commands.length), commands);
 });
 
@@ -241,8 +241,9 @@ test("frontend 构建发布完整 identity 收据，identity 漂移时不发布"
     let receiptWrites = 0;
     const writeReceipt = async (options) => { receiptWrites++; return writeFrontendBuildReceipt(options); };
     await executeFrontendBuild(plan, { verifyWasmPackage: async () => ({ reused: false, reason: "test miss" }), withSysroot: async (command, run) => run(command), captureIdentity: async () => identity, writeReceipt, commandRunner: runner });
-    const receipt = JSON.parse(await readFile(path.join(plan.frontendDist, "libos-product-build-receipt.json"), "utf8"));
+    const receipt = JSON.parse(await readFile(path.join(plan.root, ".tmp/libos-product-build-receipt.json"), "utf8"));
     assert.equal(receiptWrites, 1);
+    assert.deepEqual(await readdir(plan.frontendDist), ["index.html"], "前端发布目录不得包含内部构建收据");
     assert.equal(receipt.kind, "frontend-product-build");
     assert.deepEqual(receipt.identity, identity);
     assert.equal(receipt.identitySha256, hash(`${JSON.stringify(identity, null, 2)}\n`));
@@ -254,7 +255,7 @@ test("frontend 构建发布完整 identity 收据，identity 漂移时不发布"
     await assert.rejects(executeFrontendBuild(plan, { verifyWasmPackage: async () => ({ reused: false, reason: "test miss" }), withSysroot: async (command, run) => run(command), captureIdentity: async () => captures++ === 0 ? identity : drifted, writeReceipt, commandRunner: runner }), /identity|drift/i);
     assert.equal(captures, 2);
     assert.equal(receiptWrites, 0);
-    await assert.rejects(readFile(path.join(plan.frontendDist, "libos-product-build-receipt.json")), { code: "ENOENT" });
+    await assert.rejects(readFile(path.join(plan.root, ".tmp/libos-product-build-receipt.json")), { code: "ENOENT" });
   } finally { await rm(scratch, { recursive: true, force: true }); }
 });
 
@@ -353,7 +354,7 @@ test("compile 只安装并生成 raw WASM，写独立收据且不复制或发布
     assert.equal(receipt.rawWasmSha256, hash(raw.wasm));
     assert.equal(receipt.rawGlueSha256, hash(raw.glue));
     await assert.rejects(readFile(path.join(scratch, "apps/web/wasm-pkg/web_wasm_bg.wasm")), { code: "ENOENT" });
-    await assert.rejects(readFile(path.join(scratch, "apps/web/dist/libos-product-build-receipt.json")), { code: "ENOENT" });
+    await assert.rejects(readFile(path.join(scratch, ".tmp/libos-product-build-receipt.json")), { code: "ENOENT" });
   } finally { await rm(scratch, { recursive: true, force: true }); }
 });
 

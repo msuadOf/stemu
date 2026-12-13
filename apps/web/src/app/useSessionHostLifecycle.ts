@@ -188,23 +188,19 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
       ownerEntered = true;
       setInitialAllocation(null);
       hostSession.checkEnvironment();
-      let initialSlot = sharedMarket !== undefined ? null : await initialSaveSourceRef.current.read(async () => {
+      const initialSlot = sharedMarket !== undefined ? null : await initialSaveSourceRef.current.read(async () => {
         if (TRADING_E2E_MODE) return null;
         const slot = await getQuickArchive().load();
         return slot === null ? null : validateDayEndArchive(slot);
       });
       if (cancelled) return;
-      if (initialSlot !== null && hostSession.prepareArchive !== undefined) {
-        await hostSession.prepareArchive(initialSlot);
-        if (cancelled) return;
-      }
-      let setup = sharedMarket?.context.setup ?? (initialSlot === null ? sessionSetup : initialSlot.setup);
-      let seed = sharedMarket !== undefined ? BigInt(sharedMarket.context.seed)
+      const setup = sharedMarket?.context.setup ?? (initialSlot === null ? sessionSetup : initialSlot.setup);
+      const seed = sharedMarket !== undefined ? BigInt(sharedMarket.context.seed)
         : initialSlot === null ? (TRADING_E2E_MODE ? DEFAULT_SEED : createSeed()) : BigInt(initialSlot.seed);
       if (hostSession.admit !== undefined) {
         await dayEndPersistenceRef.current.idle();
         if (cancelled) return;
-        ({ setup, seed, archive: initialSlot } = hostSession.admit({ setup, seed, archive: initialSlot }));
+        hostSession.admit();
       }
       // 此 sink 属于本次 lifecycle；构造期尚无 hostRef，也必须立即交付。
       createPending = true;

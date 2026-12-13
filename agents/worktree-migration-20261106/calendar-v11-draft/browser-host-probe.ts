@@ -1,6 +1,5 @@
 import { normalizeSerdeMaps } from "/apps/web/src/host/serde-normalize.ts";
 import { createWorkerHost } from "/apps/web/src/host/worker-host.ts";
-import { prepareDocumentWasmRestoreCapability } from "/apps/web/src/host/wasm-restore-capability-source.ts";
 import { getDocumentWasmMemoryOwner } from "/apps/web/src/host/wasm-document-memory-owner.ts";
 
 const result: Record<string, unknown> = { stage: "fetch" };
@@ -9,13 +8,10 @@ try {
   const response = await fetch("/__c2c_fixture.json");
   if (!response.ok) throw new Error(`fixture HTTP ${response.status}`);
   const archive = await response.json();
-  result.stage = "capability";
-  await prepareDocumentWasmRestoreCapability(document, { baseUrl: "/wasm-metadata/", runtimeOverride: true });
   const owner = getDocumentWasmMemoryOwner(document);
-  const admitted = owner.admit({ kind: "load", archive });
-  if (admitted.kind !== "admitted" || admitted.intent.kind !== "load") throw new Error("fixture 未获 admission");
+  const ticket = owner.admit();
   result.stage = "host";
-  host = await createWorkerHost(archive.setup, 40n, { initialArchive: admitted.intent.archive, memoryAdmissionTicket: admitted.ticket,
+  host = await createWorkerHost(archive.setup, 40n, { initialArchive: archive, memoryAdmissionTicket: ticket,
     enableE2EStepping: true, onSpawnFailure(failure) { result.failure = failure; } });
   result.stage = "started";
   const updates: unknown[] = [];

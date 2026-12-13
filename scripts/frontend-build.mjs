@@ -82,7 +82,7 @@ async function executeAll(plan, { commandRunner = executeBuildCommand, withSysro
   const startedAt = new Date().toISOString();
   const identity = await captureIdentity({ root: plan.root, jobs: Number(plan.commands.find(({ command }) => command === "wasm-pack")?.env.CARGO_BUILD_JOBS),
     packageManager: plan.packageManager ?? "pnpm", pagesBase: plan.pagesBase, environment: process.env });
-  const receiptPath = path.join(plan.frontendDist, FRONTEND_RECEIPT_FILENAME);
+  const receiptPath = path.join(plan.root, FRONTEND_RECEIPT_FILENAME);
   await rm(receiptPath, { force: true });
   await ensureDirectory(plan.root, path.dirname(plan.wasmPackage));
   await ensureDirectory(plan.root, path.join(plan.root, "target"));
@@ -174,7 +174,7 @@ async function executeFrontendPhase(plan, phase, { commandRunner = executeBuildC
   const identityEnvironment = phase === "compile" ? { ...process.env, WASM_PACK_NO_OPT: "1" } : process.env;
   const identity = await captureIdentity({ root: plan.root, jobs, packageManager: plan.packageManager ?? "pnpm", pagesBase: plan.pagesBase, environment: identityEnvironment });
   if (!["compile", "package"].includes(plan.phase)) throw new Error(`frontend phase 非法：${plan.phase}`);
-  await rm(path.join(plan.frontendDist, FRONTEND_RECEIPT_FILENAME), { force: true });
+  await rm(path.join(plan.root, FRONTEND_RECEIPT_FILENAME), { force: true });
   await ensureDirectory(plan.root, path.dirname(plan.wasmPackage));
   const wasmCommand = plan.commands.find(({ command }) => command === "wasm-pack");
   let commands;

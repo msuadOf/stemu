@@ -182,6 +182,10 @@ test("连续竞价展示活动委托冻结，并明确拒绝资金不足的买�
 });
 
 test("日内不写档，日终委托失效后存档经刷新读档保留资金和持仓，并可继续推进", async ({ page }) => {
+  const metadataRequests: string[] = [];
+  page.on("request", request => {
+    if (/\/(?:verified-restore-capability|wasm-build-provenance)\.json$/.test(new URL(request.url()).pathname)) metadataRequests.push(request.url());
+  });
   await openGame(page);
   await advanceToTick(page, 9);
   await fillLimitBuy(page, CONTINUOUS_PRICE);
@@ -222,6 +226,7 @@ test("日内不写档，日终委托失效后存档经刷新读档保留资金�
   await page.getByRole("button", {name:"读取本地进度"}).click();
   await page.getByRole("navigation", {name:"桌面主导航"}).getByRole("button", {name:"交易", exact:true}).click();
   await expect(page.locator(".notice")).toContainText("已读档");
+  expect(metadataRequests).toEqual([]);
   await expect(availableCash(page)).toHaveText(savedCash);
   await expect.poll(async () => normalizeVisibleText(await positions.innerText())).toBe(savedPositions);
   await expect(page.locator(".player-order-item")).toHaveCount(0);

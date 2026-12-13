@@ -29,7 +29,6 @@ try {
         const { createWorkerHost } = await import('/src/host/worker-host.ts');
         const { DEFAULT_SETUP } = await import('/src/config/defaults.ts');
         const { ProtocolCoordinator } = await import('/src/host/protocol-coordinator.ts');
-        const { prepareDocumentWasmRestoreCapability } = await import('/src/host/wasm-restore-capability-source.ts');
         const { getDocumentWasmMemoryOwner } = await import('/src/host/wasm-document-memory-owner.ts');
         const setup = { ...DEFAULT_SETUP, stocks: [DEFAULT_SETUP.stocks[0]], npcs: { ...DEFAULT_SETUP.npcs, retail_count: 0, inst_count: 0, hot_count: 0 }, float_allocation: { between_kinds: 'Random', within_kind: 'Random' }, ticks_per_day: 4, auction_ticks: 1, closing_auction_ticks: 0, start_date: '2030-01-02', runtime_sync_policy: policy };
         const host = await createWorkerHost(setup, 42n, { enableE2EStepping: true, onSpawnFailure: (failure) => { throw new Error(JSON.stringify(failure)); } });
@@ -80,16 +79,14 @@ try {
           check(current().tick === saved.snapshot.tick + 1, '恢复后必须继续运行');
           const restoredTick = current().tick;
           await host.dispose();
-          await prepareDocumentWasmRestoreCapability(document, { baseUrl: '/wasm-pkg/', runtimeOverride: true });
           const owner = getDocumentWasmMemoryOwner(document);
-          const admission = owner.admit({ kind: 'load', archive: saved });
-          check(admission.kind === 'admitted', '初始存档必须获真实 memory admission');
-          const initialHost = await createWorkerHost(saved.setup, 42n, { enableE2EStepping: true, onSpawnFailure: (failure) => { throw new Error(JSON.stringify(failure)); }, initialArchive: admission.intent.archive, memoryAdmissionTicket: admission.ticket });
+          const ticket = owner.admit();
+          const initialHost = await createWorkerHost(saved.setup, 42n, { enableE2EStepping: true, onSpawnFailure: (failure) => { throw new Error(JSON.stringify(failure)); }, initialArchive: saved, memoryAdmissionTicket: ticket });
           try {
             check(initialHost.snapshot().tick === saved.snapshot.tick, '初始存档启动 tick 必须一致');
             const resumedTick = await initialHost.stepOnceForE2E();
             check(resumedTick === saved.snapshot.tick + 1, '初始存档启动后必须继续推进');
-          } finally { await initialHost.dispose(); await owner.finish(admission.ticket); }
+          } finally { await initialHost.dispose(); await owner.finish(ticket); }
           return { policy, initialOrigin, firstOrigin: first.mirror_origin.source_tick, dayEndOrigin: day.mirror_origin.source_tick, candidateSeq: saved.snapshot.seq, restoredTick, initialRestoreTick: saved.snapshot.tick, rejected };
         } finally { await host.dispose(); }
       }, policy);

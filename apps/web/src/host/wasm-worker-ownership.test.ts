@@ -179,17 +179,7 @@ async function createFixture(
     ownerTrace.push(`lifecycle:${String(message.state)}`);
   } }, addEventListener: (_type: string, callback: typeof listener) => { listener = callback; } });
   const emptyModule = [0,97,115,109,1,0,0,0];
-  const exportNames = ["restore_json", "facade_slot_init_for_restore_json", "restore_prepared", "clear_prepared_restore", "commit_session_replacement", "prepare_session_replacement", "fence_session_replacement", "wasm_tombstone_init_primary", "wasm_tombstone_bind_ingress", "start_wasm_reclaimer", "close_wasm_reclaimer"];
-  const exportEntries = exportNames.flatMap((name, index) => [name.length, ...new TextEncoder().encode(name), 0, index]);
-  const exportSize = exportEntries.length + 1;
-  const countExports = exportNames.length;
-  const wasmBytes = Uint8Array.from(missingWrites === "initial-archive" ? [
-    ...emptyModule, 1,4,1,96,0,0, 3,countExports + 1,countExports, ...Array(countExports).fill(0),
-    7,(exportSize & 127) | 128,exportSize >> 7,countExports,...exportEntries,
-    10,3 * countExports + 1,countExports,...exportNames.flatMap(() => [2,0,11]),
-  ] : emptyModule);
-  const wasmHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", wasmBytes))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  replace("fetch", async () => ({ ok: true, arrayBuffer: async () => wasmBytes.buffer }));
+  replace("fetch", async () => new Response(Uint8Array.from(emptyModule), { headers: { "Content-Type": "application/wasm" } }));
   replace("setTimeout", (callback: () => void) => { const id = ++nextTimer; timers.set(id, callback); return id; });
   replace("clearTimeout", (id: number) => { timers.delete(id); });
   const id = ++fixtureId;
@@ -266,7 +256,7 @@ async function createFixture(
     throw new Error(`真实 MessagePort 未在期限内处理 ${message.type}`);
   };
   listener!({ data: { type: "bindPrimaryTransport", instanceId: 1, dataPort: business.port1, controlPort: control.port2 } });
-  send({ type: "init", ...(missingWrites === "initial-archive" ? { initialArchive: saved, restoreCapability: { kind: "verified-package", wasmSha256: wasmHash, glueSha256: "b".repeat(64), sourceSha256: "c".repeat(64), buildManifestSha256: "d".repeat(64), exports: exportNames } } : { setup: {} }),
+  send({ type: "init", ...(missingWrites === "initial-archive" ? { initialArchive: saved } : { setup: {} }),
     ...(reclaimer === undefined ? {} : { runtimeOverride: true, waitSettings: { spinUs: 500, quietUs: 50_000, fineUs: 500, coarseUs: 500 } }) });
   await ready;
   const initialization = [...posted];

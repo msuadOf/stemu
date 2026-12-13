@@ -123,8 +123,8 @@ function parseReportCorrectionOperations(value: unknown): Readonly<Record<string
   return Object.fromEntries(result)
 }
 
-export function parseStrictSaveEnvelope(value: unknown): StrictSaveEnvelope {
-  const root = record(value, "根节点")
+// 只读取根字段与 seed，不遍历持仓、委托明细和历史正文。
+export function checkSaveHeader(root: Readonly<Record<string, unknown>>): string {
   // T3 批四（引擎 ADR-0042 §9.6 选项甲）：跨 tick `pending_npc` 载体删除——
   // 携带该键的存档是旧格式，显式拒绝（镜像引擎解码边界 fault2100；不静默
   // 丢键）。根节点 exact 检查本会拒绝未知键，此处先给出精确错误信息。
@@ -132,6 +132,12 @@ export function parseStrictSaveEnvelope(value: unknown): StrictSaveEnvelope {
     throw new Error("旧格式存档（含 pending_npc 键）不被当前版本接受：请用当前引擎重新生成存档")
   }
   exact(root, "session_event_index" in root ? [...ROOT_KEYS, "session_event_index"] : ROOT_KEYS, "根节点")
+  return decimal(root.seed, "seed")
+}
+
+export function parseStrictSaveEnvelope(value: unknown): StrictSaveEnvelope {
+  const root = record(value, "根节点")
+  const seed = checkSaveHeader(root)
   const order = parseOrderState(root)
   const setup = parseSetup(root.setup, "setup")
   if (setup.simulation_policy_id !== "a-share-simulation") {
@@ -185,5 +191,5 @@ export function parseStrictSaveEnvelope(value: unknown): StrictSaveEnvelope {
     }
   }
   const receiptWatermark = parseReceiptWatermark(root.receipt_watermark, tradeConfirmations)
-  return { ...(sessionEventIndex === undefined ? {} : { session_event_index: sessionEventIndex }), desk_mirrored_resting: boolean(root.desk_mirrored_resting, "desk_mirrored_resting"), runtime_state, setup, seed: decimal(root.seed, "seed"), snapshot, ...order, retail_experience: parseRetailExperienceStates(root.retail_experience), civil_clock: clock, company_state, report_correction_operations, public_library, disclosures: parseDisclosureDispatch(root.disclosures), plans: parsePlanBook(root.plans), urgency_policy: parseUrgencyPolicy(root.urgency_policy), information_states: parseInformationStates(root.information_states), belief_books: parseBeliefBooks(root.belief_books), watchlists: parseWatchlists(root.watchlists), price_memories: parsePriceMemories(root.price_memories), history_reads: parseHistoryReads(root.history_reads), market_memberships, market_minute_bars: marketMinuteBars, retained_market_days: retainedDays, personal_trade_confirmations: tradeConfirmations, receipt_watermark: receiptWatermark }
+  return { ...(sessionEventIndex === undefined ? {} : { session_event_index: sessionEventIndex }), desk_mirrored_resting: boolean(root.desk_mirrored_resting, "desk_mirrored_resting"), runtime_state, setup, seed, snapshot, ...order, retail_experience: parseRetailExperienceStates(root.retail_experience), civil_clock: clock, company_state, report_correction_operations, public_library, disclosures: parseDisclosureDispatch(root.disclosures), plans: parsePlanBook(root.plans), urgency_policy: parseUrgencyPolicy(root.urgency_policy), information_states: parseInformationStates(root.information_states), belief_books: parseBeliefBooks(root.belief_books), watchlists: parseWatchlists(root.watchlists), price_memories: parsePriceMemories(root.price_memories), history_reads: parseHistoryReads(root.history_reads), market_memberships, market_minute_bars: marketMinuteBars, retained_market_days: retainedDays, personal_trade_confirmations: tradeConfirmations, receipt_watermark: receiptWatermark }
 }

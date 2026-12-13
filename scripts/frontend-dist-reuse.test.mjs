@@ -38,14 +38,13 @@ async function fixture({ extraRawExport = false } = {}) {
   await writeFile(path.join(dist, "assets/web_wasm_bg-abc123.wasm"), wasm);
   await writeFile(path.join(dist, "assets/worker-abc123.js"), 'const url=new URL(`/assets/web_wasm_bg-abc123.wasm`,import.meta.url);const memory=new WebAssembly.Memory({initial:1,maximum:32768,shared:true});export{restore_json}from"./shared.js";');
   await writeFile(path.join(dist, "assets/shared.js"), 'const memory=new WebAssembly.Memory({initial:1,maximum:32768,shared:true});export function restore_json(){}');
-  await writeFile(path.join(dist, "assets/wasm-build-provenance.json"), provenanceBytes);
-  await writeFile(path.join(dist, "assets/verified-restore-capability.json"), JSON.stringify(capability));
   const provenance = JSON.parse(provenanceBytes);
   const receipt = { schema: 1, kind: "frontend-product-build", identity: identity(), identitySha256: frontendIdentitySha256(identity()),
     package: { provenance, capability, provenanceSha256: hash(provenanceBytes), capabilitySha256: hash(JSON.stringify(capability)), wasmSha256: hash(wasm), glueSha256: hash(glue), exports: ["restore_json"] },
     distFiles: await captureDistFiles(dist), startedAt: "2026-12-04T00:00:00.000Z", finishedAt: "2026-12-04T00:00:01.000Z" };
   receipt.distSha256 = hash(`${JSON.stringify(receipt.distFiles, null, 2)}\n`);
-  await writeFile(path.join(dist, "libos-product-build-receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`);
+  await mkdir(path.join(root, ".tmp"), { recursive: true });
+  await writeFile(path.join(root, ".tmp/libos-product-build-receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`);
   return { root, dist, pkg, receipt, wasm, glue };
 }
 
@@ -184,7 +183,7 @@ test("有效收据命中并返回 dist 与 WASM/glue SHA", { timeout: 10000 }, a
   try {
     let result;
     try { result = await verifyReusableFrontendDist(options(f)); } catch (error) { error.message += `\n${JSON.stringify({ expected: f.receipt.distFiles, actual: await captureDistFiles(f.dist) })}`; throw error; }
-    assert.equal(result.source, "apps/web/dist/libos-product-build-receipt.json");
+    assert.equal(result.source, ".tmp/libos-product-build-receipt.json");
     assert.equal(result.wasmSha256, hash(f.wasm));
     assert.equal(result.distSha256, f.receipt.distSha256 ?? result.distSha256);
   } finally { await rm(f.root, { recursive: true, force: true }); }
@@ -203,7 +202,7 @@ test("receipt 公开导出不在实际 WASM 函数导出中时拒绝", { timeout
   const f = await fixture();
   try {
     f.receipt.package.exports = ["missing_export", "restore_json"];
-    await writeFile(path.join(f.dist, "libos-product-build-receipt.json"), JSON.stringify(f.receipt));
+    await writeFile(path.join(f.root, ".tmp/libos-product-build-receipt.json"), JSON.stringify(f.receipt));
     await assert.rejects(verifyReusableFrontendDist(options(f, { readPackage: async () => f.receipt.package })), (error) => error.code === FRONTEND_DIST_GATE_RED);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
@@ -236,8 +235,8 @@ test("源码 identity 漂移与未知文件精确分类为 MISS", { timeout: 100
   }
 });
 
-test("dist WASM/bundle/metadata 漂移精确分类为 GATE_RED", { timeout: 10000 }, async () => {
-  for (const relative of ["assets/web_wasm_bg-abc123.wasm", "assets/worker-abc123.js", "assets/wasm-build-provenance.json", "assets/verified-restore-capability.json"]) {
+test("dist WASM/bundle 漂移精确分类为 GATE_RED", { timeout: 10000 }, async () => {
+  for (const relative of ["assets/web_wasm_bg-abc123.wasm", "assets/worker-abc123.js"]) {
     const f = await fixture();
     try {
       await writeFile(path.join(f.dist, relative), "tampered");
@@ -286,13 +285,13 @@ test("dist WASM/glue 与 receipt.package 实际产物绑定，篡改后同步白
     await writeFile(path.join(f.dist, "assets/web_wasm_bg-abc123.wasm"), changed);
     f.receipt.distFiles = await captureDistFiles(f.dist);
     f.receipt.distSha256 = hash(`${JSON.stringify(f.receipt.distFiles, null, 2)}\n`);
-    await writeFile(path.join(f.dist, "libos-product-build-receipt.json"), JSON.stringify(f.receipt));
+    await writeFile(path.join(f.root, ".tmp/libos-product-build-receipt.json"), JSON.stringify(f.receipt));
     await assert.rejects(verifyReusableFrontendDist(options(f)), (error) => error.code === "FRONTEND_DIST_GATE_RED");
     await writeFile(path.join(f.dist, "assets/web_wasm_bg-abc123.wasm"), f.wasm);
     await writeFile(path.join(f.dist, "assets/worker-abc123.js"), 'const url=new URL(`/assets/web_wasm_bg-abc123.wasm`,import.meta.url);const memory=new WebAssembly.Memory({initial:1,maximum:32768,shared:false});export{restore_json}from"./shared.js";');
     f.receipt.distFiles = await captureDistFiles(f.dist);
     f.receipt.distSha256 = hash(`${JSON.stringify(f.receipt.distFiles, null, 2)}\n`);
-    await writeFile(path.join(f.dist, "libos-product-build-receipt.json"), JSON.stringify(f.receipt));
+    await writeFile(path.join(f.root, ".tmp/libos-product-build-receipt.json"), JSON.stringify(f.receipt));
     await assert.rejects(verifyReusableFrontendDist(options(f)), (error) => error.code === "FRONTEND_DIST_GATE_RED");
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
@@ -311,7 +310,7 @@ test("bundled worker 必须同时引用精确 WASM、包含全部 exports 与 sh
       await writeFile(path.join(f.dist, "assets/worker-abc123.js"), bundle);
       f.receipt.distFiles = await captureDistFiles(f.dist);
       f.receipt.distSha256 = hash(`${JSON.stringify(f.receipt.distFiles, null, 2)}\n`);
-      await writeFile(path.join(f.dist, "libos-product-build-receipt.json"), JSON.stringify(f.receipt));
+      await writeFile(path.join(f.root, ".tmp/libos-product-build-receipt.json"), JSON.stringify(f.receipt));
       await assert.rejects(verifyReusableFrontendDist(options(f)), (error) => error.code === FRONTEND_DIST_GATE_RED);
     } finally { await rm(f.root, { recursive: true, force: true }); }
   }
@@ -331,16 +330,15 @@ test("bundled worker 拒绝错误目录 WASM、export 子串与分离 shared 标
         await writeFile(path.join(f.dist, "assets/worker-abc123.js"), bundle);
         f.receipt.distFiles = await captureDistFiles(f.dist);
         f.receipt.distSha256 = hash(`${JSON.stringify(f.receipt.distFiles, null, 2)}\n`);
-        await writeFile(path.join(f.dist, "libos-product-build-receipt.json"), JSON.stringify(f.receipt));
+        await writeFile(path.join(f.root, ".tmp/libos-product-build-receipt.json"), JSON.stringify(f.receipt));
         await assert.rejects(verifyReusableFrontendDist(options(f)), (error) => error.code === FRONTEND_DIST_GATE_RED);
       } finally { await rm(f.root, { recursive: true, force: true }); }
     });
   }
 });
 
-test("dist provenance/capability 字节必须与 package 一致且 WASM 唯一", { timeout: 10000 }, async () => {
+test("dist 无读档清单也必须只包含一份 WASM", { timeout: 10000 }, async () => {
   for (const mutate of [
-    async (f) => writeFile(path.join(f.dist, "assets/verified-restore-capability.json"), `${JSON.stringify(f.receipt.capability)}\n`),
     async (f) => { await mkdir(path.join(f.dist, "other")); await writeFile(path.join(f.dist, "other/web_wasm_bg.wasm"), f.wasm); },
     async (f) => writeFile(path.join(f.dist, "other_web_wasm_bg.wasm"), f.wasm),
   ]) {
@@ -349,7 +347,7 @@ test("dist provenance/capability 字节必须与 package 一致且 WASM 唯一",
       await mutate(f);
       f.receipt.distFiles = await captureDistFiles(f.dist);
       f.receipt.distSha256 = hash(`${JSON.stringify(f.receipt.distFiles, null, 2)}\n`);
-      await writeFile(path.join(f.dist, "libos-product-build-receipt.json"), JSON.stringify(f.receipt));
+      await writeFile(path.join(f.root, ".tmp/libos-product-build-receipt.json"), JSON.stringify(f.receipt));
       await assert.rejects(verifyReusableFrontendDist(options(f)), (error) => error.code === "FRONTEND_DIST_GATE_RED");
     } finally { await rm(f.root, { recursive: true, force: true }); }
   }
@@ -358,7 +356,7 @@ test("dist provenance/capability 字节必须与 package 一致且 WASM 唯一",
 test("无收据为 MISS，release/shared 红为 GATE_RED", { timeout: 10000 }, async () => {
   const f = await fixture();
   try {
-    await rm(path.join(f.dist, "libos-product-build-receipt.json"));
+    await rm(path.join(f.root, ".tmp/libos-product-build-receipt.json"));
     await assert.rejects(verifyReusableFrontendDist(options(f)), (error) => error.code === "FRONTEND_DIST_REUSE_MISS");
     for (const extra of [{ verifyRelease: async () => { throw new Error("release red"); } }, { verifyShared: async () => { throw new Error("shared red"); } }]) {
       const g = await fixture();
@@ -401,7 +399,7 @@ test("收据 identity 工具、buildArgs、environment、metadata 与文件行�
       mutate(f.receipt);
       f.receipt.identitySha256 = frontendIdentitySha256(f.receipt.identity);
       f.receipt.distSha256 = hash(`${JSON.stringify(f.receipt.distFiles, null, 2)}\n`);
-      await writeFile(path.join(f.dist, "libos-product-build-receipt.json"), JSON.stringify(f.receipt));
+      await writeFile(path.join(f.root, ".tmp/libos-product-build-receipt.json"), JSON.stringify(f.receipt));
       await assert.rejects(verifyReusableFrontendDist(options(f)), (error) => error.code === "FRONTEND_DIST_REUSE_MISS");
     } finally { await rm(f.root, { recursive: true, force: true }); }
   }

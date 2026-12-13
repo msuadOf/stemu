@@ -17,7 +17,7 @@ import { store } from "../store/store.ts";
 
 type HostAdapterOptions = Parameters<typeof createSessionHostAdapter>[0];
 type FixturePorts = Omit<SessionHostLifecyclePorts, "hostSession"> &
-  Pick<HostAdapterOptions, "hostTransitionRef" | "createHost" | "checkWasmEnvironment" | "prepareWasmRestoreCapability"> &
+  Pick<HostAdapterOptions, "hostTransitionRef" | "createHost" | "checkWasmEnvironment"> &
   { wasmMemoryOwner?: WasmDocumentMemoryOwner };
 
 function createSessionHostLifecycle(ports: FixturePorts) {
@@ -26,7 +26,6 @@ function createSessionHostLifecycle(ports: FixturePorts) {
     hostTransitionRef: ports.hostTransitionRef,
     memoryOwner: ports.wasmMemoryOwner,
     checkWasmEnvironment: ports.checkWasmEnvironment,
-    prepareWasmRestoreCapability: ports.prepareWasmRestoreCapability,
     createHost: (...args) => ports.createHost(...args),
   });
   return createLifecycle({ ...ports, hostSession });
@@ -587,7 +586,9 @@ test("WASM初始化结构化错误保留HostFailure，普通String和Error沿用
 
 test("WASM 启动档作为同一第五参数交给 createHost，构造前不调用 load", { timeout: 10000 }, async () => {
   const archive = commandDayEndArchiveFixture();
-  const f = fixture();
+  Object.defineProperty(archive, "price_history", { enumerable: true, get() { throw new Error("启动不应重复遍历历史"); } });
+  const { owner } = memoryOwnerFixture();
+  const f = fixture({ wasmMemoryOwner: owner, hostTransitionRef: owner.hostTransitionRef });
   f.source.select(archive);
   f.ports.createHost = async (...args: unknown[]) => {
     assert.equal(args.length, 7);
@@ -735,7 +736,6 @@ const MiB = 1024 ** 2;
 function memoryOwnerFixture() {
   const owner = new WasmDocumentMemoryOwner({
     readCapacity: () => ({ kind: "enforced-capacity", initialPages: 1024, maximumPages: 4096, liveUpperBoundBytes: 256 * MiB }),
-    restoreCapabilities: { forArchive: () => ({ kind: "verified-package", wasmSha256: "a".repeat(64), glueSha256: "b".repeat(64), sourceSha256: "c".repeat(64), buildManifestSha256: "d".repeat(64), exports: ["restore_json", "facade_slot_init_for_restore_json", "restore_prepared", "clear_prepared_restore", "commit_session_replacement", "prepare_session_replacement", "fence_session_replacement"] }) },
   });
   return { owner };
 }
@@ -793,14 +793,13 @@ test("协议registration清理抛错仍须dispose与真实receipt终结，保原
 
 test("真实factory坏runtime query在Worker前登记确定not-allocated，保原错且允许重新开局", { timeout: 10000 }, async () => {
   const module = await import("../host/session-startup.ts");
-  const s = memoryOwnerFixture(), admitted = s.owner.admit({ kind: "new", setup: DEFAULT_SETUP, seed: "42" });
-  if (admitted.kind !== "admitted") throw new Error("预期admitted");
+  const s = memoryOwnerFixture(), admitted = s.owner.admit();
   const oldWindow = globalThis.window;
   Object.assign(globalThis, { window: { location: { search: "?wasmRuntime=bad" } } });
   try {
-    assert.throws(() => module.createSessionHost(DEFAULT_SETUP, 42n, { kind: "wasm" }, false, () => {}, null, admitted.ticket), /wasmRuntime/);
-    await s.owner.finish(admitted.ticket);
-    assert.equal(s.owner.admit({ kind: "new", setup: DEFAULT_SETUP, seed: "42" }).kind, "admitted");
+    assert.throws(() => module.createSessionHost(DEFAULT_SETUP, 42n, { kind: "wasm" }, false, () => {}, null, admitted), /wasmRuntime/);
+    await s.owner.finish(admitted);
+    assert.doesNotThrow(() => s.owner.admit());
   } finally { Object.assign(globalThis, { window: oldWindow }); }
 });
 
@@ -808,11 +807,10 @@ test("坏query与回执登记同时失败，用户可见文本保留两个原始
   const { createSessionHost } = await import("../host/session-startup.ts");
   const old = Object.getOwnPropertyDescriptor(globalThis, "window"), registration = new Error("登记端口拒绝");
   Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { search: "?wasmRuntime=bad" } } });
-  const admitted = memoryOwnerFixture().owner.admit({ kind: "new", setup: DEFAULT_SETUP, seed: "42" });
-  if (admitted.kind !== "admitted") throw new Error("预期admitted");
+  const admitted = memoryOwnerFixture().owner.admit();
   try {
     assert.throws(() => createSessionHost(DEFAULT_SETUP, 42n, { kind: "wasm" }, false, () => {}, null,
-      { ...admitted.ticket, registerRelease: () => { throw registration; } }), (error: unknown) => {
+      { ...admitted, registerRelease: () => { throw registration; } }), (error: unknown) => {
         assert.ok(error instanceof AggregateError); assert.ok(error.errors.includes(registration));
         assert.match(fatalWasmInitializationMessage(error), /wasmRuntime.*登记端口拒绝/); return true;
       });
@@ -868,27 +866,6 @@ test("释放清理相位仅内部ACK同宿主transport，取消UI不消费且相
   assert.equal(f.calls.includes("update"), false, "清理baseline不可消费到已取消UI");
   assert.equal(f.update()({ type: "baseline" } as HostUpdate), false, "清理相位结束后旧baseline不再ACK");
   assert.equal(f.update()({ type: "protocol" } as HostUpdate), false, "清理相位结束后旧protocol不再ACK");
-});
-
-test("正式 WASM 初始 X 在 metadata 准备完成之前不得 admit 或创建 Worker", { timeout: 10000 }, async () => {
-  let ready!: () => void;
-  const waiting = new Promise<void>((resolve) => { ready = resolve; });
-  const calls: string[] = [];
-  const owner = { admit() { calls.push("admit"); throw new Error("fixture 已确认准入排序"); } } as unknown as WasmDocumentMemoryOwner;
-  const f = fixture({ wasmMemoryOwner: owner, prepareWasmRestoreCapability: async (archive) => { assert.deepEqual(archive, expected); calls.push("prepare"); await waiting; }, createHost: async () => { calls.push("create"); throw new Error("不可创建"); } });
-  const expected = commandDayEndArchiveFixture(); f.source.select(expected);
-  const starting = f.runtime.start();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(calls, ["prepare"], "PREPARE_MUST_PRECEDE_ADMISSION_AND_CARRIER_CONSUME");
-  ready(); await starting;
-  assert.deepEqual(calls, ["prepare", "admit"]);
-});
-
-test("普通 WASM 新局不请求 restore metadata 或静默等待其网络", { timeout: 10000 }, async () => {
-  const f = fixture({ prepareWasmRestoreCapability: async () => { throw new Error("新局不可读取 restore metadata"); } });
-  await f.runtime.start();
-  assert.ok(f.calls.includes("create")); assert.ok(f.calls.includes("ready"));
-  await f.runtime.dispose();
 });
 
 test("取消旧启动后迟到的初始化进度不覆盖当前提示", { timeout: 10000 }, async () => {

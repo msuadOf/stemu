@@ -1,7 +1,6 @@
 import { closeCheckpointAndCleanup } from "./wasm-checkpoint-shutdown.ts";
 import { shutdownClock, WASM_SHUTDOWN_BUDGET_MS } from "./wasm-shutdown-budget.ts";
 import { authorityContractCleanupLease } from "./authority-contract-result.ts";
-import { parseVerifiedRestoreCapability } from "./wasm-restore-package-capability.ts";
 import { WasmRestartGate } from "./wasm-restart-gate.ts";
 import { prepareBaselineUpdate } from "./host-update.ts";
 import { parseSaveSlot } from "../save/save-schema.ts";
@@ -16,7 +15,6 @@ import { CompanyWriteRejectedError, parseCompanyWriteFailure, type CompanyWriteF
 import { CompanyReadRejectedError, parseCompanyReadFailure, type CompanyReadFailure } from "./company-read-failure.ts";
 import { exact } from "../save/schema/primitives.ts";
 import { shouldLoadDiagnosticsWasm } from "./wasm-build-mode.ts";
-import type { VerifiedWasmRestoreCapability } from "./wasm-document-memory-owner.ts";
 import type { HostFailure } from "./host-update.ts";
 import type { NpcDecisionTraceRecord } from "./npc-decision-trace.ts";
 import { createFacadeEngineInitializer, type FacadeEngineGlue } from "./facade-engine-initialize.ts";
@@ -157,10 +155,10 @@ function marketBaseline(snapshotOverride?: unknown) {
   return marketBaselineEnvelope(bindings.market_runner_observer_baseline(handle), snapshotOverride);
 }
 const engineInitializer = createFacadeEngineInitializer({
-  ownsIncomingArchive: true,
   allowE2ERuntimeTopology: E2E_STEP_ENABLED,
   isolated: () => self.crossOriginIsolated === true,
   environment: { bindFacadeThreadEnvironment, installFacadeSlotLayout, getArenaView },
+  ownsIncomingArchive: true,
   load: loadEngineModule,
   onFailure(error) { loop.suspend(); postFailure("wasm-worker.facade-control", error); },
 });
@@ -343,15 +341,11 @@ function invokeCompanyWrite(message: WorkerMessage, requestedGeneration: number,
 }
 
 type LoadedEngineModule = { readonly module: WebAssembly.Module; readonly diagnostics: boolean; readonly glue: FacadeEngineGlue };
-let verifiedRestoreModule: LoadedEngineModule | undefined;
 let initRequested = false;
 let memoryInitializationStarted = false;
 let engineQuiescentReported = false;
 
-async function loadEngineModule(expected?: VerifiedWasmRestoreCapability): Promise<LoadedEngineModule> {
-  if (expected === undefined && verifiedRestoreModule !== undefined) {
-    const loaded = verifiedRestoreModule; verifiedRestoreModule = undefined; return loaded;
-  }
+async function loadEngineModule(): Promise<LoadedEngineModule> {
   let diagnosticsWasm = false;
   let wasmUrl: URL;
   if (import.meta.env.DEV) {
@@ -371,20 +365,7 @@ async function loadEngineModule(expected?: VerifiedWasmRestoreCapability): Promi
   }
   const response = await fetch(wasmUrl);
   if (!response.ok) throw new Error(`加载 WASM 二进制失败：HTTP ${response.status}`);
-  const wasmBytes = await response.arrayBuffer();
-  if (expected !== undefined) {
-    const digest = await crypto.subtle.digest("SHA-256", wasmBytes);
-    const actual = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-    if (actual !== expected.wasmSha256) throw Object.assign(new Error("实际 WASM 字节与 verified restore package 身份不符，尚未分配 Memory"), { code: "WASM_PACKAGE_IDENTITY_MISMATCH", where: "wasm-worker.restore-package", context: { expected: expected.wasmSha256, actual } });
-  }
-  const module = await WebAssembly.compile(wasmBytes);
-  if (expected !== undefined) {
-    const wasmExports = new Set(WebAssembly.Module.exports(module).filter((entry) => entry.kind === "function").map((entry) => entry.name));
-    const glue = wasmModule as unknown as Record<string, unknown>;
-    for (const name of expected.exports) {
-      if (!wasmExports.has(name) || typeof glue[name] !== "function") throw Object.assign(new Error(`实际 package 缺少 verified 导出 ${name}，尚未分配 Memory`), { code: "WASM_RESTORE_TOPOLOGY_NOT_READY", where: "wasm-worker.restore-package", context: { operation: "restore", missing: name } });
-    }
-  }
+  const module = await WebAssembly.compileStreaming(response);
   return { module, diagnostics: diagnosticsWasm, glue: wasmModule as unknown as FacadeEngineGlue };
 }
 
@@ -617,17 +598,10 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
         case "init": {
           if (initRequested) throw new Error("Worker init 只允许首次请求，禁止预加载期间重复初始化");
           initRequested = true;
-          const { restoreCapability, ...initializerMessage } = message;
-          if (Object.hasOwn(message, "initialArchive")) {
-            const candidate = parseVerifiedRestoreCapability(restoreCapability, message.runtimeOverride);
-            // glue/source/manifest 身份由实际发布包 producer 核实；此处核对实际装载的 WASM 字节与两层导出。
-            verifiedRestoreModule = await loadEngineModule(structuredClone(candidate));
-            if (closingSession) throw new Error("package 验证完成时实例已经关闭");
-          } else if (restoreCapability !== undefined) throw new Error("新局不得携带初始 restore capability");
           memoryInitializationStarted = true;
           ctx.postMessage({ type: "initializationProgress", phase: "engine" });
           if (engineControlPort === undefined) throw new Error("engine transport controlPort 尚未绑定");
-          await engineInitializer.initialize({ ...initializerMessage, controlPort: engineControlPort });
+          await engineInitializer.initialize({ ...message, controlPort: engineControlPort });
           if (closingSession) throw new Error("WASM 装配完成时实例已经关闭");
           if (import.meta.env.DEV && E2E_STEP_ENABLED && import.meta.env.VITE_LIBOS_THREAD_CONTRACT === "1") {
             const contract = wasmModule as unknown as { verification_product_thread_contract(): void };
@@ -638,9 +612,9 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
           return;
         }
         case "restoreInitial": {
-          if (Object.keys(message).join(",") !== "type") throw new Error("restoreInitial 只能消费 initializer 保存的完整 X，禁止第二份 payload");
+          if (Object.keys(message).join(",") !== "type") throw new Error("restoreInitial 只消费 Rust 已接收的存档，禁止第二份 payload");
           const configured = engineInitializer.requireConfigured();
-          if (configured.initialArchive === null) throw new Error("restoreInitial 需要唯一完整初始档");
+          if (!configured.restoring) throw new Error("restoreInitial 需要唯一完整初始档");
           slot.restoreInitial();
           const archiveReady = attachMarketRuntime();
           if (archiveReady !== undefined) await archiveReady;
@@ -655,7 +629,7 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
         }
         case "create": {
           const configured = engineInitializer.requireConfigured();
-          if (configured.initialArchive !== null) throw new Error("初始完整 X 只能 restoreInitial，禁止先建空局");
+          if (configured.restoring) throw new Error("读档时只能 restoreInitial，禁止先建空局");
           // setup 已由首次 init 的唯一配置持有；create 只携带一次性种子，未知字段显式拒绝。
           exact({ ...message }, ["type", "seed"], "Worker create");
           // 只在通过 JS 校验并锁存创建权后、实际进入 Rust FFI 时标记退休责任。
@@ -784,7 +758,7 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
         }
         case "restore": {
           const requestedGeneration = slot.requireGeneration(message.generation);
-          const parsed = parseSaveSlot(message.slot);
+          const parsed = message.slot;
           const restartToken = restoreRestart.begin();
           restoreAttempt = { handle: slot.requireHandle()[0], generation: slot.readGeneration(), token: restartToken, restartWanted: false, sinkRetired: false };
           const wasRunning = loop.isRunning();
@@ -1073,7 +1047,7 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
           const archived = checkpoint.close();
           const closed = archived === undefined ? { value: dropSessionAndReclaimer(), archiveFailure: undefined } : await closeCheckpointAndCleanup(() => archived, dropSessionAndReclaimer);
           if (closed.archiveFailure !== undefined) failureError = new AggregateError([error, new Error(closed.archiveFailure.message)], "初始化失败且归档未耐久，清理已完成", { cause: error });
-          engineInitializer.dispose(); verifiedRestoreModule = undefined;
+          engineInitializer.dispose();
           initializationClosed = true;
         } catch (cleanupError) {
           failureError = new AggregateError([error, cleanupError], "初始会话失败且清理失败，quiescence 未证明", { cause: { primary: error, cleanup: cleanupError } });

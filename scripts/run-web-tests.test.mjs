@@ -26,7 +26,7 @@ it("discovers every Web test file deterministically and rejects non-tests", asyn
   assert.deepEqual(files, [...files].sort());
   assert.equal(new Set(files).size, files.length);
   assert.ok(files.every((file) => /\.test\.(?:tsx?|mjs)$/.test(file)));
-  for (const testPath of ["src/host/worker-host.test.ts", "src/components/StartDateInput.test.tsx", "config/wasm-package-capability.test.mjs"]) {
+  for (const testPath of ["src/host/worker-host.test.ts", "src/components/StartDateInput.test.tsx", "src/save/archive-compatibility.test.ts"]) {
     assert.ok(files.includes(path.resolve(REPO_ROOT, "apps/web", testPath)), testPath);
   }
 });

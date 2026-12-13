@@ -49,7 +49,7 @@ test("初始档沿String ABI合同消费同一完整X，绝不调用default-new 
     await pending;
     const configured = f.initializer.requireConfigured();
     assert.deepEqual(f.archives, [expected]); assert.deepEqual(configured.setup, expected.setup);
-    assert.deepEqual(configured.initialArchive, expected);
+    assert.equal(configured.restoring, true); assert.equal("initialArchive" in configured, false);
     assert.deepEqual(f.calls, ["allocate", "bind", "load", "instantiate", "restore-string-init", "layout", "install", "arena"]);
     assert.deepEqual(f.setups, []);
   } finally { f.close(); }
@@ -104,7 +104,7 @@ test("普通新局仍只用原setup，配置结果明确无初始档", async () 
   try {
     await f.initializer.initialize({ type: "init", setup, controlPort: f.channel.port2 });
     const configured = f.initializer.requireConfigured();
-    assert.equal(configured.initialArchive, null); assert.deepEqual(configured.setup, setup);
+    assert.equal(configured.restoring, false); assert.deepEqual(configured.setup, setup);
     assert.deepEqual(f.calls, ["allocate", "bind", "load", "instantiate", "setup-init", "layout", "install", "arena"]);
   } finally { f.close(); }
 });
@@ -125,7 +125,7 @@ test("初始化完成但未消费时 dispose 会释放 Rust 预检档", { timeou
   } finally { f.close(); }
 });
 
-test("MessagePort 已隔离的初始档保留完整校验且无需再次克隆", { timeout: 10000 }, async () => {
+test("MessagePort 已隔离的初始档使用共用日终检查且无需再次克隆", { timeout: 10000 }, async () => {
   const source = dayEndArchive();
   const channel = new MessageChannel();
   const received = new Promise<unknown>((resolve) => { channel.port2.onmessage = (event) => resolve(event.data); });
@@ -139,7 +139,7 @@ test("MessagePort 已隔离的初始档保留完整校验且无需再次克隆",
   globalThis.structuredClone = (() => { throw new Error("重复克隆"); }) as typeof structuredClone;
   try {
     await f.initializer.initialize({ type: "init", initialArchive: archive, controlPort: f.channel.port2 });
-    assert.deepEqual(f.initializer.requireConfigured().initialArchive, expected);
+    assert.equal("initialArchive" in f.initializer.requireConfigured(), false);
     assert.deepEqual(f.archives, [expected]);
   } finally { globalThis.structuredClone = clone; f.close(); channel.port1.close(); channel.port2.close(); }
 });

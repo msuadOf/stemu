@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { statSync, realpathSync } from "node:fs";
-import { lstat, readFile, readdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -15,7 +15,7 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const jsonBytes = (value) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 const excluded = new Set(["node_modules", "dist", "wasm-pkg", "wasm-pack-output", "target", ".tmp"]);
 const fixedInputs = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json"];
-export const FRONTEND_RECEIPT_FILENAME = "libos-product-build-receipt.json";
+export const FRONTEND_RECEIPT_FILENAME = ".tmp/libos-product-build-receipt.json";
 export const FRONTEND_DIST_REUSE_MISS = "FRONTEND_DIST_REUSE_MISS";
 export const FRONTEND_DIST_GATE_RED = "FRONTEND_DIST_GATE_RED";
 
@@ -216,7 +216,6 @@ export async function captureDistFiles(distDirectory) {
     entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     for (const entry of entries) {
       const child = path.posix.join(relative, entry.name);
-      if (child === FRONTEND_RECEIPT_FILENAME) continue;
       const stat = await lstat(path.join(distDirectory, child));
       if (stat.isSymbolicLink()) throw new Error(`dist 拒绝 symbolic link：${child}`);
       if (stat.isDirectory()) { await visit(child); continue; }
@@ -257,7 +256,8 @@ export async function writeFrontendBuildReceipt({ root, distDirectory, identity,
   const distFiles = await captureDistFiles(distDirectory);
   const receipt = { schema: 1, kind: "frontend-product-build", identity, identitySha256: frontendIdentitySha256(identity),
     package: packageIdentity, distFiles, distSha256: sha256(jsonBytes(distFiles)), startedAt, finishedAt };
-  const filename = path.join(distDirectory, FRONTEND_RECEIPT_FILENAME);
+  const filename = path.join(root, FRONTEND_RECEIPT_FILENAME);
+  await mkdir(path.dirname(filename), { recursive: true });
   await writeFile(filename, jsonBytes(receipt), { flag: "wx" });
   return receipt;
 }
@@ -319,28 +319,16 @@ function validateReceipt(receipt) {
     if (!isFileRow(row)) throw new Error("frontend 收据文件行非法");
   }
   const paths = receipt.distFiles.map(({ path: p }) => p);
-  if (new Set(paths).size !== paths.length || paths.includes(FRONTEND_RECEIPT_FILENAME)) throw new Error("frontend 收据 dist 白名单重复或包含收据");
+  if (new Set(paths).size !== paths.length) throw new Error("frontend 收据 dist 白名单重复");
   if (frontendIdentitySha256(receipt.identity) !== receipt.identitySha256 || sha256(jsonBytes(receipt.distFiles)) !== receipt.distSha256) throw new Error("frontend 收据 hash 自校验失败");
 }
 
-async function captureDistPackageIdentity(root, distDirectory, packageIdentity, files) {
+async function captureDistPackageIdentity(distDirectory, packageIdentity, files) {
   const gateError = (message) => new FrontendDistReuseError(FRONTEND_DIST_GATE_RED, message);
   const wasmFiles = files.filter(({ path: relative }) => relative.endsWith(".wasm"));
   if (wasmFiles.length !== 1) throw gateError(`dist 必须包含唯一 game WASM，实际 ${wasmFiles.length} 个`);
   const wasmPath = wasmFiles[0].path;
-  const unique = (basename) => {
-    const matches = files.filter(({ path: relative }) => path.posix.basename(relative) === basename);
-    if (matches.length !== 1) throw gateError(`dist ${basename} 必须唯一，实际 ${matches.length} 个`);
-    return matches[0].path;
-  };
-  const provenancePath = unique("wasm-build-provenance.json");
-  const capabilityPath = unique("verified-restore-capability.json");
   const wasm = await readFile(path.join(distDirectory, wasmPath));
-  const provenanceBytes = await readFile(path.join(distDirectory, provenancePath));
-  const capabilityBytes = await readFile(path.join(distDirectory, capabilityPath));
-  const packageProvenanceBytes = await readFile(path.join(root, "apps/web/wasm-pkg/wasm-build-provenance.json"));
-  const packageCapabilityBytes = await readFile(path.join(root, "apps/web/wasm-pkg/verified-restore-capability.json"));
-  if (!provenanceBytes.equals(packageProvenanceBytes) || !capabilityBytes.equals(packageCapabilityBytes)) throw gateError("dist provenance/capability 字节与 package 不一致");
   if (sha256(wasm) !== packageIdentity.wasmSha256) throw gateError("dist 实际 WASM hash 与 receipt.package 不一致");
   const wasmExports = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).filter(({ kind, name }) => kind === "function").map(({ name }) => name).sort();
   const wasmFunctionExports = new Set(wasmExports);
@@ -359,7 +347,7 @@ async function captureDistPackageIdentity(root, distDirectory, packageIdentity, 
     if (wasmReference.test(source) && hasSharedMemory && exportReferences.every((reference) => reference.test(source))) bundles.push(file.path);
   }
   if (bundles.length === 0) throw gateError("dist JS 缺少同时引用精确 WASM、包含全部 exports 与 shared WebAssembly.Memory 引导的 bundle");
-  return { wasmPath, bundlePaths: bundles, provenancePath, capabilityPath, wasmSha256: sha256(wasm), glueSha256: packageIdentity.glueSha256, exports: packageIdentity.exports };
+  return { wasmPath, bundlePaths: bundles, wasmSha256: sha256(wasm), glueSha256: packageIdentity.glueSha256, exports: packageIdentity.exports };
 }
 
 async function verifyReusableFrontendDistInternal({ root, distDirectory, jobs, packageManager = "pnpm", pagesBase, environment = process.env,
@@ -371,8 +359,8 @@ async function verifyReusableFrontendDistInternal({ root, distDirectory, jobs, p
     const stat = await lstat(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`frontend dist 拒绝 symbolic link 或非目录：${directory}`);
   }
-  for (const name of ["STOCK_GAME_WASM_PKG", "STOCK_GAME_WASM_METADATA_MODULE", "WASM_PKG"]) if (environment[name] !== undefined) throw new Error(`frontend dist 复用拒绝环境重定向 ${name}`);
-  const receiptPath = path.join(distDirectory, FRONTEND_RECEIPT_FILENAME);
+  for (const name of ["STOCK_GAME_WASM_PKG", "WASM_PKG"]) if (environment[name] !== undefined) throw new Error(`frontend dist 复用拒绝环境重定向 ${name}`);
+  const receiptPath = path.join(root, FRONTEND_RECEIPT_FILENAME);
   const receiptStat = await lstat(receiptPath);
   if (!receiptStat.isFile() || receiptStat.isSymbolicLink() || receiptStat.nlink !== 1) throw new Error("frontend 收据必须是独立普通文件");
   const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
@@ -386,13 +374,12 @@ async function verifyReusableFrontendDistInternal({ root, distDirectory, jobs, p
   const files = await captureDistFiles(distDirectory);
   if (JSON.stringify(files) !== JSON.stringify(receipt.distFiles)) {
     const protectedPaths = new Set(receipt.distFiles.filter(({ path: relative }) => relative.endsWith(".wasm")
-      || relative.endsWith(".js")
-      || /(?:^|\/)(?:wasm-build-provenance|verified-restore-capability)\.json$/.test(relative)).map(({ path: p }) => p));
+      || relative.endsWith(".js")).map(({ path: p }) => p));
     const drifted = files.find(({ path: p }) => protectedPaths.has(p) && JSON.stringify(files.find((row) => row.path === p)) !== JSON.stringify(receipt.distFiles.find((row) => row.path === p)));
     if (drifted !== undefined) throw new FrontendDistReuseError(FRONTEND_DIST_GATE_RED, `dist 受保护产物漂移：${drifted.path}`);
     throw new FrontendDistReuseError(FRONTEND_DIST_REUSE_MISS, "frontend dist 文件白名单或 hash 漂移");
   }
-  try { await captureDistPackageIdentity(root, distDirectory, packageIdentity, files); }
+  try { await captureDistPackageIdentity(distDirectory, packageIdentity, files); }
   catch (error) {
     if (error instanceof FrontendDistReuseError) throw error;
     throw new FrontendDistReuseError(FRONTEND_DIST_GATE_RED, `dist 实际产物绑定失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });

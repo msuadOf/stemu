@@ -109,7 +109,7 @@ async function createFixture(
     postMessage: (message: Message) => { if (message.type !== "engineLifecycle") throw new Error("engine business output bypassed dataPort"); },
     addEventListener: (_type: string, callback: typeof listener) => { listener = callback; },
   });
-  replace("fetch", async () => ({ ok: true, arrayBuffer: async () => Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0]).buffer }));
+  replace("fetch", async () => new Response(Uint8Array.from([0,97,115,109,1,0,0,0]), { headers: { "Content-Type": "application/wasm" } }));
   replace("setTimeout", (callback: () => void) => { const id = ++nextTimer; timers.set(id, callback); return id; });
   replace("clearTimeout", (id: number) => { timers.delete(id); });
   const id = ++fixtureId;

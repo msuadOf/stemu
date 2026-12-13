@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -317,7 +316,6 @@ test("fresh frontend staging excludes old assets, keeps TS build-info local, and
     await writeFile(path.join(source, "node_modules/.tmp/user-data"), "keep");
     await writeFile(path.join(root, "LICENSE"), "original license");
     await mkdir(path.join(root, "scripts"), { recursive: true });
-    await writeFile(path.join(root, "scripts/wasm-package-capability.mjs"), "export {};\n");
     await writeFile(path.join(source, "index.html"), "fresh entry");
     await writeFile(path.join(source, ".env.production"), "VITE_ENGINE_HOST=remote");
     for (const name of ["dist", "wasm-pkg", "wasm-diagnostics-pkg"]) {
@@ -655,7 +653,7 @@ test("native UI 构建在 wasm-pack 修改 LICENSE 后停止，不运行 Cargo �
 });
 
 
-test("正式 stageFrontend 布局通过命令显式定位同 bytes 的共享 metadata module", { timeout: 10000 }, async () => {
+test("独立打包前端不依赖读档校验插件或外部清单", { timeout: 10000 }, async () => {
   const { stageFrontend, createBuildPlan, parseBuildArgs } = await api();
   // 该用例只验证独立 staging 布局；Linux 用 tmpfs，避免共享磁盘元数据等待挤占短测期限。
   const scratch = process.platform === "linux" ? "/dev/shm" : tmpdir();
@@ -666,11 +664,6 @@ test("正式 stageFrontend 布局通过命令显式定位同 bytes 的共享 met
     await mkdir(path.join(source, "config"), { recursive: true });
     await mkdir(path.join(source, "node_modules"));
     await writeFile(path.join(source, "package.json"), '{"type":"module"}');
-    const pluginBytes = await readFile(path.join(repository, "apps/web/config/wasm-package-capability.ts"));
-    await writeFile(path.join(source, "config/wasm-package-capability.ts"), pluginBytes);
-    await mkdir(path.join(root, "scripts"));
-    const helperBytes = await readFile(path.join(repository, "scripts/wasm-package-capability.mjs"));
-    await writeFile(path.join(root, "scripts/wasm-package-capability.mjs"), helperBytes);
     await writeFile(path.join(root, "LICENSE"), "fixture license");
     const plan = createBuildPlan(parseBuildArgs(["webui", "--jobs", "4"]), { root, host: "linux", buildId: "metadata" });
     await mkdir(plan.work, { recursive: true });
@@ -683,20 +676,7 @@ test("正式 stageFrontend 布局通过命令显式定位同 bytes 的共享 met
     }
     await stageFrontend(plan);
     const vite = plan.commands.find(({ args }) => args.some((arg) => arg.endsWith("vite.js")));
-    const moduleUrl = pathToFileURL(path.join(plan.frontend, "config/wasm-package-capability.ts")).href;
-    const probe = spawnSync(process.execPath, ["--input-type=module", "-e", "const module = await import(process.argv[1]); if (module.wasmPackageCapabilityPlugin().name !== 'wasm-package-capability-metadata') throw new Error('plugin missing')", moduleUrl], {
-      cwd: plan.frontend, env: { ...process.env, ...vite.env }, encoding: "utf8", timeout: 2000,
-    });
-    assert.equal(probe.status, 0, probe.stderr);
-    const helper = vite.env.STOCK_GAME_WASM_METADATA_MODULE;
-    assert.equal(helper, path.join(plan.work, "scripts/wasm-package-capability.mjs"));
-    assert.deepEqual(await readFile(helper), helperBytes);
-    for (const configuredModule of [path.join(plan.work, "missing.mjs"), "relative.mjs"]) {
-      const invalid = spawnSync(process.execPath, ["--input-type=module", "-e", "await import(process.argv[1])", moduleUrl], {
-        cwd: plan.frontend, env: { ...process.env, ...vite.env, STOCK_GAME_WASM_METADATA_MODULE: configuredModule }, encoding: "utf8", timeout: 2000,
-      });
-      assert.notEqual(invalid.status, 0);
-      assert.match(invalid.stderr, /missing\.mjs|must be an absolute module path/);
-    }
+    assert.equal(vite.env.STOCK_GAME_WASM_METADATA_MODULE, undefined);
+    assert.equal(await readFile(path.join(plan.frontend, "wasm-pkg/web_wasm.js"), "utf8"), "fixture glue");
   } finally { await rm(root, { recursive: true, force: true }); }
 });

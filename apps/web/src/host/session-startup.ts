@@ -1,6 +1,5 @@
 import { readDesktopStartupSave } from "./startup-save-storage.ts";
 import { createSessionHostAdapter } from "./session-host-adapter.ts";
-import { prepareDocumentWasmRestoreCapability } from "./wasm-restore-capability-source.ts";
 import { getDocumentWasmMemoryOwner, type WasmMemoryAdmissionTicket } from "./wasm-document-memory-owner.ts";
 import { createTauriHost } from "./tauri-host.ts";
 import { attachRemoteHost } from "./remote-host.ts";
@@ -35,10 +34,6 @@ export function createSessionStartup(tradingE2EMode: boolean) {
         memoryOwner: owner,
         createHost: (setup, seed, target, onSpawnFailure, archive, ticket, onProgress) =>
           createSessionHost(setup, seed, target, tradingE2EMode, onSpawnFailure, archive, ticket, onProgress),
-        async prepareWasmRestoreCapability() {
-          const runtime = parseWasmRuntimeOptions(window.location.search);
-          await prepareDocumentWasmRestoreCapability(document, { runtimeOverride: runtime.runtimeOverride });
-        },
         checkWasmEnvironment: () => assertWasmEnvironment(browserWasmEnvironment()),
       });
     },
