@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { Provider } from "react-redux";
 import { useCompanyQuery } from "./use-company-query.ts";
+import { commandHostFixture } from "../../app/command-host-test-fixture.ts";
 import { createRemoteHost } from "../../host/remote-host.ts";
 import { market } from "../../host/protocol-test-fixtures.ts";
 import rows from "../../host/fixtures/company-read/wire-server.json";
@@ -175,6 +176,22 @@ test("App 公司面板连接只读能力与本人税务，使用实际公司代�
   } finally { await view.unmount(); }
 });
 
+test("公司系统已启用时，权益和税务读取失败仍分别显示宿主原因", async () => {
+  const host = commandHostFixture({
+    queryCompanyCapabilities: async () => { throw new Error("能力读取中断"); },
+    queryOwnerRightsOfferings: async () => { throw new Error("权益读取中断"); },
+    queryOwnerFlatWithholdingReceipts: async () => { throw new Error("回执读取中断"); },
+    queryAccountDividendTaxStatus: async () => { throw new Error("税务读取中断"); },
+    queryDividendTaxOutstandingViews: async () => [],
+  });
+  const view = mounted();
+  await view.render(createElement(companyPanel.CompanyPanel, companyReadProps(host)));
+  assert.deepEqual(within(view.container).getAllByRole("alert").map(alert => alert.textContent).sort(), [
+    "公司能力面查询失败：能力读取中断", "本人配股权益查询失败：权益读取中断",
+    "简税代扣回执查询失败：回执读取中断", "股息税状态查询失败：税务读取中断",
+  ].sort());
+});
+
 test("App 本人读面在退出身份时清旧事实，迟到成功不能写回且不再查询本人", { timeout: 10_000 }, async () => {
   const late = deferred<typeof capability>(); let calls = 0;
   const host = { queryCompanyCapabilities: () => { calls++; return late.promise; } } as unknown as import("../../host/engine-host.ts").EngineHost;
@@ -201,7 +218,7 @@ test("App ConnectedCompanyPanel 实际消费 membership 就绪与 generation，�
   const membership = { remote: true, accountId: "9", canControl: false, needsRejoin: false, generation: "7", ready: false };
   appStore.store.dispatch(appStore.setRemoteMembership(membership));
   const view = mounted();
-  const panel = createElement(connected.ConnectedCompanyPanel, { stockContext: true, initialCivilDate: "2030-06-01", onCompanyQuery: () => {}, onAdvanceCivilDay: async () => {}, contractReadHost: host });
+  const panel = createElement(connected.ConnectedCompanyPanel, { stockContext: true, companySystemEnabled: true, initialCivilDate: "2030-06-01", onCompanyQuery: () => {}, onAdvanceCivilDay: async () => {}, contractReadHost: host });
   const marketProps = { autoOrderManagerRef: { current: null }, hostRef: { current: host }, setNotice: () => {}, children: panel };
   const providerProps = { store: appStore.store, children: createElement(marketProvider.MarketRuntimeProvider, marketProps) };
   const content = createElement(Provider, providerProps);
@@ -218,7 +235,7 @@ test("App ConnectedCompanyPanel 实际消费 membership 就绪与 generation，�
   } finally { await view.unmount(); }
 });
 
-test("App ConnectedCompanyPanel 经真实 Remote host 展示 Rust 同局六种只读 JSON", { timeout: 10_000 }, async () => {
+test("公司系统未配置时只请求公开报告，启用后经 Remote host 展示 Rust 同局六种只读 JSON", { timeout: 10_000 }, async () => {
   const byKind = new Map(rows.map(row => [row.value.kind, row]));
   const calls: { session_id: string; generation: string; query: { kind: string; data?: unknown } }[] = [];
   // 仅传输与 baseline 受控；查询响应逐字来自同一个真实 Rust server fixture。
@@ -251,10 +268,25 @@ test("App ConnectedCompanyPanel 经真实 Remote host 展示 Rust 同局六种�
     socket.onmessage!({ data: JSON.stringify({ Baseline: { timeline_generation: 1, snapshot, stock_catalog: stockCatalog, company_catalog: companyCatalog, civil_date: "2030-01-01", public_revision: 0, public_report_ids: [] } }) } as MessageEvent);
     appStore.store.dispatch(baselineActions.installHostBaseline({ generation: "1", companyGeneration: 1, companyCatalog, stockCatalog, civilDate: "2030-01-01", revision: null, snapshot: host.snapshot() }));
     appStore.store.dispatch(appStore.setRemoteMembership({ remote: true, accountId: "0", canControl: false, needsRejoin: false, generation: "1", ready: true }));
-    const panel = createElement(connected.ConnectedCompanyPanel, { stockContext: true, initialCivilDate: "2030-01-01", onCompanyQuery: () => {}, onAdvanceCivilDay: async () => {}, contractReadHost: host });
-    const runtimeProps = { autoOrderManagerRef: { current: null }, hostRef: { current: host }, setNotice: () => {}, children: panel };
-    const providerProps = { store: appStore.store, children: createElement(marketProvider.MarketRuntimeProvider, runtimeProps) };
-    await view.render(createElement(Provider, providerProps));
+    const publicQueries: string[] = [];
+    const onCompanyQuery = (code: string) => { publicQueries.push(code); };
+    function content(companySystemEnabled: boolean) {
+      const panel = createElement(connected.ConnectedCompanyPanel, {
+        stockContext: true, companySystemEnabled, initialCivilDate: "2030-01-01",
+        onCompanyQuery, onAdvanceCivilDay: async () => {}, contractReadHost: host,
+      });
+      const runtimeProps = {
+        autoOrderManagerRef: { current: null }, hostRef: { current: host }, setNotice: () => {}, children: panel,
+      };
+      const providerProps = { store: appStore.store, children: createElement(marketProvider.MarketRuntimeProvider, runtimeProps) };
+      return createElement(Provider, providerProps);
+    }
+    await view.render(content(false));
+    assert.deepEqual(publicQueries, ["C-600101"]);
+    assert.deepEqual(calls.map(call => call.query.kind), [], "存在发行人映射不代表本局启用了公司系统");
+    assert.doesNotMatch(view.container.textContent, /股息税状态|公司能力面与当前方案|查询失败/);
+
+    await view.render(content(true));
     assert.match(view.container.textContent, /10000000 股/);
     assert.match(view.container.textContent, /可分配 1710000\.00 元/);
     assert.match(view.container.textContent, /简税（分红付款日按开局比例代扣/);
@@ -267,6 +299,10 @@ test("App ConnectedCompanyPanel 经真实 Remote host 展示 Rust 同局六种�
     assert.deepEqual(calls.find(call => call.query.kind === "CompanyCapabilities")!.query, { kind: "CompanyCapabilities", data: { company: 0 } });
     assert.deepEqual(calls.find(call => call.query.kind === "CompanyPeriodExplanation")!.query, { kind: "CompanyPeriodExplanation", data: { company: 0, period_end: "2029-12-31" } });
     assert.doesNotMatch(view.container.textContent, /提交认购|提交提案|批准分红|已结清|查询失败/);
+
+    await view.render(content(false));
+    assert.doesNotMatch(view.container.textContent, /10000000 股|股息税状态|期间解释期间末日/);
+    assert.equal(calls.length, byKind.size, "切回未配置公司系统的会话不得重新发起契约查询");
   } finally { await view.unmount(); await host.dispose(); }
 });
 

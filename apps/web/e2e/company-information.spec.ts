@@ -31,25 +31,10 @@ function companyPanel(page: Page) {
   return page.getByRole("region", { name: "公司信息" });
 }
 
-async function expectUnsupportedCompanyReadAlerts(panel: ReturnType<typeof companyPanel>, totalAlerts = 4): Promise<void> {
-  const contract = panel.getByRole("region", { name: "公司共同契约能力面" });
-  const rightsAlert = contract.getByRole("alert").filter({ hasText: "本人配股权益查询失败：" });
-  const capabilitiesAlert = contract.getByRole("alert").filter({ hasText: "公司能力面查询失败：" });
-  const receiptsAlert = contract.getByRole("alert").filter({ hasText: "简税代扣回执查询失败：" });
-  const taxPanel = panel.getByRole("region", { name: "股息税状态" });
-  const taxAlert = taxPanel.getByRole("alert").filter({ hasText: "股息税状态查询失败：" });
-
-  await expect(contract.getByRole("alert")).toHaveCount(3);
-  await expect(taxPanel.getByRole("alert")).toHaveCount(1);
-  await expect(panel.getByRole("alert")).toHaveCount(totalAlerts);
-  await expect(capabilitiesAlert).toHaveCount(1);
-  await expect(capabilitiesAlert).toHaveText("公司能力面查询失败：当前会话未配置公司系统，无公司权益事实可查");
-  await expect(rightsAlert).toHaveCount(1);
-  await expect(rightsAlert).toHaveText("本人配股权益查询失败：当前会话未配置公司系统，无公司权益事实可查");
-  await expect(receiptsAlert).toHaveCount(1);
-  await expect(receiptsAlert).toHaveText("简税代扣回执查询失败：当前会话未配置公司行为状态，不能查询现金分红税务事实");
-  await expect(taxAlert).toHaveCount(1);
-  await expect(taxAlert).toHaveText("股息税状态查询失败：当前会话未配置公司行为状态，不能查询现金分红税务事实");
+async function expectPublicReportsOnly(panel: ReturnType<typeof companyPanel>, reportErrors = 0): Promise<void> {
+  await expect(panel.getByRole("region", { name: "公司共同契约能力面" })).toHaveCount(0);
+  await expect(panel.getByRole("region", { name: "股息税状态" })).toHaveCount(0);
+  await expect(panel.getByRole("alert")).toHaveCount(reportErrors);
 }
 
 async function expectPublicReportReady(page: Page): Promise<void> {
@@ -57,7 +42,7 @@ async function expectPublicReportReady(page: Page): Promise<void> {
   await panel.evaluate((element) => element.scrollIntoView({ block: "start" }));
   await expect(panel.getByRole("list", { name: "公开报告列表" })).toBeVisible({ timeout: 30_000 });
   await expect(panel.locator(":scope > p[role=alert]")).toHaveCount(0);
-  await expectUnsupportedCompanyReadAlerts(panel);
+  await expectPublicReportsOnly(panel);
 }
 
 test("桌面端以真实 WASM 报告渲染规范期间、版本、四张表和附注", async ({ page }) => {
@@ -227,7 +212,7 @@ test("生产 WASM 拒绝无效公开报告查询而不伪造报告内容", async
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.addInitScript({ content: `
     (() => {
-      const state = { baselines: [], requests: [] };
+      const state = { baselines: [], requests: [], contractQueries: [] };
       window.__companyReadCapture = state;
       const ids = new WeakMap(); let nextId = 0;
       const id = (port) => { let value = ids.get(port); if (value === undefined) { value = ++nextId; ids.set(port, value); } return value; };
@@ -250,6 +235,7 @@ test("生产 WASM 拒绝无效公开报告查询而不伪造报告内容", async
       const observeRequests = (prototype) => {
         const post = prototype.postMessage;
         prototype.postMessage = function(message, transfer) {
+          if (message?.type === "companyReadQuery") state.contractQueries.push(message.query.kind);
           const baseline = state.baselines.find((item) => item.port === id(this) && item.generation === message?.generation);
           const targetCompany = baseline?.companyCatalog?.find((item) => item.code === "C-600101");
           if (state.requests.length === 0 && message?.type === "publicReports" && typeof message.requestId === "number" && typeof message.generation === "number" && targetCompany !== undefined && message.query?.company_id === targetCompany.id && message.query.page_size === null) {
@@ -281,7 +267,11 @@ test("生产 WASM 拒绝无效公开报告查询而不伪造报告内容", async
   const reportError = panel.locator(":scope > p[role=alert]");
   await expect(reportError).toHaveCount(1);
   await expect(reportError).toHaveText("公开报告查询失败：public report page size 0 outside 1..=100");
-  await expectUnsupportedCompanyReadAlerts(panel, 5);
+  await expectPublicReportsOnly(panel, 1);
+  const privateQueries = await page.evaluate(() => (globalThis as typeof globalThis & {
+    __companyReadCapture: { contractQueries: string[] };
+  }).__companyReadCapture.contractQueries);
+  expect(privateQueries).toEqual([]);
 });
 
 test("日终读档后公司资料立即显示存档自然日，横竖屏一致", async ({ page }) => {
