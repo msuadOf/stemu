@@ -152,6 +152,8 @@ interface SettingsState {
   pauseAfterClose: boolean;
   pauseBeforeOpen: boolean;
   indicatorDataSource: IndicatorDataSource;
+  /** 状态栏是否显示行情图实际绘制帧率（本机显示偏好，不影响游戏）。 */
+  showRenderFps: boolean;
 }
 
 const initialSettingsState: SettingsState = {
@@ -161,6 +163,7 @@ const initialSettingsState: SettingsState = {
   pauseAfterClose: false,
   pauseBeforeOpen: false,
   indicatorDataSource: "frontend",
+  showRenderFps: true,
 };
 
 const settingsSlice = createSlice({
@@ -185,13 +188,16 @@ const settingsSlice = createSlice({
     setIndicatorDataSource(state, action: PayloadAction<IndicatorDataSource>) {
       state.indicatorDataSource = action.payload;
     },
+    setShowRenderFps(state, action: PayloadAction<boolean>) {
+      state.showRenderFps = action.payload;
+    },
   },
 });
 
 export const { setSnapshot, applyProtocolFrame, installProtocolSnapshotBaseline, installProtocolWorkingOrdersBaseline, applyProtocolRuntimeDelta } = snapshotSlice.actions;
 export const snapshotReducer = snapshotSlice.reducer;
 export const { appendTrades, clearTrades } = tradesSlice.actions;
-export const { setSpeed, setRunning, setTheme, setPauseAfterClose, setPauseBeforeOpen, setIndicatorDataSource } = settingsSlice.actions;
+export const { setSpeed, setRunning, setTheme, setPauseAfterClose, setPauseBeforeOpen, setIndicatorDataSource, setShowRenderFps } = settingsSlice.actions;
 
 // ── autoOrdersSlice ──
 

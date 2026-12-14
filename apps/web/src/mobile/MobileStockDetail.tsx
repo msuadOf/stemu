@@ -1,8 +1,10 @@
-import { moneyToChartNumber } from "../utils/money.ts";
-import { auctionContinuousJoin, auctionDisplayPoints } from "../components/intraday-auction-display.ts";
 import { compareMoney, subtractMoney } from "../utils/money.ts";
-import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { KlinePoint, PricePoint } from "../components/PriceChart";
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { KlinePoint, LiveIntradayMarket, PricePoint } from "../components/PriceChart";
+import { CanvasLayer, type CanvasPaint } from "../components/CanvasLayer.tsx";
+import { drawMobileVolumeLayer, drawPriceLayer, type PriceLayerWidths } from "../components/intraday-canvas-renderer.ts";
+import { FrameSceneCache, frontendIntradayAverage } from "../components/intraday-scene.ts";
+import { buildMobileIntradayScene, type MobileIntradayScene } from "./mobile-intraday-scene.ts";
 import type { IndicatorCalculator } from "../components/indicator-results.ts";
 import { MarketKlinePanel } from "../components/MarketKlinePanel.tsx";
 import { ChartPeriodTabs } from "../components/ChartPeriodTabs.tsx";
@@ -18,12 +20,15 @@ import type { MarketSnap, TradeEvent } from "../types/engine";
 import { MobileSpeedSelect } from "./MobileSpeedSelect";
 import { MobileGameClock } from "./MobileGameClock";
 import { MobileRunToggle } from "./MobileRunToggle";
-import { formatTradeLots, intradayChartX, MobileIntradayProjection, priceChangePercent, type AuctionPoint } from "./market-model";
+import { formatTradeLots, MobileIntradayProjection, priceChangePercent, type AuctionPoint } from "./market-model";
 import { MOBILE_INFO_TABS, type MobileChartPeriod, type MobileInfoTab } from "./mobile-ui-state";
 import { calendarCandlePeriod, minuteKlinePeriod } from "../components/kline-periods.ts";
 import { intradayAverageYuan } from "./market-model";
 import { formatDecimalCentsAsYuan, yuan } from "../utils/format";
 import "./MobileStockDetail.css";
+
+/** 移动分时折线沿用原 SVG 线宽。 */
+const MOBILE_LINE_WIDTHS: PriceLayerWidths = { price: 1.15, average: 1 };
 
 const infoTabs = MOBILE_INFO_TABS;
 
@@ -42,6 +47,8 @@ interface Props {
   onIndicatorDataSourceChange: (source: IndicatorDataSource) => void;
   /** Rust 分时均价曲线计算入口；引擎查询 API 重建批次接线，缺省时选 Rust 源显式提示未接线。 */
   calculateIntradayAverageCurve?: (input: IntradayAverageCurveInput) => Promise<readonly (IntradayAverageResult | null)[]>;
+  /** 实时分时数据源：提供时分时 Canvas 直接读取行情帧通道，同一分钟内的价量变化不依赖 React 渲染。 */
+  liveIntraday?: LiveIntradayMarket;
   /** 当前交易日的实时分钟 K 面板。 */
   minuteKlineContent?: ReactNode;
   /** 本人交割单（W3）：表格状态由调用方持有（宿主查询+分页），组件只渲染。 */
@@ -83,9 +90,10 @@ function tone(diff: number): "rise" | "fall" | "flat" {
   return diff > 0 ? "rise" : diff < 0 ? "fall" : "flat";
 }
 
-function IntradayPanel({ code, market, minutePoints, auctionPoints, trades, activeDailyCandle, elapsedMinutes, totalMinutes, gameDay, gameTick, indicatorDataSource, indicatorCapabilities, calculateIntradayAverageCurve }: Pick<Props, "code" | "market" | "minutePoints" | "auctionPoints" | "trades" | "activeDailyCandle" | "elapsedMinutes" | "totalMinutes" | "gameDay" | "gameTick" | "indicatorDataSource" | "indicatorCapabilities" | "calculateIntradayAverageCurve">) {
+function IntradayPanel({ code, market, minutePoints, auctionPoints, trades, activeDailyCandle, elapsedMinutes, totalMinutes, gameDay, gameTick, indicatorDataSource, indicatorCapabilities, calculateIntradayAverageCurve, liveIntraday }: Pick<Props, "code" | "market" | "minutePoints" | "auctionPoints" | "trades" | "activeDailyCandle" | "elapsedMinutes" | "totalMinutes" | "gameDay" | "gameTick" | "indicatorDataSource" | "indicatorCapabilities" | "calculateIntradayAverageCurve" | "liveIntraday">) {
   const timeline = useTradingTimeline();
-  const projection = MobileIntradayProjection.fromInputs({ timeline, market, minutePoints, auctionPoints, trades, activeDailyCandle, elapsedMinutes, totalMinutes, gameDay, gameTick });
+  // 渲染时也读取行情帧通道的最新序列，使刻度与说明文字和 Canvas 一致。
+  const projection = liveIntraday !== undefined ? liveIntraday.readBase().projection : MobileIntradayProjection.fromInputs({ timeline, market, minutePoints, auctionPoints, trades, activeDailyCandle, elapsedMinutes, totalMinutes, gameDay, gameTick });
   const { visiblePoints, visibleAuctionPoints, scale, displayedAverage, progress } = projection;
   const averageRoute = resolveIndicatorRoute(indicatorDataSource, "intradayAverage", indicatorCapabilities);
   const [rustAveragePoints, setRustAveragePoints] = useState<readonly { time: number; value: number }[]>([]);
@@ -140,20 +148,26 @@ function IntradayPanel({ code, market, minutePoints, auctionPoints, trades, acti
     });
     return () => { current = false; };
   }, [averageRoute.kind, calculateIntradayAverageCurve, code, curvePoints, curveSamples, curveSamplesWithCurrent, dailySample, gameDay, minutePoints]);
-  const visibleTimes = new Set(visiblePoints.map((point) => point.time));
-  const rustAverageLine = rustAveragePoints.filter((point) => visibleTimes.has(point.time)).map((point) => `${intradayChartX({ phase: "continuous", minute: point.time })},${projection.priceY(point.value)}`).join(" ");
   const selectedAverage = averageRoute.kind === "frontend" ? displayedAverage : rustCurrentAverage;
   const averageUnavailableReason = averageRoute.kind === "unsupported"
     ? `所选${indicatorDataSource === "rust" ? "Rust" : "前端"}指标源不支持分时均价，未回退到另一数据源。`
     : rustAveragePending ? "Rust 分时均价曲线计算中…"
       : rustAverageError !== null ? `Rust 分时均价计算失败：${rustAverageError}`
-      : dailyTurnoverCents === undefined ? "不支持（缺少真实成交额统计）"
-        : volumeShares === undefined ? "不支持（缺少真实成交股数）"
-          : "暂无成交";
+        : dailyTurnoverCents === undefined ? "不支持（缺少真实成交额统计）"
+          : volumeShares === undefined ? "不支持（缺少真实成交股数）"
+            : "暂无成交";
   const latestPoint = visiblePoints.at(-1);
-  const volumeMarks = projection.volumeMarks();
-  const auction = auctionDisplayPoints(visibleAuctionPoints, moneyToChartNumber(market.last_close) / 100);
-  const sessionJoin = auctionContinuousJoin(auction, visiblePoints);
+  const averageFor = useCallback((source: MobileIntradayProjection) => averageRoute.kind === "frontend" ? frontendIntradayAverage(source.visiblePoints) : averageRoute.kind === "rust" ? rustAveragePoints : [], [averageRoute.kind, rustAveragePoints]);
+  const scene = buildMobileIntradayScene(projection, market.last_close, averageFor(projection));
+  const lastClose = market.last_close;
+  const cache = useMemo(() => new FrameSceneCache<MobileIntradayScene>(), []);
+  const frameScene = useCallback((frameTime: number) => cache.get(frameTime, () => {
+    if (liveIntraday === undefined) return buildMobileIntradayScene(projection, lastClose, averageFor(projection));
+    const base = liveIntraday.readBase();
+    return buildMobileIntradayScene(base.projection, base.lastClose, averageFor(base.projection));
+  }), [cache, liveIntraday, projection, lastClose, averageFor]);
+  const paintPrice = useCallback<CanvasPaint>((ctx, size, palette, frameTime) => drawPriceLayer(ctx, frameScene(frameTime).priceLayer, size, palette, MOBILE_LINE_WIDTHS), [frameScene]);
+  const paintVolume = useCallback<CanvasPaint>((ctx, size, palette, frameTime) => drawMobileVolumeLayer(ctx, frameScene(frameTime).volumeBars, size, palette), [frameScene]);
 
   return (
     <section
@@ -182,27 +196,24 @@ function IntradayPanel({ code, market, minutePoints, auctionPoints, trades, acti
             <line className="msd-session-line" x1="37" x2="37" y1="0" y2="100" />
             <line className="msd-session-line" x1="58" x2="58" y1="0" y2="100" />
             <line className="msd-session-line" x1="79" x2="79" y1="0" y2="100" />
-            {auction.length > 0 && <polyline className="msd-auction-line" points={auction.map(point => `${intradayChartX({ phase: "auction", minute: point.time })},${projection.priceY(point.value)}`).join(" ")}><title>无指示价时沿昨收0%参考轴显示；粗点表示竞价指示更新，并非已成交</title></polyline>}
-            {auction.filter(point => point.updated).map(point => <circle key={point.time} className="msd-auction-dot" cx={intradayChartX({ phase: "auction", minute: point.time })} cy={projection.priceY(point.value)} r="0.15" stroke="currentColor" strokeWidth="3" vectorEffect="non-scaling-stroke"><title>竞价指示价或可匹配量更新</title></circle>)}
-            {sessionJoin.length > 0 && <polyline className="msd-session-join" points={sessionJoin.map(point => `${point.x},${projection.priceY(point.value)}`).join(" ")} />}
-            <polyline className="msd-average-line" points={averageRoute.kind === "frontend" ? projection.averageLine() : rustAverageLine} />
-            <polyline className="msd-price-line" points={projection.continuousLine()} />
+            {scene.priceLayer.auctionLine.length > 0 && <desc>无指示价时沿昨收0%参考轴显示；粗点表示竞价指示更新，并非已成交</desc>}
           </svg>
+          <CanvasLayer className="msd-intraday-canvas" paint={paintPrice} subscribe={liveIntraday?.subscribe} />
           </div>
           <div className="msd-time-axis" aria-hidden="true"><span style={{ left: "0%" }}>09:15</span><span className="after-auction" style={{ left: "16%" }}>09:30</span><span style={{ left: "37%" }}>10:30</span><span className="lunch-turn" style={{ left: "58%" }}>11:30/13:00</span><span style={{ left: "79%" }}>14:00</span><span className="market-close">15:00</span></div>
         </div>
       </div>
       <FiveLevelBook code={code} market={market} />
       <div className="msd-minute-volume">
-        <div className="msd-volume-meta"><b>分时量（手）⌄</b><span>量:{formatTradeLots(volumeMarks.at(-1)?.volume ?? 0)}手</span><small>{projection.clockTime}</small></div>
+        <div className="msd-volume-meta"><b>分时量（手）⌄</b><span>量:{formatTradeLots(scene.lastVolume)}手</span><small>{projection.clockTime}</small></div>
         <svg
           className="msd-minute-bars"
           aria-label="集合竞价累计量细线及连续竞价一分钟成交量细线"
           data-auction-volume-line-count={visibleAuctionPoints.length}
         >
           {[16, 37, 58, 79].map((position) => <line key={position} className="msd-volume-guide" x1={`${position}%`} x2={`${position}%`} y1="0" y2="100%" />)}
-          {volumeMarks.map((point, index) => <rect key={`${point.x}-${index}`} className={`msd-minute-volume-mark ${point.buy ? "rise" : "fall"}`} x={`${point.x}%`} y={`${100 - point.height}%`} width={0.5} height={`${point.height}%`} fill={point.buy ? "none" : "var(--msd-fall)"} stroke={point.buy ? "var(--msd-rise)" : "none"} strokeWidth={0.125} vectorEffect="non-scaling-stroke" />)}
         </svg>
+        <CanvasLayer className="msd-minute-canvas" paint={paintVolume} subscribe={liveIntraday?.subscribe} />
       </div>
       <div className="msd-ticks" aria-label="逐笔成交">
         <MarketTradeTape key={code} code={code} market={market} trades={trades} />

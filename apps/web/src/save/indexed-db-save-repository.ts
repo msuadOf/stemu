@@ -51,6 +51,12 @@ export class IndexedDbSaveStorage implements AsyncSaveStorage {
     return connection;
   }
 
+  async close(): Promise<void> {
+    const connection = this.connection;
+    this.connection = null;
+    if (connection !== null) (await connection).close();
+  }
+
   async getItem(key: string): Promise<string | PackedQuickStart | null> {
     // 首次读档检查不创建数据库；正常首日只在日结时写盘。
     if (this.connection === null && !(await this.factory.databases()).some(database => database.name === this.database)) return null;

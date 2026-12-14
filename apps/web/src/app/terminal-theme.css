@@ -1,0 +1,47 @@
+/*
+ * 统一终端视觉层（2026-12-14）：只调整颜色、字体、边框与状态栏分组，
+ * 不改变各面板的尺寸与滚动所有权（这些由 desktop-terminal.css / App.css 负责并有 e2e 约束）。
+ */
+
+/* ── 顶部状态栏 ── */
+.layout-desktop .top-bar { gap: var(--space-4); min-height: 48px; padding: var(--space-1) var(--space-3); border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
+.layout-desktop .brand { color: var(--color-text); font-weight: var(--font-weight-bold); letter-spacing: .02em; }
+.layout-desktop .desktop-brand-mark { border-radius: var(--radius-sm); background: var(--color-brand); color: var(--color-text-inverse); font-weight: var(--font-weight-bold); }
+.layout-desktop .controls { gap: var(--space-3); }
+.status-group { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--control-h-md); }
+.layout-desktop .status-group + .status-group { padding-left: var(--space-3); border-left: 1px solid var(--color-divider); }
+.layout-desktop .status-clock .day-tag { color: var(--color-text); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; }
+.layout-desktop .status-clock .day-tag time { margin-left: var(--space-1); font-family: var(--font-family-mono); font-weight: var(--font-weight-medium); }
+.layout-desktop .session-status { align-items: center; gap: var(--space-1); padding: 0 var(--space-2); min-height: 22px; border-radius: var(--radius-pill); background: var(--color-divider); color: var(--color-text-secondary); font-size: var(--font-size-xs); }
+.layout-desktop .session-status.is-running { background: var(--color-rise-soft); color: var(--color-rise-text); }
+.layout-desktop .controls .label { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.layout-desktop .simulation-button.bp6-button { min-width: 64px; min-height: var(--control-h-md); border-radius: var(--radius-sm); font-weight: var(--font-weight-bold); }
+.layout-desktop .speed-select select { min-height: var(--control-h-md); border-radius: var(--radius-sm); }
+.layout-desktop .speed-actual { width: auto; min-width: 72px; color: var(--color-text-secondary); }
+.render-fps { min-width: 78px; padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--color-divider); color: var(--color-text-secondary); font-family: var(--font-family-mono); font-size: var(--font-size-xs); line-height: 22px; text-align: center; white-space: nowrap; }
+.render-fps[data-level="smooth"] { background: var(--color-fall-soft); color: var(--color-fall-text); }
+.render-fps[data-level="fair"] { background: var(--color-warning-soft); color: var(--color-warning); }
+.render-fps[data-level="slow"] { background: var(--color-danger-soft); color: var(--color-danger); }
+.layout-desktop .status-tools .bp6-button { min-height: var(--control-h-md); border-radius: var(--radius-sm); color: var(--color-text); }
+
+/* ── 左侧导航与视图栏 ── */
+.terminal-rail { background: var(--color-surface-sunken); border-right-color: var(--color-border); }
+.terminal-rail button { border-radius: var(--radius-md); color: var(--color-text-muted); font-size: var(--font-size-sm); transition: background var(--motion-fast); }
+.terminal-rail button[aria-current="page"] { background: var(--color-accent-soft); color: var(--color-accent); box-shadow: inset 3px 0 var(--color-accent); font-weight: var(--font-weight-bold); }
+.terminal-rail button:hover:not([aria-current="page"]) { background: var(--color-surface-hover); color: var(--color-text); }
+.terminal-viewbar { background: var(--color-surface); border-bottom-color: var(--color-border); }
+.terminal-viewbar strong { font-size: var(--font-size-lg); }
+.terminal-viewbar button[aria-pressed="true"], .terminal-ledger-tabs button[aria-pressed="true"] { color: var(--color-accent); border-bottom-color: var(--color-accent); }
+.terminal-sectionbar, .terminal-contextbar, .terminal-dockbar { background: var(--color-surface-sunken); border-color: var(--color-border); }
+.terminal-sectionbar strong, .terminal-dockbar strong { font-size: var(--font-size-md); }
+.terminal-body { background: var(--color-surface); }
+
+/* ── 面板标题与通用控件 ── */
+.desktop-terminal .panel-title { color: var(--color-text); font-size: var(--font-size-md); font-weight: var(--font-weight-bold); }
+.desktop-account-bar { background: var(--color-surface); border-top-color: var(--color-border); }
+.desktop-account-bar .asset .value { font-family: var(--font-family); font-variant-numeric: tabular-nums; }
+.notice { border-radius: var(--radius-md); box-shadow: var(--shadow-overlay); }
+
+/* 设置页：页面留白与标题 */
+.desktop-terminal[data-view="settings"] .terminal-slot > .user-panel { padding: var(--space-6); background: var(--color-canvas) !important; }
+.desktop-terminal[data-view="settings"] .user-panel > .panel-title { font-size: var(--font-size-xl); }

@@ -809,6 +809,8 @@ struct HostCapabilities {
     indicator_capabilities: IndicatorCapabilities,
     /// W3 个人交割历史查询能力（B2 查询面已接）。
     personal_trade_history: bool,
+    /// 新局可选功能声明：前端设置菜单据此禁用未支持的选项。
+    new_game_features: engine::features::NewGameFeatureSupport,
 }
 
 #[derive(Serialize)]
@@ -831,6 +833,7 @@ pub fn host_capabilities() -> Result<JsValue, JsValue> {
             candle_kdj: true,
         },
         personal_trade_history: true,
+        new_game_features: engine::features::new_game_feature_support(),
     })
 }
 

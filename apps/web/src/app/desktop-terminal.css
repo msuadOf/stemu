@@ -123,8 +123,8 @@
 .desktop-terminal[data-view="settings"] .mobile-user-section { grid-column: 1; grid-row: 3; }
 .desktop-terminal[data-view="settings"] .mobile-user-section button { margin: 8px 6px 0 0; }
 .desktop-terminal[data-view="settings"] .mobile-user-overview > div b, .desktop-terminal[data-view="settings"] .mobile-game-state b, .desktop-terminal[data-view="settings"] .mobile-user-section h4 { color: var(--text); }
-.desktop-terminal[data-view="settings"] .mobile-user-overview > div b.up { color: var(--up); }
-.desktop-terminal[data-view="settings"] .mobile-user-overview > div b.down { color: var(--down); }
+.desktop-terminal[data-view="settings"] .mobile-user-overview > div b.up { color: var(--color-rise-text); }
+.desktop-terminal[data-view="settings"] .mobile-user-overview > div b.down { color: var(--color-fall-text); }
 .desktop-terminal[data-view="settings"] .mobile-game-state > div { color: var(--muted); }
 
 .layout-desktop .day-tag time { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); margin-left: 6px; }
@@ -136,7 +136,7 @@
 .layout-desktop .kline-period-btn { background: var(--surface-subtle); color: var(--muted); border: 1px solid var(--border); border-bottom: 3px solid transparent; border-radius: 2px; padding: 3px 9px; }
 .layout-desktop .kline-period-btn.active { background: var(--surface-subtle); font-weight: 600; }
 .chart-indicator-button { padding: 2px 8px; font: inherit; font-size: 11px; border: 1px solid var(--border); border-bottom: 2px solid transparent; border-radius: 2px; background: var(--surface-subtle); color: var(--muted); cursor: pointer; }
-.chart-indicator-button[aria-pressed="true"] { background: var(--up); color: #fff; border-bottom-color: var(--up); }
+.chart-indicator-button[aria-pressed="true"] { background: var(--color-rise-label); color: #fff; border-bottom-color: var(--color-rise-label); }
 
 /* 均线采用参考截图的顶部数值图例；窄图表换行，不挤压盘口。 */
 .layout-desktop .chart-toolbar .kline-period-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; padding: 4px 8px; background: var(--surface-subtle); border-bottom: 1px solid var(--border); }
@@ -182,8 +182,8 @@
 .terminal-trading-region .player-orders { flex: none; }
 .terminal-quote-actions { display: flex; gap: 6px; width: 100%; }
 .terminal-quote-actions button { flex: 1; min-height: 28px; border: 1px solid currentColor; background: var(--card-bg); border-radius: 2px; }
-.terminal-quote-actions .terminal-buy { color: var(--up); }
-.terminal-quote-actions .terminal-sell { color: var(--down); }
+.terminal-quote-actions .terminal-buy { color: var(--color-rise-text); }
+.terminal-quote-actions .terminal-sell { color: var(--color-fall-text); }
 .terminal-quote-actions button:hover { background: var(--surface-hover); }
 .desktop-terminal .stock-detail-header { flex-wrap: wrap; row-gap: 8px; }
 .desktop-terminal[data-view="stock"] .stock-detail-header { height: 166px; }

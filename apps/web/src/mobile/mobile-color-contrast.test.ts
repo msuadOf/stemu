@@ -35,7 +35,9 @@ function contrastRatio(foreground: string, background: string): number {
 }
 
 test("实际移动行情、持仓与导航表面上的小字号文字满足 WCAG AA", { timeout: 10000 }, async () => {
-  const [globalCss, appCss, mobileCss] = await Promise.all([
+  // 语义 token 自 2026-12-14 起在 ui/tokens.css，index.css 的旧变量是其别名；按入口相同顺序注入。
+  const [tokenCss, globalCss, appCss, mobileCss] = await Promise.all([
+    readFile(new URL("../ui/tokens.css", import.meta.url), "utf8"),
     readFile(new URL("../index.css", import.meta.url), "utf8"),
     readFile(new URL("../App.css", import.meta.url), "utf8"),
     readFile(new URL("./MobileStockDetail.css", import.meta.url), "utf8"),
@@ -53,6 +55,7 @@ test("实际移动行情、持仓与导航表面上的小字号文字满足 WCAG
       <section class="mobile-portfolio-summary"><div><span>持仓市值</span><b>1010元</b></div><div><span>浮动盈亏</span><b class="up">+10元</b></div></section>
       <nav class="mobile-tabbar mobile-main-tabbar" aria-label="主导航"><button class="tab-btn active"><span class="tab-icon tab-icon-market" aria-hidden="true"></span><span>行情</span></button><button class="tab-btn"><span>我的</span></button></nav>
     </div></div></body></html>`);
+    await page.addStyleTag({ content: tokenCss });
     await page.addStyleTag({ content: globalCss });
     await page.addStyleTag({ content: appCss });
     await page.addStyleTag({ content: mobileCss });

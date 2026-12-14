@@ -295,8 +295,9 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
       if (cancelled) return;
       if (TRADING_E2E_MODE) {
         const controlledHost = host as EngineHost & Partial<WorkerE2EHost>;
-        if (typeof controlledHost.stepOnceForE2E !== "function" || typeof controlledHost.endCivilForE2E !== "function") {
-          throw new Error("交易 E2E 模式需要本地 Worker 单步与显式日界能力");
+        const waitCheckpointIdle = controlledHost.waitCheckpointIdle?.bind(controlledHost);
+        if (!waitCheckpointIdle || typeof controlledHost.stepOnceForE2E !== "function" || typeof controlledHost.endCivilForE2E !== "function") {
+          throw new Error("交易 E2E 模式需要本地 Worker 单步、归档等待与显式日界能力");
         }
         let controlledTick = host.tick();
         window.__STOCK_GAME_E2E__ = {
@@ -305,6 +306,10 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
             if (cancelled || host !== hostRef.current) return;
             onRunning(false);
           },
+          async exportDayEnd() {
+            await waitCheckpointIdle();
+            return host.save();
+          },
           async advanceToTick(target) {
             if (!Number.isSafeInteger(target) || target < controlledTick) {
               throw new Error(`E2E target tick ${target} is before current tick ${controlledTick}`);
@@ -312,6 +317,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
             while (controlledTick < target) {
               controlledTick = await stepOnceAcrossCivilBoundaryForE2E({
                 stepOnceForE2E: () => controlledHost.stepOnceForE2E!(),
+                waitCheckpointIdle,
                 endCivilForE2E: () => controlledHost.endCivilForE2E!(),
               });
             }

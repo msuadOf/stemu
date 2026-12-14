@@ -4050,7 +4050,9 @@ impl GameSession {
         if self.uses_runtime_civil_authority() {
             return self.with_prepared_runtime_civil_day_classified(project);
         }
+        // 守卫与 `features::new_game_feature_support().rights_offering` 共用同一常量。
         if self.state.setup.rights_offering_enabled
+            && !crate::features::RUNTIME_RIGHTS_OFFERING_SETTLEMENT_SUPPORTED
             && (self.uses_runtime_civil_authority()
                 || self.has_current_external_runtime_authority())
         {
@@ -6612,6 +6614,25 @@ mod personal_receipt_tests {
             .into_iter()
             .find(|e| matches!(e, crate::Event::Trade { .. }))
             .expect("首步必须成交")
+    }
+
+    #[test]
+    fn archive_growth_evicts_only_settled_npc_receipts() {
+        let mut game = b2_session("2030-01-02");
+        execute_buy(&mut game);
+        let watermark = game.receipt_watermark();
+        let player = game.personal_trade_confirmations(AccountId(0));
+        let npc = game.personal_trade_confirmations(AccountId(1)).unwrap();
+        let mut next = npc[0].clone();
+        next.civil_date = crate::CivilDate::from_iso("2030-01-03").unwrap();
+        next.receipt_id += 2;
+        game.state.personal_trade_confirmations.get_mut(&AccountId(1)).unwrap().push(next.clone());
+        game.release_archived_npc_receipts(npc[0].civil_date);
+        assert_eq!(game.personal_trade_confirmations(AccountId(0)), player);
+        assert_eq!(game.personal_trade_confirmations(AccountId(1)).unwrap(), vec![next.clone()]);
+        assert_eq!(game.receipt_watermark(), watermark);
+        game.release_archived_npc_receipts(next.civil_date);
+        assert!(game.personal_trade_confirmations(AccountId(1)).is_none());
     }
 
     #[test]

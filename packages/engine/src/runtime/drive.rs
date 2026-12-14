@@ -1430,7 +1430,16 @@ impl RuntimeDriver {
         self.world.publication()
     }
 
-    /// world tick 记录只读（D0 常驻断言：单一世界连续累积）。
+    /// 日结成功时，成交和日内事实已交给各自的业务读面。保留最后一拍供静态同步
+    /// 判断 World 已有市场提交，复用当天的 Vec 容量，不让报告随整局 tick 数增长。
+    pub(crate) fn release_settled_tick_reports(&mut self) {
+        let reports = &mut self.world.report_log;
+        if reports.len() > 1 {
+            reports.drain(..reports.len() - 1);
+        }
+    }
+
+    /// 只读上次日结的最后一个提交点和本日 tick 记录。
     pub fn world_report_log(&self) -> &[super::world::TickRecord] {
         &self.world.report_log
     }

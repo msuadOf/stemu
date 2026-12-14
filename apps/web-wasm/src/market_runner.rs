@@ -239,6 +239,12 @@ pub fn market_archive_latest(handle: u32) -> Result<Option<String>, JsValue> {
     })
 }
 
+/// 只有当前日结正文已经落盘时才返回冷存档键。
+#[wasm_bindgen]
+pub fn market_archive_cold(handle: u32) -> Result<JsValue, JsValue> {
+    super::with_session(handle, |session| to_js(&session.archived_day_end()))
+}
+
 #[wasm_bindgen]
 pub fn market_archive_receipt(
     handle: u32,
@@ -248,10 +254,10 @@ pub fn market_archive_receipt(
     failure: Option<String>,
 ) -> Result<String, JsValue> {
     REGISTRY.with(|registry| {
-        let registry = registry.borrow();
+        let mut registry = registry.borrow_mut();
         let session = registry
             .sessions
-            .get(&handle)
+            .get_mut(&handle)
             .ok_or_else(|| error("未知的归档会话"))?;
         with_drive(handle, |drive| {
             let Some(archive) = drive.archive.as_mut() else {
@@ -263,7 +269,8 @@ pub fn market_archive_receipt(
             let result = archive.receive(sequence, failure.map_or(Ok(()), Err));
             let failure = match result {
                 Ok(engine::session::checkpoint::ReceiptOutcome::Durable) => {
-                    return Ok("durable".into())
+                    session.release_archived_save(sequence);
+                    return Ok("durable".into());
                 }
                 Ok(engine::session::checkpoint::ReceiptOutcome::Stale) => return Ok("stale".into()),
                 Ok(engine::session::checkpoint::ReceiptOutcome::Failed { key, message }) => {
@@ -642,7 +649,9 @@ pub fn market_runner_turn(handle: u32) -> Result<JsValue, JsValue> {
                 && drive
                     .archive
                     .as_ref()
-                    .is_some_and(|archive| archive.backpressured());
+                    .is_some_and(|archive| archive.backpressured())
+                // 日内行情与写盘并行，只在即将产生下一份日结快照时等待。
+                && session.civil_day_ready().map_err(|source| error(&source.to_string()))?;
             let delay_ms = match drive.pacing.cadence.wake_plan() {
                 _ if waiting_for_archive => None,
                 WakePlan::Idle => None,

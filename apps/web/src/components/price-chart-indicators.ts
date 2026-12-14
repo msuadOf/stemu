@@ -31,7 +31,7 @@ export function priceChartIndicatorData(source: IndicatorSource, response: Indic
   const kdj = source.chartType === "日K" ? results.candleKdj : results.priceKdj;
   return {
     dif: points(results.macd.dif), dea: points(results.macd.dea),
-    histogram: results.macd.histogram.map((value, index) => ({ time: source.points[index].time as UTCTimestamp, value, color: results.macd.dif[index] >= results.macd.dea[index] ? "#d81e06" : "#009944" })).slice(start),
+    histogram: results.macd.histogram.map((value, index) => ({ time: source.points[index].time as UTCTimestamp, value, color: results.macd.dif[index] >= results.macd.dea[index] ? "#ef3f49" : "#009b22" })).slice(start),
     k: points(kdj.k), d: points(kdj.d), j: points(kdj.j),
   };
 }

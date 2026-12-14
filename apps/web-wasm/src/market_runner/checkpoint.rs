@@ -3,7 +3,6 @@ use super::{error, to_js};
 use engine::session::{
     checkpoint::{
         ArchiveAuthority, ArchiveWriteFence, CapturedCheckpoint, CheckpointKey, ReceiptOutcome,
-        MAX_PENDING_CHECKPOINTS,
     },
     protocol::{CivilUpdate, ProtocolSession},
 };
@@ -13,6 +12,7 @@ use libos::{
 };
 use serde::Serialize;
 use std::{
+    io::{self, BufWriter, Write},
     num::NonZeroUsize,
     sync::{Arc, Mutex},
 };
@@ -41,9 +41,8 @@ impl ArchivePort {
         if consumer.is_some() {
             return Err(error("旧归档任务尚未释放"));
         }
-        let (tx, rx) = observer_mailbox::channel(
-            NonZeroUsize::new(MAX_PENDING_CHECKPOINTS).expect("归档队列容量必须为正"),
-        );
+        // 浏览器只有一个快速槽写者，上一份收到回执后才捕获下一份。
+        let (tx, rx) = observer_mailbox::channel(NonZeroUsize::MIN);
         let wake = Arc::new(WakeEpoch::new());
         *consumer = Some(Consumer {
             rx,
@@ -75,7 +74,7 @@ impl ArchivePort {
         self.order.trace()
     }
     pub fn backpressured(&self) -> bool {
-        self.order.backpressured()
+        self.order.pending_count() != 0
     }
     pub fn is_blocked(&self) -> bool {
         self.order.is_blocked()
@@ -155,7 +154,6 @@ enum WireCheckpoint {
         seq: String,
         setup_json: String,
         seed: String,
-        json: String,
     },
 }
 
@@ -168,8 +166,25 @@ pub fn market_archive_signal() -> Result<u32, JsValue> {
         .ok_or_else(|| error("归档邮箱缺少信号"))
 }
 
+// 每块复制到归档 Worker 自己的 ArrayBuffer。WASM 只复用写缓冲，不分配整档字符串。
+struct JsonChunks<'a>(&'a js_sys::Array);
+
+impl Write for JsonChunks<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.push(&js_sys::Uint8Array::from(bytes));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[wasm_bindgen]
-pub fn market_archive_take() -> Result<JsValue, JsValue> {
+pub fn market_archive_take(
+    chunks: &js_sys::Array,
+    receipts: &js_sys::Array,
+) -> Result<JsValue, JsValue> {
     let value = {
         let mut consumer = CONSUMER.lock().map_err(|_| error("归档邮箱锁损坏"))?;
         let consumer = consumer.as_mut().ok_or_else(|| error("归档邮箱尚未安装"))?;
@@ -195,10 +210,31 @@ pub fn market_archive_take() -> Result<JsValue, JsValue> {
     // 只在归档 Worker 上编码；锁不跨序列化或持久化。
     // 直接编码权威 SaveSlot，与 restore_json 共用 serde 格式，不在 JS 重建对象树。
     // 启动页只需要开局参数，和正文取自同一份不可变候选。
-    let encoded = serde_json::to_string(&value.slot.setup)
-        .and_then(|setup| serde_json::to_string(value.slot.as_ref()).map(|json| (setup, json)));
-    let (setup_json, json) = match encoded {
-        Ok(pair) => pair,
+    let encoded = serde_json::to_string(&value.slot.setup).and_then(|setup| {
+        let mut writer = BufWriter::with_capacity(64 * 1024, JsonChunks(chunks));
+        serde_json::to_writer(&mut writer, value.slot.as_ref())?;
+        writer.flush().map_err(serde_json::Error::io)?;
+        // 正文包含本次日结的增量，下一次写入时只需带上这一页，无需重新编码旧交割单。
+        if matches!(
+            value.slot.company_state,
+            engine::session::SavedSessionCompanies::LegacyOperations { .. }
+        ) {
+            let rows = value
+                .slot
+                .personal_trade_confirmations
+                .iter()
+                .filter(|(account, _)| **account != engine::AccountId(0))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            if !rows.is_empty() {
+                let mut page = BufWriter::with_capacity(64 * 1024, JsonChunks(receipts));
+                serde_json::to_writer(&mut page, &rows)?;
+                page.flush().map_err(serde_json::Error::io)?;
+            }
+        }
+        Ok(setup)
+    });
+    let setup_json = match encoded {
+        Ok(setup) => setup,
         Err(source) => {
             let message = format!("日终存档编码失败：{source}");
             market_archive_write_result(value.key.seq, Some(message.clone()))?;
@@ -214,7 +250,6 @@ pub fn market_archive_take() -> Result<JsValue, JsValue> {
         seq: value.key.seq.to_string(),
         setup_json,
         seed: value.slot.seed.to_string(),
-        json,
     })
 }
 
@@ -252,4 +287,37 @@ pub fn market_archive_tombstone() -> Result<u32, JsValue> {
 #[wasm_bindgen]
 pub fn market_archive_bind_tombstone(address: u32) -> Result<(), JsValue> {
     libos::thread_facade::bind_auxiliary_tombstone(address).map_err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consecutive_closed_days_release_previous_snapshot_before_next_capture() {
+        let setup =
+            crate::session_fixture::civil_setup(engine::CivilDate::from_iso("2030-01-05").unwrap());
+        let mut session = ProtocolSession::new(setup, 41).unwrap();
+        let mut archive = ArchivePort::open(1, 1).unwrap();
+        for _ in 0..2 {
+            assert!(session.civil_day_ready().unwrap());
+            assert!(!archive.backpressured());
+            let update = session.end_civil_day_update().unwrap();
+            archive.try_stage(&session, &update).unwrap();
+            assert!(archive.backpressured());
+            let value = CONSUMER
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .rx
+                .try_recv()
+                .unwrap();
+            assert_eq!(value.key.settled_date, update.boundary.settled_date);
+            assert!(archive.backpressured());
+            archive.receive(value.key.seq, Ok(())).unwrap();
+            assert!(!archive.backpressured());
+        }
+        market_archive_release().unwrap();
+    }
 }

@@ -455,6 +455,7 @@ impl GameSession {
                     driver.publish_prepared_retained(retained);
                 }
                 driver.install_administrative_civil_date(next_date);
+                driver.release_settled_tick_reports();
                 driver.adopt_session_seq(self);
             }
             driver.ack_prepared_mirror(ack);

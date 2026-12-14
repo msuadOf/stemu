@@ -48,7 +48,7 @@ export async function runBrowserAuthorityExtension(runtime: BrowserExtensionRunt
   if (id === "prepare-rejected-running-preserved") {
     await day(); const { handle, wasm } = runtime.current();
     wasm.market_runner_set_running(handle, true); const running = state(id);
-    const invalid = normalizeSerdeValue(wasm.save(handle)) as { setup: { ticks_per_day: number } };
+    const invalid = normalizeSerdeValue(await runtime.checkpoint.readDurable(handle, wasm)) as { setup: { ticks_per_day: number } };
     invalid.setup.ticks_per_day = 0;
     const failure = await rejection(() => runtime.prepareInvalid(invalid), "非法prepare没有拒绝");
     const after = state(id);
@@ -77,7 +77,7 @@ export async function runBrowserAuthorityExtension(runtime: BrowserExtensionRunt
     return { before: queued, shutdown, assertions: { queuedDrainedByRealShutdown: true } };
   }
   if (id === "restore-postcommit-io") {
-    await day(); const current = runtime.current(), sealed = current.wasm.save(current.handle);
+    await day(); const current = runtime.current(), sealed = await runtime.checkpoint.readDurable(current.handle, current.wasm);
     const old = state(id);
     const failure = await rejection(() => runtime.restore(sealed, "postcommit-archive-attach"), "新代归档attach故障未显式失败");
     const next = runtime.current(); require(next.generation === Number(old.generation) + 1, "postcommit错误伪回滚generation");

@@ -16,6 +16,7 @@ struct ProtocolState {
     intraday: AppendOnlyHistory<Arc<TickFrame>>,
     fact_cursor: crate::session::protocol::SessionFactCursor,
     day_end_save: Option<Arc<crate::SaveSlot>>,
+    archived_day_end: Option<super::super::SaveCandidateKey>,
     committed_runtime: Option<super::super::PublicRuntimeState>,
     published_runtime: RefCell<Option<super::super::PublicRuntimeState>>,
     pending_save_candidates: RefCell<BTreeMap<u64, Arc<crate::SaveSlot>>>,
@@ -36,6 +37,7 @@ impl ProtocolState {
             intraday: self.intraday.clone(),
             fact_cursor: self.fact_cursor.clone(),
             day_end_save: self.day_end_save.clone(),
+            archived_day_end: self.archived_day_end.clone(),
             committed_runtime: self.committed_runtime.clone(),
             published_runtime: RefCell::new(self.published_runtime.borrow().clone()),
             pending_save_candidates: RefCell::new(self.pending_save_candidates.borrow().clone()),
@@ -371,6 +373,7 @@ impl ProtocolSession {
                 intraday: AppendOnlyHistory::default(),
                 fact_cursor,
                 day_end_save,
+                archived_day_end: None,
                 committed_runtime: None,
                 published_runtime: RefCell::new(None),
                 pending_save_candidates: RefCell::new(BTreeMap::new()),
@@ -429,9 +432,26 @@ impl ProtocolSession {
         Ok(snapshot)
     }
 
+    /// 仅由能够按键读回正文的宿主在耐久回执后调用。迟到的收据不得释放下一日。
+    pub fn release_archived_save(&mut self, seq: u64) {
+        if let Some(key) = self.latest_day_end_key().filter(|key| key.seq == seq) {
+            self.state.game.release_archived_npc_receipts(key.settled_date);
+            self.state.archived_day_end = Some(key);
+            self.state.day_end_save = None;
+        }
+    }
+
+    /// 已交给宿主持久化的最近一次日结。恢复时和写入中仍由会话持有正文。
+    pub fn archived_day_end(&self) -> Option<&super::super::SaveCandidateKey> {
+        self.state.archived_day_end.as_ref()
+    }
+
     /// 从同一已冻结存档配对序列号和已结算自然日；不读取正在推进的状态，
     /// 不复制存档，也不消费 pending 候选。
     pub fn latest_day_end_key(&self) -> Option<super::super::SaveCandidateKey> {
+        if let Some(key) = self.archived_day_end() {
+            return Some(key.clone());
+        }
         let slot = self.state.day_end_save.as_ref()?;
         Some(super::super::SaveCandidateKey {
             seq: slot.snapshot.seq,
@@ -676,6 +696,7 @@ impl ProtocolSession {
                 let _ = pending.pop_first();
             }
         }
+        self.state.archived_day_end = None;
         self.state.day_end_save = Some(save);
         *self.state.published_runtime.borrow_mut() = None;
         Ok(update)
@@ -1458,6 +1479,51 @@ mod rollback_tests {
             session.save_candidate(&latest).unwrap().snapshot.seq,
             latest.seq
         );
+    }
+
+    #[test]
+    fn settled_protocol_drops_consumed_world_reports() {
+        let mut setup = crate::session::protocol::civil::publication_tests::setup();
+        setup.start_date = crate::CivilDate::from_iso("2030-01-02").unwrap();
+        let mut session = ProtocolSession::new(setup, 77).unwrap();
+        for _ in 0..3 {
+            while !session.civil_day_ready().unwrap() {
+                session.step_frame().unwrap();
+            }
+            let tick = session.tick();
+            session.end_civil_day_update().unwrap();
+            let driver = session
+                .game()
+                .runtime_driver_for_test()
+                .unwrap()
+                .lock()
+                .unwrap();
+            let reports = driver.world_report_log();
+            assert_eq!(reports.len(), 1, "日结后只保留最后一个提交点");
+            assert_eq!(reports[0].tick, tick);
+        }
+    }
+
+    #[test]
+    fn durable_archive_releases_body_and_preserves_baseline_key() {
+        let mut setup = crate::session::protocol::civil::publication_tests::setup();
+        setup.start_date = crate::CivilDate::from_iso("2030-01-05").unwrap();
+        let mut session = ProtocolSession::new(setup, 77).unwrap();
+        session.end_civil_day_update().unwrap();
+        let key = session.latest_day_end_key().unwrap();
+        let captured = session.take_unstaged_save_candidate(&key).unwrap();
+        let weak = Arc::downgrade(&captured);
+        drop(captured);
+        session.release_archived_save(key.seq);
+        assert!(weak.upgrade().is_none());
+        let archived = session.latest_day_end_key().unwrap();
+        assert_eq!(
+            (archived.seq, archived.settled_date),
+            (key.seq, key.settled_date)
+        );
+        let next = session.end_civil_day_update().unwrap();
+        session.release_archived_save(key.seq);
+        assert_eq!(session.save().unwrap().snapshot.seq, next.seq_to);
     }
 
     #[test]

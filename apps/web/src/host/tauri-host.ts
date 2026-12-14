@@ -1,4 +1,5 @@
 import { ObserverLease } from "./observer-resync.ts";
+import { parseNewGameFeatureSupport, type NewGameFeatureSupport } from "./new-game-features.ts";
 import { isRecoverableAuthorityFailure } from "./protocol-failure.ts";
 import { isNewObserverDelivery, observerOrdinal, runObserverResync } from "./observer-resync.ts";
 import { checkRightsSubscriptionFailure, createRightsSubscription } from "./rights-subscription.ts";
@@ -82,10 +83,11 @@ export function tauriPausePreferenceArgs(sessionId: string, preferences: PausePr
   return { sessionId, preferences };
 }
 
-function parseHostCapabilities(value: unknown): boolean {
+function parseHostCapabilities(value: unknown): { npcDecisionDiagnostics: boolean; newGameFeatures: NewGameFeatureSupport | undefined } {
   const source = record(value, "Tauri host_capabilities");
-  if (Object.keys(source).length !== 1 || typeof source.npcDecisionDiagnostics !== "boolean") throw new Error("Tauri 宿主能力响应不符合契约");
-  return source.npcDecisionDiagnostics;
+  const extra = Object.keys(source).filter(key => key !== "npcDecisionDiagnostics" && key !== "newGameFeatures");
+  if (extra.length > 0 || typeof source.npcDecisionDiagnostics !== "boolean") throw new Error("Tauri 宿主能力响应不符合契约");
+  return { npcDecisionDiagnostics: source.npcDecisionDiagnostics, newGameFeatures: source.newGameFeatures === undefined ? undefined : parseNewGameFeatureSupport(source.newGameFeatures, "Tauri host_capabilities.newGameFeatures") };
 }
 
 function parseFailurePayload(value: unknown): EngineFailurePayload {
@@ -162,6 +164,7 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
   let eventUnlisten: UnlistenFn | null = null;
   let failureUnlisten: UnlistenFn | null = null;
   let npcDiagnosticsEnabled = false;
+  let newGameFeatures: NewGameFeatureSupport | undefined;
   let deliveredGeneration: string | null = null;
   let companyWriteFailure: HostFailure | null = null;
   let baselineFailure: HostFailure | null = null;
@@ -347,7 +350,9 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
     if (initialBaseline.observer_lease !== undefined) transportLease = BigInt(initialBaseline.observer_lease);
     baselineFailure = initialBaseline.failure ?? null;
     publicationFloor = initialBaseline.publication_ordinal === undefined ? null : BigInt(initialBaseline.publication_ordinal);
-    npcDiagnosticsEnabled = parseHostCapabilities(await invoke<unknown>("host_capabilities"));
+    const hostCapabilities = parseHostCapabilities(await invoke<unknown>("host_capabilities"));
+    npcDiagnosticsEnabled = hostCapabilities.npcDecisionDiagnostics;
+    newGameFeatures = hostCapabilities.newGameFeatures;
   } catch (error) {
     disposed = true;
     const ownedSessionId = sessionId;
@@ -569,7 +574,7 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
       timeline.assertQueryCursor(cursor, generation(response.generation, "Tauri company_read_query.generation"), "Tauri 公司查询响应属于已过期会话 generation");
       return { owner: response.owner, value: response.value };
     }, () => timeline.baselineForRead().catalogResolver, "0"),
-    capabilities: { deliveryModes: [], targetUiHz: UI_TARGET_HZ, sharedMemory: false, reconnect: false, publicCompanyReports: true, personalTradeHistory: true, indicatorCapabilities: { intradayAverage: true, macd: true, priceKdj: true, candleKdj: true }, npcDecisionDiagnostics: npcDiagnosticsEnabled },
+    capabilities: { deliveryModes: [], targetUiHz: UI_TARGET_HZ, sharedMemory: false, reconnect: false, publicCompanyReports: true, personalTradeHistory: true, indicatorCapabilities: { intradayAverage: true, macd: true, priceKdj: true, candleKdj: true }, npcDecisionDiagnostics: npcDiagnosticsEnabled, get newGameFeatures() { return newGameFeatures; } },
     async start(onUpdate, onFatalError) {
       if (disposed) throw new Error("Tauri 会话已经销毁，不能重新启动");
       const id = requireSession();

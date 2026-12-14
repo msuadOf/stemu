@@ -1173,11 +1173,12 @@ fn protocol_checkpoint_cannot_retract_full_close_after_a_typed_healthy_correctio
             &retained,
             &driver.publication().load().retained
         ));
-        assert_eq!(
-            driver.world_report_log().len(),
-            starts,
-            "取消后只重试 civil，不重复 Start/Drain"
-        );
+        // 失败时保留日内报告，重试成功后只留同一个收盘提交点。
+        // Start 和 Drain 的实际次数由下方调用计数直接证明。
+        assert_eq!(driver.world_committed_tick(), origin.source_tick);
+        let reports = driver.world_report_log();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].tick, origin.source_tick);
         assert_eq!(
             calls.counts(),
             baseline_calls,

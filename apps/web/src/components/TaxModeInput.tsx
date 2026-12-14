@@ -8,7 +8,11 @@ interface TaxModeInputProps {
   readonly flatWithholdingBp: number;
   /** 简税比例草稿写入（bp）；非法输入不写入并提示。 */
   readonly onFlatWithholdingBpChange: (value: number) => void;
+  /** 宿主不支持的模式及原因：对应选项禁用并展示原因。 */
+  readonly unsupported?: Partial<Record<CashDividendTaxMode, string>>;
 }
+
+const TAX_MODE_NAMES: Record<CashDividendTaxMode, string> = { FlatWithholding: "简税", AShareIndividual: "大 A 方式", Exempt: "不扣税" };
 
 /** 简税比例输入框的合法域：0..=10000bp（最高全额代扣，与引擎契约一致）。 */
 export const MAX_FLAT_WITHHOLDING_BP = 10000;
@@ -36,7 +40,7 @@ function percentToFlatWithholdingBp(raw: string): number | null {
 
 /** ADR-0040 的三层税务模式；百分比文本经域校验后按 1bp 舍入写入草稿。
  * 非法输入保留原文并显示已设比例，外部草稿变化通过 effect 同步。 */
-export function TaxModeInput({ value, onChange, flatWithholdingBp, onFlatWithholdingBpChange }: TaxModeInputProps) {
+export function TaxModeInput({ value, onChange, flatWithholdingBp, onFlatWithholdingBpChange, unsupported = {} }: TaxModeInputProps) {
   const [rateText, setRateText] = useState((flatWithholdingBp / 100).toString());
   useEffect(() => {
     setRateText((flatWithholdingBp / 100).toString());
@@ -59,6 +63,7 @@ export function TaxModeInput({ value, onChange, flatWithholdingBp, onFlatWithhol
           name="tax-mode"
           value="FlatWithholding"
           checked={value === "FlatWithholding"}
+          disabled={unsupported.FlatWithholding !== undefined}
           onChange={() => onChange("FlatWithholding")}
         />
         简税（分红到账时按比例直接扣，默认）
@@ -84,6 +89,7 @@ export function TaxModeInput({ value, onChange, flatWithholdingBp, onFlatWithhol
           name="tax-mode"
           value="AShareIndividual"
           checked={value === "AShareIndividual"}
+          disabled={unsupported.AShareIndividual !== undefined}
           onChange={() => onChange("AShareIndividual")}
         />
         大 A 方式（个人差别化计税）
@@ -94,10 +100,12 @@ export function TaxModeInput({ value, onChange, flatWithholdingBp, onFlatWithhol
           name="tax-mode"
           value="Exempt"
           checked={value === "Exempt"}
+          disabled={unsupported.Exempt !== undefined}
           onChange={() => onChange("Exempt")}
         />
         不扣税（连印花税也免）
       </label>
+      {(Object.entries(unsupported) as [CashDividendTaxMode, string][]).map(([mode, reason]) => <small key={mode} className="feature-unsupported-reason">{TAX_MODE_NAMES[mode]}不可用：{reason}</small>)}
       {value === "FlatWithholding" && (
         <small>简税模式：分红付款日对每位持有人（含机构）按比例代扣；无持股期档位、卖出不补税。</small>
       )}

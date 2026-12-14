@@ -1,3 +1,4 @@
+import { parseNewGameFeatureSupport } from "./new-game-features.ts";
 import { trackedRestore } from "./remote-restore-operation.ts";
 import { remoteRestoreJson, RemoteRestoreFailure, parseRestoreCommit } from "./remote-restore.ts";
 import { ObserverLease } from "./observer-resync.ts";
@@ -79,9 +80,10 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
   });
   if (rawCapabilities === null || typeof rawCapabilities !== "object" || Array.isArray(rawCapabilities)) throw new Error("远程宿主能力响应必须是对象");
   const capabilityRecord = rawCapabilities as Record<string, unknown>;
-  if (Object.keys(capabilityRecord).some(key => !["npcDecisionDiagnostics", "restoreOutcome", "restoreLookupInstance"].includes(key))
+  if (Object.keys(capabilityRecord).some(key => !["npcDecisionDiagnostics", "restoreOutcome", "restoreLookupInstance", "newGameFeatures"].includes(key))
     || (capabilityRecord.restoreLookupInstance !== undefined && (capabilityRecord.restoreLookupInstance !== sessionId || capabilityRecord.restoreOutcome !== "commit-receipt-v1"))
     || (capabilityRecord.restoreOutcome !== undefined && capabilityRecord.restoreOutcome !== "commit-receipt-v1") || typeof capabilityRecord.npcDecisionDiagnostics !== "boolean") throw new Error("远程宿主能力响应不符合契约");
+  const newGameFeatures = capabilityRecord.newGameFeatures === undefined ? undefined : parseNewGameFeatureSupport(capabilityRecord.newGameFeatures);
   const socketFactory = options.webSocketFactory ?? openWebSocket;
   const publisher = new RemotePublisherState();
   const reports = new ReportQueryContext();
@@ -728,7 +730,7 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
       publisher.assertQueryCursor(cursor, response.generation, "远程公司查询响应属于已过期会话 generation");
       return { owner: response.owner, value: response.value };
     }, requireCatalogResolver),
-    capabilities: { deliveryModes: ["push", "pull"], targetUiHz: UI_TARGET_HZ, sharedMemory: false, reconnect: true, publicCompanyReports: true, personalTradeHistory: true, indicatorCapabilities: { intradayAverage: true, macd: true, priceKdj: true, candleKdj: true }, npcDecisionDiagnostics: capabilityRecord.npcDecisionDiagnostics },
+    capabilities: { deliveryModes: ["push", "pull"], targetUiHz: UI_TARGET_HZ, sharedMemory: false, reconnect: true, publicCompanyReports: true, personalTradeHistory: true, indicatorCapabilities: { intradayAverage: true, macd: true, priceKdj: true, candleKdj: true }, npcDecisionDiagnostics: capabilityRecord.npcDecisionDiagnostics, newGameFeatures },
     async subscribeUpdates(onUpdate, onFatalError) {
       if (disposed) throw new Error("远程会话已经销毁，不能订阅");
       if (publisher.baselineForRead() !== null) {

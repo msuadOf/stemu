@@ -1,21 +1,24 @@
 /* 全局重置 + 主题变量（参考券商终端浅色风格）。 */
 
-:root {
-  --bg: #f4f4f4;
-  --card-bg: #ffffff;
-  --text: #222222;
-  --muted: #6b6b6b;
-  --border: #d9d9d9;
-  --surface-subtle: #f8f9fb;
-  --surface-hover: #eef4ff;
-  --surface-selected: #fff5e8;
-  --notice-bg: #fff7e6;
-  --notice-border: #ffd591;
+/* 别名同时声明在主题根上：自定义属性的 var() 在声明处求值，否则暗色主题会继承亮色结果。 */
+:root,
+[data-theme] {
+  /* 旧变量名保留为语义 token 的别名（见 ui/tokens.css）；新代码请直接使用 --color-* 等语义 token。 */
+  --bg: var(--color-canvas);
+  --card-bg: var(--color-surface);
+  --text: var(--color-text);
+  --muted: var(--color-text-muted);
+  --border: var(--color-border);
+  --surface-subtle: var(--color-surface-sunken);
+  --surface-hover: var(--color-surface-hover);
+  --surface-selected: var(--color-surface-selected);
+  --notice-bg: var(--color-warning-soft);
+  --notice-border: var(--color-warning-border);
   --notice-text: #874d00;
-  --focus-ring: #1677ff;
+  --focus-ring: var(--color-focus);
   --shadow-panel: 0 1px 2px rgb(20 32 56 / 6%), 0 8px 24px rgb(20 32 56 / 4%);
-  --up: #d81e06; /* 红涨 */
-  --down: #009944; /* 绿跌 */
+  --up: var(--color-rise); /* 红涨 */
+  --down: var(--color-fall); /* 绿跌 */
   --up-solid: #c21807;
   --down-solid: #007a36;
   --up-text: #c21807;
@@ -25,8 +28,8 @@
   --flat: #b8b8b8; /* 平 */
   --flat-text: #767676;
   --flat-text-on-dark: #aebbd0;
-  --accent: #1677ff;
-  --font: "Microsoft YaHei", 微软雅黑, "PingFang SC", sans-serif;
+  --accent: var(--color-accent);
+  --font: var(--font-family);
   --scrollbar-track: #f1f1f1;
   --scrollbar-thumb: #b9b9b9;
   --scrollbar-thumb-hover: #969696;
@@ -98,21 +101,9 @@ body {
 
 /* ── 暗色主题 ── */
 [data-theme="dark"] {
-  --bg: #101722;
-  --card-bg: #182231;
-  --text: #edf3fb;
-  --muted: #9aa9bb;
-  --border: #2d3b4e;
-  --surface-subtle: #202d3d;
-  --surface-hover: #263a52;
-  --surface-selected: #3b3020;
-  --notice-bg: #352914;
-  --notice-border: #7f5c1b;
+  /* 暗色语义值在 ui/tokens.css；此处只保留旧变量独有的暗色取值。 */
   --notice-text: #ffd68a;
-  --focus-ring: #77b6ff;
   --shadow-panel: 0 1px 2px rgb(0 0 0 / 20%), 0 10px 28px rgb(0 0 0 / 18%);
-  --up: #ff6975;
-  --down: #46d98b;
   --up-solid: #c21807;
   --down-solid: #006e32;
   --flat: #9aa9bb;

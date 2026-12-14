@@ -1,4 +1,4 @@
-import { decompressArchive, decodeQuickStart, type QuickStart, type PackedQuickStart } from "./quick-start.ts";
+import { fullArchiveJson, unpackArchive, decodeQuickStart, type QuickStart, type PackedQuickStart } from "./quick-start.ts";
 import { parseSaveSlot } from "./save-schema.ts";
 import type { StrictSaveEnvelope } from "./schema/root.ts";
 import { parseSaveJson } from "./save-schema.ts";
@@ -51,18 +51,15 @@ export class CompressedSaveRepository {
   }
 
   async load(): Promise<StrictSaveEnvelope | null> {
-    const json = await this.loadJson()
-    return json === null ? null : parseSaveJson(json)
+    const body = await this.readBody()
+    if (body === null || typeof body === "string") return body === null ? null : parseSaveJson(body)
+    return parseSaveSlot(await unpackArchive(body))
   }
 
   async loadJson(): Promise<string | null> {
     const body = await this.readBody()
     if (body === null || typeof body === "string") return body
-    try {
-      return await decompressArchive(body.compressed)
-    } catch (error) {
-      throw new Error("解压浏览器存档失败", { cause: error })
-    }
+    return fullArchiveJson(body)
   }
 
   async loadQuickStart(): Promise<QuickStart | PackedQuickStart | null> {

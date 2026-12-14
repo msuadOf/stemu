@@ -1,3 +1,4 @@
+import { withReceiptPages, type PackedQuickStart } from "../save/quick-start.ts";
 import { closeCheckpointAndCleanup } from "./wasm-checkpoint-shutdown.ts";
 import { shutdownClock, WASM_SHUTDOWN_BUDGET_MS } from "./wasm-shutdown-budget.ts";
 import { authorityContractCleanupLease } from "./authority-contract-result.ts";
@@ -33,7 +34,7 @@ type WasmTransportExtensions = Omit<typeof import("../../wasm-pkg/web_wasm.js"),
   readonly prepare_public_baseline?: (handle: number) => void;
   readonly stock_catalog_view: (handle: number) => unknown;
   readonly company_catalog_view: (handle: number) => unknown;
-  readonly host_capabilities?: () => { readonly npcDecisionDiagnostics: boolean; readonly indicatorCapabilities?: { readonly intradayAverage: boolean; readonly macd: boolean; readonly priceKdj: boolean; readonly candleKdj: boolean }; readonly personalTradeHistory?: boolean };
+  readonly host_capabilities?: () => { readonly npcDecisionDiagnostics: boolean; readonly indicatorCapabilities?: { readonly intradayAverage: boolean; readonly macd: boolean; readonly priceKdj: boolean; readonly candleKdj: boolean }; readonly personalTradeHistory?: boolean; readonly newGameFeatures?: unknown };
   readonly player_working_orders?: (handle: number) => unknown;
   readonly query_stock_history?: (handle: number, code: number) => unknown;
   readonly initial_allocation?: (handle: number) => unknown;
@@ -107,13 +108,17 @@ function marketBindings(wasm: typeof import("../../wasm-pkg/web_wasm.js")): Mark
   return checked as MarketBindings;
 }
 
+let initialReceiptPages: readonly Blob[] | undefined;
+
 function attachMarketRuntime(): Promise<void> | undefined {
   const [handle, wasm] = slot.requireHandle();
   loop.bind(handle, marketBindings(wasm));
-  return attachCheckpoint();
+  const pages = initialReceiptPages;
+  initialReceiptPages = undefined;
+  return attachCheckpoint(pages);
 }
 
-function attachCheckpoint(): Promise<void> | undefined {
+function attachCheckpoint(pages?: readonly Blob[]): Promise<void> | undefined {
   const [handle, wasm] = slot.requireHandle();
   const generation = slot.readGeneration();
   return checkpoint.attach(handle, wasm, generation, engineInitializer.requireConfigured().substrate, (_error, _scope) => {
@@ -122,7 +127,7 @@ function attachCheckpoint(): Promise<void> | undefined {
     loop.suspend();
   }, () => {
     if (!closingSession && generation === slot.readGeneration()) loop.archiveReady();
-  });
+  }, pages);
 }
 
 function marketBaselineEnvelope(value: unknown, snapshotOverride?: unknown) {
@@ -253,7 +258,7 @@ export function postFailure(where: string, error: unknown): void {
     postFailureDetails(where, {
       code: "WASM_RUNTIME_TRAP", where, message: error.message,
       cause: { name: error.name, message: error.message, stack: error.stack, cause: error.cause },
-      context: { operation: "market_runner_turn", generation: slot.readGeneration(), last_committed_tick: "unknown", ...engineInitializer.crashContext() },
+      context: { operation: "market_runner_turn", generation: slot.readGeneration(), archive: checkpoint.diagnostics(), ...engineInitializer.crashContext() },
       recoverable: false,
     });
     return;
@@ -439,6 +444,13 @@ function shutdownSessionAndReclaimer() {
 function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
   let message = event.data;
   let controlForActiveHandle: number | undefined;
+  // 等待 IndexedDB 时交回市场控制字，避免归档读写阻塞日内命令。
+  function releaseArchiveControl() {
+    if (controlForActiveHandle === undefined) return;
+    const control = controlForActiveHandle;
+    controlForActiveHandle = undefined;
+    loop.confirmControl(control);
+  }
   void (async () => {
     let initialCreateAttempt = false;
     let restoreAttempt: { handle: number; generation: number; token: number; restartWanted: boolean; sinkRetired: boolean } | null = null;
@@ -614,6 +626,7 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
           if (engineControlPort === undefined) throw new Error("engine transport controlPort 尚未绑定");
           const { pageModule: compiled, ...input } = message;
           await engineInitializer.initialize({ ...input, controlPort: engineControlPort }, compiled as WebAssembly.Module | undefined);
+          initialReceiptPages = (message.initialArchive as PackedQuickStart | undefined)?.receiptPages;
           if (closingSession) throw new Error("WASM 装配完成时实例已经关闭");
           if (import.meta.env.DEV && E2E_STEP_ENABLED && import.meta.env.VITE_LIBOS_THREAD_CONTRACT === "1") {
             const contract = wasmModule as unknown as { verification_product_thread_contract(): void };
@@ -724,12 +737,7 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
         case "archiveFence": {
           const requestedGeneration = slot.requireGeneration(message.generation);
           const [handle, wasm] = slot.requireHandle();
-          // 本轮已读取归档水位；持久化收据是异步读围栏，不应占住市场控制字。
-          if (controlForActiveHandle !== undefined) {
-            const control = controlForActiveHandle;
-            controlForActiveHandle = undefined;
-            loop.confirmControl(control);
-          }
+          releaseArchiveControl();
           await checkpoint.waitIdle(handle, wasm);
           slot.requireGeneration(requestedGeneration);
           ctx.postMessage({ type: "archiveFenced", requestId: message.requestId, generation: requestedGeneration });
@@ -738,15 +746,27 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
         case "save": {
           const requestedGeneration = slot.requireGeneration(message.generation);
           const [session, wasm] = slot.requireHandle();
-          const key = message.candidate;
+          const key = message.candidate as { readonly seq: number; readonly settledDate: string } | undefined;
+          const cold = checkpoint.readDurable(session, wasm, key);
+          if (cold !== undefined) {
+            releaseArchiveControl();
+            const savedSlot = parseSaveSlot(await cold);
+            slot.requireGeneration(requestedGeneration);
+            ctx.postMessage({ type: "saved", requestId: message.requestId, generation: requestedGeneration, slot: savedSlot });
+            return;
+          }
           let saved: unknown;
           if (key === undefined) saved = wasm.save(session);
           else {
             const saveCandidate = transportExtensions(wasm).save_candidate;
             if (saveCandidate === undefined) throw new Error("当前 WASM binding 不支持按日终候选保存，请重建 bindings");
-            saved = saveCandidate(session, key as { readonly seq: number; readonly settledDate: string });
+            saved = saveCandidate(session, key);
           }
-          const savedSlot = parseSaveSlot(normalizeSerdeMaps(saved));
+          const hot = parseSaveSlot(normalizeSerdeMaps(saved));
+          const pages = checkpoint.priorReceipts();
+          if (pages) releaseArchiveControl();
+          const savedSlot = pages ? await withReceiptPages(hot, await pages) : hot;
+          slot.requireGeneration(requestedGeneration);
           ctx.postMessage({ type: "saved", requestId: message.requestId, generation: requestedGeneration, slot: savedSlot });
           return;
         }

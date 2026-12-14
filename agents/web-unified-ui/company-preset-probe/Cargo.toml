@@ -1,0 +1,12 @@
+# 一次性探针：用真实 engine 校验 Web 默认公司预设生成的 SessionSetup。不属于产品 workspace。
+[package]
+name = "company-preset-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+engine = { path = "../../../packages/engine" }
+serde_json = "1"

@@ -20,6 +20,7 @@ import type { PeriodChangeExplanation } from "../types/generated/PeriodChangeExp
 import type { OwnerRightsOfferingView } from "./company-contract-views.ts";
 import type { AccountDividendTaxStatusView, DividendTaxOutstandingView, FlatWithholdingReceipt } from "./dividend-tax.ts";
 import type { CompanyWriteCommands } from "./company-write.ts";
+import type { NewGameFeatureSupport } from "./new-game-features.ts";
 export type { MarketHistoryRequest, MarketHistoryPage };
 export type { CurrentMinuteHistoryRequest, CurrentMinuteHistoryResponse };
 export type { PersonalTradeHistoryRequest, PersonalTradeHistoryPage };
@@ -94,6 +95,8 @@ export interface HostCapabilities {
   readonly indicatorCapabilities?: IndicatorCapabilities;
   /** 个人交割历史查询能力（W3）：本地 WASM 宿主为 true；缺省=明确不支持。 */
   readonly personalTradeHistory?: boolean;
+  /** 新局可选功能声明（engine `new_game_feature_support`）；缺省 = 宿主未声明，设置菜单禁用全部高级选项。 */
+  readonly newGameFeatures?: NewGameFeatureSupport;
 }
 
 /** 各部署宿主必须遵守的异步应用层契约。 */
