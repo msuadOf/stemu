@@ -34,6 +34,8 @@ import {
   setRunning,
   setSpeed,
   setTheme,
+  setIndicatorDataSource,
+  setShowRenderFps,
   setPauseAfterClose,
   setPauseBeforeOpen,
   store,
@@ -56,6 +58,7 @@ import { ReturnToStartupControl } from "./app/ReturnToStartupControl.tsx";
 import { malformedProtocolFixture, TRADING_E2E_MODE } from "./host/runtime-mode.ts";
 import "./App.css";
 import "./app/desktop-terminal.css";
+import "./app/terminal-theme.css";
 import "ag-grid-community/styles/ag-grid.css";
 import "ag-grid-community/styles/ag-theme-alpine.css";
 import { AUTO_ORDER_LABELS, type AutoOrderType } from "./components/auto-order-manager";
@@ -92,8 +95,10 @@ import {
   DesktopDayTag,
   PositionsPanel,
   TradesPanel,
-  UserPanel,
+  type UserPanelProps,
 } from "./app/LocalRefreshViews.tsx";
+import { SettingsCenter } from "./app/SettingsCenter.tsx";
+import { RenderFpsReadout } from "./ui/RenderFpsReadout.tsx";
 
 const PLAYER_ACCOUNT_KEY = "0";
 const DevNpcInspector = import.meta.env.DEV ? lazy(() => import("./dev/NpcDecisionInspector.tsx").then((module) => ({ default: module.NpcDecisionInspector }))) : null;
@@ -138,6 +143,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const speed = useSelector((s: RootState) => s.settings.speed);
   const running = useSelector((s: RootState) => s.settings.running);
   const theme = useSelector((s: RootState) => s.settings.theme);
+  const indicatorDataSource = useSelector((s: RootState) => s.settings.indicatorDataSource);
+  const showRenderFps = useSelector((s: RootState) => s.settings.showRenderFps);
   const pauseAfterClose = useSelector((s: RootState) => s.settings.pauseAfterClose);
   const pauseBeforeOpen = useSelector((s: RootState) => s.settings.pauseBeforeOpen);
   const autoOrders = useSelector((s: RootState) => s.autoOrders.items);
@@ -581,6 +588,20 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         ? `最近 ${currentSpeedMetrics.sample_duration_ms}ms 推进 ${currentSpeedMetrics.sample_ticks} tick；实际倍率按 tick/现实秒计算`
         : "等待完成首个至少 500ms 的采样窗口");
 
+  const userPanelProps: UserPanelProps = {
+    running, pauseAfterClose, pauseBeforeOpen,
+    pausePreferencesPending: !canControlMarket || pausePreferences.pending,
+    deliveryMode, deliveryModes, deliveryLabels: DELIVERY_MODE_LABELS,
+    onPauseAfterCloseChange: (value) => { if (canControlMarket) void pausePreferences.changePreferences({ pause_after_close: value, pause_before_open: pauseBeforeOpen }); },
+    onPauseBeforeOpenChange: (value) => { if (canControlMarket) void pausePreferences.changePreferences({ pause_after_close: pauseAfterClose, pause_before_open: value }); },
+    onDeliveryModeChange: handleDeliveryModeChange,
+    onSave: () => void handleSave(),
+    loadDisabled: !canControlMarket,
+    onLoad: startupTarget.kind === "remote" ? undefined : () => void handleLoad(),
+    onSaveFile: () => void handleSaveFile(),
+    onLoadFile: () => { if (canControlMarket) void handleLoadFile(); },
+  };
+
   return (
     <QuickTradingContext.Provider value={{ trading: quickTrading, notice: setNotice, open: (code, side) => { setTradeCode(code); selectChart(code); setDesktopTradeSide(side); if (orientation === "portrait") openTradeSheet(); else changeDesktopTradingOpen(true); } }}>
     <div
@@ -608,12 +629,20 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         </div>
         <div className="brand"><span className="desktop-brand-mark" aria-hidden="true">行情</span>股票模拟<span className="desktop-brand-caption">交易终端</span></div>
         <div className="controls">
-          <span className="label">速度</span>
-          <HTMLSelect className="speed-select" disabled={!canControlMarket} value={speed === Infinity ? "Infinity" : String(speed)} onChange={(e) => {
-            const raw = e.target.value;
-            const v = raw === "Infinity" ? Infinity : Number(raw);
-            handleSpeedChange(v);
-          }}            options={[
+          <div className="status-group status-clock" role="group" aria-label="游戏时间">
+            <DesktopDayTag />
+            <span className={`session-status ${running ? "is-running" : "is-paused"}`} aria-live="polite">
+              <i aria-hidden="true" />{running ? "交易中" : "已暂停"}
+            </span>
+          </div>
+          <div className="status-group status-run" role="group" aria-label="模拟运行">
+            <Button className="simulation-button" disabled={!canControlMarket} intent={running ? "danger" : "success"} onClick={handlePauseToggle}>{running ? "暂停" : "继续"}</Button>
+            <span className="label">速度</span>
+            <HTMLSelect className="speed-select" aria-label="速度倍率" disabled={!canControlMarket} value={speed === Infinity ? "Infinity" : String(speed)} onChange={(e) => {
+              const raw = e.target.value;
+              const v = raw === "Infinity" ? Infinity : Number(raw);
+              handleSpeedChange(v);
+            }} options={[
               { label: "1x", value: "1" },
               { label: "2x", value: "2" },
               { label: "3x", value: "3" },
@@ -626,16 +655,15 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
               { label: "720x", value: "720" },
               { label: "MAX", value: "Infinity" },
             ]} />
-          <output className={`speed-actual ${speedMetricsError ? "is-error" : ""}`} title={measuredSpeedTitle}>
-            {measuredSpeedText}
-          </output>
-          <Button className="simulation-button" disabled={!canControlMarket} intent={running ? "danger" : "success"} onClick={handlePauseToggle}>{running ? "暂停" : "继续"}</Button>
-          <DesktopDayTag />
-          <span className={`session-status ${running ? "is-running" : "is-paused"}`} aria-live="polite">
-            <i aria-hidden="true" />{running ? "交易中" : "已暂停"}
-          </span>
-          <Button className="theme-toggle" minimal onClick={() => store.dispatch(setTheme(theme === "light" ? "dark" : "light"))} title="切换主题">{theme === "light" ? "🌙" : "☀️"}</Button>
-          <Button minimal onClick={() => setDesktopView("settings")}>游戏与存档</Button>
+            <output className={`speed-actual ${speedMetricsError ? "is-error" : ""}`} title={measuredSpeedTitle}>
+              {measuredSpeedText}
+            </output>
+            {showRenderFps && <RenderFpsReadout />}
+          </div>
+          <div className="status-group status-tools">
+            <Button className="theme-toggle" minimal onClick={() => store.dispatch(setTheme(theme === "light" ? "dark" : "light"))} title="切换主题">{theme === "light" ? "🌙" : "☀️"}</Button>
+            <Button className="settings-entry" minimal onClick={() => setDesktopView("settings")}>游戏与存档</Button>
+          </div>
         </div>
       </header>
 
@@ -744,9 +772,15 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
 
         <Card className="panel user-panel" id="section-user">
           <h3 className="panel-title">我的</h3>
-          <RuntimeDiagnostics />
-          <ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} />
-          {startupTarget.kind === "remote" ? <section className="new-game-panel" aria-label="共享市场管理">
+          <SettingsCenter
+            user={userPanelProps}
+            theme={theme}
+            onThemeChange={(value) => store.dispatch(setTheme(value))}
+            indicatorDataSource={indicatorDataSource}
+            onIndicatorDataSourceChange={(value) => store.dispatch(setIndicatorDataSource(value))}
+            showRenderFps={showRenderFps}
+            onShowRenderFpsChange={(value) => store.dispatch(setShowRenderFps(value))}
+            newGame={startupTarget.kind === "remote" ? <section className="new-game-panel" aria-label="共享市场管理">
             <h4>共享市场</h4>
             <p>新建共享市场请返回启动选择，在 Server 上登录后显式创建。这里不会重开本地游戏。</p>
             <InitialAllocationSummary allocation={initialAllocation} />
@@ -758,7 +792,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             <InitialAllocationSummary allocation={initialAllocation} />
             <Button onClick={handleNewGame}>创建新游戏</Button>
           </section>}
-          <UserPanel running={running} pauseAfterClose={pauseAfterClose} pauseBeforeOpen={pauseBeforeOpen} pausePreferencesPending={!canControlMarket || pausePreferences.pending} deliveryMode={deliveryMode} deliveryModes={deliveryModes} deliveryLabels={DELIVERY_MODE_LABELS} onPauseAfterCloseChange={(value) => { if (canControlMarket) void pausePreferences.changePreferences({ pause_after_close: value, pause_before_open: pauseBeforeOpen }); }} onPauseBeforeOpenChange={(value) => { if (canControlMarket) void pausePreferences.changePreferences({ pause_after_close: pauseAfterClose, pause_before_open: value }); }} onDeliveryModeChange={handleDeliveryModeChange} onSave={() => void handleSave()} loadDisabled={!canControlMarket} onLoad={startupTarget.kind === "remote" ? undefined : () => void handleLoad()} onSaveFile={() => void handleSaveFile()} onLoadFile={() => { if (canControlMarket) void handleLoadFile(); }} />
+            session={<><RuntimeDiagnostics /><ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} /></>}
+          />
         </Card>
       </WorkspaceGrid>
       {orientation === "landscape" && <footer className="desktop-account-bar" aria-label="模拟账户摘要">

@@ -1,0 +1,66 @@
+// @vitest-environment jsdom
+import assert from "node:assert/strict";
+import { afterEach, test } from "vitest";
+import { createElement, type ComponentProps } from "react";
+import { Provider } from "react-redux";
+import { cleanup, fireEvent, render, within } from "@testing-library/react";
+import { store } from "../store/store.ts";
+import { SettingsCenter, type SettingsCenterProps } from "./SettingsCenter.tsx";
+import { UNWIRED_NEW_GAME_SWITCHES } from "./settings-catalog.ts";
+
+afterEach(cleanup);
+function setup(overrides: Partial<SettingsCenterProps> = {}) {
+  const calls: string[] = [];
+  const props: SettingsCenterProps = {
+    user: {
+      running: false, pauseAfterClose: false, pauseBeforeOpen: true, pausePreferencesPending: false,
+      deliveryMode: "push", deliveryModes: ["push", "pull"], deliveryLabels: { push: "服务端推送 60Hz", pull: "客户端拉取 60Hz" },
+      onPauseAfterCloseChange: (value) => calls.push(`after:${value}`), onPauseBeforeOpenChange: (value) => calls.push(`before:${value}`),
+      onDeliveryModeChange: (mode) => calls.push(`delivery:${mode}`), onSave: () => calls.push("save"), onLoad: () => calls.push("load"),
+      onSaveFile: () => calls.push("save-file"), onLoadFile: () => calls.push("load-file"),
+    },
+    theme: "light", onThemeChange: (value) => calls.push(`theme:${value}`),
+    indicatorDataSource: "frontend", onIndicatorDataSourceChange: (value) => calls.push(`source:${value}`),
+    showRenderFps: true, onShowRenderFpsChange: (value) => calls.push(`fps:${value}`),
+    newGame: createElement("section", { "aria-label": "新游戏" }, createElement("button", { type: "button" }, "创建新游戏")),
+    session: createElement("p", null, "运行日志"),
+    ...overrides,
+  };
+  const providerProps: ComponentProps<typeof Provider> = { store, children: createElement(SettingsCenter, props) };
+  const view = render(createElement(Provider, providerProps));
+  return { view, calls };
+}
+
+test("按生效范围分组，并如实标注运行中、本机与仅新局", { timeout: 10000 }, () => {
+  const { view } = setup();
+  const runtime = view.getByRole("region", { name: "运行控制" });
+  assert.ok(within(runtime).getByText("运行中生效 · 写入游戏宿主"));
+  assert.ok(within(runtime).getByRole("region", { name: "游戏状态" }));
+  assert.ok(within(view.getByRole("region", { name: "显示偏好" })).getByText("本机显示偏好"));
+  const newGame = view.getByRole("region", { name: "新游戏设置" });
+  assert.ok(within(newGame).getByText("仅新游戏生效"));
+  assert.ok(within(newGame).getByRole("region", { name: "新游戏" }));
+  assert.ok(within(newGame).getByRole("button", { name: "创建新游戏" }));
+  assert.match(view.getByText(/尚未接入对应配置装配/).textContent ?? "", new RegExp(UNWIRED_NEW_GAME_SWITCHES[0]));
+});
+
+test("运行控制与显示偏好回调到对应入口", { timeout: 10000 }, () => {
+  const { view, calls } = setup();
+  fireEvent.click(view.getByRole("checkbox", { name: "收盘后暂停复盘" }));
+  fireEvent.change(view.getByLabelText("刷新方式"), { target: { value: "pull" } });
+  fireEvent.click(within(view.getByRole("group", { name: "界面主题" })).getByRole("button", { name: "暗色" }));
+  fireEvent.click(within(view.getByRole("group", { name: "行情指标计算来源" })).getByRole("button", { name: "Rust" }));
+  fireEvent.click(view.getByRole("checkbox", { name: "显示绘制帧率" }));
+  fireEvent.click(view.getByRole("button", { name: "日终存档说明" }));
+  assert.deepEqual(calls, ["after:true", "delivery:pull", "theme:dark", "source:rust", "fps:false", "save"]);
+  // 当前值再次点击不重复写入。
+  fireEvent.click(within(view.getByRole("group", { name: "界面主题" })).getByRole("button", { name: "亮色" }));
+  assert.equal(calls.length, 6);
+});
+
+test("共享市场没有本地读档入口，保留 Server 说明", { timeout: 10000 }, () => {
+  const remote = setup({ user: { ...{ running: true, pauseAfterClose: false, pauseBeforeOpen: false, pausePreferencesPending: true, deliveryMode: null, deliveryModes: [], deliveryLabels: { push: "", pull: "" }, onPauseAfterCloseChange() {}, onPauseBeforeOpenChange() {}, onDeliveryModeChange() {}, onSave() {}, onSaveFile() {}, onLoadFile() {} }, onLoad: undefined } });
+  assert.equal(remote.view.queryByRole("button", { name: "读取本地进度" }), null);
+  assert.ok(remote.view.getByText(/共享市场日终档案由 Server 保存/));
+  assert.equal((remote.view.getByRole("checkbox", { name: "收盘后暂停复盘" }) as HTMLInputElement).disabled, true);
+});
