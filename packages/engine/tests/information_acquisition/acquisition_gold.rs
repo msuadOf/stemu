@@ -263,3 +263,34 @@ fn state_serde_round_trip_preserves_acquisitions() {
         sc.company
     );
 }
+
+#[test]
+fn frozen_information_shares_records_until_a_new_publication_is_read() {
+    let sc = Scenario::new();
+    let npc = primary_information_npc();
+    let mut state = NpcInformationState::new(npc);
+    let observed = hour_after(sc.annual_instant);
+    state
+        .record_acquisition(npc, &sc.library, sc.original_annual_report_id, observed)
+        .unwrap();
+    let frozen = state.clone();
+    let bytes = state_bytes(&frozen);
+    state
+        .record_acquisition(npc, &sc.library, sc.original_annual_report_id, observed)
+        .unwrap();
+    assert!(std::ptr::eq(
+        state.records_for_company(&sc.company),
+        frozen.records_for_company(&sc.company)
+    ));
+    state
+        .record_acquisition(
+            npc,
+            &sc.library,
+            sc.announcement_id,
+            hour_after(sc.announcement_instant),
+        )
+        .unwrap();
+    assert_eq!(state.acquired_count(), 2);
+    assert_eq!(frozen.acquired_count(), 1);
+    assert_eq!(state_bytes(&frozen), bytes);
+}

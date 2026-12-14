@@ -22,6 +22,7 @@
 //! 时自然发生（[`crate::information::npc_view`] 透传公开库错误）。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::calendar::CivilInstant;
 use crate::company::CompanyId;
@@ -112,7 +113,8 @@ fn resolve_publication(
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct NpcInformationState {
     owner: AccountId,
-    companies: BTreeMap<CompanyId, Vec<AcquisitionRecord>>,
+    // 同一 NPC 的日结、回滚和运行中版本共享获知历史，仅新增记录时分离。
+    companies: Arc<BTreeMap<CompanyId, Vec<AcquisitionRecord>>>,
 }
 
 /// 存档 DTO（恢复走 [`NpcInformationState::from_parts`] 校验）。
@@ -126,7 +128,7 @@ impl NpcInformationState {
     pub fn new(owner: AccountId) -> Self {
         Self {
             owner,
-            companies: BTreeMap::new(),
+            companies: Arc::default(),
         }
     }
 
@@ -152,13 +154,16 @@ impl NpcInformationState {
             });
         }
         let resolved = resolve_publication(library, publication_id, observed_at)?;
-        let records = self.companies.entry(resolved.company).or_default();
+        let records = self.records_for_company(&resolved.company);
         match records.binary_search_by_key(&publication_id, |record| record.id) {
             Ok(index) => Ok(AcquisitionOutcome::AlreadyAcquired {
                 company: resolved.company,
                 first_observed_at: records[index].observed_at,
             }),
             Err(position) => {
+                let records = Arc::make_mut(&mut self.companies)
+                    .entry(resolved.company)
+                    .or_default();
                 records.insert(
                     position,
                     AcquisitionRecord {
@@ -233,7 +238,7 @@ impl NpcInformationState {
         }
         Ok(Self {
             owner: save.owner,
-            companies: save.companies,
+            companies: Arc::new(save.companies),
         })
     }
 
@@ -241,14 +246,18 @@ impl NpcInformationState {
     pub fn save(&self) -> NpcInformationStateSave {
         NpcInformationStateSave {
             owner: self.owner,
-            companies: self.companies.clone(),
+            companies: (*self.companies).clone(),
         }
     }
 }
 
 impl serde::Serialize for NpcInformationState {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.save().serialize(serializer)
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("NpcInformationStateSave", 2)?;
+        state.serialize_field("owner", &self.owner)?;
+        state.serialize_field("companies", self.companies.as_ref())?;
+        state.end()
     }
 }
 
