@@ -73,12 +73,12 @@ export function createRuntimeLog(page: Window) {
     }
     function onError(event: ErrorEvent) {
       const where = errorLocation({ filename: event.filename, lineno: event.lineno, colno: event.colno });
-      report(["页面异常", event.message, where, errorLocation(event.error)].filter(Boolean).join("\n"));
+      report(["前端页面异常", event.message, where, errorLocation(event.error)].filter(Boolean).join("\n"));
     }
     function onRejection(event: PromiseRejectionEvent) {
       const reason: unknown = event.reason;
       const message = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "非 Error 异常";
-      report(["未处理的 Promise 异常", message, errorLocation(reason)].filter(Boolean).join("\n"));
+      report(["前端未处理的 Promise 异常", message, errorLocation(reason)].filter(Boolean).join("\n"));
     }
     page.addEventListener("error", onError);
     page.addEventListener("unhandledrejection", onRejection);

@@ -1,3 +1,4 @@
+import type { StartupTarget } from "../host/startup-policy.ts";
 import { runtimeLog } from "./runtime-log.ts";
 import { RuntimeDiagnostics } from "./RuntimeDiagnostics.tsx";
 import { Button, HTMLSelect } from "@blueprintjs/core";
@@ -13,6 +14,7 @@ export interface FatalHostErrorProps {
   readonly startupLog?: readonly string[];
   readonly title?: string;
   readonly description?: string;
+  readonly mode?: StartupTarget["kind"];
   readonly gameTick?: number;
   readonly gameGeneration?: string;
 }
@@ -25,17 +27,18 @@ export function FeedbackCopyButton({ onCopy }: { onCopy: (report: (status: Feedb
   </div>;
 }
 
-export function FatalHostError({ error, onRetry, clipboard, startupLog, title = "游戏已崩溃", description = "行情引擎或协议无法继续。请查看真实错误详情并反馈；刷新重试不保证解决原因，且会丢失未保存的日内进度。", gameTick, gameGeneration }: FatalHostErrorProps) {
+export function FatalHostError({ error, onRetry, clipboard, startupLog, title = "游戏已崩溃", description = "行情引擎或协议无法继续。请查看真实错误详情并反馈；刷新重试不保证解决原因，且会丢失未保存的日内进度。", gameTick, gameGeneration, mode }: FatalHostErrorProps) {
   const progress = gameTick === undefined ? undefined : runtimeLog?.progress;
-  useEffect(() => { runtimeLog?.failure(buildErrorFeedback(error)); }, [error]);
+  const report = buildErrorFeedback(error, startupLog, progress, mode);
+  useEffect(() => { runtimeLog?.failure(report); }, [report]);
   return <div className="app-error" role="alert" aria-live="assertive" data-game-tick={gameTick} data-game-generation={gameGeneration}>
     <h2>{title}</h2>
     <p>{description}</p>
     <Button intent="primary" onClick={onRetry}>刷新页面重试</Button>
-    <FeedbackCopyButton onCopy={(report) => copyErrorFeedback(error, report, clipboard, startupLog, progress)} />
+    <FeedbackCopyButton onCopy={(report) => copyErrorFeedback(error, report, clipboard, startupLog, progress, mode)} />
     {typeof error === "string" && <pre>{error}</pre>}
     <RuntimeDiagnostics />
-    <pre aria-label="错误反馈详情">{buildErrorFeedback(error, startupLog, progress)}</pre>
+    <pre aria-label="错误反馈详情">{report}</pre>
   </div>;
 }
 

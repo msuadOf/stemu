@@ -73,9 +73,30 @@ test("复制的错误反馈与页面一致，保留原始字段及嵌套调用�
   const failure = { code: "FATAL", where: "engine", message: "失败", cause, context };
   const text = buildErrorFeedback(failure);
   assert.deepEqual(JSON.parse(text.split("上下文：")[1]!.split("\n恢复能力")[0]!), context);
-  assert.ok(text.includes(JSON.stringify(cause.stack)));
+  assert.ok(text.includes("调用栈：\n" + cause.stack));
+  assert.equal(text.split(cause.stack!).length, 2);
   assert.match(text, /内层/);
   let copied = "";
   await copyErrorFeedback(failure, () => {}, { async writeText(value) { copied = value; } });
   assert.equal(copied, text);
+});
+
+test("反馈区分实际报错层与运行模式，连接异常不归咎于 Server", async () => {
+  const { buildErrorFeedback, copyErrorFeedback } = await import("./error-details.ts");
+  for (const [mode, code, where, source] of [
+    ["wasm", "WASM_RUNTIME_TRAP", "wasm-worker.market-runner", "浏览器本地 WASM 行情引擎"],
+    ["remote", "UI_RENDER_FAILED", "render-app.React", "前端 React"],
+    ["remote", "REMOTE_SOCKET", "remote-host.reconnect", "前端与 Server 的连接"],
+    ["remote", "STEP_FATAL", "session.authority.civil_day", "远程 Server 后端"],
+    ["tauri", "STEP_FATAL", "session.authority.civil_day", "桌面 Tauri 后端"],
+    ["remote", "UNKNOWN", "unknown", "未确定"],
+  ] as const) {
+    const failure = { code, where, message: "失败", cause: new Error("底层异常") };
+    const text = buildErrorFeedback(failure, [], undefined, mode);
+    assert.ok(text.includes("错误来源：" + source), text);
+    assert.ok(text.includes("调用栈：\n" + failure.cause.stack), text);
+    let copied = "";
+    await copyErrorFeedback(failure, () => {}, { async writeText(value) { copied = value; } }, [], undefined, mode);
+    assert.equal(copied, text);
+  }
 });

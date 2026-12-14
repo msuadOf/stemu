@@ -68,6 +68,8 @@ test("ProtocolCoordinator onApplied 抛错时反馈引用本次输入 cursor，�
   assert.deepEqual(context.expected, { generation: "1", tickFrom: 1, seqFrom: 0 });
   assert.deepEqual(context.cursor, { generation: "1", tick: 0, seq: 0 });
   const feedback = buildErrorFeedback(failure);
+  assert.match(feedback, /错误来源：前端行情协议处理/);
+  assert.match(feedback, /调用栈：\nError: consumer 处理失败/);
   assert.match(feedback, /"expected": \{\s*"generation": "1",\s*"seqFrom": 0,\s*"tickFrom": 1/);
   assert.doesNotMatch(feedback, /"tickFrom": 2/);
 });

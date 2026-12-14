@@ -1,3 +1,4 @@
+import type { StartupTarget } from "../host/startup-policy.ts";
 import type { HostFailure } from "../host/host-update.ts";
 
 export type FeedbackClipboard = { writeText: (text: string) => Promise<void> };
@@ -45,19 +46,50 @@ export function errorLocation(value: unknown): string {
   }
 }
 
-export function buildErrorFeedback(error: string | HostFailure, startupLog: readonly string[] = [], progress?: string): string {
+type HostMode = StartupTarget["kind"];
+const modeNames = { wasm: "浏览器本地 WASM", remote: "远程 Server", tauri: "桌面 Tauri" };
+
+// 运行模式只能定位宿主。连接、协议或界面异常不能据此认定后端故障。
+function errorSource(failure: HostFailure | null, mode?: HostMode): string {
+  if (!failure) return "未确定";
+  const { code, where } = failure;
+  if (code === "UI_RENDER_FAILED") return "前端 React";
+  if (where === "protocol-coordinator" || code.startsWith("PROTOCOL_")) return "前端行情协议处理";
+  if (code === "WASM_RUNTIME_TRAP") return "浏览器本地 WASM 行情引擎";
+  if (where.startsWith("wasm-worker")) return "浏览器本地 WASM Worker";
+  if (where.startsWith("worker-host")) return "前端 Worker 通信";
+  if (code === "REMOTE_SOCKET") return "前端与 Server 的连接";
+  if (where.startsWith("remote-host")) return "前端远程通信";
+  if (where.startsWith("tauri-host")) return "前端 Tauri 通信";
+  if (where.startsWith("session.") || where.startsWith("engine.")) {
+    if (mode === "remote") return "远程 Server 后端";
+    if (mode === "tauri") return "桌面 Tauri 后端";
+    if (mode === "wasm") return "浏览器本地 WASM 行情引擎";
+    return "行情引擎";
+  }
+  return "未确定";
+}
+
+export function buildErrorFeedback(error: string | HostFailure, startupLog: readonly string[] = [], progress?: string, mode?: HostMode): string {
   const failure = typeof error === "string" ? null : error;
+  const cause = diagnosticDetails(failure?.cause);
+  const stack = cause && typeof cause === "object" && "stack" in cause && typeof cause.stack === "string" ? cause.stack : "";
+  // 顶层调用栈按原始换行单独展示，保留嵌套异常各自的栈。
+  if (stack && cause && typeof cause === "object") Reflect.deleteProperty(cause, "stack");
   const recovery = failure?.recoverable === true
     ? "宿主声明可恢复（不保证刷新可解决）"
     : failure?.recoverable === false ? "不可直接恢复" : "未知";
   const actions = failure?.recoveryActions;
   return [
     "股票游戏错误反馈",
+    ...(mode ? ["运行模式：" + modeNames[mode]] : []),
+    "错误来源：" + errorSource(failure, mode),
     `错误码：${failure === null ? "未提供" : failure.code}`,
     `位置：${failure === null ? "未提供" : failure.where}`,
     `错误：${typeof error === "string" ? error : error.message}`,
     ...(progress ? ["页面最后进度：" + progress] : []),
-    `原因链：${detailsText(failure?.cause)}`,
+    `调用栈：${stack ? "\n" + stack : "原始异常未提供"}`,
+    `原因链：${cause == null ? "未提供" : JSON.stringify(cause, null, 2)}`,
     `上下文：${detailsText(failure?.context)}`,
     `恢复能力：${recovery}`,
     `宿主建议动作：${actions === null || actions === undefined || actions.length === 0 ? "未提供" : actions.join("；")}`,
@@ -73,6 +105,7 @@ export async function copyErrorFeedback(
   clipboard?: FeedbackClipboard | null,
   startupLog?: readonly string[],
   progress?: string,
+  mode?: HostMode,
 ): Promise<void> {
   report({ kind: "copying", message: "正在复制错误反馈…" });
   try {
@@ -80,7 +113,7 @@ export async function copyErrorFeedback(
     if (target === null || target === undefined || typeof target.writeText !== "function") {
       throw new Error("浏览器 Clipboard 不可用（需安全上下文及剪贴板权限）");
     }
-    await target.writeText(buildErrorFeedback(error, startupLog, progress));
+    await target.writeText(buildErrorFeedback(error, startupLog, progress, mode));
   } catch (copyError) {
     const reason = copyError instanceof Error ? copyError.message : detailsText(copyError);
     report({ kind: "failed", message: `复制失败 @ error-feedback.clipboard：${reason}。请手动复制下方错误详情反馈。` });

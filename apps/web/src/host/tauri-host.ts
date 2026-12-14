@@ -323,7 +323,7 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
           acknowledgeObserver(payload.session_id, payload.timeline_id, payload.publication_ordinal, payload.observer_lease!);
         }
       } catch (error) {
-        fail({ code: "TAURI_EVENT_PROTOCOL", where: "tauri-host.engine-event", message: error instanceof Error ? error.message : String(error) });
+        fail({ code: "TAURI_EVENT_PROTOCOL", where: "tauri-host.engine-event", cause: error, message: error instanceof Error ? error.message : String(error) });
       }
     });
     failureUnlisten = await listen<unknown>("engine-failure", (event) => {
@@ -332,7 +332,7 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
         if (payload.session_id !== sessionId || !timeline.matchesTimeline(payload.timeline_id) || disposed) return;
         deliverOrderedFailure(payload);
       } catch (error) {
-        fail({ code: "TAURI_FAILURE_PROTOCOL", where: "tauri-host.engine-failure", message: error instanceof Error ? error.message : String(error) });
+        fail({ code: "TAURI_FAILURE_PROTOCOL", where: "tauri-host.engine-failure", cause: error, message: error instanceof Error ? error.message : String(error) });
       }
     });
 
@@ -598,7 +598,7 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
       try {
         if (id !== null) await invoke("stop_session", { sessionId: id });
       } catch (error) {
-        fail({ code: "TAURI_DISPOSE", where: "tauri-host.dispose", message: error instanceof Error ? error.message : String(error), context: { sessionId: id } });
+        fail({ code: "TAURI_DISPOSE", where: "tauri-host.dispose", cause: error, message: error instanceof Error ? error.message : String(error), context: { sessionId: id } });
         throw error;
       } finally {
         fatalCallback = null;

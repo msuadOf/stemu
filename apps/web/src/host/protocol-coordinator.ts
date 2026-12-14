@@ -164,11 +164,12 @@ export class ProtocolCoordinator {
       }
     } catch (error) {
       if (error instanceof ProtocolError) {
-        this.fail({ code: error.code, where: error.where, message: error.message, context: knownProtocolContext(update, attemptCursor) });
+        this.fail({ code: error.code, where: error.where, message: error.message, cause: error, context: knownProtocolContext(update, attemptCursor) });
         return;
       }
       this.fail({
         code: "PROTOCOL_UNEXPECTED",
+        cause: error,
         where: "protocol-coordinator",
         message: error instanceof Error ? error.message : String(error),
         context: knownProtocolContext(update, attemptCursor),

@@ -530,7 +530,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     const timeout = typeof error !== "string" && error.code === "WASM_WORKER_INIT_TIMEOUT";
     const engineFailure = timeout || (typeof error !== "string" && error.code === "WASM_MODULE_LOAD");
     return <>
-      <FatalHostError error={error} startupLog={ready ? undefined : startupLog.map(entry => entry.line)}
+      <FatalHostError error={error} mode={startupTarget.kind} startupLog={ready ? undefined : startupLog.map(entry => entry.line)}
         title={timeout ? "游戏启动超时" : engineFailure ? "行情引擎加载失败" : undefined}
         description={engineFailure ? "请刷新页面重试。如果仍然无法启动，请复制错误反馈。无需删除存档。" : undefined}
         onRetry={() => window.location.reload()} gameTick={store.getState().snapshot.snapshot?.tick} gameGeneration={snapshotGeneration === null ? undefined : snapshotGeneration} />

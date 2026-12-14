@@ -373,7 +373,7 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
       const pending = requestFencedResync(current).catch((error: unknown) => {
         // A rejected exchange can leave the server-side stream held.
         if (!disposed && fencedResync === pending && publisher.currentSocket() === current) {
-          fail({ code: "REMOTE_RESYNC", where: "remote-host.fence", message: error instanceof Error ? error.message : String(error) });
+          fail({ code: "REMOTE_RESYNC", where: "remote-host.fence", cause: error, message: error instanceof Error ? error.message : String(error) });
         }
         throw error;
       });
@@ -435,7 +435,7 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
                 receiveMessage(raw, identity);
               } else {
                 return requestReplacementBaseline().catch(error => {
-                  if (publisher.isCurrentConnection(identity)) fail({ code: "REMOTE_RESYNC", where: "remote-host.restore-baseline", message: String(error) });
+                  if (publisher.isCurrentConnection(identity)) fail({ code: "REMOTE_RESYNC", where: "remote-host.restore-baseline", cause: error, message: String(error) });
                   throw error;
                 });
               }
@@ -477,7 +477,7 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
         if (observerProtocol !== 2 || parsed.lease !== transportLease || parsed.generation !== publisher.baselineForRead()?.generation) return;
         if (BigInt(parsed.ordinal) <= acceptedOrdinal) return;
         if (BigInt(parsed.ordinal) !== acceptedOrdinal + 1n) {
-          void requestResync().catch(error => fail({ code: "REMOTE_RESYNC", where: "remote-host.failure-prefix", message: String(error) }));
+          void requestResync().catch(error => fail({ code: "REMOTE_RESYNC", where: "remote-host.failure-prefix", cause: error, message: String(error) }));
           return;
         }
         observeAuthorityFailure(parsed.failure);
@@ -497,13 +497,13 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
           if (parsed.lease !== transportLease) return;
           if (BigInt(parsed.ordinal) <= acceptedOrdinal) return;
           if (BigInt(parsed.ordinal) !== acceptedOrdinal + 1n) {
-            void requestResync().catch(error => fail({ code: "REMOTE_RESYNC", where: "remote-host.ordinal", message: String(error) }));
+            void requestResync().catch(error => fail({ code: "REMOTE_RESYNC", where: "remote-host.ordinal", cause: error, message: String(error) }));
             return;
           }
         }
         if (!publisher.isProtocolDeliverable(parsed.update.generation)) {
           void requestResync().catch((error) => {
-            if (!disposed && publisher.isCurrentConnection(identity)) fail({ code: "REMOTE_RESYNC", where: "remote-host.generation", message: error instanceof Error ? error.message : String(error) });
+            if (!disposed && publisher.isCurrentConnection(identity)) fail({ code: "REMOTE_RESYNC", where: "remote-host.generation", cause: error, message: error instanceof Error ? error.message : String(error) });
           });
           return;
         }
@@ -522,7 +522,7 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
         return;
       case "resync":
         void requestResync().catch((error) => {
-          if (!disposed && publisher.isCurrentConnection(identity)) fail({ code: "REMOTE_RESYNC", where: "remote-host.resync", message: `${parsed.message}；${error instanceof Error ? error.message : String(error)}` });
+          if (!disposed && publisher.isCurrentConnection(identity)) fail({ code: "REMOTE_RESYNC", where: "remote-host.resync", cause: error, message: `${parsed.message}；${error instanceof Error ? error.message : String(error)}` });
         });
         return;
       case "empty":
@@ -548,7 +548,7 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
     if (disposed || !publisher.isCurrentConnection(identity)) return;
     try { handle(raw, identity); }
     catch (error) {
-      fail({ code: "REMOTE_PROTOCOL", where: "remote-host.message", message: error instanceof Error ? error.message : String(error) });
+      fail({ code: "REMOTE_PROTOCOL", where: "remote-host.message", cause: error, message: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -598,7 +598,7 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
     try {
       connect();
     } catch (error) {
-      fail({ code: "REMOTE_SOCKET", where: "remote-host.load", message: error instanceof Error ? error.message : String(error) });
+      fail({ code: "REMOTE_SOCKET", where: "remote-host.load", cause: error, message: error instanceof Error ? error.message : String(error) });
     }
     return waiter.promise;
   }

@@ -494,7 +494,7 @@ export async function createWorkerHost(
       try {
         if (callback(baseline) === false) throw new Error("Worker 消费者拒绝 baseline，会话已停止");
       } catch (error) {
-        notifyFailure({ code: "WASM_WORKER_BASELINE_REJECTED", where: "worker-host.baseline", message: error instanceof Error ? error.message : String(error) });
+        notifyFailure({ code: "WASM_WORKER_BASELINE_REJECTED", where: "worker-host.baseline", cause: error, message: error instanceof Error ? error.message : String(error) });
         throw error;
       }
       deliveredGeneration = baseline.generation;
@@ -717,7 +717,7 @@ export async function createWorkerHost(
         resolve(host());
       }, (error: unknown) => {
         if (!stillCurrent() || error === closingCancellation) return;
-        notifyFailure({ code: "WASM_INGRESS_BIND", where: "worker-host.ingress", message: error instanceof Error ? error.message : String(error) });
+        notifyFailure({ code: "WASM_INGRESS_BIND", where: "worker-host.ingress", cause: error, message: error instanceof Error ? error.message : String(error) });
       });
     }
 
@@ -863,7 +863,7 @@ export async function createWorkerHost(
         ...(e2eRuntimeGroups === undefined ? {} : { e2eRuntimeGroups }),
       });
     } catch (error) {
-      notifyFailure({ code: "WASM_WORKER_TRANSPORT", where: "worker-host.initialize", message: error instanceof Error ? error.message : String(error) });
+      notifyFailure({ code: "WASM_WORKER_TRANSPORT", where: "worker-host.initialize", cause: error, message: error instanceof Error ? error.message : String(error) });
     }
 
     async function currentResult<T>(read: () => Promise<T>): Promise<T> {
