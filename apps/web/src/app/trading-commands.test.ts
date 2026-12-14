@@ -17,7 +17,7 @@ function fixture() {
   const host = commandHostFixture({ submitIntent: async (intent: Intent) => { intents.push(intent); }, playerWorkingOrders: async () => [order] });
   const options = { hostRef: { current: host as EngineHost | null }, playerOrderRefreshGateRef: { current: new PlayerOrderRefreshGate() },
     autoOrderMgrRef: { current: new AutoOrderManager(async () => {}) }, activeSetup: DEFAULT_SETUP,
-    playerAccount: { cash: "1000000", reserved_cash: "0", reserved_sell_qty: { "600101": 100 }, positions: { "600101": { qty: 250, t1_locked: 100, invested_cents: "250000", recovered_cents: "0" } } } satisfies AccountSnap,
+    readPlayerAccount: () => ({ cash: "1000000", reserved_cash: "0", reserved_sell_qty: { "600101": 100 }, positions: { "600101": { qty: 250, t1_locked: 100, invested_cents: "250000", recovered_cents: "0" } } } satisfies AccountSnap),
     protocolPlayerOrders: {} as Record<number, PlayerWorkingOrder>, playerOrdersReady: false, setNotice: (value: string) => { notices.push(value); } };
   const hook = renderHook(() => useTradingCommands(options));
   return { options, host, notices, intents, commands: () => hook.result.current, rerender: hook.rerender };
@@ -40,6 +40,20 @@ test("TradingCommands 共享私有表单，限价符号与 T+1/冻结股份预�
   act(() => { assert.equal(commands.buildIntent("Sell"), null); });
   assert.match(f.notices.at(-1)!, /可卖数量不足/);
 });
+test("表单未重渲染时，卖出预检仍读取最新 T+1 锁定和委托冻结", () => {
+  const f = fixture();
+  const account = f.options.readPlayerAccount();
+  f.options.readPlayerAccount = () => account;
+  act(() => f.commands().setPriceChoice("highest"));
+  act(() => f.commands().setQtyText("100"));
+  const commands = f.commands();
+  account.reserved_sell_qty["600101"] = 0;
+  assert.ok(commands.buildIntent("Sell"));
+  account.positions["600101"].t1_locked = 200;
+  act(() => { assert.equal(commands.buildIntent("Sell"), null); });
+  assert.match(f.notices.at(-1)!, /可卖数量不足/);
+});
+
 test("TradingCommands 使用活动 setup 的创业板市价单上限；缺失规则不提交", async () => {
   const f = fixture();
   f.options.activeSetup = { ...DEFAULT_SETUP, stocks: DEFAULT_SETUP.stocks.map((stock) => ({ ...stock, category: "ChiNext" as const })) };

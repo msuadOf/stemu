@@ -1,9 +1,10 @@
+import { memo } from "react";
 import type { InitialAllocation } from "../host/initial-allocation.ts";
 import "./FloatAllocationInput.css";
 
 const CATEGORY_LABELS = { Retail: "散户", Inst: "机构", Hot: "游资" };
 
-export function InitialAllocationSummary({ allocation }: { readonly allocation: InitialAllocation | null }) {
+export const InitialAllocationSummary = memo(function InitialAllocationSummary({ allocation }: { readonly allocation: InitialAllocation | null }) {
   if (allocation === null) return <p className="float-allocation-summary">本次读档不展示开局分配；现有持仓不能冒充初始持仓。</p>;
   return <details className="float-allocation-details" open>
     <summary>本局实际初始持仓分配</summary>
@@ -25,4 +26,4 @@ export function InitialAllocationSummary({ allocation }: { readonly allocation: 
       {stock.unallocated_shares > 0 && <p role="status">没有 NPC，流通盘尚未分配，不会凭空给玩家股份。</p>}
     </section>)}
   </details>;
-}
+});

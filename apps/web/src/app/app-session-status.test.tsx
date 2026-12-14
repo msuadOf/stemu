@@ -119,7 +119,7 @@ test("共享市场旁观者不能调速、暂停或读取本地存档", () => {
   }
 });
 
-test("同一 tick 仅行情引用变化不重渲染根 Shell，时钟推进仍更新", () => {
+test("行情和时钟推进不重渲染根 Shell，错误页仍显示最新 tick", () => {
   const snapshot = baseState().snapshot;
   store.dispatch(setSnapshot(snapshot));
   mount();
@@ -128,7 +128,9 @@ test("同一 tick 仅行情引用变化不重渲染根 Shell，时钟推进仍�
   act(() => { store.dispatch(setSnapshot({ ...snapshot, markets: { ...snapshot.markets } })); });
   assert.equal(lifecycle.mock.calls.length, renders);
   act(() => { store.dispatch(setSnapshot({ ...snapshot, tick: snapshot.tick + 1 })); });
-  assert.ok(lifecycle.mock.calls.length > renders);
+  assert.equal(lifecycle.mock.calls.length, renders);
+  act(() => session().fatalHostErrorRef.current("行情中断"));
+  assert.equal(screen.getByRole("alert").getAttribute("data-game-tick"), String(snapshot.tick + 1));
 });
 
 test("加载时只播报当前阶段，超时后不再显示进度或建议替换存档", () => {

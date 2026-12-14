@@ -133,9 +133,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const { loadFromFile, selectDayEndFileTarget } = persistence.saveFiles;
   const canControlMarket = startupTarget.kind !== "remote" || startupTarget.market?.context.can_control === true;
   const hasSnapshot = useSelector((s: RootState) => s.snapshot.snapshot !== null);
-  const snapshotTick = useSelector((state: RootState) => state.snapshot.snapshot?.tick);
   const snapshotGeneration = useSelector((state: RootState) => state.snapshot.generation);
-  const playerAccount = useSelector((s: RootState) => s.snapshot.snapshot?.accounts[PLAYER_ACCOUNT_KEY] ?? null);
+  const readPlayerAccount = () => store.getState().snapshot.snapshot?.accounts[PLAYER_ACCOUNT_KEY] ?? null;
   const speed = useSelector((s: RootState) => s.settings.speed);
   const running = useSelector((s: RootState) => s.settings.running);
   const theme = useSelector((s: RootState) => s.settings.theme);
@@ -269,7 +268,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
 
   const protocolPlayerOrders = useSelector((state: RootState) => state.snapshot.playerWorkingOrders);
   const playerOrdersReady = useSelector((state: RootState) => state.snapshot.playerOrdersReady);
-  const tradingCommands = useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrderMgrRef, activeSetup, playerAccount, protocolPlayerOrders, playerOrdersReady, setNotice });
+  const tradingCommands = useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrderMgrRef, activeSetup, readPlayerAccount, protocolPlayerOrders, playerOrdersReady, setNotice });
   const { tradeCode, priceText, autoType, autoTrigger, autoQty } = tradingCommands.form;
   const { autoFieldErrors } = tradingCommands;
   const { setTradeCode, setPriceText, setAutoType, setAutoTrigger, setAutoQty,
@@ -534,7 +533,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
       <FatalHostError error={error} startupLog={ready ? undefined : startupLog.map(entry => entry.line)}
         title={timeout ? "游戏启动超时" : engineFailure ? "行情引擎加载失败" : undefined}
         description={engineFailure ? "请刷新页面重试。如果仍然无法启动，请复制错误反馈。无需删除存档。" : undefined}
-        onRetry={() => window.location.reload()} gameTick={snapshotTick} gameGeneration={snapshotGeneration === null ? undefined : snapshotGeneration} />
+        onRetry={() => window.location.reload()} gameTick={store.getState().snapshot.snapshot?.tick} gameGeneration={snapshotGeneration === null ? undefined : snapshotGeneration} />
       {!engineFailure && <section aria-label="宿主启动恢复">
         <p>重新选择将结束当前内存会话，丢失未保存的日内进度；不会重读快速槽，也不会无缝迁移。</p>
         <Button onClick={selectHost}>返回启动选择</Button>

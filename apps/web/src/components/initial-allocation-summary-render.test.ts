@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { render } from "@testing-library/react";
 import assert from "node:assert/strict";
 import { InitialAllocationSummary } from "./InitialAllocationSummary.tsx";
 import { test } from "vitest";
@@ -21,4 +23,20 @@ test("实际分配显示真实整数余股占比、零持股人数及流通盘�
   const restored = renderToStaticMarkup(createElement(InitialAllocationSummary, { allocation: null }));
   assert.match(restored, /现有持仓不能冒充初始持仓/);
   assert.doesNotMatch(restored, /整数对账一致/);
+});
+
+test("行情刷新时不重新遍历开局持仓，新局和读档仍更新展示", () => {
+  let reads = 0;
+  const allocation = { get stocks() { reads++; return [{ code: "600101", float_shares: 10, unallocated_shares: 10, categories: [] }]; } };
+  const view = render(createElement(InitialAllocationSummary, { allocation }));
+  try {
+    const before = reads;
+    assert.ok(before > 0);
+    view.rerender(createElement(InitialAllocationSummary, { allocation }));
+    assert.equal(reads, before);
+    view.rerender(createElement(InitialAllocationSummary, { allocation: { stocks: [{ ...allocation.stocks[0]!, code: "600102" }] } }));
+    assert.match(view.container.textContent!, /600102/);
+    view.rerender(createElement(InitialAllocationSummary, { allocation: null }));
+    assert.match(view.container.textContent!, /本次读档/);
+  } finally { view.unmount(); }
 });

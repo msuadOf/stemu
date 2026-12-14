@@ -13,14 +13,14 @@ interface Options {
   playerOrderRefreshGateRef: MutableRefObject<PlayerOrderRefreshGate>;
   autoOrderMgrRef: MutableRefObject<AutoOrderManager | null>;
   activeSetup: SessionSetup;
-  playerAccount: AccountSnap | null;
+  readPlayerAccount(): AccountSnap | null;
   protocolPlayerOrders: Readonly<Record<number, PlayerWorkingOrder>>;
   playerOrdersReady: boolean;
   setNotice(notice: string): void;
 }
 
 /** 聚合委托表单、查询列表与取消中状态；engine 与 Redux 仍为交易事实权威。 */
-export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrderMgrRef, activeSetup, playerAccount, protocolPlayerOrders, playerOrdersReady, setNotice }: Options) {
+export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrderMgrRef, activeSetup, readPlayerAccount, protocolPlayerOrders, playerOrdersReady, setNotice }: Options) {
   // 委托面板状态
   const [requestedTradeCode, setTradeCode] = useState<string>(() => activeSetup.stocks[0]?.code ?? "");
   const tradeCode = activeSetup.stocks.some((stock) => stock.code === requestedTradeCode) || activeSetup.stocks.length === 0
@@ -99,6 +99,7 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
     let field: keyof TradingFieldErrors = "code";
     try {
       const qty = parseShareQuantity(qtyText);
+      const playerAccount = readPlayerAccount();
       const position = playerAccount?.positions[tradeCode];
       const reserved = playerAccount?.reserved_sell_qty[tradeCode] ?? 0;
       const sellable = position ? Math.max(0, position.qty - position.t1_locked - reserved) : 0;
@@ -161,6 +162,7 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
     try {
       tp = parseYuanPrice(autoTrigger);
       qty = parseShareQuantity(autoQty);
+      const playerAccount = readPlayerAccount();
       const position = playerAccount?.positions[tradeCode];
       const reserved = playerAccount?.reserved_sell_qty[tradeCode] ?? 0;
       const sellable = position ? Math.max(0, position.qty - position.t1_locked - reserved) : 0;
