@@ -42,3 +42,11 @@
 .new-game-advanced > fieldset, .new-game-advanced > .settings-unwired { margin: var(--space-3); }
 .new-game-advanced fieldset { border: 0; padding: 0; }
 .new-game-advanced p { color: var(--color-text-muted); font-size: var(--font-size-xs); line-height: 1.6; }
+.new-game-advanced > .new-game-company { margin: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-divider); border-radius: var(--radius-sm); display: grid; gap: var(--space-2); }
+.new-game-company > legend { padding: 0 var(--space-1); font-weight: var(--font-weight-bold); }
+.new-game-company-toggle { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h-lg); }
+.new-game-company fieldset { margin: 0; padding: var(--space-2); border: 1px solid var(--color-divider); border-radius: var(--radius-sm); display: grid; gap: var(--space-1); }
+.new-game-company-preset { width: 100%; border-collapse: collapse; font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; }
+.new-game-company-preset th, .new-game-company-preset td { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--color-divider); text-align: right; }
+.new-game-company-preset th[scope="row"], .new-game-company-preset thead th:first-child { text-align: left; }
+.new-game-company-unavailable { padding: var(--space-2); border-left: 3px solid var(--color-warning); background: var(--color-warning-soft); }

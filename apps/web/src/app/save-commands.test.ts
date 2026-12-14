@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DEFAULT_COMPANY_DRAFT } from "../config/company-default-preset.ts";
 import { test } from "vitest";
 import { sessionRestorePolicy } from "../host/session-startup.ts";
 import { createSaveCommands, type SaveCommandPorts } from "./useSaveCommands.ts";
@@ -24,7 +25,7 @@ function fixture(archive = commandDayEndArchiveFixture()) {
     dayEndFileTargetRef: { current: null }, playerOrderRefreshGateRef: { current: new PlayerOrderRefreshGate() },
     speedMetricsLoadInProgressRef: { current: false }, speedMetricsRequestGateRef: { current: new SpeedMetricsRequestGate() },
     fatalHostErrorRef: { current: (value) => { calls.push(`fatal:${String(value)}`); } },
-    activeSetup: DEFAULT_SETUP, startDateDraft: "2031-02-03", priceCageEnabledDraft: false, floatAllocationDraft: DEFAULT_SETUP.float_allocation, reportFrequencyDraft: "Quarterly",
+    activeSetup: DEFAULT_SETUP, startDateDraft: "2031-02-03", priceCageEnabledDraft: false, floatAllocationDraft: DEFAULT_SETUP.float_allocation, reportFrequencyDraft: "Quarterly", companyDraft: DEFAULT_COMPANY_DRAFT,
     loadFromFile: async beforeRead => { await beforeRead?.(); return archive; }, selectDayEndFileTarget: async () => ({ write: async () => { calls.push("file-write"); } }),
     getQuickArchive: () => ({ load: async () => archive }), resetMarketHistory: () => { calls.push("history"); },
     configureMarketTiming: setup => { assert.deepEqual(setup, archive.setup); calls.push("timing"); },

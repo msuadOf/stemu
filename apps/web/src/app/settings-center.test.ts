@@ -6,7 +6,7 @@ import { Provider } from "react-redux";
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { store } from "../store/store.ts";
 import { NewGameAdvancedSettings, SettingsCenter, type SettingsCenterProps } from "./SettingsCenter.tsx";
-import { UNWIRED_NEW_GAME_SWITCHES } from "./settings-catalog.ts";
+import { DEFAULT_COMPANY_DRAFT, type CompanyNewGameDraft } from "../config/company-default-preset.ts";
 
 afterEach(cleanup);
 function setup(overrides: Partial<SettingsCenterProps> = {}) {
@@ -64,16 +64,22 @@ test("共享市场没有本地读档入口，保留 Server 说明", { timeout: 1
   assert.equal((remote.view.getByRole("checkbox", { name: "收盘后暂停复盘" }) as HTMLInputElement).disabled, true);
 });
 
-test("新游戏高级设置默认收起，摘要显示当前选择；展开可改财报频率并如实列出未接入项", { timeout: 10000 }, () => {
-  const changes: unknown[] = [];
-  const view = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Quarterly", onReportFrequencyChange: (value) => { changes.push(value); } }));
+test("新游戏高级设置默认收起，摘要显示当前选择；展开可改财报频率与公司系统", { timeout: 10000 }, () => {
+  const reports: unknown[] = [];
+  const companies: CompanyNewGameDraft[] = [];
+  const view = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Quarterly", onReportFrequencyChange: (value) => { reports.push(value); }, company: DEFAULT_COMPANY_DRAFT, onCompanyChange: (value) => { companies.push(value); } }));
   const details = view.container.querySelector("details.new-game-advanced") as HTMLDetailsElement;
   assert.equal(details.open, false);
-  assert.equal(view.container.querySelector("summary")!.textContent, "高级设置 · 季度财报（默认）");
+  assert.equal(view.container.querySelector("summary")!.textContent, "高级设置 · 季度财报（默认） · 公司系统关闭（默认）");
   fireEvent.change(view.getByLabelText("财报公开频率"), { target: { value: "Monthly" } });
-  assert.deepEqual(changes, ["Monthly"]);
-  assert.match(view.getByText(/暂不提供开关/).textContent ?? "", new RegExp(UNWIRED_NEW_GAME_SWITCHES[0]));
+  assert.deepEqual(reports, ["Monthly"]);
+  assert.equal(view.queryByRole("table", { name: "默认公司预设（每季度基准）" }), null);
+  fireEvent.click(view.getByRole("checkbox", { name: /启用公司系统/ }));
+  assert.deepEqual(companies.at(-1), { ...DEFAULT_COMPANY_DRAFT, enabled: true });
   cleanup();
-  const monthly = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Monthly", onReportFrequencyChange() {} }));
-  assert.equal(monthly.container.querySelector("summary")!.textContent, "高级设置 · 月度财报（排期未选）");
+  const enabled = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Monthly", onReportFrequencyChange() {}, company: { ...DEFAULT_COMPANY_DRAFT, enabled: true }, onCompanyChange: (value) => { companies.push(value); } }));
+  assert.equal(enabled.container.querySelector("summary")!.textContent, "高级设置 · 月度财报（排期未选） · 公司系统：默认预设 · 简税");
+  assert.ok(enabled.getByRole("table", { name: "默认公司预设（每季度基准）" }));
+  fireEvent.click(enabled.getByRole("radio", { name: /不扣税/ }));
+  assert.equal(companies.at(-1)!.taxMode, "Exempt");
 });
