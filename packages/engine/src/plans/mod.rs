@@ -917,6 +917,33 @@ mod atomic_event_tests {
     }
 
     #[test]
+    fn sparse_plan_owners_allocate_only_branching_prefixes() {
+        let mut book = PlanBook::default();
+        let mut ids = Vec::new();
+        for owner in [1, 257, 2, u64::MAX, 256, 65537, 0] {
+            for code in 0..3 {
+                let mut input = open(code);
+                input.account = AccountId(owner);
+                ids.push(book.create(input).unwrap());
+            }
+        }
+        ids.sort();
+        assert_eq!(book.plan_ids().collect::<Vec<_>>(), ids);
+        assert!(book.plans.node_count() < 2 * ids.len());
+        let mut shadow = book.clone();
+        for id in ids {
+            assert!(std::ptr::eq(
+                book.plan(id).unwrap(),
+                shadow.plan(id).unwrap()
+            ));
+            shadow
+                .record_review(id, 0, crate::Money::from_cents(1000), 1)
+                .unwrap();
+            assert_ne!(book.plan(id).unwrap(), shadow.plan(id).unwrap());
+        }
+    }
+
+    #[test]
     fn shadow_clone_shares_terminal_history_and_only_copies_touched_plan() {
         let mut plans = PlanBook::default();
         for _ in 0..300 {
