@@ -60,7 +60,8 @@ components:
 - **Memorable signature:** 红色行情头部与紧凑的分时/盘口四象限组合。
 - **Restraint:** 图表、盘口、逐笔和资金数据不使用阴影、玻璃或大圆角。
 - **Anti-references:** 营销落地页、渐变玻璃卡片、低信息密度后台模板。
-- **Token ownership/runtime mapping:** 本文档记录规范值；运行时由 `apps/web/src/index.css` 和 `apps/web/src/mobile/MobileStockDetail.css` 的 CSS 变量实现。
+- **Token ownership/runtime mapping:** 本文档记录规范值；运行时语义 token 统一在 `apps/web/src/ui/tokens.css`（`--color-*`、`--space-*`、`--radius-*`、`--font-size-*`、`--control-h-*`、`--chart-*`，含暗色主题）。`apps/web/src/index.css` 的旧变量名（`--bg`、`--card-bg`、`--up` 等）保留为这些 token 的别名，并同时声明在 `[data-theme]` 上以便暗色主题正确求值；新组件只使用语义 token。移动端个股页仍由 `apps/web/src/mobile/MobileStockDetail.css` 的 `--msd-*` 变量拥有。
+- **已知差异（2026-12-14 登记）：** 桌面 `--color-rise` / `--color-fall` 沿用 `#D81E06` / `#009944`（ADR-0007 取值，兼作部分桌面文字色），与本文 `riseGraphic` / `fallGraphic`（`#EF3F49` / `#009B22`，移动端使用）尚未统一；统一前需逐一审计以 `--up` / `--down` 着色的文字对比度，本批未改。
 
 ## Colors
 

@@ -1,0 +1,142 @@
+/*
+ * 统一 design token（2026-12-14）。
+ * 规范值来源：DESIGN.md；本文件是 Web 运行时唯一的语义 token 层。
+ * 旧变量（--bg、--card-bg、--up 等）在 index.css 中保留并映射到这里，避免一次性改写旧样式。
+ * 新组件只使用 --color-* / --space-* / --radius-* / --font-size-* / --control-h-* 这些语义 token。
+ */
+:root {
+  /* 颜色：表面层级 */
+  --color-canvas: #f4f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #f7f8fa;
+  --color-surface-hover: #eef4ff;
+  --color-surface-selected: #fff5e8;
+  --color-border: #dfe2e6;
+  --color-border-strong: #c7ccd3;
+  --color-divider: #eceef1;
+
+  /* 颜色：文字 */
+  --color-text: #1f2329;
+  --color-text-secondary: #4b5563;
+  --color-text-muted: #6b7280;
+  --color-text-inverse: #ffffff;
+
+  /* 颜色：品牌与交互 */
+  --color-brand: #d4202a;
+  --color-accent: #1667d9;
+  --color-accent-soft: #e8f0fd;
+  --color-focus: #126fd1;
+
+  /* 颜色：行情语义（红涨绿跌）。图形与文字分开，满足 WCAG 2.2 AA。 */
+  --color-rise: #d81e06;
+  --color-fall: #009944;
+  --color-rise-text: #c21807;
+  --color-fall-text: #007a36;
+  --color-rise-soft: #fdecea;
+  --color-fall-soft: #e6f5ec;
+  --color-flat: #8a9099;
+  --color-average: #ad7900;
+
+  /* 颜色：状态 */
+  --color-success: #13804b;
+  --color-warning: #b26a00;
+  --color-warning-soft: #fff7e6;
+  --color-warning-border: #ffd591;
+  --color-danger: #c4262e;
+  --color-danger-soft: #fdecec;
+  --color-info: #2588c7;
+
+  /* 图表 */
+  --chart-line: #1f2329;
+  --chart-average: #ad7900;
+  --chart-grid: #e3e6ea;
+
+  /* 间距：4px 基准 */
+  --space-0: 0;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* 圆角：数据块直角/小圆角，按钮 3–8px（DESIGN.md Shapes） */
+  --radius-xs: 2px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 8px;
+  --radius-pill: 999px;
+
+  /* 字号与字重 */
+  --font-family: "Microsoft YaHei", 微软雅黑, "PingFang SC", system-ui, sans-serif;
+  --font-family-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --font-size-2xs: 10px;
+  --font-size-xs: 11px;
+  --font-size-sm: 12px;
+  --font-size-md: 13px;
+  --font-size-lg: 15px;
+  --font-size-xl: 18px;
+  --font-size-2xl: 24px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-bold: 700;
+
+  /* 控件高度 */
+  --control-h-sm: 24px;
+  --control-h-md: 30px;
+  --control-h-lg: 36px;
+
+  /* 阴影：仅临时层使用（DESIGN.md Elevation） */
+  --shadow-overlay: 0 6px 24px rgb(20 32 56 / 16%);
+  --shadow-none: none;
+
+  /* 动效 */
+  --motion-fast: 120ms;
+  --motion-normal: 180ms;
+}
+
+[data-theme="dark"] {
+  --color-canvas: #0f151e;
+  --color-surface: #161f2b;
+  --color-surface-raised: #1c2734;
+  --color-surface-sunken: #121a24;
+  --color-surface-hover: #22344a;
+  --color-surface-selected: #3b3020;
+  --color-border: #2b394b;
+  --color-border-strong: #3c4d63;
+  --color-divider: #223042;
+
+  --color-text: #e8eef6;
+  --color-text-secondary: #b3c0cf;
+  --color-text-muted: #8e9db0;
+  --color-text-inverse: #0f151e;
+
+  --color-accent: #5ea2ff;
+  --color-accent-soft: #1d3150;
+  --color-focus: #77b6ff;
+
+  --color-rise: #ff6975;
+  --color-fall: #46d98b;
+  --color-rise-text: #ff8b94;
+  --color-fall-text: #65e6a0;
+  --color-rise-soft: #3a1f25;
+  --color-fall-soft: #16332a;
+  --color-flat: #9aa9bb;
+  --color-average: #e0b84a;
+
+  --color-warning-soft: #352914;
+  --color-warning-border: #7f5c1b;
+  --color-danger-soft: #3a1c1f;
+
+  --chart-line: #e8eef6;
+  --chart-average: #e0b84a;
+  --chart-grid: #26354a;
+
+  --shadow-overlay: 0 6px 24px rgb(0 0 0 / 40%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; --motion-normal: 0ms; }
+}

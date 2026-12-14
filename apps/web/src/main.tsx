@@ -1,6 +1,7 @@
 import { preparePagesEngine } from "./host/pages-engine.ts";
 import { isDesktopShell } from "./host/startup-policy.ts";
 import { ensurePagesIsolation } from "./pages-isolation";
+import "./ui/tokens.css";
 import "./index.css";
 
 const root = document.getElementById("root");
