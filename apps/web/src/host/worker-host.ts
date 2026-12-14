@@ -1,4 +1,5 @@
 import { scheduleDeadline } from "../../../../packages/libos/browser/browser-transport.ts";
+import { parseNewGameFeatureSupport, type NewGameFeatureSupport } from "./new-game-features.ts";
 import { monotonicNow, timeOrigin } from "../../../../packages/libos/browser/host-time.ts";
 import { acceptAuthorityExtensionResult } from "./authority-extension-result.ts";
 import { readArchiveShutdownFailure, type ArchiveShutdownFailure } from "./wasm-checkpoint-shutdown.ts";
@@ -395,6 +396,7 @@ export async function createWorkerHost(
     // 未声明（旧 bindings）按明确不支持处理，不静默回退。
     let indicatorCapabilities: IndicatorCapabilities = { intradayAverage: false, macd: false, priceKdj: false, candleKdj: false };
     let personalTradeHistory = false;
+    let newGameFeatures: NewGameFeatureSupport | undefined;
     let pendingFailure: HostFailure | null = null;
     let pendingDeadline: number | null = null;
     const deadline = new InitializationDeadline((phase) => {
@@ -772,7 +774,9 @@ export async function createWorkerHost(
             {
               const workerCapabilities = record(incoming.capabilities, "Worker capabilities");
               const indicators = workerCapabilities.indicatorCapabilities;
-              if (Object.keys(workerCapabilities).length !== 3 || typeof workerCapabilities.npcDecisionDiagnostics !== "boolean"
+              // newGameFeatures 为新局功能声明；旧 bindings 不带该键（视为宿主未声明）。
+              const capabilityKeys = Object.keys(workerCapabilities).length - (workerCapabilities.newGameFeatures === undefined ? 0 : 1);
+              if (capabilityKeys !== 3 || typeof workerCapabilities.npcDecisionDiagnostics !== "boolean"
                 || indicators === null || typeof indicators !== "object" || Array.isArray(indicators)
                 || Object.keys(indicators as Record<string, unknown>).length !== 4
                 || !["intradayAverage", "macd", "priceKdj", "candleKdj"].every((key) => typeof (indicators as Record<string, unknown>)[key] === "boolean")
@@ -782,6 +786,7 @@ export async function createWorkerHost(
               npcDecisionDiagnostics = workerCapabilities.npcDecisionDiagnostics;
               indicatorCapabilities = indicators as IndicatorCapabilities;
               personalTradeHistory = workerCapabilities.personalTradeHistory;
+              newGameFeatures = workerCapabilities.newGameFeatures === undefined ? undefined : parseNewGameFeatureSupport(workerCapabilities.newGameFeatures, "Worker capabilities.newGameFeatures");
             }
             return;
           case "baseline": {
@@ -937,6 +942,7 @@ export async function createWorkerHost(
           npcDecisionDiagnostics,
           indicatorCapabilities,
           personalTradeHistory,
+          get newGameFeatures() { return newGameFeatures; },
         },
         async start(onUpdate, onFatalError) {
           if (disposed || closing) throw new Error("WASM Worker 已被销毁或正在关闭");

@@ -7,6 +7,18 @@ import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { store } from "../store/store.ts";
 import { NewGameAdvancedSettings, SettingsCenter, type SettingsCenterProps } from "./SettingsCenter.tsx";
 import { DEFAULT_COMPANY_DRAFT, type CompanyNewGameDraft } from "../config/company-default-preset.ts";
+import { parseNewGameFeatureSupport } from "../host/new-game-features.ts";
+
+const ALL_SUPPORTED = parseNewGameFeatureSupport({
+  company_system_simple: { status: "supported" },
+  company_system_simulation: { status: "supported" },
+  dividend_tax_flat_withholding: { status: "supported" },
+  dividend_tax_ashare_individual: { status: "supported" },
+  dividend_tax_exempt: { status: "supported" },
+  rights_offering: { status: "supported" },
+  issuer_repurchase: { status: "supported" },
+  monthly_reports: { status: "supported" },
+});
 
 afterEach(cleanup);
 function setup(overrides: Partial<SettingsCenterProps> = {}) {
@@ -64,22 +76,35 @@ test("共享市场没有本地读档入口，保留 Server 说明", { timeout: 1
   assert.equal((remote.view.getByRole("checkbox", { name: "收盘后暂停复盘" }) as HTMLInputElement).disabled, true);
 });
 
-test("新游戏高级设置默认收起，摘要显示当前选择；展开可改财报频率与公司系统", { timeout: 10000 }, () => {
+test("新游戏高级设置默认收起，摘要显示当前选择；展开可改财报频率与公司系统，并按宿主能力禁用未实现项", { timeout: 10000 }, () => {
   const reports: unknown[] = [];
   const companies: CompanyNewGameDraft[] = [];
-  const view = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Quarterly", onReportFrequencyChange: (value) => { reports.push(value); }, company: DEFAULT_COMPANY_DRAFT, onCompanyChange: (value) => { companies.push(value); } }));
+  const features = {
+    ...ALL_SUPPORTED,
+    company_system_simulation: { status: "unsupported" as const, reason: "暂未接入 Simulation" },
+    rights_offering: { status: "unsupported" as const, reason: "待实现配股清算" },
+  };
+  const view = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Quarterly", onReportFrequencyChange: (value) => { reports.push(value); }, company: DEFAULT_COMPANY_DRAFT, onCompanyChange: (value) => { companies.push(value); }, features }));
   const details = view.container.querySelector("details.new-game-advanced") as HTMLDetailsElement;
   assert.equal(details.open, false);
   assert.equal(view.container.querySelector("summary")!.textContent, "高级设置 · 季度财报（默认） · 公司系统关闭（默认）");
   fireEvent.change(view.getByLabelText("财报公开频率"), { target: { value: "Monthly" } });
   assert.deepEqual(reports, ["Monthly"]);
   assert.equal(view.queryByRole("table", { name: "默认公司预设（每季度基准）" }), null);
-  fireEvent.click(view.getByRole("checkbox", { name: /启用公司系统/ }));
+  const simSwitch = view.getByRole("switch", { name: /公司系统 Simulation 模式/ }) as HTMLButtonElement;
+  assert.equal(simSwitch.disabled, true);
+  assert.ok(view.getByText(/暂未接入 Simulation/));
+  fireEvent.click(view.getByRole("switch", { name: /启用公司系统/ }));
   assert.deepEqual(companies.at(-1), { ...DEFAULT_COMPANY_DRAFT, enabled: true });
   cleanup();
-  const enabled = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Monthly", onReportFrequencyChange() {}, company: { ...DEFAULT_COMPANY_DRAFT, enabled: true }, onCompanyChange: (value) => { companies.push(value); } }));
+  const enabled = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Monthly", onReportFrequencyChange() {}, company: { ...DEFAULT_COMPANY_DRAFT, enabled: true }, onCompanyChange: (value) => { companies.push(value); }, features }));
   assert.equal(enabled.container.querySelector("summary")!.textContent, "高级设置 · 月度财报（排期未选） · 公司系统：默认预设 · 简税");
   assert.ok(enabled.getByRole("table", { name: "默认公司预设（每季度基准）" }));
+  const rightsSwitch = enabled.getByRole("switch", { name: /配股／增发/ }) as HTMLButtonElement;
+  assert.equal(rightsSwitch.disabled, true);
+  assert.ok(enabled.getByText(/待实现配股清算/));
+  const repurchaseSwitch = enabled.getByRole("switch", { name: /发行人回购/ }) as HTMLButtonElement;
+  assert.equal(repurchaseSwitch.disabled, false);
   fireEvent.click(enabled.getByRole("radio", { name: /不扣税/ }));
   assert.equal(companies.at(-1)!.taxMode, "Exempt");
 });

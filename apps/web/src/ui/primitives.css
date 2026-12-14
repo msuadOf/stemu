@@ -23,3 +23,18 @@
 .ui-setting-row-label { color: var(--color-text); }
 .ui-setting-row-text small { color: var(--color-text-muted); font-size: var(--font-size-xs); line-height: 1.5; }
 .ui-setting-row-control { flex: none; }
+
+.ui-toggle { display: grid; gap: 2px; }
+.ui-toggle-row { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--control-h-md); cursor: pointer; color: var(--color-text); }
+.ui-toggle-row input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.ui-toggle-track { position: relative; flex: none; width: 32px; height: 18px; border-radius: var(--radius-pill); background: var(--color-border-strong); transition: background var(--motion-fast); }
+.ui-toggle-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--color-surface); box-shadow: 0 1px 2px rgb(0 0 0 / 25%); transition: transform var(--motion-fast); }
+.ui-toggle-row input:checked + .ui-toggle-track { background: var(--color-accent); }
+.ui-toggle-row input:checked + .ui-toggle-track .ui-toggle-thumb { transform: translateX(14px); }
+.ui-toggle-row input:focus-visible + .ui-toggle-track { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.ui-toggle[data-disabled="true"] .ui-toggle-row { cursor: not-allowed; color: var(--color-text-muted); }
+.ui-toggle[data-disabled="true"] .ui-toggle-track { background: var(--color-divider); }
+.ui-toggle-hint { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.feature-unsupported-reason { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); line-height: 1.5; }
+input:disabled + .ui-toggle-track, label:has(> input[type="radio"]:disabled) { cursor: not-allowed; }
+label:has(> input[type="radio"]:disabled) { color: var(--color-text-muted); }

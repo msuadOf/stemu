@@ -2,16 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { monthlyDraft, reportFrequency, type ReportFrequencyDraft } from "./report-frequency.ts";
 export type { ReportFrequencyDraft } from "./report-frequency.ts";
 
-export function ReportFrequencyInput({ value, onChange }: {
+export function ReportFrequencyInput({ value, onChange, monthlyUnsupportedReason = null }: {
   readonly value: ReportFrequencyDraft;
   readonly onChange: (value: ReportFrequencyDraft) => void;
+  /** 宿主不支持月度财报时的原因；非空时禁用“月度”选项并展示原因。 */
+  readonly monthlyUnsupportedReason?: string | null;
 }) {
   const monthly = typeof value === "object" || value === "Monthly";
   return <fieldset><label>财报公开频率 <select
     aria-label="财报公开频率"
     value={monthly ? "Monthly" : "Quarterly"}
     onChange={(event) => onChange(reportFrequency(event.target.value))}
-  ><option value="Quarterly">季度（默认定期报告）</option><option value="Monthly">月度（额外游戏月报）</option></select></label>
+  ><option value="Quarterly">季度（默认定期报告）</option><option value="Monthly" disabled={monthlyUnsupportedReason !== null}>月度（额外游戏月报）{monthlyUnsupportedReason !== null ? "（当前宿主不支持）" : ""}</option></select></label>
+    {monthlyUnsupportedReason !== null && <small className="feature-unsupported-reason">月度财报不可用：{monthlyUnsupportedReason}</small>}
     <p>月报是额外游戏报告，不替代法定年报、中报和季度报告；税务核算仍按年度。</p>
     {monthly && <MonthlyScheduleInput value={value} onChange={onChange} />}
   </fieldset>;

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { DEFAULT_COMPANY_DRAFT } from "../config/company-default-preset.ts";
+import { parseNewGameFeatureSupport } from "../host/new-game-features.ts";
 import { test } from "vitest";
 import { sessionRestorePolicy } from "../host/session-startup.ts";
 import { createSaveCommands, type SaveCommandPorts } from "./useSaveCommands.ts";
@@ -26,6 +27,16 @@ function fixture(archive = commandDayEndArchiveFixture()) {
     speedMetricsLoadInProgressRef: { current: false }, speedMetricsRequestGateRef: { current: new SpeedMetricsRequestGate() },
     fatalHostErrorRef: { current: (value) => { calls.push(`fatal:${String(value)}`); } },
     activeSetup: DEFAULT_SETUP, startDateDraft: "2031-02-03", priceCageEnabledDraft: false, floatAllocationDraft: DEFAULT_SETUP.float_allocation, reportFrequencyDraft: "Quarterly", companyDraft: DEFAULT_COMPANY_DRAFT,
+    newGameFeatures: parseNewGameFeatureSupport({
+      company_system_simple: { status: "supported" },
+      company_system_simulation: { status: "supported" },
+      dividend_tax_flat_withholding: { status: "supported" },
+      dividend_tax_ashare_individual: { status: "supported" },
+      dividend_tax_exempt: { status: "supported" },
+      rights_offering: { status: "supported" },
+      issuer_repurchase: { status: "supported" },
+      monthly_reports: { status: "supported" },
+    }),
     loadFromFile: async beforeRead => { await beforeRead?.(); return archive; }, selectDayEndFileTarget: async () => ({ write: async () => { calls.push("file-write"); } }),
     getQuickArchive: () => ({ load: async () => archive }), resetMarketHistory: () => { calls.push("history"); },
     configureMarketTiming: setup => { assert.deepEqual(setup, archive.setup); calls.push("timing"); },

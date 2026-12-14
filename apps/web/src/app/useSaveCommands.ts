@@ -18,6 +18,7 @@ import { parseStartDate, setupWithStartDate } from "../components/start-date.ts"
 import type { ReportFrequencyDraft } from "../components/report-frequency.ts";
 import { applyNewGameDrafts } from "./new-game-setup.ts";
 import type { CompanyNewGameDraft } from "../config/company-default-preset.ts";
+import type { NewGameFeatureSupport } from "../host/new-game-features.ts";
 import type { InitialAllocation } from "../host/initial-allocation.ts";
 
 export interface SaveCommandPorts {
@@ -40,6 +41,7 @@ export interface SaveCommandPorts {
   floatAllocationDraft: FloatAllocation;
   reportFrequencyDraft: ReportFrequencyDraft;
   companyDraft: CompanyNewGameDraft;
+  newGameFeatures: NewGameFeatureSupport;
   loadFromFile(beforeRead?: () => Promise<void>): Promise<StrictSaveEnvelope | null>;
   selectDayEndFileTarget(): Promise<DayEndFileTarget | null>;
   getQuickArchive(): { load(): Promise<StrictSaveEnvelope | null> };
@@ -68,7 +70,7 @@ export function createSaveCommands(ports: SaveCommandPorts) {
   const {
     hostRef, initialSaveSourceRef, dayEndPersistenceRef, autoOrderMgrRef, sessionReplacementGateRef, restorePolicy,
     saveSelectionGenerationRef, dayEndFileTargetRef, playerOrderRefreshGateRef, speedMetricsLoadInProgressRef,
-    speedMetricsRequestGateRef, fatalHostErrorRef, activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft,
+    speedMetricsRequestGateRef, fatalHostErrorRef, activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft, newGameFeatures,
     loadFromFile, selectDayEndFileTarget, getQuickArchive, resetMarketHistory, configureMarketTiming, refreshPlayerOrders,
     clearPlayerOrders, setNotice, setError, setReady, pendingSessionNoticeRef, setSessionSetup, setActiveSetup, setStartDateDraft,
     setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setStartDateError, setSpeedMetricsPollingGeneration, setSpeedMetrics,
@@ -282,7 +284,7 @@ export function createSaveCommands(ports: SaveCommandPorts) {
     setStartDateError(null);
     let nextSetup: SessionSetup;
     try {
-      nextSetup = applyNewGameDrafts(setupWithStartDate(activeSetup, result.value), { priceCageEnabled: priceCageEnabledDraft, floatAllocation: floatAllocationDraft, reportFrequency: reportFrequencyDraft, company: companyDraft });
+      nextSetup = applyNewGameDrafts(setupWithStartDate(activeSetup, result.value), { priceCageEnabled: priceCageEnabledDraft, floatAllocation: floatAllocationDraft, reportFrequency: reportFrequencyDraft, company: companyDraft, features: newGameFeatures });
     } catch (draftError) {
       setNotice(`新游戏设置不完整：${draftError instanceof Error ? draftError.message : String(draftError)}`);
       return;

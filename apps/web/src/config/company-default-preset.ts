@@ -3,6 +3,7 @@ import type { CashDividendTaxMode } from "../types/generated/CashDividendTaxMode
 import type { PeriodNoiseConfig } from "../types/generated/PeriodNoiseConfig.ts";
 import type { AnnualTrendConfig } from "../types/generated/AnnualTrendConfig.ts";
 import type { SessionSetup, StockSpec } from "../types/engine.ts";
+import { unsupportedReason, type NewGameFeatureKey, type NewGameFeatureSupport } from "../host/new-game-features.ts";
 
 /**
  * Web 本地新局的公司系统默认预设（2026-12-15，用户批准方向：“A 股常见口径的默认配置，折叠菜单可展开”）。
@@ -96,8 +97,7 @@ export function defaultCompanySystemConfig(stocks: readonly StockSpec[], parValu
 
 /**
  * 新局公司系统草稿：默认关闭；开启后各项取 ADR-0038/0039/0040 与 N2a 的默认值。
- * 配股／增发与回购在 Web 界面不提供开关（2026-12-15 引擎探针：开启配股后 runtime 首个日结报
- * “资本行为尚未接通：runtime authority 的配股结算需要真实账户静点”）；草稿字段为 true 时显式拒绝。
+ * 各选项是否可用由宿主的新局功能声明决定（`NewGameFeatureSupport`），不在前端写死。
  */
 export interface CompanyNewGameDraft {
   readonly enabled: boolean;
@@ -129,14 +129,21 @@ const COMPANY_FIELDS = ["company_system", "dividend_tax_mode", "flat_withholding
  * 避免上一局“不扣税”的 0 印花税带入非公司局；
  * 开启时写入默认预设、税务模式与印花税门禁值，并移除与 Simple 冲突的旧经营字段。
  */
-export function applyCompanyDraft(setup: SessionSetup, draft: CompanyNewGameDraft): SessionSetup {
+export function applyCompanyDraft(setup: SessionSetup, draft: CompanyNewGameDraft, features: NewGameFeatureSupport): SessionSetup {
   const stripped: SessionSetup = { ...setup };
   for (const field of COMPANY_FIELDS) delete (stripped as Record<string, unknown>)[field];
   if (!draft.enabled) return { ...stripped, config: { ...stripped.config, stamp_tax_rate: ASHARE_STAMP_TAX_RATE } };
   if (draft.taxMode === "FlatWithholding" && (!Number.isInteger(draft.flatWithholdingBp) || draft.flatWithholdingBp < 0 || draft.flatWithholdingBp > 10000)) {
     throw new Error(`简税比例必须为 0–10000bp 的整数，收到 ${draft.flatWithholdingBp}`);
   }
-  if (draft.rightsOfferingEnabled || draft.issuerRepurchaseEnabled) throw new Error("Web 本地新局暂不支持开启配股／增发或发行人回购");
+  const reject = (key: NewGameFeatureKey, label: string) => {
+    const reason = unsupportedReason(features, key);
+    if (reason !== null) throw new Error(`当前宿主不支持${label}：${reason}`);
+  };
+  reject("company_system_simple", "公司系统");
+  reject(TAX_MODE_FEATURES[draft.taxMode], `分红税务模式 ${draft.taxMode}`);
+  if (draft.rightsOfferingEnabled) reject("rights_offering", "配股／增发");
+  if (draft.issuerRepurchaseEnabled) reject("issuer_repurchase", "发行人回购");
   delete (stripped as Record<string, unknown>).company_operations;
   delete (stripped as Record<string, unknown>).groups;
   return {
@@ -159,9 +166,32 @@ export function companyDraftOf(setup: SessionSetup): CompanyNewGameDraft {
     enabled: true,
     taxMode: setup.dividend_tax_mode ?? DEFAULT_COMPANY_DRAFT.taxMode,
     flatWithholdingBp: setup.flat_withholding_bp ?? DEFAULT_COMPANY_DRAFT.flatWithholdingBp,
-    // 新局不沿用旧局的配股／回购开关：Web 新局暂不支持开启（见 CompanyNewGameDraft 说明）。
-    rightsOfferingEnabled: false,
-    issuerRepurchaseEnabled: false,
+    rightsOfferingEnabled: setup.rights_offering_enabled === true,
+    issuerRepurchaseEnabled: setup.issuer_repurchase_enabled === true,
     parValueCents: setup.par_value_per_share ?? DEFAULT_COMPANY_DRAFT.parValueCents,
+  };
+}
+
+/** 分红税务模式对应的功能键。 */
+export const TAX_MODE_FEATURES: Record<CashDividendTaxMode, NewGameFeatureKey> = {
+  FlatWithholding: "dividend_tax_flat_withholding",
+  AShareIndividual: "dividend_tax_ashare_individual",
+  Exempt: "dividend_tax_exempt",
+};
+
+/**
+ * 按宿主声明收敛草稿：不支持的开关置为关闭，不支持的税务模式改为第一个受支持的模式，
+ * 公司系统本身不支持时整体关闭。用于读档或宿主切换后，避免界面停在不可创建的组合上。
+ */
+export function sanitizeCompanyDraft(draft: CompanyNewGameDraft, features: NewGameFeatureSupport): CompanyNewGameDraft {
+  if (unsupportedReason(features, "company_system_simple") !== null) return { ...draft, enabled: false, rightsOfferingEnabled: false, issuerRepurchaseEnabled: false };
+  const modes = Object.keys(TAX_MODE_FEATURES) as CashDividendTaxMode[];
+  const taxMode = unsupportedReason(features, TAX_MODE_FEATURES[draft.taxMode]) === null ? draft.taxMode : modes.find(mode => unsupportedReason(features, TAX_MODE_FEATURES[mode]) === null);
+  return {
+    ...draft,
+    enabled: draft.enabled && taxMode !== undefined,
+    taxMode: taxMode ?? draft.taxMode,
+    rightsOfferingEnabled: draft.rightsOfferingEnabled && unsupportedReason(features, "rights_offering") === null,
+    issuerRepurchaseEnabled: draft.issuerRepurchaseEnabled && unsupportedReason(features, "issuer_repurchase") === null,
   };
 }

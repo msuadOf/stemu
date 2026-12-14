@@ -11,7 +11,7 @@ import { applyBaselineEffects } from "./app/baseline-effects.ts";
  * - 自动单/条件单（客户端侧）。
  * - 亮/暗主题切换。
  */
-import { useEffect, useRef, useState, useCallback, lazy, Suspense } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback, lazy, Suspense } from "react";
 import { Button, Card, HTMLSelect, Switch } from "@blueprintjs/core";
 import { useSelector } from "react-redux";
 import type { DeliveryMode, EngineHost, SpeedMetrics } from "./host/engine-host";
@@ -99,7 +99,8 @@ import {
 } from "./app/LocalRefreshViews.tsx";
 import { NewGameAdvancedSettings, SettingsCenter } from "./app/SettingsCenter.tsx";
 import { reportFrequencyDraftOf } from "./app/new-game-setup.ts";
-import { companyDraftOf, type CompanyNewGameDraft } from "./config/company-default-preset.ts";
+import { companyDraftOf, sanitizeCompanyDraft, type CompanyNewGameDraft } from "./config/company-default-preset.ts";
+import { undeclaredNewGameFeatures } from "./host/new-game-features.ts";
 import type { ReportFrequencyDraft } from "./components/report-frequency.ts";
 import { RenderFpsReadout } from "./ui/RenderFpsReadout.tsx";
 
@@ -190,6 +191,12 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   activeSetupRef.current = activeSetup;
   // 读档或新局生效后，新游戏草稿的财报频率与当前局对齐（与其它新局草稿的同步口径一致）。
   useEffect(() => { setReportFrequencyDraft(reportFrequencyDraftOf(activeSetup)); setCompanyDraft(companyDraftOf(activeSetup)); }, [activeSetup]);
+  // 新局功能以宿主初始化时的声明为准；宿主未声明时禁用全部高级选项（默认新局不受影响）。
+  const declaredNewGameFeatures = ready ? hostRef.current?.capabilities.newGameFeatures : undefined;
+  const newGameFeatures = useMemo(() => declaredNewGameFeatures ?? undeclaredNewGameFeatures("当前宿主未声明新局功能支持（宿主或 WASM bindings 版本较旧）"), [declaredNewGameFeatures]);
+  useEffect(() => {
+    if (declaredNewGameFeatures !== undefined) setCompanyDraft(draft => sanitizeCompanyDraft(draft, declaredNewGameFeatures));
+  }, [declaredNewGameFeatures, activeSetup]);
   const [quickTrading] = useState(() => new QuickTrading({ setup: () => activeSetupRef.current, snapshot: () => store.getState().snapshot.snapshot, autoAllowed: () => store.getState().settings.running || TRADING_E2E_MODE, submit: async (intent) => { const host = hostRef.current; if (!host) throw new Error("游戏引擎尚未就绪"); await host.submitIntent(intent); } }));
   const stopStartupRef = useRef<() => Promise<void>>(async () => {});
   const dayEndFileTargetRef = useRef<DayEndFileTarget | null>(null);
@@ -498,7 +505,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     isSharedMarket: startupTarget.kind === "remote", restorePolicy: startup.restorePolicy(startupTarget),
     sessionReplacementGateRef, saveSelectionGenerationRef, dayEndFileTargetRef, playerOrderRefreshGateRef,
     speedMetricsLoadInProgressRef, speedMetricsRequestGateRef, fatalHostErrorRef,
-    activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft, loadFromFile, selectDayEndFileTarget, getQuickArchive,
+    activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft, newGameFeatures, loadFromFile, selectDayEndFileTarget, getQuickArchive,
     resetMarketHistory, configureMarketTiming, refreshPlayerOrders, clearPlayerOrders, setNotice, setError, setReady, pendingSessionNoticeRef, setSessionSetup,
     setActiveSetup, setStartDateDraft, setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setStartDateError, setSpeedMetricsPollingGeneration,
     setSpeedMetrics, setSpeedMetricsError });
@@ -797,7 +804,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             <PriceCageInput enabled={priceCageEnabledDraft} onChange={setPriceCageEnabledDraft} />
             <FloatAllocationInput value={floatAllocationDraft} onChange={setFloatAllocationDraft} />
             <InitialAllocationSummary allocation={initialAllocation} />
-            <NewGameAdvancedSettings reportFrequency={reportFrequencyDraft} onReportFrequencyChange={setReportFrequencyDraft} company={companyDraft} onCompanyChange={setCompanyDraft} />
+            <NewGameAdvancedSettings reportFrequency={reportFrequencyDraft} onReportFrequencyChange={setReportFrequencyDraft} company={companyDraft} onCompanyChange={setCompanyDraft} features={newGameFeatures} />
             <Button onClick={handleNewGame}>创建新游戏</Button>
           </section>}
             session={<><RuntimeDiagnostics /><ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} /></>}

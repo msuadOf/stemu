@@ -86,3 +86,32 @@
 - 真实 WASM：新增 e2e `company-new-game.spec.ts`——高级设置开启公司系统后创建新局成功，公司资料出现“公司共同契约能力面”（旧经营模式不显示）。
 - 生产预览下的同页“创建新游戏”在本机多次出现 `HOST_PREVIOUS_RELEASE_FAILED`（归档 Worker 未证明释放共享内存），关闭公司系统的普通新局同样出现（4 次中 3 次），判断为本机环境/既有宿主释放问题，与本批无关；e2e 构建下同流程稳定通过。
 - **未验证**：跨周末与季度末的公司结算未在原生驱动跑通（探针驱动无法处理休市日）；真实浏览器下也未运行到首个季度末。
+
+---
+
+# 第四批自查（2026-12-15）：宿主功能支持声明（`NewGameFeatureSupport`）动态控制前端禁用态
+
+## 改了什么
+
+1. **Engine 权威声明**：新增 `packages/engine/src/features.rs`（`FeatureSupport` / `NewGameFeatureSupport` / `RUNTIME_RIGHTS_OFFERING_SETTLEMENT_SUPPORTED = false` / `new_game_feature_support()`），并接入 `packages/engine/src/session.rs` 与 `packages/engine/src/session/civil_cash_distributions.rs` 的运行时配股结算守卫。通过 `ts-rs` 导出 `apps/web/src/types/generated/FeatureSupport.ts` 与 `NewGameFeatureSupport.ts`。
+2. **三端宿主透传**：
+   - WASM：`apps/web-wasm/src/lib.rs` -> `apps/web/src/host/wasm-worker.ts` -> `apps/web/src/host/worker-host.ts`
+   - Server/Remote：`apps/server/src/routes.rs`（`api_host_capabilities`）-> `apps/web/src/host/remote-host.ts`
+   - Desktop/Tauri：`apps/desktop/src-tauri/src/lib.rs` -> `apps/web/src/host/tauri-host.ts`
+3. **前端动态禁用与显式报错**：
+   - 新增 `apps/web/src/host/new-game-features.ts`（`parseNewGameFeatureSupport` / `undeclaredNewGameFeatures` / `unsupportedReason`），格式不符时显式拒绝。
+   - 新增通用禁用开关 `ToggleSwitch`（`apps/web/src/ui/primitives.tsx` + `primitives.css`），更新 `TaxModeInput.tsx`、`ReportFrequencyInput.tsx`、`SettingsCenter.tsx`（`NewGameAdvancedSettings`），将 `company_system_simple`、`company_system_simulation`、`rights_offering`、`issuer_repurchase`、`monthly_reports` 与三层税务全部接入，未支持项置灰禁用并展示宿主返回的 `reason`。
+   - `App.tsx` 在 `declaredNewGameFeatures !== undefined` 后自动执行 `sanitizeCompanyDraft`，防止禁用项保留旧勾选；宿主尚未就绪（`declaredNewGameFeatures === undefined`）时不误清草稿。
+
+## 自查发现并修复
+
+1. **E2E 真实 WASM 暴露的时序问题**：新建游戏点击“创建新游戏”触发 `setReady(false)` 时，`declaredNewGameFeatures` 暂为 `undefined`，原 `useEffect` 用 `undeclaredNewGameFeatures` 占位把 `companyDraft.enabled` 清为 `false`，导致新局就绪后摘要误显示“公司系统关闭”。改为仅在 `declaredNewGameFeatures !== undefined` 时才调用 `sanitizeCompanyDraft`，重跑 E2E 通过。
+2. **`cargo fmt` 检查**：调整 `packages/engine/src/lib.rs` 与 `features.rs` 格式并通过 `cargo fmt -p engine -p web-wasm -p stock-market-game -- --check`。
+
+## 验证证据（均在最后一次代码改动后执行）
+
+- Rust：`cargo check --offline -p engine -p server -p stock-market-game -p web-wasm --tests -j 64`、`cargo test --offline -p engine --lib -j 64 -- features::`（5 passed）、`cargo test --offline -p engine --lib -j 64 -- rights_offering`（33 passed）、`cargo test --offline -p server --lib -j 64`（67 passed）、`cargo fmt -p engine -p web-wasm -p stock-market-game -- --check` 全部通过。
+- WASM 与前端构建：`node scripts/frontend-build.mjs --package-manager corepack --phase compile` 与 `--phase package` 以及 `corepack pnpm build`（含 `check-web-release-wasm.mjs`）通过。
+- Web 静态检查与单测：`npx tsc -b --pretty false`、`npx oxlint --deny-warnings`（0 警告 0 错误）、`node ../../scripts/run-long-validation.mjs 300000 -- npx vitest run --maxWorkers=16`（341 文件 / 2215 用例全部通过）。
+- Playwright 真实 WASM E2E：`e2e/company-new-game.spec.ts`、`e2e/company-information.spec.ts`、`e2e/save-control-labels.spec.ts` 共 11 用例全部通过（含验证 `公司系统 Simulation 模式`、`配股／增发` 为 disabled，而 `发行人回购` 为 enabled）。
+- 说明：按 `AGENTS.md` 单 agent 规范，未调用 flash subagent，全部实现、自查与测试均由当前 agent 直接完成。

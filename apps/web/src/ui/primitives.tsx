@@ -36,3 +36,21 @@ export function SettingRow({ label, hint, control }: { label: ReactNode; hint?: 
     <div className="ui-setting-row-control">{control}</div>
   </div>;
 }
+
+/**
+ * 开关（role=switch）。disabledReason 非空时禁用、变灰并在下方展示原因——
+ * 用于宿主声明不支持的功能：选项照常列出，等宿主支持后自动可用。
+ */
+export function ToggleSwitch({ label, checked, onChange, disabledReason = null, hint }: { label: string; checked: boolean; onChange: (checked: boolean) => void; disabledReason?: string | null; hint?: ReactNode }) {
+  const id = useId();
+  const disabled = disabledReason !== null;
+  return <div className="ui-toggle" data-disabled={disabled ? "true" : undefined}>
+    <label className="ui-toggle-row" htmlFor={id}>
+      <input id={id} type="checkbox" role="switch" checked={checked} disabled={disabled} aria-describedby={disabled ? `${id}-reason` : undefined} onChange={event => onChange(event.currentTarget.checked)} />
+      <span className="ui-toggle-track" aria-hidden="true"><span className="ui-toggle-thumb" /></span>
+      <span className="ui-toggle-label">{label}</span>
+    </label>
+    {hint !== undefined && <small className="ui-toggle-hint">{hint}</small>}
+    {disabled && <small id={`${id}-reason`} className="feature-unsupported-reason">当前宿主不支持：{disabledReason}</small>}
+  </div>;
+}
