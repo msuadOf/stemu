@@ -90,8 +90,12 @@ Desktop 同样复用独立 Cargo 编译缓存，每轮先清除对应原生 targ
 
 ### GitHub 三平台未签名分发
 
-`.github/workflows/distributions.yml` 由有效标签发布调用或手动调度执行；普通 commit
-与 PR 不触发自动工作流。独立手动按钮如下：
+每次 push 到远端 `main`（包括 PR 合并和纯文档改动）都会触发
+[Build Web and deploy Pages](../.github/workflows/build-web.yml)。每次推送按该次分支头构建一份静态 WASM 网页，成功后部署至 [GitHub Pages](https://gh.02f.cc/stock_market_game/)。
+同一分支的 Web 工作流在构建前排队。其他分支的 push 和未合入的 PR 不触发此自动部署。
+若构建失败，保留上次部署。可在 Actions 中查看对应提交的运行记录并重跑。
+
+自动部署通过 `distributions.yml` 选择 `product: web`，不会创建 Release，也不会构建桌面端和 Server。标签发布和手动 Build All 仍复用各自当次生成的网页制品。独立手动按钮如下：
 
 | Actions 名称 | 内容 |
 |---|---|
@@ -320,7 +324,7 @@ Release、默认两万 NPC 开局性能与 GUI 安装；后续验证见下文。
 
 ### 七入口、标签发布与线上 Pages 实测（2026-10-02）
 
-七个产品按钮已合入默认分支并在 Actions 注册；普通 `main` 提交不触发自动运行。
+七个产品按钮已合入默认分支并在 Actions 注册。当时普通 `main` 提交尚未触发自动运行。
 [All 手动运行](https://github.com/msuadOf/stock_market_game/actions/runs/37002660650)
 在 `5434928` 全绿：九组原生制品、静态 Web、共享前端及 Pages artifact 共十二份，
 全部构建成功后复用本轮网页部署 Pages，没有创建手动 Release。

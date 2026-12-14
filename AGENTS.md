@@ -58,6 +58,12 @@
 
 自查时核对实际源码、测试输出与原始证据，明确记录失败、跳过项和剩余风险。不得把自查描述为独立评审。工作流与证据要求见 [ROLE.md](ROLE.md)。
 
+## 工作区与合入
+
+- 代码、测试、构建配置及 GitHub Actions 改动默认使用独立 Git worktree 和任务分支，在该 worktree 内修改、验证和 commit。纯文档或协作规范改动可直接在当前工作区处理，仍遵守分支保护和 review 要求。
+- 提交后、合入前，对照最新目标分支 review 全部待合入改动和测试结果。修正问题后重新提交并复核。具体步骤见 [日常 Git 工作流](docs/git/daily-workflow.md)。
+- 每次 push 到远端 `main` 都会自动构建 WASM 网页并部署 GitHub Pages，包括合并 PR 和纯文档更新。推送前说明线上影响，推送后跟踪自动运行，避免重复手动部署。
+
 ## 开工 checklist
 
 - [ ] 读 [`docs/decisions/`](docs/decisions/) — 相关决策是否已敲定？
