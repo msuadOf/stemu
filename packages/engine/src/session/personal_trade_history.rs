@@ -228,6 +228,30 @@ impl super::GameSession {
         })
     }
 
+    /// 浏览器已持久化的非玩家交割单不参与默认市场的下一日决策。
+    /// CompanySystem 的登记和税务仍依赖完整来源。回执到达时可能已经开始下一日。
+    pub(super) fn release_archived_npc_receipts(&mut self, through: CivilDate) {
+        if self.corporate_actions().is_some() {
+            return;
+        }
+        self.state
+            .personal_trade_confirmations
+            .retain(|account, history| {
+                if *account == crate::AccountId(0) {
+                    return true;
+                }
+                if history.last().is_none_or(|row| row.civil_date <= through) {
+                    return false;
+                }
+                let mut current = crate::experience::AppendOnlyHistory::default();
+                for row in history.iter().filter(|row| row.civil_date > through) {
+                    current.push(row.clone());
+                }
+                *history = current;
+                true
+            });
+    }
+
     /// 个人确认日志只读（升序 Vec——查询面降序分页自行反转）。
     pub fn personal_trade_confirmations(
         &self,

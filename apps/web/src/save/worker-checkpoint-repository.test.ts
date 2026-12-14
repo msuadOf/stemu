@@ -176,3 +176,26 @@ test("冷存档仅按同一写者和日结序号读取，换局后不能读到�
   await next.close();
   await writer.close();
 });
+
+test("换日和重启后快速槽只保留当日增量，导出按顺序补齐历史且不重复玩家交割单", async () => {
+  const fake = fakeFactory();
+  const day = (id: number) => [new TextEncoder().encode(JSON.stringify({
+    personal_trade_confirmations: { 0: ["player"], 1: [id] },
+  }))];
+  const receipts = (id: number) => [new TextEncoder().encode(JSON.stringify({ 1: [id] }))];
+  const writer = new WorkerCheckpointRepository(fake.factory, "one");
+  await writer.activate();
+  await writer.writeJson(1n, day(1), slot, receipts(1));
+  await writer.writeJson(2n, day(2), slot, receipts(2));
+  const body = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
+  assert.deepEqual(JSON.parse(await decompressArchive(body.compressed)).personal_trade_confirmations[1], [2]);
+  assert.deepEqual(JSON.parse(await readArchivedJson(fake.factory, "one", 2n)).personal_trade_confirmations, { 0: ["player"], 1: [1, 2] });
+  await writer.close();
+  const resumed = new WorkerCheckpointRepository(fake.factory, "two", undefined, body.receiptPages);
+  await resumed.activate();
+  // 重启时引擎恢复最后一页，第一次冻结含该页以及新成交。
+  await resumed.writeJson(3n, day(2), slot, receipts(2));
+  await resumed.writeJson(4n, day(3), slot, receipts(3));
+  assert.deepEqual(JSON.parse(await readArchivedJson(fake.factory, "two", 4n)).personal_trade_confirmations, { 0: ["player"], 1: [1, 2, 3] });
+  await resumed.close();
+});

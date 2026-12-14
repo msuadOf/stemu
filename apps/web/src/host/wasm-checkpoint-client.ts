@@ -1,4 +1,4 @@
-import { readArchivedJson } from "../save/worker-checkpoint-repository.ts";
+import { readArchivedSlot, readReceiptPages } from "../save/worker-checkpoint-repository.ts";
 import type { DayEndSaveReference } from "../save/day-end-candidate.ts";
 import { CHECKPOINT_EXIT_BUDGET_MS, shutdownClock } from "./wasm-shutdown-budget.ts";
 // 权威会话的独立归档连接；连接只发送小型控制信号，不传存档正文。
@@ -44,6 +44,7 @@ interface ArchiveProgress {
 class CheckpointConnection {
   progress?: ArchiveProgress;
   readonly lease = crypto.randomUUID();
+  private initialPages: readonly Blob[];
   private readonly ready: Promise<void>;
   private readonly exited: Promise<void>;
   private readonly waiting = new Set<Pending>();
@@ -61,8 +62,9 @@ class CheckpointConnection {
 
   constructor(
     worker: Worker, handle: number, bindings: CheckpointBindings, generation: number, writerEpoch: bigint,
-    substrate: FacadeSubstrate, report: ReportArchiveError, onDurable?: () => void,
+    substrate: FacadeSubstrate, report: ReportArchiveError, onDurable?: () => void, initialPages: readonly Blob[] = [],
   ) {
+    this.initialPages = initialPages;
     this.report = report;
     let ready!: () => void, failReady!: (error: Error) => void, exit!: () => void;
     this.ready = new Promise<void>((resolve, reject) => { ready = resolve; failReady = reject; });
@@ -127,7 +129,10 @@ class CheckpointConnection {
         const writeFailure = value.type === "writeFailed" ? new Error(`日终归档 ${after} 写入失败：${value.message}`) : null;
         if (writeFailure !== null && typeof value.stack === "string") writeFailure.stack = value.stack;
         if (writeFailure !== null && this.writeFailure === null) this.writeFailure = writeFailure;
-        if (writeFailure === null) this.stored = after;
+        if (writeFailure === null) {
+          this.stored = after;
+          this.initialPages = [];
+        }
         for (const waiter of this.waiting) if (writeFailure !== null || waiter.seq <= after) {
           this.waiting.delete(waiter);
           if (writeFailure === null) waiter.resolve();
@@ -154,8 +159,13 @@ class CheckpointConnection {
     const address = bindings.market_archive_tombstone();
     worker.postMessage({
       type: "bindCheckpoint", generation: String(generation), writerEpoch: String(writerEpoch),
-      lease: this.lease, address, module: substrate.module, memory: substrate.memory, layout: substrate.layout, diagnostics: substrate.diagnostics,
+      lease: this.lease, receiptPages: initialPages, address, module: substrate.module, memory: substrate.memory, layout: substrate.layout, diagnostics: substrate.diagnostics,
     });
+  }
+
+  priorReceipts(): Promise<readonly Blob[]> | undefined {
+    if (this.stored < 0n) return this.initialPages.length ? Promise.resolve(this.initialPages) : undefined;
+    return readReceiptPages(globalThis.indexedDB, this.lease, this.stored);
   }
 
   forceUnknownExitForVerification(): void { this.forceUnknownExit(); }
@@ -210,7 +220,7 @@ export class WasmCheckpointClient {
 
   attach(
     handle: number, wasm: unknown, generation: number, substrate: FacadeSubstrate,
-    report: ReportArchiveError, onDurable?: () => void,
+    report: ReportArchiveError, onDurable?: () => void, initialPages?: readonly Blob[],
   ): Promise<void> | undefined {
     // 直接执行的 Node 桩没有 Worker；Vite 浏览器构建的真实路径必须具备完整 ABI。
     if (import.meta.env === undefined && typeof Worker === "undefined") return;
@@ -223,13 +233,17 @@ export class WasmCheckpointClient {
     const worker = spawnModuleWorker(browserWorkerEntry(source, import.meta.url, workerAssets), "stock-game:checkpoint");
     if (this.writerEpoch === 0xffffffffffffffffn) throw new Error("归档 writer epoch 已耗尽");
     this.writerEpoch += 1n;
-    this.current = new CheckpointConnection(worker, handle, bindings as CheckpointBindings, generation, this.writerEpoch, substrate, report, onDurable);
+    this.current = new CheckpointConnection(worker, handle, bindings as CheckpointBindings, generation, this.writerEpoch, substrate, report, onDurable, initialPages);
     return this.current.waitReady();
   }
 
   forceUnknownExitForVerification(): void {
     if (this.current === null) throw new Error("验证注入缺少活动归档连接");
     this.current.forceUnknownExitForVerification();
+  }
+
+  priorReceipts(): Promise<readonly Blob[]> | undefined {
+    return this.current?.priorReceipts();
   }
 
   // 先同步确定本次导出的日结键。写入中或失败的候选仍由 Rust 持有。
@@ -241,7 +255,7 @@ export class WasmCheckpointClient {
     if (requested && (requested.seq !== key.seq || requested.settledDate !== key.settledDate)) {
       throw new Error("请求的日终候选已失效或日期不匹配");
     }
-    return readArchivedJson(globalThis.indexedDB, connection.lease, BigInt(key.seq)).then(json => JSON.parse(json));
+    return readArchivedSlot(globalThis.indexedDB, connection.lease, BigInt(key.seq));
   }
 
   async waitIdle(handle: number, wasm: unknown): Promise<void> {

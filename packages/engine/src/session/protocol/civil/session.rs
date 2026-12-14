@@ -435,6 +435,7 @@ impl ProtocolSession {
     /// 仅由能够按键读回正文的宿主在耐久回执后调用。迟到的收据不得释放下一日。
     pub fn release_archived_save(&mut self, seq: u64) {
         if let Some(key) = self.latest_day_end_key().filter(|key| key.seq == seq) {
+            self.state.game.release_archived_npc_receipts(key.settled_date);
             self.state.archived_day_end = Some(key);
             self.state.day_end_save = None;
         }

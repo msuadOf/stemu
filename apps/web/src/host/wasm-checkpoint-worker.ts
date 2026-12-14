@@ -7,7 +7,7 @@ import { parseSetup } from "../save/schema/market.ts";
 import { WorkerCheckpointRepository } from "../save/worker-checkpoint-repository.ts";
 
 type Bindings = FacadeSyncInitializer & {
-  market_archive_take(chunks: Uint8Array<ArrayBuffer>[]): unknown;
+  market_archive_take(chunks: Uint8Array<ArrayBuffer>[], receipts: Uint8Array<ArrayBuffer>[]): unknown;
   market_archive_write_result(sequence: bigint, failure?: string): void;
   market_archive_signal(): number;
   market_archive_bind_tombstone(address: number): void;
@@ -89,7 +89,7 @@ async function bootstrap(raw: unknown): Promise<void> {
     installFacadeSlotLayout(substrate.layout);
     getArenaView();
     const signal = sharedControlWord(substrate.memory, bindings.market_archive_signal());
-    repo = new WorkerCheckpointRepository(scope.indexedDB, message.lease, e2eWriteGate?.afterCompression);
+    repo = new WorkerCheckpointRepository(scope.indexedDB, message.lease, e2eWriteGate?.afterCompression, message.receiptPages as Blob[] | undefined);
     await repo.activate();
 
     const waitAsync = readWaitAsync();
@@ -97,7 +97,8 @@ async function bootstrap(raw: unknown): Promise<void> {
     while (true) {
       const before = readControlWord(signal);
       const chunks: Uint8Array<ArrayBuffer>[] = [];
-      const data = bindings.market_archive_take(chunks);
+      const receipts: Uint8Array<ArrayBuffer>[] = [];
+      const data = bindings.market_archive_take(chunks, receipts);
       if (data === null) {
         const waiting = waitAsync(signal, 0, before);
         if (waiting.async) await waiting.value;
@@ -122,7 +123,7 @@ async function bootstrap(raw: unknown): Promise<void> {
         if (chunks.length === 0) throw new Error("归档任务缺少日终 JSON");
         if (typeof packet.setupJson !== "string" || typeof packet.seed !== "string") throw new Error("归档任务缺少开局参数");
         const setup = parseSetup(JSON.parse(packet.setupJson), "setup");
-        applied = await repo.writeJson(sequence, chunks, { setup, seed: packet.seed });
+        applied = await repo.writeJson(sequence, chunks, { setup, seed: packet.seed }, receipts);
         if (!applied) throw new Error("快速槽写入租约已被替换");
       } catch (error) {
         // 先在共享 Rust 写序列中阻断，再异步通知；后续候选不得越过漏档。
