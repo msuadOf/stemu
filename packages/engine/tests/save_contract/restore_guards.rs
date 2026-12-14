@@ -39,13 +39,9 @@ fn baseline() -> serde_json::Value {
         .clone()
 }
 
-#[test]
-fn restore_preserves_cancelled_plan_revised_below_its_fills() {
-    use engine::plans::{
-        PlanEvent, PlanRevision, PlanStatus, RevisionReason, RevisionRecord, TerminationReason,
-    };
+fn cancelled_plan_wire() -> (engine::plans::PlanId, serde_json::Value) {
+    use engine::plans::{PlanEvent, PlanRevision, RevisionReason, TerminationReason};
     use engine::OrderId;
-    use serde_json::json;
 
     let mut save: engine::session::SaveSlot = serde_json::from_value(baseline()).unwrap();
     let id = save.plans.plan_ids().next().unwrap();
@@ -83,11 +79,18 @@ fn restore_preserves_cancelled_plan_revised_below_its_fills() {
     save.plans
         .apply(id, PlanEvent::Revised { revision })
         .unwrap();
+    (id, serde_json::to_value(save).unwrap())
+}
+
+#[test]
+fn restore_preserves_cancelled_plan_revised_below_its_fills() {
+    use engine::plans::{PlanStatus, RevisionReason, RevisionRecord, TerminationReason};
+
     let cancelled = PlanStatus::Terminated {
         reason: TerminationReason::Cancelled,
     };
 
-    let wire = serde_json::to_value(save).unwrap();
+    let (id, wire) = cancelled_plan_wire();
     let parsed = decode_save_slot(
         &serde_json::to_vec(&wire).unwrap(),
         &SaveDecodeLimits::default(),
@@ -106,7 +109,13 @@ fn restore_preserves_cancelled_plan_revised_below_its_fills() {
             reason: RevisionReason::SignalShift,
         })
     );
+}
 
+#[test]
+fn cancelled_plan_rejects_inconsistent_status_and_execution() {
+    use serde_json::json;
+
+    let (_, wire) = cancelled_plan_wire();
     for (field, value) in [
         ("status", json!("Active")),
         ("target", json!({"ShareCount": 0})),
@@ -132,6 +141,13 @@ fn restore_preserves_cancelled_plan_revised_below_its_fills() {
             "损坏的 {field} 应以 fault2144 拒绝"
         );
     }
+}
+
+#[test]
+fn cancelled_plan_rejects_inconsistent_review_and_opening_day() {
+    use serde_json::json;
+
+    let (_, wire) = cancelled_plan_wire();
     for (field, value) in [
         ("last_review_trading_day", json!(0)),
         ("last_review_signal_score_bp", json!(0)),
@@ -148,7 +164,13 @@ fn restore_preserves_cancelled_plan_revised_below_its_fills() {
     let mut corrupt = wire.clone();
     corrupt["plans"]["plans"][0]["Investor"]["created_trading_day"] = json!(2);
     assert_decode_rejects_with_fault2080(&corrupt);
+}
 
+#[test]
+fn cancelled_plan_rejects_inconsistent_revision_history() {
+    use serde_json::json;
+
+    let (_, wire) = cancelled_plan_wire();
     for (version, revision_version, revision_day) in [(1, 1, 1), (2, 2, 2), (2, 3, 1)] {
         let mut corrupt = wire.clone();
         let plan = &mut corrupt["plans"]["plans"][0]["Investor"];
