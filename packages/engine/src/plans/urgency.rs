@@ -189,7 +189,8 @@ fn validate_inputs(inputs: &UrgencyInputs) -> Result<(), UrgencyError> {
         ("return_30min_bp", inputs.return_30min_bp),
         ("return_1min_bp", inputs.return_1min_bp),
     ] {
-        if value.is_some_and(|bp| !(-10_000..=10_000).contains(&bp)) {
+        // 收益率下限为 -100%，上涨超过一倍仍是有效观测。
+        if value.is_some_and(|bp| bp < -10_000) {
             return Err(UrgencyError::InvalidInput {
                 field,
                 value: i64::from(value.unwrap_or_default()),

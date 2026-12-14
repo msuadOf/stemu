@@ -304,3 +304,16 @@ fn urgency_policy_is_versioned_and_round_trips() {
     assert_eq!(decoded, policy);
     assert_eq!(decoded.policy_version, 1);
 }
+
+#[test]
+fn archive_growth_long_run_positive_return_is_not_a_drawdown() {
+    let mut inputs = base_urgency_inputs();
+    inputs.return_30min_bp = Some(20_000);
+    inputs.return_1min_bp = Some(10_001);
+    assert_eq!(
+        assess_urgency(&inputs, &Default::default()).unwrap().pause,
+        PauseAssessment::Clear
+    );
+    inputs.return_1min_bp = Some(-10_001);
+    assert!(assess_urgency(&inputs, &Default::default()).is_err());
+}
