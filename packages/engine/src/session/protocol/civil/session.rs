@@ -1482,6 +1482,29 @@ mod rollback_tests {
     }
 
     #[test]
+    fn settled_protocol_drops_consumed_world_reports() {
+        let mut setup = crate::session::protocol::civil::publication_tests::setup();
+        setup.start_date = crate::CivilDate::from_iso("2030-01-02").unwrap();
+        let mut session = ProtocolSession::new(setup, 77).unwrap();
+        for _ in 0..3 {
+            while !session.civil_day_ready().unwrap() {
+                session.step_frame().unwrap();
+            }
+            let tick = session.tick();
+            session.end_civil_day_update().unwrap();
+            let driver = session
+                .game()
+                .runtime_driver_for_test()
+                .unwrap()
+                .lock()
+                .unwrap();
+            let reports = driver.world_report_log();
+            assert_eq!(reports.len(), 1, "日结后只保留最后一个提交点");
+            assert_eq!(reports[0].tick, tick);
+        }
+    }
+
+    #[test]
     fn durable_archive_releases_body_and_preserves_baseline_key() {
         let mut setup = crate::session::protocol::civil::publication_tests::setup();
         setup.start_date = crate::CivilDate::from_iso("2030-01-05").unwrap();
