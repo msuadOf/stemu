@@ -97,7 +97,9 @@ import {
   TradesPanel,
   type UserPanelProps,
 } from "./app/LocalRefreshViews.tsx";
-import { SettingsCenter } from "./app/SettingsCenter.tsx";
+import { NewGameAdvancedSettings, SettingsCenter } from "./app/SettingsCenter.tsx";
+import { reportFrequencyDraftOf } from "./app/new-game-setup.ts";
+import type { ReportFrequencyDraft } from "./components/report-frequency.ts";
 import { RenderFpsReadout } from "./ui/RenderFpsReadout.tsx";
 
 const PLAYER_ACCOUNT_KEY = "0";
@@ -168,6 +170,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const [startDateDraft, setStartDateDraft] = useState(sessionSetup.start_date);
   const [priceCageEnabledDraft, setPriceCageEnabledDraft] = useState(sessionSetup.config.price_cage_enabled);
   const [floatAllocationDraft, setFloatAllocationDraft] = useState(sessionSetup.float_allocation);
+  const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(sessionSetup));
   const [initialAllocation, setInitialAllocation] = useState<InitialAllocation | null>(null);
   const [startDateError, setStartDateError] = useState<string | null>(null);
   const [speedMetrics, setSpeedMetrics] = useState<SpeedMetrics | null>(null);
@@ -183,6 +186,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   pausePreferencesRef.current = { pauseAfterClose, pauseBeforeOpen };
   const activeSetupRef = useRef(activeSetup);
   activeSetupRef.current = activeSetup;
+  // 读档或新局生效后，新游戏草稿的财报频率与当前局对齐（与其它新局草稿的同步口径一致）。
+  useEffect(() => { setReportFrequencyDraft(reportFrequencyDraftOf(activeSetup)); }, [activeSetup]);
   const [quickTrading] = useState(() => new QuickTrading({ setup: () => activeSetupRef.current, snapshot: () => store.getState().snapshot.snapshot, autoAllowed: () => store.getState().settings.running || TRADING_E2E_MODE, submit: async (intent) => { const host = hostRef.current; if (!host) throw new Error("游戏引擎尚未就绪"); await host.submitIntent(intent); } }));
   const stopStartupRef = useRef<() => Promise<void>>(async () => {});
   const dayEndFileTargetRef = useRef<DayEndFileTarget | null>(null);
@@ -491,7 +496,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     isSharedMarket: startupTarget.kind === "remote", restorePolicy: startup.restorePolicy(startupTarget),
     sessionReplacementGateRef, saveSelectionGenerationRef, dayEndFileTargetRef, playerOrderRefreshGateRef,
     speedMetricsLoadInProgressRef, speedMetricsRequestGateRef, fatalHostErrorRef,
-    activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, loadFromFile, selectDayEndFileTarget, getQuickArchive,
+    activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, reportFrequencyDraft, loadFromFile, selectDayEndFileTarget, getQuickArchive,
     resetMarketHistory, configureMarketTiming, refreshPlayerOrders, clearPlayerOrders, setNotice, setError, setReady, pendingSessionNoticeRef, setSessionSetup,
     setActiveSetup, setStartDateDraft, setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setStartDateError, setSpeedMetricsPollingGeneration,
     setSpeedMetrics, setSpeedMetricsError });
@@ -790,6 +795,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             <PriceCageInput enabled={priceCageEnabledDraft} onChange={setPriceCageEnabledDraft} />
             <FloatAllocationInput value={floatAllocationDraft} onChange={setFloatAllocationDraft} />
             <InitialAllocationSummary allocation={initialAllocation} />
+            <NewGameAdvancedSettings reportFrequency={reportFrequencyDraft} onReportFrequencyChange={setReportFrequencyDraft} />
             <Button onClick={handleNewGame}>创建新游戏</Button>
           </section>}
             session={<><RuntimeDiagnostics /><ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} /></>}

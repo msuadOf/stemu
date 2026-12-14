@@ -5,7 +5,7 @@ import { createElement, type ComponentProps } from "react";
 import { Provider } from "react-redux";
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { store } from "../store/store.ts";
-import { SettingsCenter, type SettingsCenterProps } from "./SettingsCenter.tsx";
+import { NewGameAdvancedSettings, SettingsCenter, type SettingsCenterProps } from "./SettingsCenter.tsx";
 import { UNWIRED_NEW_GAME_SWITCHES } from "./settings-catalog.ts";
 
 afterEach(cleanup);
@@ -41,7 +41,6 @@ test("按生效范围分组，并如实标注运行中、本机与仅新局", { 
   assert.ok(within(newGame).getByText("仅新游戏生效"));
   assert.ok(within(newGame).getByRole("region", { name: "新游戏" }));
   assert.ok(within(newGame).getByRole("button", { name: "创建新游戏" }));
-  assert.match(view.getByText(/尚未接入对应配置装配/).textContent ?? "", new RegExp(UNWIRED_NEW_GAME_SWITCHES[0]));
 });
 
 test("运行控制与显示偏好回调到对应入口", { timeout: 10000 }, () => {
@@ -63,4 +62,18 @@ test("共享市场没有本地读档入口，保留 Server 说明", { timeout: 1
   assert.equal(remote.view.queryByRole("button", { name: "读取本地进度" }), null);
   assert.ok(remote.view.getByText(/共享市场日终档案由 Server 保存/));
   assert.equal((remote.view.getByRole("checkbox", { name: "收盘后暂停复盘" }) as HTMLInputElement).disabled, true);
+});
+
+test("新游戏高级设置默认收起，摘要显示当前选择；展开可改财报频率并如实列出未接入项", { timeout: 10000 }, () => {
+  const changes: unknown[] = [];
+  const view = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Quarterly", onReportFrequencyChange: (value) => { changes.push(value); } }));
+  const details = view.container.querySelector("details.new-game-advanced") as HTMLDetailsElement;
+  assert.equal(details.open, false);
+  assert.equal(view.container.querySelector("summary")!.textContent, "高级设置 · 季度财报（默认）");
+  fireEvent.change(view.getByLabelText("财报公开频率"), { target: { value: "Monthly" } });
+  assert.deepEqual(changes, ["Monthly"]);
+  assert.match(view.getByText(/暂不提供开关/).textContent ?? "", new RegExp(UNWIRED_NEW_GAME_SWITCHES[0]));
+  cleanup();
+  const monthly = render(createElement(NewGameAdvancedSettings, { reportFrequency: "Monthly", onReportFrequencyChange() {} }));
+  assert.equal(monthly.container.querySelector("summary")!.textContent, "高级设置 · 月度财报（排期未选）");
 });

@@ -34,3 +34,11 @@
 .desktop-terminal[data-view="settings"] .user-panel > .settings-center { grid-column: 1 / -1; }
 .desktop-terminal[data-view="settings"] .settings-center .mobile-user-overview,
 .desktop-terminal[data-view="settings"] .settings-center .mobile-game-state { display: block; }
+
+/* 新游戏高级设置：默认收起。 */
+.new-game-advanced { border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); }
+.new-game-advanced > summary { min-height: var(--control-h-lg); padding: 0 var(--space-3); line-height: var(--control-h-lg); color: var(--color-text); cursor: pointer; }
+.new-game-advanced[open] > summary { border-bottom: 1px solid var(--color-divider); }
+.new-game-advanced > fieldset, .new-game-advanced > .settings-unwired { margin: var(--space-3); }
+.new-game-advanced fieldset { border: 0; padding: 0; }
+.new-game-advanced p { color: var(--color-text-muted); font-size: var(--font-size-xs); line-height: 1.6; }

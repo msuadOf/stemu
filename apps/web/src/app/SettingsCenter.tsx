@@ -3,6 +3,8 @@ import { AccountOverview, ChartAttribution, DataManagement, GameStateControls, t
 import { ScopeTag, Segmented, SettingRow, SettingsGroup } from "../ui/primitives.tsx";
 import type { IndicatorDataSource } from "../store/store.ts";
 import { UNWIRED_NEW_GAME_SWITCHES } from "./settings-catalog.ts";
+import { ReportFrequencyInput } from "../components/ReportFrequencyInput.tsx";
+import type { ReportFrequencyDraft } from "../components/report-frequency.ts";
 import "./settings-center.css";
 
 type Theme = "light" | "dark";
@@ -19,6 +21,22 @@ export interface SettingsCenterProps {
   readonly newGame: ReactNode;
   /** 运行日志、返回启动选择等会话级操作。 */
   readonly session: ReactNode;
+}
+
+/**
+ * 新游戏高级设置：默认收起，按默认配置创建；展开后可修改。
+ * 摘要行显示当前选择，避免收起时看不到非默认值。
+ */
+export function NewGameAdvancedSettings({ reportFrequency, onReportFrequencyChange }: { reportFrequency: ReportFrequencyDraft; onReportFrequencyChange: (value: ReportFrequencyDraft) => void }) {
+  const summary = reportFrequency === "Quarterly" ? "季度财报（默认）" : reportFrequency === "Monthly" ? "月度财报（排期未选）" : "月度财报";
+  return <details className="new-game-advanced">
+    <summary>高级设置 · {summary}</summary>
+    <ReportFrequencyInput value={reportFrequency} onChange={onReportFrequencyChange} />
+    <div className="settings-unwired">
+      <ScopeTag scope="unsupported" />
+      <p>{UNWIRED_NEW_GAME_SWITCHES.join("、")}：SessionSetup 已有对应字段，但 Web 本地新局还没有经确认的公司系统默认配置，暂不提供开关。</p>
+    </div>
+  </details>;
 }
 
 /**
@@ -46,10 +64,6 @@ export function SettingsCenter(props: SettingsCenterProps) {
     </SettingsGroup>
     <SettingsGroup title="新游戏设置" scope="new-game" description="以下选项只在点击“创建新游戏”时写入新局设置，并随存档固化；不改变当前局。" className="settings-new-game">
       {props.newGame}
-      <div className="settings-unwired">
-        <ScopeTag scope="unsupported" />
-        <p>{UNWIRED_NEW_GAME_SWITCHES.join("、")}：SessionSetup 已有对应字段，但当前 Web 本地新局尚未接入对应配置装配，因此不提供开关。</p>
-      </div>
     </SettingsGroup>
     <SettingsGroup title="会话与诊断" className="settings-session">
       {props.session}

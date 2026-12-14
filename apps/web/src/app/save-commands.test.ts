@@ -24,7 +24,7 @@ function fixture(archive = commandDayEndArchiveFixture()) {
     dayEndFileTargetRef: { current: null }, playerOrderRefreshGateRef: { current: new PlayerOrderRefreshGate() },
     speedMetricsLoadInProgressRef: { current: false }, speedMetricsRequestGateRef: { current: new SpeedMetricsRequestGate() },
     fatalHostErrorRef: { current: (value) => { calls.push(`fatal:${String(value)}`); } },
-    activeSetup: DEFAULT_SETUP, startDateDraft: "2031-02-03", priceCageEnabledDraft: false, floatAllocationDraft: DEFAULT_SETUP.float_allocation,
+    activeSetup: DEFAULT_SETUP, startDateDraft: "2031-02-03", priceCageEnabledDraft: false, floatAllocationDraft: DEFAULT_SETUP.float_allocation, reportFrequencyDraft: "Quarterly",
     loadFromFile: async beforeRead => { await beforeRead?.(); return archive; }, selectDayEndFileTarget: async () => ({ write: async () => { calls.push("file-write"); } }),
     getQuickArchive: () => ({ load: async () => archive }), resetMarketHistory: () => { calls.push("history"); },
     configureMarketTiming: setup => { assert.deepEqual(setup, archive.setup); calls.push("timing"); },
@@ -227,6 +227,15 @@ test("新局日期错误不进入替换；合法新局只请求重建并保留�
   assert.equal(f.setup()?.start_date, "2031-02-03"); assert.equal(f.setup()?.config.price_cage_enabled, false);
   assert.deepEqual(f.setup()?.float_allocation, f.ports.floatAllocationDraft);
   let reads = 0; assert.equal(await f.ports.initialSaveSourceRef.current.read(async () => { reads++; return f.archive; }), null); assert.equal(reads, 0);
+});
+
+test("月报排期未选时新局显式拒绝，不进入替换；选定排期后写入新局设置", { timeout: 10000 }, async () => {
+  const f = fixture(); f.ports.reportFrequencyDraft = "Monthly"; await createSaveCommands(f.ports).newGame();
+  assert.equal(f.setup(), null); assert.equal(f.ports.saveSelectionGenerationRef.current, 0);
+  assert.match(f.notices.at(-1)!, /新游戏设置不完整：请明确选择月报排期/);
+  const monthly = { Monthly: { schedule: { Preset: { preset: "TenthDayEvening", delay: "None" } } } } as const;
+  f.ports.reportFrequencyDraft = monthly; await createSaveCommands(f.ports).newGame();
+  assert.deepEqual(f.setup()?.report_frequency, monthly);
 });
 
 test("新局使旧日终写入失效，并等待写入退出后才请求重建", { timeout: 10000 }, async () => {

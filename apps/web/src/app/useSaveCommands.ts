@@ -15,6 +15,8 @@ import { validateDayEndArchive } from "../save/day-end-candidate.ts";
 import type { SpeedMetricsRequestGate } from "../host/speed.ts";
 import { store, clearAutoOrders } from "../store/store.ts";
 import { parseStartDate, setupWithStartDate } from "../components/start-date.ts";
+import type { ReportFrequencyDraft } from "../components/report-frequency.ts";
+import { applyNewGameDrafts } from "./new-game-setup.ts";
 import type { InitialAllocation } from "../host/initial-allocation.ts";
 
 export interface SaveCommandPorts {
@@ -35,6 +37,7 @@ export interface SaveCommandPorts {
   startDateDraft: string;
   priceCageEnabledDraft: boolean;
   floatAllocationDraft: FloatAllocation;
+  reportFrequencyDraft: ReportFrequencyDraft;
   loadFromFile(beforeRead?: () => Promise<void>): Promise<StrictSaveEnvelope | null>;
   selectDayEndFileTarget(): Promise<DayEndFileTarget | null>;
   getQuickArchive(): { load(): Promise<StrictSaveEnvelope | null> };
@@ -63,7 +66,7 @@ export function createSaveCommands(ports: SaveCommandPorts) {
   const {
     hostRef, initialSaveSourceRef, dayEndPersistenceRef, autoOrderMgrRef, sessionReplacementGateRef, restorePolicy,
     saveSelectionGenerationRef, dayEndFileTargetRef, playerOrderRefreshGateRef, speedMetricsLoadInProgressRef,
-    speedMetricsRequestGateRef, fatalHostErrorRef, activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft,
+    speedMetricsRequestGateRef, fatalHostErrorRef, activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, reportFrequencyDraft,
     loadFromFile, selectDayEndFileTarget, getQuickArchive, resetMarketHistory, configureMarketTiming, refreshPlayerOrders,
     clearPlayerOrders, setNotice, setError, setReady, pendingSessionNoticeRef, setSessionSetup, setActiveSetup, setStartDateDraft,
     setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setStartDateError, setSpeedMetricsPollingGeneration, setSpeedMetrics,
@@ -275,6 +278,13 @@ export function createSaveCommands(ports: SaveCommandPorts) {
       return;
     }
     setStartDateError(null);
+    let nextSetup: SessionSetup;
+    try {
+      nextSetup = applyNewGameDrafts(setupWithStartDate(activeSetup, result.value), { priceCageEnabled: priceCageEnabledDraft, floatAllocation: floatAllocationDraft, reportFrequency: reportFrequencyDraft });
+    } catch (draftError) {
+      setNotice(`新游戏设置不完整：${draftError instanceof Error ? draftError.message : String(draftError)}`);
+      return;
+    }
     const newGameGeneration = sessionReplacementGateRef.current.begin();
     if (newGameGeneration === null) { setNotice("上一项读档或新局操作尚未结束，请稍后再试"); return; }
     try {
@@ -288,11 +298,7 @@ export function createSaveCommands(ports: SaveCommandPorts) {
       clearPlayerOrders();
       setError(null);
       setReady(false);
-      setSessionSetup({
-        ...setupWithStartDate(activeSetup, result.value),
-        config: { ...activeSetup.config, price_cage_enabled: priceCageEnabledDraft },
-        float_allocation: floatAllocationDraft,
-      });
+      setSessionSetup(nextSetup);
       pendingSessionNoticeRef.current = `已按 ${result.value} 创建新模拟会话`;
       setNotice("正在创建新模拟会话；新宿主就绪后将确认创建结果。");
     } finally {
