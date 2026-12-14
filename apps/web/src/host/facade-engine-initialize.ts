@@ -1,3 +1,4 @@
+import { readWasmTombstone } from "./wasm-tombstone.ts";
 import { validateDayEndArchive } from "../save/day-end-candidate.ts";
 import { decompressArchive, type InitialArchive } from "../save/quick-start.ts";
 import type { FacadeSlotLayout, FacadeThreadConfiguration } from "./facade-thread-binding.ts";
@@ -80,6 +81,7 @@ export function createFacadeEngineInitializer(options: {
   let setup: unknown;
   let restoring = false;
   let current: FacadeSubstrate | undefined;
+  let primaryAddress: number | undefined;
   let ownedPort: MessagePort | undefined;
   let clearPrepared: (() => void) | undefined;
   let handshake: ReturnType<typeof createFacadePrimaryHandshake> | undefined;
@@ -139,6 +141,7 @@ export function createFacadeEngineInitializer(options: {
         const primary = loaded.glue.wasm_tombstone_init_primary();
         trace("WASM 已实例化，登记线程状态");
         await handshake.registerDeath(primary);
+        primaryAddress = (primary as { primary: { address: number } }).primary.address;
         if (disposed) throw new Error("DEAD 登记后实例已 dispose");
         let waitAbort: WasmWaitAbortLayout | undefined;
         let waitDeath: WasmWaitDeathLayout | undefined;
@@ -201,6 +204,16 @@ export function createFacadeEngineInitializer(options: {
       } catch (error) {
         if (receivedPort !== undefined && receivedPort !== ownedPort) receivedPort.close();
         dispose(); throw error;
+      }
+    },
+    crashContext() {
+      if (!current || primaryAddress === undefined) return {};
+      const { memory } = current;
+      const memoryBytes = memory.buffer.byteLength;
+      try {
+        return { memoryBytes, tombstone: readWasmTombstone(memory, primaryAddress, 0) };
+      } catch (error) {
+        return { memoryBytes, tombstoneReadError: String(error) };
       }
     },
     requireConfigured(): { readonly substrate: FacadeSubstrate; readonly setup: unknown; readonly restoring: boolean } {

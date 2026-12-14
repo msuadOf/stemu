@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
+import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { createRuntimeLog } from "./runtime-log.ts";
 import { buildErrorFeedback } from "./error-details.ts";
 
@@ -13,7 +14,7 @@ test("日志在页面突然终止前就已保存，重新打开能看见最后�
     window.dispatchEvent(new ErrorEvent("error", { message: "图表更新失败", filename: "https://example.org/assets/chart.js", lineno: 15, colno: 9 }));
     const reopened = createRuntimeLog(window);
     expect(reopened.previous).toContain("第 3 个交易日");
-    expect(reopened.previous).toContain("tick 30601");
+    expect(reopened.previous).toContain("日内 1 秒");
     expect(reopened.previous).toContain("chart.js:15:9");
     expect(reopened.previous).toContain("图表更新失败");
   } finally { stop(); }
@@ -31,7 +32,7 @@ test("详细模式逐批输出，可关闭，普通模式不按每批写入存�
   expect(output).not.toHaveBeenCalled();
   log.setVerbose(true);
   apply(3); apply(4);
-  expect(output.mock.calls.flat().join(" ")).toMatch(/tick 3.*tick 4/);
+  expect(output.mock.calls.flat().join(" ")).toMatch(/日内 3 秒.*日内 4 秒/);
   expect(createRuntimeLog(window).verbose).toBe(true);
   log.setVerbose(false);
   output.mockClear();
@@ -53,11 +54,12 @@ test("存储不可用时仍能记录未处理的 Promise 错误，卸载后停�
   expect(log.text()).toEqual(previous);
 });
 
-test("Worker 的文件行列出现在反馈里，链接参数不进入反馈", () => {
+test("Worker 的文件行列出现在反馈里，保留原始链接参数", () => {
   const report = buildErrorFeedback({code:"WASM_WORKER_EVENT", where:"engine", message:"异常",
     cause: { filename:"https://example.org/assets/engine.js?token=private", lineno:22, colno:7 }});
-  expect(report).toContain("engine.js:22:7");
-  expect(report).not.toContain("private");
+  expect(report).toContain('"lineno": 22');
+  expect(report).toContain('"colno": 7');
+  expect(report).toContain("private");
 });
 
 test("持续运行不会用行情挤掉最近一次异常，错误显示最新 tick 而非上次采样值", () => {
@@ -68,7 +70,7 @@ test("持续运行不会用行情挤掉最近一次异常，错误显示最新 t
   for (let index = 0; index < 90; index++) log.record("后续事件 " + index);
   const saved = createRuntimeLog(window).previous;
   expect(saved).toContain("模拟图表错误");
-  expect(saved).toContain("tick 7");
+  expect(saved).toContain("日内 7 秒");
   expect(saved).toContain("后续事件 89");
   expect(saved).not.toContain("后续事件 0\n");
 });
@@ -79,5 +81,23 @@ test("调用位置保留 JavaScript 行列和 WASM 指令偏移", () => {
   const report = buildErrorFeedback({ code: "UI_RENDER_FAILED", where: "render-app.React", message: error.message, cause: error });
   expect(report).toContain("game.js:52:17");
   expect(report).toContain("wasm-function[71]:0x33ff");
-  expect(report).not.toContain("example.org");
+  expect(report).toContain("example.org");
+});
+
+test("第九天异常按日内秒数显示，跨日从零开始", () => {
+  const log = createRuntimeLog(window);
+  log.market({ day: 8, tick: 122400, seq: 1 }, "baseline");
+  log.market({ day: 8, tick: 123546, seq: 949357 }, "tick-batch");
+  log.failure("unreachable");
+  expect(log.text()).toContain("第 9 个交易日 · 日内 0 秒");
+  expect(log.text()).toContain("第 9 个交易日 · 日内 1146 秒 · seq 949357");
+});
+
+test("短交易日沿用游戏时钟的阶段比例，收盘后下一天从零秒开始", () => {
+  const log = createRuntimeLog(window);
+  const setup = { ...DEFAULT_SETUP, ticks_per_day: 30, auction_ticks: 9, closing_auction_ticks: 3 };
+  log.market({ day: 1, tick: 39, seq: 51 }, "baseline", setup);
+  expect(log.progress).toBe("第 2 个交易日 · 日内 900 秒 · seq 51");
+  log.market({ day: 2, tick: 60, seq: 63 }, "civil-update", setup);
+  expect(log.progress).toBe("第 3 个交易日 · 日内 0 秒 · seq 63");
 });

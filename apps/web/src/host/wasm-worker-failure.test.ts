@@ -638,3 +638,24 @@ test("非结构化原生标量说明保留已读 primitive message", () => {
   postFailure("wasm-worker.step", Object.assign(new Date("2030-01-02T00:00:00Z"), { message: "原故障必须可见" }));
   assert.match(String((posted[0] as Record<string, unknown>).message), /原故障必须可见/);
 });
+
+test("行情推进发生 WASM trap 时，跨 Worker 保留原始堆栈和操作", () => {
+  posted.length = 0;
+  // 最小真实 WASM 模块，导出的 run 函数只有 unreachable 指令。
+  const module = new WebAssembly.Module(Uint8Array.of(
+    0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 3,2,1,0, 7,7,1,3,114,117,110,0,0, 10,5,1,3,0,0,11,
+  ));
+  const { run } = new WebAssembly.Instance(module).exports;
+  assert.equal(typeof run, "function");
+  let stack: string | undefined;
+  try { (run as () => void)(); } catch (trap) {
+    assert.ok(trap instanceof WebAssembly.RuntimeError);
+    stack = trap.stack;
+    postFailure("wasm-worker.market-runner", trap);
+  }
+  assert.match(stack!, /wasm:\/\/wasm\//);
+  const failure = parseWorkerFailure(posted[0]);
+  assert.equal(failure.code, "WASM_RUNTIME_TRAP");
+  assert.equal((failure.cause as Error).stack, stack);
+  assert.equal((failure.context as { operation: string }).operation, "market_runner_turn");
+});

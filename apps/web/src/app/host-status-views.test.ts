@@ -68,7 +68,7 @@ test("spawn failure 报告逐条显示结构化详情，与 fatal 同时可见�
   }
   assert.match(html, /requestId/);
   assert.match(html, /复制错误反馈/);
-  assert.doesNotMatch(html, /private-value/);
+  assert.match(html, /private-value/);
   assert.match(html, /fatal错误/);
   const view = render(createElement(views.HostSpawnFailureReport, props));
   fireEvent.click(view.getByRole("button", { name: "关闭报告" }));

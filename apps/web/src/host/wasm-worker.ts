@@ -248,6 +248,16 @@ function optionalNpcDecisionTrace(wasm: typeof import("../../wasm-pkg/web_wasm.j
 }
 
 export function postFailure(where: string, error: unknown): void {
+  if (where === "wasm-worker.market-runner" && error instanceof WebAssembly.RuntimeError) {
+    // trap 后只读已发布的共享内存，不再调用 Rust 查询故障位置。
+    postFailureDetails(where, {
+      code: "WASM_RUNTIME_TRAP", where, message: error.message,
+      cause: { name: error.name, message: error.message, stack: error.stack, cause: error.cause },
+      context: { operation: "market_runner_turn", generation: slot.readGeneration(), last_committed_tick: "unknown", ...engineInitializer.crashContext() },
+      recoverable: false,
+    });
+    return;
+  }
   const failure = workerFailureDetails(error, where);
   postFailureDetails(where, failure);
 }

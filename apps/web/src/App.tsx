@@ -1,4 +1,3 @@
-import { redactFeedbackText } from "./app/error-details.ts";
 import { runtimeLog } from "./app/runtime-log.ts";
 import { RuntimeDiagnostics } from "./app/RuntimeDiagnostics.tsx";
 import { applyBaselineEffects } from "./app/baseline-effects.ts";
@@ -337,7 +336,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         return company.prepareBaseline({ civilDate: baseline.civilDate, revision: baseline.revision, seq: protocolState.snapshot.seq, catalogResolver: baseline.catalogResolver }, companyGeneration);
       },
       onBaseline(protocolState, baseline) {
-        runtimeLog?.market(protocolState.snapshot, "baseline");
+        runtimeLog?.market(protocolState.snapshot, "baseline", activeSetupRef.current);
         const resync = checkpointGeneration === baseline.generation && baseline.continuation !== true;
         applyBaselineEffects(baseline.continuation === true, {
           replaceSession() {
@@ -361,7 +360,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         }
       },
       onApplied(reduction, metadata) {
-        runtimeLog?.market(reduction.state.snapshot, reduction.update.kind);
+        runtimeLog?.market(reduction.state.snapshot, reduction.update.kind, activeSetupRef.current);
         const companyCoordinator = companyCoordinatorRef.current;
         if (reduction.update.kind === "tick-batch") {
           for (const frame of reduction.update.frames) companyCoordinator?.acceptFrame(frame, metadata);
@@ -375,17 +374,18 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
           });
           const { generation: civilGeneration, tick: settledTick, seq: settledSeq } = reduction.state.cursor;
           const settledDate = reduction.update.update.boundary.settled_date;
+          const completedDays = Math.floor(settledTick / activeSetupRef.current.ticks_per_day);
           const waitCheckpointIdle = host.waitCheckpointIdle?.bind(host);
           if (dayEndFileTargetRef.current === null && waitCheckpointIdle !== undefined) {
             void waitCheckpointIdle().then(() => {
               if (host === hostRef.current && checkpointGeneration === civilGeneration) {
-                runtimeLog?.record(`快速槽写入完成 · ${settledDate} · tick ${settledTick} · seq ${settledSeq}`);
+                runtimeLog?.record(`快速槽写入完成 · ${settledDate} · 已完成 ${completedDays} 个交易日 · seq ${settledSeq}`);
                 setNotice(`日终存档已更新（浏览器快速槽） · ${settledDate}`);
               }
             }, (saveError: unknown) => {
               if (host === hostRef.current && checkpointGeneration === civilGeneration) {
-                const message = `日终存档更新失败：${saveError instanceof Error ? saveError.message : String(saveError)}`;
-                runtimeLog?.failure(redactFeedbackText(message));
+                const message = `${settledDate} 日终存档未确认写入：${saveError instanceof Error ? saveError.message : String(saveError)}`;
+                runtimeLog?.failure(message);
                 setNotice(message);
               }
             });

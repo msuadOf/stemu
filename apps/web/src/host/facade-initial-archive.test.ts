@@ -185,3 +185,20 @@ test("快速槽 gzip Blob 跨线程后直接解压交给 Rust，JS 不解析完�
     assert.deepEqual(f.initializer.requireConfigured().setup, slot.setup);
   } finally { JSON.parse = parse; f.close(); }
 });
+
+test("崩溃诊断从共享内存读取主线程 panic，释放后不保留旧实例", async () => {
+  const f = fixture();
+  try {
+    const { memory } = await f.initializer.initialize({ type: "init", initialArchive: dayEndArchive(), controlPort: f.channel.port2 });
+    assert.deepEqual(f.initializer.crashContext(), { memoryBytes: 65536, tombstone: { state: "absent" } });
+    const bytes = new Uint8Array(memory.buffer, 60000, 256);
+    bytes[10] = 1;
+    const message = new TextEncoder().encode("engine.rs:71");
+    bytes[12] = message.length;
+    bytes.set(message, 16);
+    Atomics.store(new Uint32Array(memory.buffer, 60000, 1), 0, 2);
+    assert.deepEqual(f.initializer.crashContext().tombstone, { state: "live", kind: "panic", message: "engine.rs:71", phase: 0, truncated: false });
+    f.initializer.dispose();
+    assert.deepEqual(f.initializer.crashContext(), {});
+  } finally { f.close(); }
+});

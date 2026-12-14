@@ -37,7 +37,7 @@ test("ProtocolCoordinator cursor 错误保留已知 actual/expected generation�
   });
 });
 
-test("ProtocolCoordinator 真实复制反馈保留公开游标且未知或双 variant 不猜 expected tick", { timeout: 10000 }, () => {
+test("ProtocolCoordinator 真实复制反馈保留原始游标且未知或双 variant 不猜 expected tick", { timeout: 10000 }, () => {
   let failure: HostFailure | undefined;
   const coordinator = new ProtocolCoordinator({ onBaseline: () => {}, onApplied: () => {}, onFailure: (value) => { failure = value; } });
   coordinator.accept({ ...baseline(), generation: "1" });
@@ -47,7 +47,8 @@ test("ProtocolCoordinator 真实复制反馈保留公开游标且未知或双 va
   for (const field of ["tickFrom", "tickTo", "seqFrom", "seqTo", "cursor", "generation", "TickBatch"]) assert.ok(text.includes(field), field);
   assert.match(text, /"tickFrom": 3/);
   assert.match(text, /"seqFrom": 7/);
-  assert.doesNotMatch(text, /PRIVATE_PASSWORD|PRIVATE_SESSION/);
+  assert.match(text, /PRIVATE_PASSWORD/);
+  assert.match(text, /PRIVATE_SESSION/);
   for (const update of [{ unknown: true }, { TickBatch: {}, CivilUpdate: {} }]) {
     coordinator.accept({ ...baseline(), generation: "1" });
     coordinator.accept({ type: "protocol", generation: "2", update, civilDate: null, revision: null });

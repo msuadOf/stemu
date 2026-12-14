@@ -45,11 +45,12 @@ test("正式默认开局连续完成两个交易日并进入第三日", async ({
     }
     if (advancedOnThirdDay) {
       if (!local) break;
-      // 休市自然日也会写档，tick 0 的回执不能算作第一个交易日。通知可能被下一条覆盖。
+      // 休市自然日也会写档，已完成 0 个交易日的回执不能算作第一个交易日。通知可能被下一条覆盖。
       const history = await page.evaluate<string>('localStorage.getItem("stock-game.runtime-log") ?? ""');
-      const receipts = [...history.matchAll(/快速槽写入完成 · (\d{4}-\d{2}-\d{2}) · tick (\d+) · seq (\d+)/g)];
+      const receipts = [...history.matchAll(/快速槽写入完成 · (\d{4}-\d{2}-\d{2}) · 已完成 (\d+) 个交易日 · seq (\d+)/g)];
       const completed = new Set(receipts.map(match => Number(match[2])).filter(value => value > 0));
       if (completed.size === 2 && savedDays.size >= 2) {
+        expect([...completed].sort()).toEqual([1, 2]);
         expect(new Set(receipts.filter(match => Number(match[2]) > 0).map(match => match[1])).size).toBeGreaterThanOrEqual(2);
         break;
       }

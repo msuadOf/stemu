@@ -1,4 +1,6 @@
-import { errorLocation, redactFeedbackText } from "./error-details.ts";
+import { DEFAULT_SETUP } from "../config/defaults.ts";
+import { tradingSecond } from "./quick-trading.ts";
+import { errorLocation } from "./error-details.ts";
 
 const historyKey = "stock-game.runtime-log";
 const verboseKey = "stock-game.verbose";
@@ -13,8 +15,9 @@ export function createRuntimeLog(page: Window) {
   let nextWrite = 0;
   let latestError = "";
   let latest: Progress | undefined;
+  let timing = DEFAULT_SETUP;
   const text = () => [latestError, ...lines].filter(Boolean).join("\n");
-  const describe = ({ day, tick, seq }: Progress) => `第 ${day + 1} 个交易日 · tick ${tick} · seq ${seq}`;
+  const describe = ({ day, tick, seq }: Progress) => `第 ${day + 1} 个交易日 · 日内 ${Math.floor(tradingSecond(tick % timing.ticks_per_day, timing))} 秒 · seq ${seq}`;
   function storageFailed(error: unknown) {
     storageError = "运行日志无法保存到浏览器，仅在本页可用。" + String(error);
     console.warn(storageError);
@@ -41,7 +44,8 @@ export function createRuntimeLog(page: Window) {
     if (immediate || performance.now() >= nextWrite) flush();
   }
 
-  function market(snapshot: Progress, kind: string) {
+  function market(snapshot: Progress, kind: string, setup = DEFAULT_SETUP) {
+    timing = setup;
     // 只复制三个数字，不保留整份 snapshot。
     latest = { day: snapshot.day, tick: snapshot.tick, seq: snapshot.seq };
     const now = performance.now();
@@ -69,12 +73,12 @@ export function createRuntimeLog(page: Window) {
     }
     function onError(event: ErrorEvent) {
       const where = errorLocation({ filename: event.filename, lineno: event.lineno, colno: event.colno });
-      report(["页面异常", redactFeedbackText(event.message), where, errorLocation(event.error)].filter(Boolean).join("\n"));
+      report(["页面异常", event.message, where, errorLocation(event.error)].filter(Boolean).join("\n"));
     }
     function onRejection(event: PromiseRejectionEvent) {
       const reason: unknown = event.reason;
       const message = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "非 Error 异常";
-      report(["未处理的 Promise 异常", redactFeedbackText(message), errorLocation(reason)].filter(Boolean).join("\n"));
+      report(["未处理的 Promise 异常", message, errorLocation(reason)].filter(Boolean).join("\n"));
     }
     page.addEventListener("error", onError);
     page.addEventListener("unhandledrejection", onRejection);
@@ -88,6 +92,7 @@ export function createRuntimeLog(page: Window) {
 
   return {
     previous, listen, market, text, record, failure,
+    get progress() { return latest && describe(latest); },
     get storageError() { return storageError; },
     get verbose() { return verbose; },
     setVerbose(enabled: boolean) {
