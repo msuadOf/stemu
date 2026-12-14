@@ -100,7 +100,7 @@ test("分时与权威日 K 切换清旧数据，窗口只裁剪输入日 K", { t
   const f = fixture();
   f.runtime.updatePrice(points, candles, 10, "分时", 2);
   assert.deepEqual(f.series[0].data, [{ time: 0, value: 10 }, { time: 1, value: 12 }]);
-  assert.deepEqual(f.series[0].options, { color: "#d81e06" });
+  assert.deepEqual(f.series[0].options, { color: "#ef3f49" });
   f.runtime.updatePrice(points, candles, 10, "日K", 2);
   assert.deepEqual(f.series[0].data, []);
   assert.deepEqual(f.series[1].data, candles.slice(-2));

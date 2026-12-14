@@ -28,9 +28,11 @@
   --color-accent-soft: #e8f0fd;
   --color-focus: #126fd1;
 
-  /* 颜色：行情语义（红涨绿跌）。图形与文字分开，满足 WCAG 2.2 AA。 */
-  --color-rise: #d81e06;
-  --color-fall: #009944;
+  /* 颜色：行情语义（红涨绿跌）。图形、文字、白字价签底色三者分开，满足 WCAG 2.2 AA（DESIGN.md Colors）。 */
+  --color-rise: #ef3f49;
+  --color-fall: #009b22;
+  --color-rise-label: #c21807;
+  --color-fall-label: #007a36;
   --color-rise-text: #c21807;
   --color-fall-text: #007a36;
   --color-rise-soft: #fdecea;
@@ -119,6 +121,8 @@
 
   --color-rise: #ff6975;
   --color-fall: #46d98b;
+  --color-rise-label: #c21807;
+  --color-fall-label: #006e32;
   --color-rise-text: #ff8b94;
   --color-fall-text: #65e6a0;
   --color-rise-soft: #3a1f25;

@@ -61,7 +61,7 @@ components:
 - **Restraint:** 图表、盘口、逐笔和资金数据不使用阴影、玻璃或大圆角。
 - **Anti-references:** 营销落地页、渐变玻璃卡片、低信息密度后台模板。
 - **Token ownership/runtime mapping:** 本文档记录规范值；运行时语义 token 统一在 `apps/web/src/ui/tokens.css`（`--color-*`、`--space-*`、`--radius-*`、`--font-size-*`、`--control-h-*`、`--chart-*`，含暗色主题）。`apps/web/src/index.css` 的旧变量名（`--bg`、`--card-bg`、`--up` 等）保留为这些 token 的别名，并同时声明在 `[data-theme]` 上以便暗色主题正确求值；新组件只使用语义 token。移动端个股页仍由 `apps/web/src/mobile/MobileStockDetail.css` 的 `--msd-*` 变量拥有。
-- **已知差异（2026-12-14 登记）：** 桌面 `--color-rise` / `--color-fall` 沿用 `#D81E06` / `#009944`（ADR-0007 取值，兼作部分桌面文字色），与本文 `riseGraphic` / `fallGraphic`（`#EF3F49` / `#009B22`，移动端使用）尚未统一；统一前需逐一审计以 `--up` / `--down` 着色的文字对比度，本批未改。
+- **红绿统一（2026-12-14）：** 桌面 `--color-rise` / `--color-fall`（旧名 `--up` / `--down`）改为 `riseGraphic` / `fallGraphic`，只用于图形、边框与非文字标记；文字用 `--color-rise-text` / `--color-fall-text`，白字价签与按钮底色用 `--color-rise-label` / `--color-fall-label`，移动端标题栏用 `--color-brand`（`primary`）。`apps/web/src/ui/tokens-contrast.test.ts` 校验取值与本文一致、亮暗主题对比度达标，并禁止 CSS 把图形色用作文字色或白字底色。
 
 ## Colors
 
