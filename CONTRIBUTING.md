@@ -34,7 +34,9 @@
 - 修复分支：`fix/<scope>-<short-desc>`。
 - 文档：`docs/<short-desc>`。
 
-> ⚠️ 不直接向 `main` 提交。所有改动走 Pull Request。
+代码、测试、脚本和工作流改动默认使用独立 Git worktree，在任务 worktree 内完成修改、验证和 commit。纯文档或协作规范可沿用当前工作区。两种方式都要在 commit 后、合入前 review 完整差异，遵守分支保护并通过 Pull Request 合入。参见[日常 Git 工作流](docs/git/daily-workflow.md)。
+
+每次 push 到远端 `main` 都会[自动构建并部署 WASM 网页](docs/build-and-deployment.md)，包括纯文档改动。
 
 ## 3. 提交信息（Conventional Commits）
 
@@ -62,9 +64,9 @@
 ## 4. Pull Request 流程
 
 1. **开 Issue 先**（除微小改动）：描述问题 / 需求，确认没人已在做。
-2. 从最新的 `main` 切出分支。
+2. 从最新的 `main` 创建任务分支，按第 2 节选择工作区。
 3. 按 TDD 循环开发（红 → 绿 → 重构）。
-4. 本地确保：测试全绿、lint 通过、build 成功。
+4. 在任务工作区完成测试、lint 和构建，提交后对照目标分支 review 全部改动及验证记录。修正后重新提交并复核。
 5. 开 PR，套用 [`PULL_REQUEST_TEMPLATE`](.github/pull_request_template.md)：
    - 关联 Issue
    - 测试清单（说明你为它写了哪些测试）
