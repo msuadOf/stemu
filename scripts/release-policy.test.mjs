@@ -23,18 +23,30 @@ export function assertPerformancePolicy(text) {
   assert.match(text, /node --test --test-timeout=10000/, "性能 workflow 必须保留短 Node 测试");
 }
 
-test("ordinary commits and pull requests trigger no workflow; release alone subscribes to tags", () => {
+test("main 的 push 直接触发 Web，发布标签由 Release 入口处理，PR 和其他分支不自动部署", () => {
   for (const filename of readdirSync(workflows).filter((name) => name.endsWith(".yml"))) {
     const text = workflow(filename);
     assert.doesNotMatch(text, /^  (?:pull_request|pull_request_target|schedule|workflow_run):/m, filename);
     if (filename === "release.yml") {
       assert.match(text, /push:\s+tags: \["v\*", "test-\*"\]/);
       assert.doesNotMatch(text, /branches:/);
+    } else if (filename === "build-web.yml") {
+      const push = text.match(/^  push:\n((?:    [^\n]*\n)+)/m)?.[1];
+      assert.equal(push?.trim(), "branches: [main]", "所有 main 更新都要触发，包括纯文档改动");
+      assert.match(text, /^  workflow_dispatch:/m);
+      assert.match(text, /^  workflow_call:/m);
     } else assert.doesNotMatch(text, /^  push:/m, filename);
   }
   assert.match(workflow("distributions.yml"), /workflow_call:/);
   assert.match(workflow("ci.yml"), /workflow_dispatch:/);
   assert.doesNotMatch(workflow("ci.yml"), /workflow_call:/);
+});
+
+test("连续推送先排队再构建，避免共享构建互相取消或旧网页覆盖新网页", () => {
+  const text = workflow("build-web.yml");
+  assert.match(text, /^concurrency:\s+group: web-pages-\$\{\{ github.ref \}\}\s+cancel-in-progress: false\s+queue: max/m);
+  assert.match(text, /if: inputs.reuse-site != true/);
+  assert.match(text, /needs.build.result == 'success' \|\| inputs.reuse-site == true/);
 });
 
 test("seven independent manual entries cover individual products and all products with Pages", () => {
