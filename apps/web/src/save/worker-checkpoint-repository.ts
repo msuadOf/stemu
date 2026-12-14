@@ -1,13 +1,11 @@
-// 浏览器快速槽的 writer lease；gzip 正文和原读取接口保持兼容。
+import type { PackedQuickStart } from "./quick-start.ts";
 import { OrderedIndexedDbWrite } from "../../../../packages/libos/browser/ordered-indexeddb-write.ts";
-import { CompressedSaveRepository, type SaveCompressionCodec } from "./save-repository.ts";
 import { QUICK_SAVE_KEY, SAVE_DATABASE, SAVE_OBJECT_STORE } from "./save-storage-keys.ts";
-import type { StrictSaveEnvelope } from "./schema/root.ts";
 
 const LEASE_KEY = QUICK_SAVE_KEY + ":writer";
 type WriterRecord = { readonly lease: string; readonly seq: string };
 
-export function chooseCheckpointWrite(previous: unknown, lease: string, sequence: bigint, gzip: string, allowInitialClaim = false) {
+export function chooseCheckpointWrite(previous: unknown, lease: string, sequence: bigint, body: string | PackedQuickStart, allowInitialClaim = false) {
   if (previous === undefined) {
     if (!allowInitialClaim) return null;
   } else {
@@ -18,19 +16,19 @@ export function chooseCheckpointWrite(previous: unknown, lease: string, sequence
     if (previous.lease !== lease || sequence <= BigInt(previous.seq)) return null;
   }
   const next: WriterRecord = { lease, seq: sequence.toString() };
-  return [[LEASE_KEY, next], [QUICK_SAVE_KEY, gzip]] as const;
+  return [[LEASE_KEY, next], [QUICK_SAVE_KEY, body]] as const;
 }
 
 export class WorkerCheckpointRepository {
   private readonly storage: OrderedIndexedDbWrite;
   private readonly factory: IDBFactory;
   private readonly lease: string;
-  private readonly compression: SaveCompressionCodec;
+  private readonly afterCompression?: () => Promise<void>;
   private allowInitialClaim = false;
-  constructor(factory: IDBFactory, lease: string, compression: SaveCompressionCodec) {
+  constructor(factory: IDBFactory, lease: string, afterCompression?: () => Promise<void>) {
     this.factory = factory;
     this.lease = lease;
-    this.compression = compression;
+    this.afterCompression = afterCompression;
     this.storage = new OrderedIndexedDbWrite(factory, SAVE_DATABASE, SAVE_OBJECT_STORE);
   }
 
@@ -44,17 +42,16 @@ export class WorkerCheckpointRepository {
 
   close(): Promise<void> { return this.storage.close(); }
 
-  async write(sequence: bigint, envelope: StrictSaveEnvelope): Promise<boolean> {
-    return this.writeJson(sequence, JSON.stringify(envelope));
-  }
-
-  async writeJson(sequence: bigint, json: string): Promise<boolean> {
-    const codec = new CompressedSaveRepository({
-      getItem: () => { throw new Error("归档副实例只写压缩快速槽"); },
-      setItem: (_key, gzip) => this.storage.change(LEASE_KEY, previous => chooseCheckpointWrite(previous, this.lease, sequence, gzip, this.allowInitialClaim)),
-    }, this.compression, QUICK_SAVE_KEY);
-    const applied = await codec.saveJson(json);
-    if (applied) this.allowInitialClaim = false;
-    return applied;
+  async writeJson(sequence: bigint, json: string, { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">): Promise<boolean> {
+    try {
+      const compressed = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+      await this.afterCompression?.();
+      const body = { setup, seed, compressed };
+      const applied = await this.storage.change(LEASE_KEY, previous => chooseCheckpointWrite(previous, this.lease, sequence, body, this.allowInitialClaim));
+      if (applied) this.allowInitialClaim = false;
+      return applied;
+    } catch (error) {
+      throw new Error(`写入浏览器存档失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
   }
 }

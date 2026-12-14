@@ -221,7 +221,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
         return;
       }
       if (initialSlot !== null && hostSession.loadArchive !== undefined) {
-        if ("json" in initialSlot) throw new Error("当前宿主不支持直接恢复快速槽 JSON");
+        if ("json" in initialSlot || "compressed" in initialSlot) throw new Error("当前宿主不支持直接恢复快速槽 JSON");
         ports.setStartupProgress("正在恢复日终存档");
         await hostSession.loadArchive(host, initialSlot);
       }

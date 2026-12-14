@@ -1,5 +1,5 @@
 import { validateDayEndArchive } from "../save/day-end-candidate.ts";
-import type { InitialArchive } from "../save/quick-start.ts";
+import { decompressArchive, type InitialArchive } from "../save/quick-start.ts";
 import type { FacadeSlotLayout, FacadeThreadConfiguration } from "./facade-thread-binding.ts";
 import type { FacadeArenaView } from "./facade-supervisor.ts";
 import type { FacadeSubstrate } from "./engine-supervisor.ts";
@@ -120,7 +120,7 @@ export function createFacadeEngineInitializer(options: {
         let initialArchive: InitialArchive | null = null;
         if (hasArchive) {
           const received = (options.ownsIncomingArchive === true ? source.initialArchive : structuredClone(source.initialArchive)) as InitialArchive;
-          initialArchive = "json" in received ? received : validateDayEndArchive(received);
+          initialArchive = "json" in received || "compressed" in received ? received : validateDayEndArchive(received);
           setup = initialArchive.setup;
         } else setup = structuredClone(source.setup);
         const isolated = options.isolated();
@@ -171,7 +171,7 @@ export function createFacadeEngineInitializer(options: {
             waitDeath = parseWasmWaitDeathLayout(deathLayout.call(loaded.glue), memory);
           }
         }
-        trace(restoring ? "正在向 Rust 传入日终存档" : "正在创建市场配置");
+        if (!restoring) trace("正在创建市场配置");
         if (initialArchive !== null) {
           const initializeRestore = loaded.glue.facade_slot_init_for_restore_json;
           if (typeof initializeRestore !== "function") throw Object.assign(new Error("facade glue 缺少 String restore topology initializer"), {
@@ -180,7 +180,11 @@ export function createFacadeEngineInitializer(options: {
           const clear = loaded.glue.clear_prepared_restore;
           if (typeof clear !== "function") throw new Error("facade glue 缺少初始档释放接口");
           clearPrepared = clear;
-          const archive = "json" in initialArchive ? initialArchive.json : JSON.stringify(initialArchive);
+          if ("compressed" in initialArchive) trace("正在解压日终存档");
+          const archive = "compressed" in initialArchive ? await decompressArchive(initialArchive.compressed)
+            : "json" in initialArchive ? initialArchive.json : JSON.stringify(initialArchive);
+          if (disposed) throw new Error("日终存档解压后实例已 dispose");
+          trace("正在向 Rust 传入日终存档");
           if (e2eRuntimeGroups === undefined) initializeRestore(archive);
           else initializeRestore(archive, e2eRuntimeGroups);
         } else if (e2eRuntimeGroups === undefined) loaded.glue.facade_slot_init_for_setup(setup);

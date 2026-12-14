@@ -17,7 +17,7 @@ type FixtureOptions = {
   readonly setup?: (setup: unknown) => void;
 };
 function fixture(options: FixtureOptions = {}) {
-  const channel = new MessageChannel(); const calls: string[] = []; const setups: unknown[] = []; const archives: unknown[] = [];
+  const channel = new MessageChannel(); const calls: string[] = []; const setups: unknown[] = []; const archives: string[] = [];
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
   const layout = { baseAddr: 0, headerWords: HEADER_WORDS, slotStride: SLOT_STRIDE, joinStride: JOIN_STRIDE, capacity: 4, genBits: 29 };
   const initializer = createFacadeEngineInitializer({
@@ -32,7 +32,7 @@ function fixture(options: FixtureOptions = {}) {
       wasm_tombstone_init_primary: () => ({ primary: { workerId: 0, address: 60000 }, ingress: { workerId: 0xffffffff, address: 60256 }, publisher: { workerId: 0xfffffffe, address: 60512 }, death: { address: 65004, bytes: 4 } }),
       initSync: ({ memory: shared }: { memory: WebAssembly.Memory }) => { calls.push("instantiate"); return { memory: shared, __wbindgen_thread_destroy() {} }; },
       facade_slot_init_for_setup: (setup: unknown) => { calls.push("setup-init"); setups.push(setup); options.setup?.(setup); },
-      ...(options.hasRestore === false ? {} : { facade_slot_init_for_restore_json: (json: string) => { calls.push("restore-string-init"); archives.push(JSON.parse(json)); options.restore?.(json); } }),
+      ...(options.hasRestore === false ? {} : { facade_slot_init_for_restore_json: (json: string) => { calls.push("restore-string-init"); archives.push(json); options.restore?.(json); } }),
       clear_prepared_restore: () => options.clear?.(),
       facade_slot_layout: () => { calls.push("layout"); return layout; },
     } }; }, onFailure: (error) => { throw error; },
@@ -48,7 +48,7 @@ test("初始档沿String ABI合同消费同一完整X，绝不调用default-new 
     (((archive.civil_clock as Record<string, any>).policy.simulated_fallback.lunar_facts) as Record<string, unknown>).digest = "已修改";
     await pending;
     const configured = f.initializer.requireConfigured();
-    assert.deepEqual(f.archives, [expected]); assert.deepEqual(configured.setup, expected.setup);
+    assert.deepEqual(f.archives.map(text => JSON.parse(text)), [expected]); assert.deepEqual(configured.setup, expected.setup);
     assert.equal(configured.restoring, true); assert.equal("initialArchive" in configured, false);
     assert.deepEqual(f.calls, ["allocate", "bind", "load", "instantiate", "restore-string-init", "layout", "install", "arena"]);
     assert.deepEqual(f.setups, []);
@@ -140,7 +140,7 @@ test("MessagePort 已隔离的初始档使用共用日终检查且无需再次�
   try {
     await f.initializer.initialize({ type: "init", initialArchive: archive, controlPort: f.channel.port2 });
     assert.equal("initialArchive" in f.initializer.requireConfigured(), false);
-    assert.deepEqual(f.archives, [expected]);
+    assert.deepEqual(f.archives.map(text => JSON.parse(text)), [expected]);
   } finally { globalThis.structuredClone = clone; f.close(); channel.port1.close(); channel.port2.close(); }
 });
 
@@ -168,4 +168,20 @@ test("快速槽只把原始 JSON 和开局参数交给 Worker，Rust 收到相�
     assert.deepEqual(f.initializer.requireConfigured().setup, value.setup);
     assert.deepEqual(f.setups, []);
   } finally { f.close(); }
+});
+
+test("快速槽 gzip Blob 跨线程后直接解压交给 Rust，JS 不解析完整行情存档", async () => {
+  const slot = dayEndArchive();
+  const json = JSON.stringify(slot, null, 2);
+  const compressed = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  const archive = { compressed, setup: slot.setup, seed: slot.seed };
+  let raw;
+  const f = fixture({ restore: text => { raw = text; } });
+  const parse = JSON.parse;
+  try {
+    JSON.parse = (text, reviver) => { assert.notEqual(text, json); return parse(text, reviver); };
+    await f.initializer.initialize({ type: "init", initialArchive: archive, controlPort: f.channel.port2 });
+    assert.equal(raw, json);
+    assert.deepEqual(f.initializer.requireConfigured().setup, slot.setup);
+  } finally { JSON.parse = parse; f.close(); }
 });

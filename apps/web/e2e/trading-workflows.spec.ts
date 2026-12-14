@@ -30,7 +30,7 @@ async function openGame(page: Page): Promise<void> {
 
 async function expectArchivedTick(page: Page, tick: number): Promise<void> {
   await expect.poll(async () => {
-    const raw = await readQuickArchive(page);
+    const raw = await readQuickArchive(page, true);
     if (!raw?.startsWith("gzip:")) return null;
     const slot = JSON.parse(gunzipSync(Buffer.from(raw.slice(5), "base64")).toString("utf8")) as { snapshot?: { tick?: number } };
     return slot.snapshot?.tick ?? null;

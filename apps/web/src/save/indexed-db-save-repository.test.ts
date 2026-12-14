@@ -101,6 +101,10 @@ test("快速槽事务写入 IndexedDB，LocalStorage 容量错误不能影响保
   assert.equal(fake.commits(), 1);
   assert.equal(fake.entries.get(QUICK_SAVE_KEY), encoded);
   assert.deepEqual(await repository.load(), slot);
+  await assert.rejects(repository.loadQuickStart(), /没有已完成的日终结算/);
+  const json = JSON.stringify({ ...slot, civil_clock: { ...slot.civil_clock, settled_through: "2029-12-31" } });
+  fake.entries.set(QUICK_SAVE_KEY, "gzip:" + json);
+  assert.deepEqual(await repository.loadQuickStart(), { setup: slot.setup, seed: slot.seed, json });
 });
 
 test("新库无槽时只读已有同格式 LocalStorage 档，不在启动时复制写盘", async () => {
@@ -173,4 +177,19 @@ test("数据库连接意外关闭后下一次显式操作重新开库", async ()
   assert.equal(fake.opens(), 2);
   assert.equal(await storage.setItem(QUICK_SAVE_KEY, "new", () => true), true);
   assert.equal(await storage.getItem(QUICK_SAVE_KEY), "new");
+});
+
+test("快速启动只读开局参数，显式读档仍解压和解析全部正文", async () => {
+  const fake = fakeFactory();
+  const compressed = await new Response(new Blob([JSON.stringify(slot)]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  const packed = { setup: slot.setup, seed: slot.seed, compressed };
+  fake.entries.set(QUICK_SAVE_KEY, packed);
+  const repository = new CompressedIndexedDbSaveRepository(fake.factory, { getItem: () => null }, codec);
+  assert.deepEqual(await repository.loadQuickStart(), packed);
+  assert.deepEqual(await repository.load(), slot);
+  fake.entries.set(QUICK_SAVE_KEY, { ...packed, compressed: new Blob(["坏正文"]) });
+  assert.equal((await repository.loadQuickStart())?.seed, slot.seed);
+  await assert.rejects(repository.load(), /解压/);
+  fake.entries.set(QUICK_SAVE_KEY, { compressed });
+  await assert.rejects(repository.loadQuickStart(), /开局参数/);
 });

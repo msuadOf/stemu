@@ -3,7 +3,7 @@ import { readControlWord, readWaitAsync, sharedControlWord } from "../../../../p
 import { bindFacadeThreadEnvironment, getArenaView, installFacadeSlotLayout } from "./engine-clock-env.ts";
 import { instantiateFacadeModule, type FacadeSyncInitializer } from "./facade-wasm-module.ts";
 import { parseFacadePrimarySubstrate } from "./facade-engine-protocol.ts";
-import { gzipSaveCodec } from "./gzip-save-codec.ts";
+import { parseSetup } from "../save/schema/market.ts";
 import { WorkerCheckpointRepository } from "../save/worker-checkpoint-repository.ts";
 
 type Bindings = FacadeSyncInitializer & {
@@ -89,15 +89,7 @@ async function bootstrap(raw: unknown): Promise<void> {
     installFacadeSlotLayout(substrate.layout);
     getArenaView();
     const signal = sharedControlWord(substrate.memory, bindings.market_archive_signal());
-    const checkpointCodec = e2eWriteGate === null ? gzipSaveCodec : {
-      ...gzipSaveCodec,
-      async encode(text: string) {
-        const compressed = await gzipSaveCodec.encode(text);
-        await e2eWriteGate.afterCompression();
-        return compressed;
-      },
-    };
-    repo = new WorkerCheckpointRepository(scope.indexedDB, message.lease, checkpointCodec);
+    repo = new WorkerCheckpointRepository(scope.indexedDB, message.lease, e2eWriteGate?.afterCompression);
     await repo.activate();
 
     const waitAsync = readWaitAsync();
@@ -123,7 +115,9 @@ async function bootstrap(raw: unknown): Promise<void> {
       let applied: boolean;
       try {
         if (typeof packet.json !== "string") throw new Error("归档任务缺少日终 JSON");
-        applied = await repo.writeJson(sequence, packet.json);
+        if (typeof packet.setupJson !== "string" || typeof packet.seed !== "string") throw new Error("归档任务缺少开局参数");
+        const setup = parseSetup(JSON.parse(packet.setupJson), "setup");
+        applied = await repo.writeJson(sequence, packet.json, { setup, seed: packet.seed });
         if (!applied) throw new Error("快速槽写入租约已被替换");
       } catch (error) {
         // 先在共享 Rust 写序列中阻断，再异步通知；后续候选不得越过漏档。

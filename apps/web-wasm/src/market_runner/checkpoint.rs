@@ -153,6 +153,8 @@ enum WireCheckpoint {
         generation: String,
         writer_epoch: String,
         seq: String,
+        setup_json: String,
+        seed: String,
         json: String,
     },
 }
@@ -192,8 +194,11 @@ pub fn market_archive_take() -> Result<JsValue, JsValue> {
     };
     // 只在归档 Worker 上编码；锁不跨序列化或持久化。
     // 直接编码权威 SaveSlot，与 restore_json 共用 serde 格式，不在 JS 重建对象树。
-    let json = match serde_json::to_string(value.slot.as_ref()) {
-        Ok(json) => json,
+    // 启动页只需要开局参数，和正文取自同一份不可变候选。
+    let encoded = serde_json::to_string(&value.slot.setup)
+        .and_then(|setup| serde_json::to_string(value.slot.as_ref()).map(|json| (setup, json)));
+    let (setup_json, json) = match encoded {
+        Ok(pair) => pair,
         Err(source) => {
             let message = format!("日终存档编码失败：{source}");
             market_archive_write_result(value.key.seq, Some(message.clone()))?;
@@ -207,6 +212,8 @@ pub fn market_archive_take() -> Result<JsValue, JsValue> {
         generation: value.key.generation.to_string(),
         writer_epoch: value.key.writer_epoch.to_string(),
         seq: value.key.seq.to_string(),
+        setup_json,
+        seed: value.slot.seed.to_string(),
         json,
     })
 }

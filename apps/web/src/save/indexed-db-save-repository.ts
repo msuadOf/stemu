@@ -1,3 +1,4 @@
+import type { PackedQuickStart } from "./quick-start.ts";
 import { CompressedSaveRepository, type AsyncSaveStorage, type SaveCompressionCodec } from "./save-repository.ts";
 
 import { SAVE_DATABASE, SAVE_OBJECT_STORE, QUICK_SAVE_KEY } from "./save-storage-keys.ts";
@@ -50,20 +51,21 @@ export class IndexedDbSaveStorage implements AsyncSaveStorage {
     return connection;
   }
 
-  async getItem(key: string): Promise<string | null> {
+  async getItem(key: string): Promise<string | PackedQuickStart | null> {
     // 首次读档检查不创建数据库；正常首日只在日结时写盘。
     if (this.connection === null && !(await this.factory.databases()).some(database => database.name === this.database)) return null;
     const database = await this.open();
     return new Promise((resolve, reject) => {
       const transaction = database.transaction(SAVE_OBJECT_STORE, "readonly");
       const request = transaction.objectStore(SAVE_OBJECT_STORE).get(key);
-      let value: string | null = null;
+      let value: string | PackedQuickStart | null = null;
       let invalid: Error | null = null;
       request.onsuccess = () => {
         if (request.result === undefined) value = null;
-        else if (typeof request.result === "string") value = request.result;
+        else if (typeof request.result === "string" || (request.result?.compressed instanceof Blob
+          && request.result.setup != null && typeof request.result.seed === "string")) value = request.result;
         else {
-          invalid = new Error("IndexedDB 快速槽内容必须是压缩存档字符串");
+          invalid = new Error("IndexedDB 快速槽内容必须是压缩存档字符串或带开局参数的 gzip Blob");
           transaction.abort();
         }
       };

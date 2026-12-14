@@ -108,8 +108,7 @@ it("日终编排只在 ArchiveAuthority，端点只提供非阻塞传输", { tim
     assert.match(entry, /<App\s+persistence=\{persistence\}\s+startup=\{startup\}\s*\/>/);
     const adapter = code(await read("apps/web/src/host/startup-save-storage.ts"));
     assert.match(adapter, /\breturn\s+browserRepository\(\)\.load\(\)/);
-    assert.match(adapter, /\bconst json = await browserRepository\(\)\.loadJson\(\)/);
-    assert.match(adapter, /\bdecodeQuickStart\(json\)/);
+    assert.match(adapter, /\bconst archive = await browserRepository\(\)\.loadQuickStart\(\)/);
     assert.doesNotMatch(adapter, storageWrite, "启动存档适配器不得写回");
   } else {
     assert.match(startupLoad, /\breadLegacy:\s*\(\)\s*=>\s*getBrowserSaveRepository\(\)\.load\(\)\s*,/);

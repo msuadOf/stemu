@@ -1,3 +1,4 @@
+import { decompressArchive, decodeQuickStart, type QuickStart, type PackedQuickStart } from "./quick-start.ts";
 import { parseSaveSlot } from "./save-schema.ts";
 import type { StrictSaveEnvelope } from "./schema/root.ts";
 import { parseSaveJson } from "./save-schema.ts";
@@ -8,7 +9,7 @@ interface KeyValueStorage {
 }
 
 export interface AsyncSaveStorage {
-  getItem(key: string): string | null | Promise<string | null>;
+  getItem(key: string): string | null | Promise<string | PackedQuickStart | null>;
   setItem(key: string, value: string, isCurrent: () => boolean): boolean | Promise<boolean>;
 }
 
@@ -40,16 +41,8 @@ export class CompressedSaveRepository {
 
   // 调用方须先在边界完成 parseSaveSlot；此处不得再次遍历或校验已解析存档。
   async saveParsed(slot: StrictSaveEnvelope, isCurrent: () => boolean = () => true): Promise<boolean> {
-    return this.encodeAndStore(slot, isCurrent)
-  }
-
-  async saveJson(json: string, isCurrent: () => boolean = () => true): Promise<boolean> {
-    return this.encodeAndStore(json, isCurrent)
-  }
-
-  private async encodeAndStore(source: StrictSaveEnvelope | string, isCurrent: () => boolean): Promise<boolean> {
     try {
-      const compressed = await this.codec.encode(typeof source === "string" ? source : JSON.stringify(source))
+      const compressed = await this.codec.encode(JSON.stringify(slot))
       if (!isCurrent()) return false;
       return await this.storage.setItem(this.key, `gzip:${compressed}`, isCurrent)
     } catch (error) {
@@ -63,13 +56,28 @@ export class CompressedSaveRepository {
   }
 
   async loadJson(): Promise<string | null> {
-    let raw: string | null
+    const body = await this.readBody()
+    if (body === null || typeof body === "string") return body
+    try {
+      return await decompressArchive(body.compressed)
+    } catch (error) {
+      throw new Error("解压浏览器存档失败", { cause: error })
+    }
+  }
+
+  async loadQuickStart(): Promise<QuickStart | PackedQuickStart | null> {
+    const body = await this.readBody()
+    return typeof body === "string" ? decodeQuickStart(body) : body
+  }
+
+  private async readBody(): Promise<string | PackedQuickStart | null> {
+    let raw: string | PackedQuickStart | null
     try {
       raw = await this.storage.getItem(this.key)
     } catch (error) {
       throw new Error(`读取浏览器存档失败：${error instanceof Error ? error.message : String(error)}`)
     }
-    if (raw === null) return null
+    if (typeof raw !== "string") return raw
     if (!raw.startsWith("gzip:")) throw new Error("浏览器存档格式无效：缺少 gzip: 前缀")
     let json: string
     try {

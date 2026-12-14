@@ -43,7 +43,9 @@ LibOS 收件合同：协调者通过 `CoordinatorReceiver::recv_deadline` 使用
 
 WASM 实时订阅通过 TickBatch 逐批交付分时，日结时用 CivilSettlement 交付事件和刷新快照。它沿用 CivilUpdate 的 tick 和 seq 屏障，refresh.intraday 为空。引擎先交接存档候选，再释放已交付的分时。完整 CivilUpdate 仍按原协议携带历史。Web 复用当日已归一化的批次，只在重发时比较内容，日结后断开旧批次引用。
 
-浏览器归档 Worker 由 Rust 直接将 SaveSlot 编码成 JSON，JS 压缩原文并将正文和写入序号在同一个 IndexedDB 事务中提交。浏览器从 IndexedDB 快速槽启动时，页面解压后读取 setup 和 seed，向 Worker 传递存档 JSON 原文，由 Rust 解码恢复。外部导入仍走完整的 SaveSlot 解析。
+浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed 和 JSON 原文，压缩成 gzip Blob 后，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。页面启动只读取启动参数，通过 MessagePort 传递 Blob。引擎 Worker 解压后直接将 JSON 原文交给 Rust 恢复。手动读档和外部导入仍走完整的 SaveSlot 解析。
+
+旧的 `gzip:` 字符串快速槽仍可读取，下一次日结才写入新格式。旧版网页无法读取新格式快速槽，需要回退时先导出 JSON 存档。
 
 Web WASM 每个 document 同时只持有一个游戏实例。共享 `WebAssembly.Memory` 的 initial 为 64 MiB，maximum 沿用发布包 import 声明的 32768 页（2 GiB）。这项声明不预分配整个上限。开局不依赖浏览器的 JS Heap 观测、历史分配总量或跨页面内存台账。上一实例须停止增长并释放强引用，收到最终回执后才能创建下一实例。分配、Worker 启动和释放的实际错误由宿主报告。
 
