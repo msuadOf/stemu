@@ -1,0 +1,52 @@
+/* 设置中心：桌面双列卡片，移动端保持原“我的”页的扁平分区。 */
+.settings-center { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: var(--space-4); align-items: start; max-width: 1180px; }
+.settings-center .settings-new-game, .settings-center .settings-session { grid-column: 1 / -1; }
+.settings-unwired { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.settings-unwired p { flex: 1 1 260px; margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-xs); line-height: 1.6; }
+.settings-switch { display: inline-flex; align-items: center; min-height: var(--control-h-md); cursor: pointer; }
+.settings-switch input { width: 16px; height: 16px; margin: 0; }
+
+/* 桌面：组内的旧分区去掉重复边框，统一用组卡片承载。 */
+.desktop-terminal[data-view="settings"] .settings-center .mobile-user-section,
+.desktop-terminal[data-view="settings"] .settings-center .ui-settings-group-body > section { max-width: none; margin: 0; padding: 0; border: 0; background: transparent; }
+.desktop-terminal[data-view="settings"] .settings-center .mobile-game-state label,
+.desktop-terminal[data-view="settings"] .settings-center .mobile-game-state > div { margin: 0; min-height: var(--control-h-lg); border-bottom: 1px solid var(--color-divider); }
+.desktop-terminal[data-view="settings"] .settings-center .mobile-user-overview > strong { font-size: var(--font-size-2xl); margin: var(--space-1) 0 var(--space-2); }
+.desktop-terminal[data-view="settings"] .settings-center .mobile-user-section h4 { display: none; }
+.desktop-terminal[data-view="settings"] .settings-center .mobile-user-section button { min-height: var(--control-h-md); margin: 0 var(--space-2) var(--space-2) 0; border-radius: var(--radius-sm); }
+.desktop-terminal[data-view="settings"] .settings-center .new-game-panel { margin: 0; border-radius: var(--radius-sm); }
+.desktop-terminal[data-view="settings"] .settings-center .new-game-panel h4 { display: none; }
+
+/* 移动端：分组扁平化，保留原有白底分区与 44px 触控行。 */
+.layout-mobile .settings-center { display: block; max-width: none; }
+.layout-mobile .ui-settings-group { margin-top: var(--space-2); padding: 0; border: 0; border-radius: 0; background: transparent; }
+.layout-mobile .ui-settings-group-head { margin: 0; padding: var(--space-2) 14px var(--space-1); }
+.layout-mobile .ui-settings-group-head h4 { color: var(--color-text-secondary); font-size: var(--font-size-sm); }
+.layout-mobile .ui-settings-group-description { margin: 0; padding: 0 14px var(--space-2); }
+.layout-mobile .ui-settings-group-body { gap: 0; }
+.layout-mobile .ui-settings-group-body > .ui-setting-row { min-height: 44px; padding: 0 14px; background: var(--color-surface); border-bottom: 1px solid var(--color-divider); }
+.layout-mobile .ui-settings-group-body > .mobile-game-state,
+.layout-mobile .ui-settings-group-body > .mobile-user-section { margin-top: 0; }
+.layout-mobile .settings-unwired { margin: var(--space-2) 14px; }
+.layout-mobile .settings-account .ui-settings-group-head { display: none; }
+
+/* 设置页外壳：组卡片占满旧 user-panel 网格；旧“默认隐藏，仅移动端显示”的分区在桌面设置页显式显示。 */
+.desktop-terminal[data-view="settings"] .user-panel > .settings-center { grid-column: 1 / -1; }
+.desktop-terminal[data-view="settings"] .settings-center .mobile-user-overview,
+.desktop-terminal[data-view="settings"] .settings-center .mobile-game-state { display: block; }
+
+/* 新游戏高级设置：默认收起。 */
+.new-game-advanced { border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); }
+.new-game-advanced > summary { min-height: var(--control-h-lg); padding: 0 var(--space-3); line-height: var(--control-h-lg); color: var(--color-text); cursor: pointer; }
+.new-game-advanced[open] > summary { border-bottom: 1px solid var(--color-divider); }
+.new-game-advanced > fieldset, .new-game-advanced > .settings-unwired { margin: var(--space-3); }
+.new-game-advanced fieldset { border: 0; padding: 0; }
+.new-game-advanced p { color: var(--color-text-muted); font-size: var(--font-size-xs); line-height: 1.6; }
+.new-game-advanced > .new-game-company { margin: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-divider); border-radius: var(--radius-sm); display: grid; gap: var(--space-2); }
+.new-game-company > legend { padding: 0 var(--space-1); font-weight: var(--font-weight-bold); }
+.new-game-company-toggle { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h-lg); }
+.new-game-company fieldset { margin: 0; padding: var(--space-2); border: 1px solid var(--color-divider); border-radius: var(--radius-sm); display: grid; gap: var(--space-1); }
+.new-game-company-preset { width: 100%; border-collapse: collapse; font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; }
+.new-game-company-preset th, .new-game-company-preset td { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--color-divider); text-align: right; }
+.new-game-company-preset th[scope="row"], .new-game-company-preset thead th:first-child { text-align: left; }
+.new-game-company-unavailable { padding: var(--space-2); border-left: 3px solid var(--color-warning); background: var(--color-warning-soft); }

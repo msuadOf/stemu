@@ -9,6 +9,7 @@ import type { IndicatorCalculator } from "./indicator-results.ts";
 import { useIndicatorResults } from "./useIndicatorResults.ts";
 import { buildPriceChartIndicatorSource } from "./price-chart-indicators.ts";
 import { DesktopIntradayChart } from "./DesktopIntradayChart.tsx";
+import { frontendIntradayAverage, type IntradaySceneInput } from "./intraday-scene.ts";
 import type { MobileIntradayProjection } from "../mobile/market-model.ts";
 import { moneyToChartNumber } from "../utils/money.ts";
 import type { Cents } from "../types/engine.ts";
@@ -59,12 +60,20 @@ interface Props {
   indicatorCapabilities?: IndicatorCapabilities;
   calculateIntradayAverageCurve?: (input: IntradayAverageCurveInput) => Promise<readonly (IntradayAverageResult | null)[]>;
   seriesKey?: string;
+  /** 实时分时数据源（行情帧通道 + 当前市场读取）；提供时分时 Canvas 不随父组件每批次渲染。 */
+  liveIntraday?: LiveIntradayMarket;
+}
+
+/** 分时实时数据源的市场部分：最新投影、昨收与当日 OHLC，指标部分由 PriceChart 补齐。 */
+export interface LiveIntradayMarket {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly readBase: () => Pick<IntradaySceneInput, "projection" | "lastClose" | "dayRange">;
 }
 
 const EMPTY_PRICE_POINTS: readonly PricePoint[] = [];
 const EMPTY_DAILY_CANDLES: readonly KlinePoint[] = [];
 
-export function PriceChart({ data, intraday, dayRange, dailyCandles, lastClose, chartType = "分时", klineDays = 20, indicatorCalculator = null, indicatorDataSource = "frontend", indicatorCapabilities = { intradayAverage: false, macd: indicatorCalculator !== null, priceKdj: indicatorCalculator !== null, candleKdj: indicatorCalculator !== null }, calculateIntradayAverageCurve, seriesKey = "intraday" }: Props) {
+export function PriceChart({ data, intraday, dayRange, dailyCandles, lastClose, chartType = "分时", klineDays = 20, indicatorCalculator = null, indicatorDataSource = "frontend", indicatorCapabilities = { intradayAverage: false, macd: indicatorCalculator !== null, priceKdj: indicatorCalculator !== null, candleKdj: indicatorCalculator !== null }, calculateIntradayAverageCurve, seriesKey = "intraday", liveIntraday }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const indicatorContainerRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<PriceChartRuntime | null>(null);
@@ -132,11 +141,7 @@ export function PriceChart({ data, intraday, dayRange, dailyCandles, lastClose, 
   const averagePoints = useMemo(() => indicator !== "intradayAverage" || chartType !== "分时" || route?.kind === "unsupported"
     ? []
     : route?.kind === "frontend"
-      ? data.flatMap((point) => {
-        if (point.cumulativeTurnoverCents === undefined || point.cumulativeVolumeShares === undefined) return [];
-        const value = intradayAverageYuan(point.cumulativeTurnoverCents, point.cumulativeVolumeShares);
-        return value === null ? [] : [{ time: point.time, value }];
-      })
+      ? frontendIntradayAverage(data)
       : rustAveragePoints, [indicator, chartType, route?.kind, data, rustAveragePoints]);
   const selectedCalculator = route?.kind === "rust" ? indicatorCalculator : null;
   const indicatorResult = useIndicatorResults(
@@ -144,6 +149,20 @@ export function PriceChart({ data, intraday, dayRange, dailyCandles, lastClose, 
     indicatorSource.input,
     indicator === "macd" || indicator === "kdj",
   );
+
+  // 实时分时：价格与均价（前端）读最新行情帧；MACD/KDJ 用与结果同长度的已提交分钟点。
+  const averageRouteKind = route?.kind;
+  const live = useMemo(() => {
+    if (liveIntraday === undefined || chartType !== "分时") return undefined;
+    return {
+      subscribe: liveIntraday.subscribe,
+      read: (): IntradaySceneInput => {
+        const base = liveIntraday.readBase();
+        const liveAverage = indicator === "intradayAverage" && averageRouteKind === "frontend" ? frontendIntradayAverage(base.projection.visiblePoints) : averagePoints;
+        return { ...base, indicator, result: indicatorResult, averagePoints: liveAverage, indicatorPoints: data };
+      },
+    };
+  }, [liveIntraday, chartType, indicator, averageRouteKind, averagePoints, indicatorResult, data]);
 
   // 每次挂载 effect 单独拥有本次创建的 runtime。
   useEffect(() => {
@@ -174,7 +193,7 @@ export function PriceChart({ data, intraday, dayRange, dailyCandles, lastClose, 
       {chartType === "日K" && (!dailyCandles || dailyCandles.length === 0) && (
         <div className="chart-empty" role="status">暂无权威日 K 数据，请检查引擎快照。</div>
       )}
-      {chartType === "分时" && <DesktopIntradayChart projection={intraday} dayRange={dayRange} lastClose={lastClose} indicator={indicator} result={indicatorResult} averagePoints={averagePoints} />}
+      {chartType === "分时" && (live !== undefined ? <DesktopIntradayChart live={live} /> : <DesktopIntradayChart projection={intraday} dayRange={dayRange} lastClose={lastClose} indicator={indicator} result={indicatorResult} averagePoints={averagePoints} />)}
       <div hidden={chartType === "分时"} className="price-chart-main" ref={containerRef} style={{ width: "100%", height: 180 }} />
       <div hidden={chartType === "分时" || indicator === "none"} className="price-chart-indicator" ref={indicatorContainerRef} style={{ width: "100%", height: 60 }} />
       {(indicator === "macd" || indicator === "kdj") && indicatorResult.kind !== "ready" && (

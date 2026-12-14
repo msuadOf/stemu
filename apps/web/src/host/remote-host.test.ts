@@ -509,3 +509,39 @@ test("unknown读档的新代基线被应用拒绝时仍保留写入和再次读�
     assert.equal(loads,1);
   } finally { await host.dispose(); }
 });
+
+test("host-capabilities 声明 newGameFeatures 时解析并暴露，格式非法时显式拒绝", { timeout: 10000 }, async () => {
+  const newGameFeatures = {
+    company_system_simple: { status: "supported" },
+    company_system_simulation: { status: "unsupported", reason: "服务端暂未开启 Simulation" },
+    dividend_tax_flat_withholding: { status: "supported" },
+    dividend_tax_ashare_individual: { status: "supported" },
+    dividend_tax_exempt: { status: "supported" },
+    rights_offering: { status: "unsupported", reason: "待实现配股清算" },
+    issuer_repurchase: { status: "supported" },
+    monthly_reports: { status: "supported" },
+  };
+  let socket!: WebSocket;
+  const host = await createRemoteHost({} as SessionSetup, 1n, {
+    fetchFn: (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/api/new")) return new Response(JSON.stringify({session_id:"session-1",session_token:"token-1"}));
+      if (url.includes("host-capabilities")) return new Response(JSON.stringify({npcDecisionDiagnostics:false,restoreOutcome:"commit-receipt-v1",newGameFeatures}));
+      return new Response(null);
+    }) as typeof fetch,
+    webSocketFactory: () => socket = {readyState:1,close(){},send(){},onmessage:null,onerror:null,onclose:null} as unknown as WebSocket,
+  });
+  try {
+    assert.deepEqual(host.capabilities.newGameFeatures, newGameFeatures);
+  } finally { void socket; await host.dispose(); }
+
+  await assert.rejects(createRemoteHost({} as SessionSetup, 1n, {
+    fetchFn: (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/api/new")) return new Response(JSON.stringify({session_id:"session-1",session_token:"token-1"}));
+      if (url.includes("host-capabilities")) return new Response(JSON.stringify({npcDecisionDiagnostics:false,restoreOutcome:"commit-receipt-v1",newGameFeatures:{rights_offering:{status:"unsupported",reason:""}}}));
+      return new Response(null);
+    }) as typeof fetch,
+    webSocketFactory: () => ({readyState:1,close(){},send(){},onmessage:null,onerror:null,onclose:null}) as unknown as WebSocket,
+  }), /newGameFeatures/);
+});

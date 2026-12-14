@@ -1,12 +1,15 @@
 import type { GameConfig, Intent, MarketSnap, SessionSetup, Snapshot } from "../types/engine.ts";
 import { aSharePriceLimits, maxAShareOrderQuantity, parseShareQuantity, parseYuanPrice, validateAShareQuantity } from "../utils/trade-input.ts";
 import { moneyToBigInt, moneyFromBigInt, centsToYuanText, yuanTextToCents } from "../utils/money.ts";
+import { checkSplitPlan, decideSplit, outcomeMatches, SPLIT_STATUS_LABELS, SPLIT_WAIT_MESSAGES, type SplitJob, type SplitOutcomeFact, type SplitPlanInput } from "./split-order.ts";
 
 export type TradeSide = "Buy" | "Sell";
 export type PriceMode = "fixed" | "bid" | "ask" | "lowest" | "highest";
 export type BookField = "price" | "quantity";
 export interface TradeDraft { priceText: string; quantityText: string; priceMode: PriceMode; orderKind: "limit" | "market"; interval: number }
 export interface RepeatingTrade { code: string; side: TradeSide; enabled: boolean; status: string; nextSecond: number }
+/** 拆单任务观察的本人事实与活动挂单；workingOrders 为 null 表示活动委托尚未与快照同步。 */
+export interface SplitObservation { readonly facts?: readonly SplitOutcomeFact[]; readonly workingOrders?: readonly { readonly code: string; readonly side: TradeSide }[] | null }
 interface Options { setup(): SessionSetup; snapshot(): Snapshot | null; autoAllowed(): boolean; submit(intent: Intent): Promise<void> }
 
 export function fractionLots(lots: bigint, divisor: number): bigint {
@@ -76,6 +79,8 @@ export class QuickTrading {
   readonly version = () => this.revision;
   private readonly options: Options;
   private readonly statuses = new Map<string, string>();
+  private readonly splits = new Map<number, SplitJob>();
+  private splitSequence = 0;
   constructor(options: Options) { this.options = options; }
   status(code: string, side: TradeSide) { return this.statuses.get(this.key(code, side)) ?? ""; }
   private changed() { this.revision += 1; this.listeners.forEach(listener => listener()); }
@@ -87,8 +92,8 @@ export class QuickTrading {
     return draft;
   }
   edit(code: string, side: TradeSide, patch: Partial<TradeDraft>) { this.drafts.set(this.key(code, side), { ...this.draft(code, side), ...patch }); this.changed(); }
-  price(code: string, side: TradeSide): string {
-    const draft = this.draft(code, side), market = this.snapshot().markets[code];
+  price(code: string, side: TradeSide, draft: TradeDraft = this.draft(code, side)): string {
+    const market = this.snapshot().markets[code];
     if (!market) throw new Error(`缺少 ${code} 的真实行情`);
     if (draft.orderKind === "market" || draft.priceMode === "highest" || draft.priceMode === "lowest") {
       const spec = this.options.setup().stocks.find(stock => stock.code === code); if (!spec) throw new Error(`缺少 ${code} 的交易规则`);
@@ -98,9 +103,9 @@ export class QuickTrading {
     if (draft.priceMode === "bid" || draft.priceMode === "ask") { const price = draft.priceMode === "bid" ? market.best_bid : market.best_ask; if (price === null) throw new Error(draft.priceMode === "bid" ? "买一暂无报价" : "卖一暂无报价"); return price; }
     return parseYuanPrice(draft.priceText);
   }
-  capacity(code: string, side: TradeSide): bigint {
+  capacity(code: string, side: TradeSide, draft: TradeDraft = this.draft(code, side)): bigint {
     const snapshot = this.snapshot(), account = snapshot.accounts[0]; if (!account) throw new Error("缺少当前玩家账户");
-    const draft = this.draft(code, side), spec = this.options.setup().stocks.find(stock => stock.code === code);
+    const spec = this.options.setup().stocks.find(stock => stock.code === code);
     if (!spec) throw new Error(`缺少 ${code} 的交易规则`);
     const maxLots = BigInt(maxAShareOrderQuantity(spec.category, draft.orderKind === "market") / 100);
     if (side === "Sell") {
@@ -108,7 +113,7 @@ export class QuickTrading {
       const sellableLots = BigInt(Math.max(0, (position ? position.qty - position.t1_locked : 0) - (account.reserved_sell_qty[code] ?? 0) - pending)) / 100n;
       return sellableLots < maxLots ? sellableLots : maxLots;
     }
-    const affordableLots = buyingCapacity(this.availableCash(), this.price(code, side), this.options.setup().config);
+    const affordableLots = buyingCapacity(this.availableCash(), this.price(code, side, draft), this.options.setup().config);
     return affordableLots < maxLots ? affordableLots : maxLots;
   }
   availableCash(): string {
@@ -126,13 +131,13 @@ export class QuickTrading {
   }
   jobs(): readonly RepeatingTrade[] { return [...this.repeating.values()]; }
   busy(code: string, side: TradeSide) { return this.pending.has(this.key(code, side)); }
-  error(code: string, side: TradeSide): string | null {
-    return this.validation(code, side)?.message ?? null;
+  error(code: string, side: TradeSide, draft: TradeDraft = this.draft(code, side)): string | null {
+    return this.validation(code, side, draft)?.message ?? null;
   }
-  validation(code: string, side: TradeSide): { field: "price" | "quantity" | "form"; message: string } | null {
+  validation(code: string, side: TradeSide, draft: TradeDraft = this.draft(code, side)): { field: "price" | "quantity" | "form"; message: string } | null {
     let field: "price" | "quantity" | "form" = "form";
     try {
-      const draft = this.draft(code, side), snapshot = this.snapshot(), account = snapshot.accounts[0];
+      const snapshot = this.snapshot(), account = snapshot.accounts[0];
       const spec = this.options.setup().stocks.find(stock => stock.code === code); if (!spec || !account) throw new Error("缺少当前股票规则或玩家账户");
       field = "quantity";
       const qty = parseShareQuantity(yuanTextToCents(draft.quantityText));
@@ -140,9 +145,9 @@ export class QuickTrading {
       const pending = this.reservations.filter(item => item.code === code && item.side === "Sell").reduce((sum, item) => sum + item.qty, 0);
       const sellable = Math.max(0, (position ? position.qty - position.t1_locked : 0) - (account.reserved_sell_qty[code] ?? 0) - pending);
       validateAShareQuantity(side, qty, sellable, maxAShareOrderQuantity(spec.category, draft.orderKind === "market"));
-      field = "price"; this.price(code, side);
+      field = "price"; this.price(code, side, draft);
       field = "quantity";
-      if (side === "Buy" && BigInt(qty) / 100n > this.capacity(code, side)) throw new Error("可用资金不足（已计入费用及挂单占用）");
+      if (side === "Buy" && BigInt(qty) / 100n > this.capacity(code, side, draft)) throw new Error("可用资金不足（已计入费用及挂单占用）");
       field = "form";
       if (snapshot.phase === "PreOpen") throw new Error("当前为开盘前等待阶段，暂不接受新申报");
       if (draft.orderKind === "market" && snapshot.phase !== "Continuous") throw new Error("集合竞价仅接受限价委托");
@@ -150,15 +155,19 @@ export class QuickTrading {
     } catch (error) { return { field, message: error instanceof Error ? error.message : String(error) }; }
   }
   async submit(code: string, side: TradeSide): Promise<boolean> {
+    return this.submitDraft(code, side, this.draft(code, side), status => this.setStatus(code, side, status));
+  }
+  /** 按给定票面提交一笔委托；所有整手、可卖、上限与资金预检与手动委托完全一致。 */
+  private async submitDraft(code: string, side: TradeSide, draft: TradeDraft, report: (status: string) => void): Promise<boolean> {
     const key = this.key(code, side); if (this.pending.has(key)) return false;
-    const error = this.error(code, side); if (error) { this.setStatus(code, side, `等待：${error}`); return false; }
-    const draft = this.draft(code, side), qty = parseShareQuantity(yuanTextToCents(draft.quantityText)), price = this.price(code, side);
+    const error = this.error(code, side, draft); if (error) { report(`等待：${error}`); return false; }
+    const qty = parseShareQuantity(yuanTextToCents(draft.quantityText)), price = this.price(code, side, draft);
     const intent: Intent = draft.orderKind === "market" ? { PlaceMarket: { code, side, qty } } : { PlaceLimit: { code, side, qty, price: draft.priceMode === "highest" ? "Highest" : draft.priceMode === "lowest" ? "Lowest" : { Fixed: price } } };
     const epoch = this.epoch;
     const reservation = { tick: this.snapshot().tick, code, side, qty, cash: side === "Buy" ? buyReservation(moneyToBigInt(price) * BigInt(qty), this.options.setup().config) : 0n };
     this.reservations.push(reservation); this.pending.add(key); this.changed();
-    try { await this.options.submit(intent); if (epoch === this.epoch) this.setStatus(code, side, "已提交，等待引擎受理"); return true; }
-    catch (error) { const index = this.reservations.indexOf(reservation); if (index >= 0) this.reservations.splice(index, 1); if (epoch === this.epoch) this.setStatus(code, side, `下单失败：${error instanceof Error ? error.message : String(error)}`); return false; }
+    try { await this.options.submit(intent); if (epoch === this.epoch) report("已提交，等待引擎受理"); return true; }
+    catch (error) { const index = this.reservations.indexOf(reservation); if (index >= 0) this.reservations.splice(index, 1); if (epoch === this.epoch) report(`下单失败：${error instanceof Error ? error.message : String(error)}`); return false; }
     finally { if (epoch === this.epoch) { this.pending.delete(key); this.changed(); } }
   }
   private setStatus(code: string, side: TradeSide, status: string) { this.statuses.set(this.key(code, side), status); const job = this.repeating.get(this.key(code, side)); if (job) job.status = status; this.changed(); }
@@ -168,18 +177,79 @@ export class QuickTrading {
     else this.repeating.set(key, { code, side, enabled: true, status: "自动已开启，等待游戏时间到期", nextSecond: tradingSecond(this.snapshot().tick, this.options.setup()) + this.draft(code, side).interval });
     this.changed();
   }
-  async advance(snapshot: Snapshot) {
+  splitJobs(): readonly SplitJob[] { return [...this.splits.values()]; }
+  /** 创建拆单任务；价格方式取当前票面并冻结，首笔在下一次游戏进度推进时提交。 */
+  startSplit(input: { code: string; side: TradeSide } & SplitPlanInput & { waitForWorking: boolean }): SplitJob {
+    const check = checkSplitPlan(input);
+    if (!check.ok) throw new Error(check.message);
+    if (!this.options.setup().stocks.some(stock => stock.code === input.code)) throw new Error(`缺少 ${input.code} 的交易规则`);
+    const { priceMode, priceText, orderKind } = this.draft(input.code, input.side);
+    const job: SplitJob = {
+      id: ++this.splitSequence,
+      plan: { code: input.code, side: input.side, totalLots: check.totalLots, sliceLots: check.sliceLots, intervalSeconds: check.intervalSeconds, waitForWorking: input.waitForWorking, pricing: { priceMode, priceText, orderKind } },
+      submittedLots: 0, submissions: 0, status: "running", awaitingOutcome: false,
+      nextSecond: tradingSecond(this.snapshot().tick, this.options.setup()),
+      message: "已创建，等待游戏时间推进",
+    };
+    this.splits.set(job.id, job);
+    this.changed();
+    return job;
+  }
+  private splitJob(id: number): SplitJob { const job = this.splits.get(id); if (!job) throw new Error(`拆单任务 #${id} 不存在`); return job; }
+  pauseSplit(id: number) {
+    const job = this.splitJob(id);
+    if (job.status !== "running") throw new Error(`拆单任务 #${id} ${SPLIT_STATUS_LABELS[job.status]}，不能暂停`);
+    job.status = "paused"; job.message = "已暂停；已提交的挂单保留"; this.changed();
+  }
+  resumeSplit(id: number) {
+    const job = this.splitJob(id);
+    if (job.status !== "paused") throw new Error(`拆单任务 #${id} ${SPLIT_STATUS_LABELS[job.status]}，不能恢复`);
+    job.status = "running"; job.message = "已恢复，等待游戏时间推进"; this.changed();
+  }
+  stopSplit(id: number) {
+    const job = this.splitJob(id);
+    if (job.status === "completed" || job.status === "stopped") throw new Error(`拆单任务 #${id} ${SPLIT_STATUS_LABELS[job.status]}`);
+    job.status = "stopped"; job.message = "已停止；已提交的挂单保留，需要时请手动撤单"; this.changed();
+  }
+  removeSplit(id: number) {
+    const job = this.splitJob(id);
+    if (job.status === "running" || job.status === "paused") throw new Error(`拆单任务 #${id} 仍在${SPLIT_STATUS_LABELS[job.status]}，请先停止`);
+    this.splits.delete(id); this.changed();
+  }
+  async advance(snapshot: Snapshot, observation?: SplitObservation) {
     const epoch = this.epoch;
     if (snapshot.tick <= this.lastTick) return;
     this.lastTick = snapshot.tick;
     for (let index = this.reservations.length - 1; index >= 0; index--) if (this.reservations[index]!.tick < snapshot.tick && !this.pending.has(this.key(this.reservations[index]!.code, this.reservations[index]!.side))) this.reservations.splice(index, 1);
     const now = tradingSecond(snapshot.tick, this.options.setup());
+    for (const job of this.splits.values()) if (job.awaitingOutcome && observation?.facts?.some(fact => outcomeMatches(job, fact))) job.awaitingOutcome = false;
     // 同一交付跨多个间隔时仅用最新权威资源执行一次，不补造过去时点的委托。
     for (const job of this.repeating.values()) if (job.enabled && now >= job.nextSecond && !this.busy(job.code, job.side)) {
       if (!this.options.autoAllowed()) return;
       job.nextSecond = now + this.draft(job.code, job.side).interval;
       await this.submit(job.code, job.side);
       if (epoch !== this.epoch) return;
+    }
+    for (const job of this.splits.values()) {
+      const workingOrders = observation?.workingOrders;
+      const workingCount = workingOrders === undefined || workingOrders === null ? null : workingOrders.filter(order => order.code === job.plan.code && order.side === job.plan.side).length;
+      const decision = decideSplit(job, { nowSecond: now, workingCount, busy: this.busy(job.plan.code, job.plan.side) });
+      if (decision.kind === "idle" || decision.kind === "wait-time") continue;
+      if (decision.kind !== "submit") { if (job.message !== SPLIT_WAIT_MESSAGES[decision.kind]) { job.message = SPLIT_WAIT_MESSAGES[decision.kind]; this.changed(); } continue; }
+      if (!this.options.autoAllowed()) return;
+      job.nextSecond = now + job.plan.intervalSeconds;
+      const draft: TradeDraft = { ...job.plan.pricing, quantityText: String(decision.lots), interval: job.plan.intervalSeconds };
+      let report = "";
+      const ok = await this.submitDraft(job.plan.code, job.plan.side, draft, status => { report = status; });
+      if (epoch !== this.epoch) return;
+      if (ok) {
+        job.submittedLots += decision.lots; job.submissions += 1; job.awaitingOutcome = true;
+        if (job.submittedLots >= job.plan.totalLots) { job.status = "completed"; job.message = `已全部提交 ${job.plan.totalLots} 手（共 ${job.submissions} 笔）；成交以引擎回报为准`; }
+        else job.message = `第 ${job.submissions} 笔 ${decision.lots} 手已提交，等待引擎受理`;
+      } else {
+        job.message = report.length > 0 ? report : "上一笔仍在提交中，稍后再试";
+      }
+      this.changed();
     }
   }
   async cancelAll(orders: readonly { code: string; id: number }[]): Promise<void> {
@@ -192,5 +262,5 @@ export class QuickTrading {
     if (epoch !== this.epoch) throw new Error("游戏会话已发生变化，请核对当前挂单");
     if (failures.length) throw new Error(`部分撤单请求未提交：${failures.join("；")}`);
   }
-  reset() { this.epoch += 1; this.drafts.clear(); this.statuses.clear(); this.repeating.clear(); this.pending.clear(); this.reservations.length = 0; this.lastTick = -1; this.changed(); }
+  reset() { this.epoch += 1; this.drafts.clear(); this.statuses.clear(); this.repeating.clear(); this.splits.clear(); this.pending.clear(); this.reservations.length = 0; this.lastTick = -1; this.changed(); }
 }

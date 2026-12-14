@@ -103,14 +103,14 @@ test("手机信息菜单只提供已接入的财务、盘口和资金，不展�
   assert.doesNotMatch(html, /info-(看点|资讯|社区|简况)|msd-placeholder/);
 });
 
-test("手机分时09:30连接已存在的两个阶段端点，不额外生成粗点", { timeout: 10000 }, () => {
-  const overrides = { auctionPoints: [{ time: 99, value: 11, volume: 100, buy: true }], minutePoints: [{ time: 0, value: 12, volume: 200 }], elapsedMinutes: 1 };
-  const html = renderDetail("分时", "盘口", overrides);
-  assert.match(html, /class="msd-session-join" points="16,[\d.]+ 16,[\d.]+"/);
-  assert.equal((html.match(/class="msd-auction-dot"/g) || []).length, 1);
-  for (const missing of [{ ...overrides, auctionPoints: [] }, { ...overrides, minutePoints: [] }, { ...overrides, minutePoints: [{ time: 1, value: 12 }] }, { ...overrides, minutePoints: [{ time: 0, value: 11 }] }]) {
-    assert.doesNotMatch(renderDetail("分时", "盘口", missing), /class="msd-session-join"/);
-  }
+test("手机分时动态序列由隐藏于辅助技术的 Canvas 绘制，竞价存在时以 desc 说明参考轴", { timeout: 10000 }, () => {
+  // 09:30 连接与竞价更新点的几何断言已迁移到 mobile-intraday-scene.test.ts。
+  const html = renderDetail("分时", "盘口", { auctionPoints: [{ time: 99, value: 11, volume: 100, buy: true }], minutePoints: [{ time: 0, value: 12, volume: 200 }], elapsedMinutes: 1 });
+  assert.match(html, /<canvas class="msd-intraday-canvas" aria-hidden="true"/);
+  assert.match(html, /<canvas class="msd-minute-canvas" aria-hidden="true"/);
+  assert.match(html, /<desc>无指示价时沿昨收0%参考轴显示/);
+  assert.doesNotMatch(html, /<polyline|<circle/);
+  assert.doesNotMatch(renderDetail("分时", "盘口", { auctionPoints: [], minutePoints: [{ time: 0, value: 12 }] }), /<desc>/);
 });
 
 test("移动详情将权威股数接入盘口、逐笔和两种图表的手数显示", () => {
@@ -148,7 +148,7 @@ test("分时图真实渲染压缩午休后的统一时间轴和权威时间槽",
 
 test("G32：价格SVG、昨收中轴和0%标签共用价格绘图区，不含时间轴", { timeout: 10000 }, () => {
   const html = renderDetail("分时", "盘口");
-  assert.match(html, /class="msd-price-plot">[\s\S]*?class="msd-scale msd-scale-mid"[\s\S]*?<svg[\s\S]*?<\/svg><\/div><div class="msd-time-axis"/);
+  assert.match(html, /class="msd-price-plot">[\s\S]*?class="msd-scale msd-scale-mid"[\s\S]*?<svg[\s\S]*?<\/svg><canvas class="msd-intraday-canvas"[^>]*><\/canvas><\/div><div class="msd-time-axis"/);
 });
 
 test("G14：逐笔时间取自身tick，缺失明确显示而不借用当前时钟", { timeout: 10000 }, () => {
@@ -169,9 +169,8 @@ test("分时 projection 经真实组件保留 null 竞价量、阶段独立高�
   assert.match(html, /均价:8\.67/);
   assert.match(html, /data-intraday-signature="3:continuous:120:8:200"/);
   assert.match(html, /data-auction-count="2"/);
-  const heights = [...html.matchAll(/<rect class="msd-minute-volume-mark [^"]+"[^>]*height="([^%]+)%"/g)].map(match => Number(match[1]));
-  assert.deepEqual(heights, [100, 50, 50, 100]);
-  assert.match(html, /msd-auction-dot/);
+  assert.match(html, /量:2手/);
+  // 阶段独立高度 [100, 50, 50, 100] 与竞价更新点见 mobile-intraday-scene.test.ts 同输入用例。
 });
 
 test("没有真实成交额统计或成交量时，组件明确显示不可用或暂无成交", () => {
@@ -196,26 +195,20 @@ test("移动详情提供共享指标源选择", () => {
   assert.match(html, /aria-label="指标数据源"/);
 });
 
-test("G12：真实分时量renderer绘制红色空心和绿色实心，不改变半像素槽宽", { timeout: 10000 }, () => {
+test("G12：分时量由 Canvas 绘制并保留量柱参考线", { timeout: 10000 }, () => {
+  // 红色空心 / 绿色实心与半像素槽宽见 intraday-canvas-renderer.test.ts 与 mobile-intraday-scene.test.ts。
   const html = renderDetail("分时", "盘口", { auctionPoints: [], minutePoints: [{ time: 0, value: 11, volume: 100, buy: true }, { time: 1, value: 10, volume: 200, buy: false }] });
-  assert.match(html, /class="msd-minute-volume-mark rise"[^>]*width="0\.5"[^>]*fill="none"[^>]*stroke="var\(--msd-rise\)"/);
-  assert.match(html, /class="msd-minute-volume-mark fall"[^>]*width="0\.5"[^>]*fill="var\(--msd-fall\)"[^>]*stroke="none"/);
+  assert.match(html, /class="msd-minute-bars"[\s\S]*?class="msd-volume-guide"[\s\S]*?<\/svg><canvas class="msd-minute-canvas"/);
+  assert.doesNotMatch(html, /msd-minute-volume-mark/);
 });
 
-test("竞价实际SVG将null显示在0%参考轴，有效更新绘粗点且原始数据不变", () => {
+test("竞价 null 不改原始数据，分时量参考线标注竞价细线数量", () => {
+  // null 落在 0% 参考轴、4 个更新点与 6 根量柱见 mobile-intraday-scene.test.ts 同输入用例。
   const auctionPoints = [11, null, 12, 13, null, 14].map((value, time) => ({ time, value, volume: time * 100, buy: value !== null }));
   const html = renderDetail("分时", "盘口", { auctionPoints, minutePoints: [] });
-  assert.equal((html.match(/class="msd-auction-line"/g) ?? []).length, 1);
-  assert.equal((html.match(/class="msd-auction-dot"/g) ?? []).length, 4);
-  const line = html.match(/class="msd-auction-line" points="([^"]+)"/);
-  assert.ok(line);
-  const coordinates = line[1].split(" ");
-  assert.equal(coordinates.length, 6);
-  assert.equal(Number(coordinates[1].split(",")[1]), 50);
-  assert.equal(Number(coordinates[4].split(",")[1]), 50);
+  assert.match(html, /data-auction-volume-line-count="6"/);
   assert.equal(auctionPoints[1].value, null);
   assert.equal(auctionPoints[4].value, null);
-  assert.equal((html.match(/class="msd-minute-volume-mark /g) ?? []).length, 6);
 });
 
 test("K 线 projection 经真实组件保持实体、影线和成交量共享固定槽位", () => {
@@ -233,10 +226,11 @@ test("K 线 projection 经真实组件保持实体、影线和成交量共享固
   assert.match(html, /class="msd-k-volume"[^>]*>[\s\S]*?y="9"/);
 });
 
-test("移动端连续竞价有成交也保持普通折线", () => {
+test("移动端连续竞价有成交不显示竞价说明或成交点提示", () => {
+  // 只画折线、不加更新点见 mobile-intraday-scene.test.ts。
   const html = renderDetail("分时", "盘口", { auctionPoints: [], minutePoints: [{ time: 0, value: 10, volume: 100 }, { time: 1, value: 11, volume: 200 }] });
-  assert.ok(html.includes('class="msd-price-line"'));
-  assert.ok(!html.includes('class="msd-auction-dot"'));
+  assert.ok(html.includes('class="msd-intraday-canvas"'));
+  assert.ok(!html.includes("<desc>"));
   assert.ok(!html.includes('本分钟有成交'));
 });
 

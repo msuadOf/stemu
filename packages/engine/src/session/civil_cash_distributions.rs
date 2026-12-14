@@ -201,7 +201,9 @@ impl GameSession {
         if !self.state.setup.rights_offering_enabled {
             return Ok(());
         }
-        if self.has_current_external_runtime_authority() {
+        if self.has_current_external_runtime_authority()
+            && !crate::features::RUNTIME_RIGHTS_OFFERING_SETTLEMENT_SUPPORTED
+        {
             return Err(SessionError::UnsupportedCapitalBoundary(
                 "外持 runtime authority 的配股结算需要真实账户静点".into(),
             ));

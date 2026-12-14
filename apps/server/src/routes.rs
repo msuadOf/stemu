@@ -1331,6 +1331,7 @@ pub async fn api_host_capabilities(
             let mut caps = serde_json::json!({
                 "npcDecisionDiagnostics": cfg!(all(feature = "simulation-diagnostics", debug_assertions)),
                 "restoreOutcome": "commit-receipt-v1",
+                "newGameFeatures": engine::features::new_game_feature_support(),
             });
             if headers.get("x-restore-lookup").is_some_and(|v| v == "1") {
                 caps["restoreLookupInstance"] = query.session_id.into();

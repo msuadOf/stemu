@@ -47,12 +47,15 @@ pub struct EngineEventPayload {
 #[serde(rename_all = "camelCase")]
 pub struct HostCapabilities {
     pub npc_decision_diagnostics: bool,
+    /// 新局可选功能声明：前端设置菜单据此禁用未支持的选项。
+    pub new_game_features: engine::features::NewGameFeatureSupport,
 }
 
 #[tauri::command]
 fn host_capabilities() -> HostCapabilities {
     HostCapabilities {
         npc_decision_diagnostics: cfg!(all(feature = "simulation-diagnostics", debug_assertions)),
+        new_game_features: engine::features::new_game_feature_support(),
     }
 }
 

@@ -7,6 +7,7 @@ import { centsToYuanText, moneyToBigInt, moneyFromBigInt } from "../utils/money.
 import { formatCentsAmount } from "../utils/format.ts";
 import { QuickTrading, fractionLots, type TradeSide, type PriceMode } from "./quick-trading.ts";
 import "./quick-trading.css";
+import { SplitOrderPanel } from "./SplitOrderPanel.tsx";
 
 import { useTradeRevision } from "./QuickTradingContext.ts";
 function TradingTicket({ trading, code, side, setup, notice }: { trading: QuickTrading; code: string; side: TradeSide; setup: SessionSetup; notice(message: string): void }) {
@@ -51,5 +52,6 @@ export function QuickTradingPanel({ trading, code, setup, side, onSideChange, on
     <div className="trade-tickets">{(["Sell", "Buy"] as const).map(value => <TradingTicket key={`${code}:${value}`} trading={trading} code={code} side={value} setup={setup} notice={notice} />)}</div>
     <p className="trade-timing-note">间隔按游戏时间计，到期后随游戏推进执行；暂停不下单。1手＝100股，零股可输入小数手。</p>
     <div className="repeating-trades" aria-label="自动下单任务">{trading.jobs().filter(job => job.enabled).map(job => <div key={`${job.code}:${job.side}`}><span>{STOCK_NAMES[job.code] ?? job.code} {job.code} · 自动{job.side === "Buy" ? "买入" : "卖出"}</span><span role="status">{job.status}</span><button type="button" onClick={() => trading.toggleAuto(job.code, job.side)}>停止自动</button></div>)}</div>
+    <SplitOrderPanel trading={trading} code={code} notice={notice} />
   </div>;
 }

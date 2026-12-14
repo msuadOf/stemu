@@ -16,8 +16,8 @@
 .trade-submit-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 12px; }
 .trade-submit-row label { display: flex; align-items: center; gap: 3px; }
 .quick-trading .trade-submit { flex: 1; font-weight: 600; min-width: 55px; border-color: currentColor; }
-.quick-trading .trade-submit.up { color: var(--up); }
-.quick-trading .trade-submit.down { color: var(--down); }
+.quick-trading .trade-submit.up { color: var(--color-rise-text); }
+.quick-trading .trade-submit.down { color: var(--color-fall-text); }
 .trade-capacity, .trade-ticket-feedback, .trade-timing-note { color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .trade-capacity { min-height: 18px; margin-bottom: 5px; }
 .trade-ticket-feedback { min-height: 18px; margin-top: 5px; }

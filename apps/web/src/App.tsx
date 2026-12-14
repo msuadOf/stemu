@@ -11,7 +11,7 @@ import { applyBaselineEffects } from "./app/baseline-effects.ts";
  * - 自动单/条件单（客户端侧）。
  * - 亮/暗主题切换。
  */
-import { useEffect, useRef, useState, useCallback, lazy, Suspense } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback, lazy, Suspense } from "react";
 import { Button, Card, HTMLSelect, Switch } from "@blueprintjs/core";
 import { useSelector } from "react-redux";
 import type { DeliveryMode, EngineHost, SpeedMetrics } from "./host/engine-host";
@@ -34,6 +34,8 @@ import {
   setRunning,
   setSpeed,
   setTheme,
+  setIndicatorDataSource,
+  setShowRenderFps,
   setPauseAfterClose,
   setPauseBeforeOpen,
   store,
@@ -56,6 +58,7 @@ import { ReturnToStartupControl } from "./app/ReturnToStartupControl.tsx";
 import { malformedProtocolFixture, TRADING_E2E_MODE } from "./host/runtime-mode.ts";
 import "./App.css";
 import "./app/desktop-terminal.css";
+import "./app/terminal-theme.css";
 import "ag-grid-community/styles/ag-grid.css";
 import "ag-grid-community/styles/ag-theme-alpine.css";
 import { AUTO_ORDER_LABELS, type AutoOrderType } from "./components/auto-order-manager";
@@ -74,6 +77,7 @@ import { MobileRunToggle } from "./mobile/MobileRunToggle";
 import { MOBILE_PRIMARY_NAV, formatMeasuredSpeed, mobilePrimaryTitle } from "./mobile/mobile-ui-state";
 import { yuan } from "./utils/format";
 import { QuickTrading } from "./app/quick-trading.ts";
+import { splitObservation } from "./app/split-observation.ts";
 import { QuickTradingPanel } from "./app/QuickTradingPanel.tsx";
 import { QuickTradingContext } from "./app/QuickTradingContext.ts";
 import { useMobileUiController } from "./app/useMobileUiController";
@@ -91,8 +95,14 @@ import {
   DesktopDayTag,
   PositionsPanel,
   TradesPanel,
-  UserPanel,
+  type UserPanelProps,
 } from "./app/LocalRefreshViews.tsx";
+import { NewGameAdvancedSettings, SettingsCenter } from "./app/SettingsCenter.tsx";
+import { reportFrequencyDraftOf } from "./app/new-game-setup.ts";
+import { companyDraftOf, sanitizeCompanyDraft, type CompanyNewGameDraft } from "./config/company-default-preset.ts";
+import { undeclaredNewGameFeatures } from "./host/new-game-features.ts";
+import type { ReportFrequencyDraft } from "./components/report-frequency.ts";
+import { RenderFpsReadout } from "./ui/RenderFpsReadout.tsx";
 
 const PLAYER_ACCOUNT_KEY = "0";
 const DevNpcInspector = import.meta.env.DEV ? lazy(() => import("./dev/NpcDecisionInspector.tsx").then((module) => ({ default: module.NpcDecisionInspector }))) : null;
@@ -138,6 +148,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const speed = useSelector((s: RootState) => s.settings.speed);
   const running = useSelector((s: RootState) => s.settings.running);
   const theme = useSelector((s: RootState) => s.settings.theme);
+  const indicatorDataSource = useSelector((s: RootState) => s.settings.indicatorDataSource);
+  const showRenderFps = useSelector((s: RootState) => s.settings.showRenderFps);
   const pauseAfterClose = useSelector((s: RootState) => s.settings.pauseAfterClose);
   const pauseBeforeOpen = useSelector((s: RootState) => s.settings.pauseBeforeOpen);
   const autoOrders = useSelector((s: RootState) => s.autoOrders.items);
@@ -161,6 +173,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const [startDateDraft, setStartDateDraft] = useState(sessionSetup.start_date);
   const [priceCageEnabledDraft, setPriceCageEnabledDraft] = useState(sessionSetup.config.price_cage_enabled);
   const [floatAllocationDraft, setFloatAllocationDraft] = useState(sessionSetup.float_allocation);
+  const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(sessionSetup));
+  const [companyDraft, setCompanyDraft] = useState<CompanyNewGameDraft>(() => companyDraftOf(sessionSetup));
   const [initialAllocation, setInitialAllocation] = useState<InitialAllocation | null>(null);
   const [startDateError, setStartDateError] = useState<string | null>(null);
   const [speedMetrics, setSpeedMetrics] = useState<SpeedMetrics | null>(null);
@@ -176,6 +190,14 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   pausePreferencesRef.current = { pauseAfterClose, pauseBeforeOpen };
   const activeSetupRef = useRef(activeSetup);
   activeSetupRef.current = activeSetup;
+  // 读档或新局生效后，新游戏草稿的财报频率与当前局对齐（与其它新局草稿的同步口径一致）。
+  useEffect(() => { setReportFrequencyDraft(reportFrequencyDraftOf(activeSetup)); setCompanyDraft(companyDraftOf(activeSetup)); }, [activeSetup]);
+  // 新局功能以宿主初始化时的声明为准；宿主未声明时禁用全部高级选项（默认新局不受影响）。
+  const declaredNewGameFeatures = ready ? hostRef.current?.capabilities.newGameFeatures : undefined;
+  const newGameFeatures = useMemo(() => declaredNewGameFeatures ?? undeclaredNewGameFeatures("当前宿主未声明新局功能支持（宿主或 WASM bindings 版本较旧）"), [declaredNewGameFeatures]);
+  useEffect(() => {
+    if (declaredNewGameFeatures !== undefined) setCompanyDraft(draft => sanitizeCompanyDraft(draft, declaredNewGameFeatures));
+  }, [declaredNewGameFeatures, activeSetup]);
   const [quickTrading] = useState(() => new QuickTrading({ setup: () => activeSetupRef.current, snapshot: () => store.getState().snapshot.snapshot, autoAllowed: () => store.getState().settings.running || TRADING_E2E_MODE, submit: async (intent) => { const host = hostRef.current; if (!host) throw new Error("游戏引擎尚未就绪"); await host.submitIntent(intent); } }));
   const stopStartupRef = useRef<() => Promise<void>>(async () => {});
   const dayEndFileTargetRef = useRef<DayEndFileTarget | null>(null);
@@ -341,7 +363,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         const resync = checkpointGeneration === baseline.generation && baseline.continuation !== true;
         applyBaselineEffects(baseline.continuation === true, {
           replaceSession() {
-            if (quickTrading.jobs().some(job => job.enabled)) setNotice("已重新同步游戏，定时自动下单已停止，请核对后重新开启");
+            if (quickTrading.jobs().some(job => job.enabled) || quickTrading.splitJobs().some(job => job.status === "running" || job.status === "paused")) setNotice("已重新同步游戏，定时自动下单与拆单任务已停止，请核对后重新开启");
             quickTrading.reset();
             saveSelectionGenerationRef.current += 1;
             if (checkpointGeneration !== baseline.generation) {
@@ -393,7 +415,11 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
           }
         }
         acceptReductionRef.current(reduction);
-        void quickTrading.advance(reduction.state.snapshot);
+        void quickTrading.advance(reduction.state.snapshot, splitObservation({
+          frames: reduction.update.kind === "tick-batch" ? reduction.update.frames : [],
+          playerWorkingOrders: reduction.state.playerWorkingOrders,
+          playerOrdersReady: reduction.state.playerOrdersReady,
+        }));
         const playerOrderChanged = reduction.update.kind === "tick-batch" && reduction.update.frames.some((frame) =>
           frame.facts.some(({ event }) =>
             ("OrderAccepted" in event && event.OrderAccepted.account === "0")
@@ -480,7 +506,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     isSharedMarket: startupTarget.kind === "remote", restorePolicy: startup.restorePolicy(startupTarget),
     sessionReplacementGateRef, saveSelectionGenerationRef, dayEndFileTargetRef, playerOrderRefreshGateRef,
     speedMetricsLoadInProgressRef, speedMetricsRequestGateRef, fatalHostErrorRef,
-    activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, loadFromFile, selectDayEndFileTarget, getQuickArchive,
+    activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft, newGameFeatures, loadFromFile, selectDayEndFileTarget, getQuickArchive,
     resetMarketHistory, configureMarketTiming, refreshPlayerOrders, clearPlayerOrders, setNotice, setError, setReady, pendingSessionNoticeRef, setSessionSetup,
     setActiveSetup, setStartDateDraft, setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setStartDateError, setSpeedMetricsPollingGeneration,
     setSpeedMetrics, setSpeedMetricsError });
@@ -577,6 +603,20 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         ? `最近 ${currentSpeedMetrics.sample_duration_ms}ms 推进 ${currentSpeedMetrics.sample_ticks} tick；实际倍率按 tick/现实秒计算`
         : "等待完成首个至少 500ms 的采样窗口");
 
+  const userPanelProps: UserPanelProps = {
+    running, pauseAfterClose, pauseBeforeOpen,
+    pausePreferencesPending: !canControlMarket || pausePreferences.pending,
+    deliveryMode, deliveryModes, deliveryLabels: DELIVERY_MODE_LABELS,
+    onPauseAfterCloseChange: (value) => { if (canControlMarket) void pausePreferences.changePreferences({ pause_after_close: value, pause_before_open: pauseBeforeOpen }); },
+    onPauseBeforeOpenChange: (value) => { if (canControlMarket) void pausePreferences.changePreferences({ pause_after_close: pauseAfterClose, pause_before_open: value }); },
+    onDeliveryModeChange: handleDeliveryModeChange,
+    onSave: () => void handleSave(),
+    loadDisabled: !canControlMarket,
+    onLoad: startupTarget.kind === "remote" ? undefined : () => void handleLoad(),
+    onSaveFile: () => void handleSaveFile(),
+    onLoadFile: () => { if (canControlMarket) void handleLoadFile(); },
+  };
+
   return (
     <QuickTradingContext.Provider value={{ trading: quickTrading, notice: setNotice, open: (code, side) => { setTradeCode(code); selectChart(code); setDesktopTradeSide(side); if (orientation === "portrait") openTradeSheet(); else changeDesktopTradingOpen(true); } }}>
     <div
@@ -604,12 +644,20 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         </div>
         <div className="brand"><span className="desktop-brand-mark" aria-hidden="true">行情</span>股票模拟<span className="desktop-brand-caption">交易终端</span></div>
         <div className="controls">
-          <span className="label">速度</span>
-          <HTMLSelect className="speed-select" disabled={!canControlMarket} value={speed === Infinity ? "Infinity" : String(speed)} onChange={(e) => {
-            const raw = e.target.value;
-            const v = raw === "Infinity" ? Infinity : Number(raw);
-            handleSpeedChange(v);
-          }}            options={[
+          <div className="status-group status-clock" role="group" aria-label="游戏时间">
+            <DesktopDayTag />
+            <span className={`session-status ${running ? "is-running" : "is-paused"}`} aria-live="polite">
+              <i aria-hidden="true" />{running ? "交易中" : "已暂停"}
+            </span>
+          </div>
+          <div className="status-group status-run" role="group" aria-label="模拟运行">
+            <Button className="simulation-button" disabled={!canControlMarket} intent={running ? "danger" : "success"} onClick={handlePauseToggle}>{running ? "暂停" : "继续"}</Button>
+            <span className="label">速度</span>
+            <HTMLSelect className="speed-select" aria-label="速度倍率" disabled={!canControlMarket} value={speed === Infinity ? "Infinity" : String(speed)} onChange={(e) => {
+              const raw = e.target.value;
+              const v = raw === "Infinity" ? Infinity : Number(raw);
+              handleSpeedChange(v);
+            }} options={[
               { label: "1x", value: "1" },
               { label: "2x", value: "2" },
               { label: "3x", value: "3" },
@@ -622,16 +670,15 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
               { label: "720x", value: "720" },
               { label: "MAX", value: "Infinity" },
             ]} />
-          <output className={`speed-actual ${speedMetricsError ? "is-error" : ""}`} title={measuredSpeedTitle}>
-            {measuredSpeedText}
-          </output>
-          <Button className="simulation-button" disabled={!canControlMarket} intent={running ? "danger" : "success"} onClick={handlePauseToggle}>{running ? "暂停" : "继续"}</Button>
-          <DesktopDayTag />
-          <span className={`session-status ${running ? "is-running" : "is-paused"}`} aria-live="polite">
-            <i aria-hidden="true" />{running ? "交易中" : "已暂停"}
-          </span>
-          <Button className="theme-toggle" minimal onClick={() => store.dispatch(setTheme(theme === "light" ? "dark" : "light"))} title="切换主题">{theme === "light" ? "🌙" : "☀️"}</Button>
-          <Button minimal onClick={() => setDesktopView("settings")}>游戏与存档</Button>
+            <output className={`speed-actual ${speedMetricsError ? "is-error" : ""}`} title={measuredSpeedTitle}>
+              {measuredSpeedText}
+            </output>
+            {showRenderFps && <RenderFpsReadout />}
+          </div>
+          <div className="status-group status-tools">
+            <Button className="theme-toggle" minimal onClick={() => store.dispatch(setTheme(theme === "light" ? "dark" : "light"))} title="切换主题">{theme === "light" ? "🌙" : "☀️"}</Button>
+            <Button className="settings-entry" minimal onClick={() => setDesktopView("settings")}>游戏与存档</Button>
+          </div>
         </div>
       </header>
 
@@ -740,9 +787,15 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
 
         <Card className="panel user-panel" id="section-user">
           <h3 className="panel-title">我的</h3>
-          <RuntimeDiagnostics />
-          <ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} />
-          {startupTarget.kind === "remote" ? <section className="new-game-panel" aria-label="共享市场管理">
+          <SettingsCenter
+            user={userPanelProps}
+            theme={theme}
+            onThemeChange={(value) => store.dispatch(setTheme(value))}
+            indicatorDataSource={indicatorDataSource}
+            onIndicatorDataSourceChange={(value) => store.dispatch(setIndicatorDataSource(value))}
+            showRenderFps={showRenderFps}
+            onShowRenderFpsChange={(value) => store.dispatch(setShowRenderFps(value))}
+            newGame={startupTarget.kind === "remote" ? <section className="new-game-panel" aria-label="共享市场管理">
             <h4>共享市场</h4>
             <p>新建共享市场请返回启动选择，在 Server 上登录后显式创建。这里不会重开本地游戏。</p>
             <InitialAllocationSummary allocation={initialAllocation} />
@@ -752,9 +805,11 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             <PriceCageInput enabled={priceCageEnabledDraft} onChange={setPriceCageEnabledDraft} />
             <FloatAllocationInput value={floatAllocationDraft} onChange={setFloatAllocationDraft} />
             <InitialAllocationSummary allocation={initialAllocation} />
+            <NewGameAdvancedSettings reportFrequency={reportFrequencyDraft} onReportFrequencyChange={setReportFrequencyDraft} company={companyDraft} onCompanyChange={setCompanyDraft} features={newGameFeatures} />
             <Button onClick={handleNewGame}>创建新游戏</Button>
           </section>}
-          <UserPanel running={running} pauseAfterClose={pauseAfterClose} pauseBeforeOpen={pauseBeforeOpen} pausePreferencesPending={!canControlMarket || pausePreferences.pending} deliveryMode={deliveryMode} deliveryModes={deliveryModes} deliveryLabels={DELIVERY_MODE_LABELS} onPauseAfterCloseChange={(value) => { if (canControlMarket) void pausePreferences.changePreferences({ pause_after_close: value, pause_before_open: pauseBeforeOpen }); }} onPauseBeforeOpenChange={(value) => { if (canControlMarket) void pausePreferences.changePreferences({ pause_after_close: pauseAfterClose, pause_before_open: value }); }} onDeliveryModeChange={handleDeliveryModeChange} onSave={() => void handleSave()} loadDisabled={!canControlMarket} onLoad={startupTarget.kind === "remote" ? undefined : () => void handleLoad()} onSaveFile={() => void handleSaveFile()} onLoadFile={() => { if (canControlMarket) void handleLoadFile(); }} />
+            session={<><RuntimeDiagnostics /><ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} /></>}
+          />
         </Card>
       </WorkspaceGrid>
       {orientation === "landscape" && <footer className="desktop-account-bar" aria-label="模拟账户摘要">

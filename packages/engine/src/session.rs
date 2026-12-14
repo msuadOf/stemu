@@ -4050,7 +4050,9 @@ impl GameSession {
         if self.uses_runtime_civil_authority() {
             return self.with_prepared_runtime_civil_day_classified(project);
         }
+        // 守卫与 `features::new_game_feature_support().rights_offering` 共用同一常量。
         if self.state.setup.rights_offering_enabled
+            && !crate::features::RUNTIME_RIGHTS_OFFERING_SETTLEMENT_SUPPORTED
             && (self.uses_runtime_civil_authority()
                 || self.has_current_external_runtime_authority())
         {

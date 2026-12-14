@@ -77,7 +77,7 @@
 }
 
 .speed-actual.is-error {
-  color: var(--up);
+  color: var(--color-rise-text);
 }
 
 .speed-metrics-error {
@@ -225,12 +225,12 @@
 /* 买入按钮：红；卖出按钮：绿（覆盖 Blueprint 默认色相）。 */
 .order-buttons .bp6-button.bp6-intent-danger,
 .order-buttons .bp5-button.bp5-intent-danger {
-  background: var(--up) !important;
+  background: var(--color-rise-label) !important;
   color: #fff !important;
 }
 .order-buttons .bp6-button.bp6-intent-success,
 .order-buttons .bp5-button.bp5-intent-success {
-  background: var(--down) !important;
+  background: var(--color-fall-label) !important;
   color: #fff !important;
 }
 
@@ -349,7 +349,7 @@
 
 /* 移动端顶栏：红色背景、紧凑（贴 ref .top 风格） */
 .layout-mobile .top-bar {
-  background: var(--up);
+  background: var(--color-brand);
   color: #fff;
   border-bottom: none;
   flex-direction: column;
@@ -427,8 +427,8 @@
 .mobile-market-name strong { overflow: hidden; font-size: 15px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .mobile-market-name small { margin-top: 3px; color: var(--muted); font-size: 11px; }
 .mobile-market-trend { width: 100%; height: 46px; padding: 0 8px; }
-.mobile-market-trend.up { color: var(--up); }
-.mobile-market-trend.down { color: var(--down); }
+.mobile-market-trend.up stop { stop-color: var(--up); }
+.mobile-market-trend.down stop { stop-color: var(--down); }
 .mobile-market-trend.flat { color: #aaa; }
 .mobile-market-trend .mobile-market-area { pointer-events: none; }
 .mobile-market-trend .mobile-market-axis { stroke: #d4d4d4; stroke-width: 1; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; }
@@ -716,9 +716,9 @@
   transition: background-color 0.12s, color 0.12s, border-color 0.12s;
 }
 .kline-period-btn.active {
-  background: var(--up);
+  background: var(--color-rise-label);
   color: #fff;
-  border-color: var(--up);
+  border-color: var(--color-rise-label);
 }
 
 /* ── 竖屏详情页（复刻同花顺手机版）── */
@@ -735,7 +735,7 @@
 .layout-mobile:has(.mobile-detail-page) { overflow-x: hidden; }
 .layout-mobile:has(.mobile-detail-page) > .top-bar { display: none; }
 .mobile-detail-head {
-  background: var(--up);
+  background: var(--color-brand);
   color: #fff;
   display: grid;
   grid-template-columns: 40px 1fr auto;

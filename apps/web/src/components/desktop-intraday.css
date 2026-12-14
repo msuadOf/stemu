@@ -34,3 +34,9 @@
 .intraday-price-label[style="top: 100%;"], .intraday-percent-label[style="top: 100%;"] { transform: translateY(-100%); }
 
 .intraday-caption { flex-wrap: wrap; }
+
+/* Canvas 动态层与 SVG 静态层同位叠放；Canvas 不拦截文字选择，只在副图接收悬停。 */
+.intraday-price-canvas { position: absolute; top: 0; left: var(--axis-gutter); width: calc(100% - 2 * var(--axis-gutter)); height: 100%; pointer-events: none; overflow: visible; }
+.intraday-secondary-area { position: relative; }
+.intraday-volume-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+.intraday-hover-readout { color: var(--text); min-width: 0; }

@@ -68,7 +68,7 @@ export class PriceChartRuntime {
       crosshair: { mode: CrosshairMode.Normal },
     });
     const priceSeries = chart.addSeries(LineSeries, {
-      color: "#d81e06",
+      color: "#ef3f49",
       lineWidth: 2,
       priceFormat: { type: "price", precision: 2, minMove: 0.01 },
     });
@@ -77,12 +77,12 @@ export class PriceChartRuntime {
 
     // 日K 蜡烛图（默认隐藏，切日K时显示）
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: "#d81e06",
-      downColor: "#009944",
-      borderUpColor: "#d81e06",
-      borderDownColor: "#009944",
-      wickUpColor: "#d81e06",
-      wickDownColor: "#009944",
+      upColor: "#ef3f49",
+      downColor: "#009b22",
+      borderUpColor: "#ef3f49",
+      borderDownColor: "#009b22",
+      wickUpColor: "#ef3f49",
+      wickDownColor: "#009b22",
       priceFormat: { type: "price", precision: 2, minMove: 0.01 },
     });
     candleSeries.applyOptions({ visible: false });
@@ -161,7 +161,7 @@ export class PriceChartRuntime {
           return;
         }
         const lastVal = data[data.length - 1].value;
-        const color = lastVal > lastClose ? "#d81e06" : lastVal < lastClose ? "#009944" : "#b8b8b8";
+        const color = lastVal > lastClose ? "#ef3f49" : lastVal < lastClose ? "#009b22" : "#b8b8b8";
         this.priceSeries.applyOptions({ color });
 
         this.priceSeries.setData(data.map((d) => ({ time: d.time as UTCTimestamp, value: d.value })));

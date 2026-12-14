@@ -13,8 +13,8 @@
 .market-trade-tape th { position: sticky; top: 0; background: var(--card-bg); color: var(--muted); font-weight: 400; }
 .market-trade-tape td, .market-trade-tape th { padding: 4px 2px; text-align: right; white-space: nowrap; }
 .market-trade-tape td:first-child, .market-trade-tape th:first-child { text-align: left; }
-.market-trade-tape td.up { color: var(--up); }
-.market-trade-tape td.down { color: var(--down); }
+.market-trade-tape td.up { color: var(--color-rise-text); }
+.market-trade-tape td.down { color: var(--color-fall-text); }
 .market-trade-tape td.flat { color: var(--flat); }
 .market-trade-tape .market-tape-empty { padding: 22px 2px; white-space: normal; text-align: center; color: var(--muted); }
 .market-tape-expand { flex: none; min-height: 28px; padding: 2px; border: 1px solid var(--border); background: var(--surface-subtle); color: var(--accent); font: inherit; font-size: 10px; cursor: pointer; }
