@@ -9,6 +9,7 @@ import { toChartCandle } from "../mobile/kline-sync.ts";
 import { mergeStockHistoryCandles, StockHistoryRequestGate } from "./market-history-runtime.ts";
 import { appendTrades, applyProtocolFrame, setSnapshot, store } from "../store/store.ts";
 import type { Snapshot } from "../types/engine.ts";
+import { IntradayFeed } from "./intraday-feed.ts";
 import { TradingTimeline, DEFAULT_TRADING_TIMELINE, type TradingTiming } from "../components/trading-timeline.ts";
 
 interface Options {
@@ -24,7 +25,19 @@ export function useMarketChartRuntime({ autoOrderManagerRef, setNotice, hostRef 
   const [chartData, setChartData] = useState<readonly PricePoint[]>([]);
   const [auctionChartData, setAuctionChartData] = useState<readonly AuctionPoint[]>([]);
   const [dailyChartData, setDailyChartData] = useState<readonly KlinePoint[]>([]);
+  const [intradayFeed] = useState(() => new IntradayFeed());
   const chartCodeRef = useRef(chartCode);
+  /**
+   * 写入分时行情帧通道。force=false（协议批次热路径）时只在结构变化（换分钟、新竞价点）时更新 React 状态，
+   * 同一分钟内的最新价/成交量变化只经通道驱动 Canvas；其余入口（基线、换股、重置）总是同步 React 状态。
+   */
+  const publishIntraday = useCallback((code: string, minutePoints: readonly PricePoint[], auctionPoints: readonly AuctionPoint[], force: boolean) => {
+    const structural = intradayFeed.publish(code, minutePoints, auctionPoints);
+    if (force || structural) {
+      setChartData(minutePoints);
+      setAuctionChartData(auctionPoints);
+    }
+  }, [intradayFeed]);
   const historyRequestRef = useRef(new StockHistoryRequestGate());
   chartCodeRef.current = chartCode;
 
@@ -32,9 +45,8 @@ export function useMarketChartRuntime({ autoOrderManagerRef, setNotice, hostRef 
     const next = new TradingTimeline(timing);
     projection.configureTiming(next);
     setTimeline(next);
-    setChartData([]);
-    setAuctionChartData([]);
-  }, [projection]);
+    publishIntraday(chartCodeRef.current, [], [], true);
+  }, [projection, publishIntraday]);
 
   const getPriceHistory = useCallback(() => projection.history(), [projection]);
   const getActiveDailyCandles = useCallback(() => projection.activeCandles(), [projection]);
@@ -86,35 +98,31 @@ export function useMarketChartRuntime({ autoOrderManagerRef, setNotice, hostRef 
         }));
       }
     }
-    setChartData(projection.pricePointsFor(chartCode));
-    setAuctionChartData(projection.auctionPointsFor(chartCode));
+    publishIntraday(chartCode, projection.pricePointsFor(chartCode), projection.auctionPointsFor(chartCode), false);
     setDailyChartData(projection.candlesFor(chartCode));
     applyEffects(reduction.effects);
-  }, [applyEffects, chartCode, projection, replaceSnapshot]);
+  }, [applyEffects, chartCode, projection, publishIntraday, replaceSnapshot]);
 
   const installBaseline = useCallback((state: ProtocolState) => {
     projection.installBaseline(state);
     store.dispatch(setSnapshot(state.snapshot));
     setDailyChartData(projection.candlesFor(chartCode));
-    setChartData(projection.pricePointsFor(chartCode));
-    setAuctionChartData(projection.auctionPointsFor(chartCode));
-  }, [chartCode, projection]);
+    publishIntraday(chartCode, projection.pricePointsFor(chartCode), projection.auctionPointsFor(chartCode), true);
+  }, [chartCode, projection, publishIntraday]);
 
   const selectChart = useCallback((code: string) => {
     chartCodeRef.current = code;
     setChartCode(code);
-    setChartData(projection.pricePointsFor(code));
-    setAuctionChartData(projection.auctionPointsFor(code));
+    publishIntraday(code, projection.pricePointsFor(code), projection.auctionPointsFor(code), true);
     setDailyChartData(projection.candlesFor(code));
-  }, [projection]);
+  }, [projection, publishIntraday]);
 
   const resetMarketHistory = useCallback((snapshot: Snapshot) => {
     projection.reset(snapshot);
     store.dispatch(setSnapshot(snapshot));
     setDailyChartData(projection.candlesFor(chartCode));
-    setChartData([]);
-    setAuctionChartData([]);
-  }, [chartCode, projection]);
+    publishIntraday(chartCode, [], [], true);
+  }, [chartCode, projection, publishIntraday]);
 
   const refreshDailyChart = useCallback(() => setDailyChartData(projection.candlesFor(chartCode)), [chartCode, projection]);
 
@@ -146,6 +154,7 @@ export function useMarketChartRuntime({ autoOrderManagerRef, setNotice, hostRef 
     getPriceHistory,
     chartData,
     auctionChartData,
+    intradayFeed,
     dailyChartData,
     getActiveDailyCandles,
     acceptReduction,

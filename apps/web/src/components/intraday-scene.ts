@@ -1,7 +1,7 @@
 import { auctionContinuousJoin, auctionDisplayPoints } from "./intraday-auction-display.ts";
-import { moneyToChartNumber } from "../utils/money.ts";
+import { centsToYuanText, moneyToChartNumber } from "../utils/money.ts";
 import type { Cents } from "../types/engine.ts";
-import { intradayChartX, symmetricIntradayScale, type MobileIntradayProjection } from "../mobile/market-model.ts";
+import { intradayAverageYuan, intradayChartX, symmetricIntradayScale, type MobileIntradayProjection } from "../mobile/market-model.ts";
 import { parseIndicatorResults, type IndicatorResultState } from "./indicator-results.ts";
 import type { PriceChartIndicator } from "./price-chart-runtime.ts";
 
@@ -29,6 +29,11 @@ export type IntradaySecondaryScene =
 
 /** 分时图单帧场景：纯数据，供 Canvas 绘制与 DOM 刻度共用，不持有任何浏览器对象。 */
 export interface IntradayScene {
+  /** 投影签名（日、阶段、最新分钟、价、量），用于诊断属性。 */
+  readonly signature: string;
+  readonly indicator: PriceChartIndicator;
+  /** 昨收的精确元文本（由分值直接格式化，不由近似坐标反算）。 */
+  readonly lastCloseText: string;
   readonly close: number;
   readonly high: number;
   readonly low: number;
@@ -52,6 +57,11 @@ export interface IntradaySceneInput {
   readonly indicator: PriceChartIndicator;
   readonly result: IndicatorResultState;
   readonly averagePoints?: readonly { time: number; value: number }[];
+  /**
+   * MACD / KDJ 结果对应的分钟点（与 result 同长度）。实时绘制时价格序列可能比指标结果多出
+   * 正在形成的新分钟；缺省为投影的可见分钟点。
+   */
+  readonly indicatorPoints?: readonly { readonly time: number }[];
 }
 
 const MACD_COLORS = { dif: "#c35670", dea: "#467db9" } as const;
@@ -62,7 +72,7 @@ const KDJ_COLORS = { k: "#ac7b00", d: "#9b58b5", j: "#328450" } as const;
  * 0% 轴固定居中，价域复用移动端的对称价域；当日权威 OHLC 只有在真实成交量为正时才纳入价域，
  * 避免零成交占位污染竞价价域。
  */
-export function buildIntradayScene({ projection: p, lastClose, dayRange, indicator, result, averagePoints = [] }: IntradaySceneInput): IntradayScene {
+export function buildIntradayScene({ projection: p, lastClose, dayRange, indicator, result, averagePoints = [], indicatorPoints }: IntradaySceneInput): IntradayScene {
   const close = moneyToChartNumber(lastClose) / 100;
   const auction = auctionDisplayPoints(p.visibleAuctionPoints, close);
   const prices = [...auction, ...p.visiblePoints].map(point => point.value);
@@ -77,8 +87,11 @@ export function buildIntradayScene({ projection: p, lastClose, dayRange, indicat
   const rows = [0, 1, 2, 3, 4].map(index => ({ y: index * 25, value: index === 2 ? close : high - (high - low) * index / 4 }));
   const points = p.visiblePoints;
   const continuousX = (minute: number) => intradayChartX({ phase: "continuous", minute });
-  const secondary = buildSecondary(p, indicator, result);
+  const secondary = buildSecondary(p, indicator, result, indicatorPoints ?? p.visiblePoints);
   return {
+    signature: p.signature,
+    indicator,
+    lastCloseText: centsToYuanText(lastClose),
     close,
     high,
     low,
@@ -94,7 +107,7 @@ export function buildIntradayScene({ projection: p, lastClose, dayRange, indicat
   };
 }
 
-function buildSecondary(p: MobileIntradayProjection, indicator: PriceChartIndicator, result: IndicatorResultState): IntradaySecondaryScene {
+function buildSecondary(p: MobileIntradayProjection, indicator: PriceChartIndicator, result: IndicatorResultState, points: readonly { readonly time: number }[]): IntradaySecondaryScene {
   if (indicator === "none" || indicator === "intradayAverage") return { kind: "none" };
   if (indicator === "volume") {
     return {
@@ -106,7 +119,6 @@ function buildSecondary(p: MobileIntradayProjection, indicator: PriceChartIndica
   }
   const name = indicator === "macd" ? "MACD" : "KDJ";
   if (result.kind !== "ready") return { kind: "pending", name };
-  const points = p.visiblePoints;
   const ready = parseIndicatorResults(result.value, points.length, 0);
   const lines = indicator === "macd"
     ? [{ name: "DIF", values: ready.macd.dif, color: MACD_COLORS.dif }, { name: "DEA", values: ready.macd.dea, color: MACD_COLORS.dea }]
@@ -139,4 +151,30 @@ export function nearestVolumeMark(marks: readonly SceneVolumeMark[], x: number, 
     if (distance <= tolerance && (best === null || distance < Math.abs(best.x - x))) best = mark;
   }
   return best;
+}
+
+/** 前端分时均价：按每个分钟点的真实累计成交额与成交股数计算；缺统计或无成交的点不画。 */
+export function frontendIntradayAverage(points: readonly { readonly time: number; readonly cumulativeTurnoverCents?: string; readonly cumulativeVolumeShares?: number }[]): { time: number; value: number }[] {
+  return points.flatMap(point => {
+    if (point.cumulativeTurnoverCents === undefined || point.cumulativeVolumeShares === undefined) return [];
+    const value = intradayAverageYuan(point.cumulativeTurnoverCents, point.cumulativeVolumeShares);
+    return value === null ? [] : [{ time: point.time, value }];
+  });
+}
+
+/** 静态刻度与说明文字的比较键：只有键变化才需要让 React 重新渲染刻度层。 */
+export function intradayLabelKey(scene: IntradayScene): string {
+  const secondary = scene.secondary;
+  const caption = secondary.kind === "volume" ? `v:${secondary.auctionMax}:${secondary.continuousMax}` : secondary.kind === "indicator" ? `i:${secondary.lines.map(line => line.name).join("/")}` : secondary.kind;
+  return [scene.indicator, scene.lastCloseText, scene.empty, scene.hasAuction, caption, ...scene.rows.map(row => row.value.toFixed(2))].join("|");
+}
+
+/** 同一动画帧内多个图层共享一次场景计算。 */
+export class FrameSceneCache<T> {
+  private frame = Number.NaN;
+  private value: T | null = null;
+  get(frameTime: number, compute: () => T): T {
+    if (this.value === null || frameTime !== this.frame) { this.value = compute(); this.frame = frameTime; }
+    return this.value;
+  }
 }

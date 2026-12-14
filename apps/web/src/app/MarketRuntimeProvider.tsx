@@ -19,6 +19,7 @@ import type { KlinePoint, PricePoint } from "../components/PriceChart.tsx";
 import type { AuctionPoint } from "../mobile/market-model.ts";
 import type { IndicatorCalculator } from "../components/indicator-results.ts";
 import { useMarketChartRuntime } from "./useMarketChartRuntime.ts";
+import type { IntradayFeed } from "./intraday-feed.ts";
 import { TradingTimelineContext } from "../components/TradingTimelineContext.tsx";
 import { queryPrivateHistory } from "./private-history-query.ts";
 
@@ -49,6 +50,8 @@ interface MarketRuntimeActions {
 
 interface MarketRuntimeData {
   chartData: readonly PricePoint[];
+  /** 分时行情帧通道（稳定对象）：Canvas 直接订阅最新序列；chartData 只在结构变化时更新。 */
+  intradayFeed: IntradayFeed;
   auctionChartData: readonly AuctionPoint[];
   dailyChartData: readonly KlinePoint[];
   indicatorCalculator: IndicatorCalculator | null;
@@ -161,11 +164,12 @@ export function MarketRuntimeProvider({ autoOrderManagerRef, setNotice, hostRef,
   ]);
   const data = useMemo<MarketRuntimeData>(() => ({
     chartData: runtime.chartData,
+    intradayFeed: runtime.intradayFeed,
     auctionChartData: runtime.auctionChartData,
     dailyChartData: runtime.dailyChartData,
     indicatorCalculator: calculatorRegistration?.calculator ?? null,
     indicatorCapabilities: hostRef.current?.capabilities.indicatorCapabilities ?? UNSUPPORTED_INDICATORS,
-  }), [calculatorRegistration, hostRef, runtime.auctionChartData, runtime.chartData, runtime.dailyChartData]);
+  }), [calculatorRegistration, hostRef, runtime.auctionChartData, runtime.chartData, runtime.dailyChartData, runtime.intradayFeed]);
 
   return (
     <ActionsContext.Provider value={actions}>

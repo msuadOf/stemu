@@ -1,5 +1,8 @@
 import type { IntradayScene, IntradaySecondaryScene, ScenePoint } from "./intraday-scene.ts";
 
+/** 主图动态层需要的场景字段（桌面与移动分时共用）。 */
+export type PriceLayerScene = Pick<IntradayScene, "auctionLine" | "auctionUpdates" | "sessionJoin" | "priceLine" | "averageLine">;
+
 /** 绘制所需的最小 2D 上下文能力；单测可用记录器替身实现。 */
 export interface Canvas2D {
   lineWidth: number;
@@ -10,6 +13,7 @@ export interface Canvas2D {
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
   clearRect(x: number, y: number, width: number, height: number): void;
   fillRect(x: number, y: number, width: number, height: number): void;
+  strokeRect(x: number, y: number, width: number, height: number): void;
   beginPath(): void;
   moveTo(x: number, y: number): void;
   lineTo(x: number, y: number): void;
@@ -67,9 +71,13 @@ function polyline(ctx: Canvas2D, points: readonly ScenePoint[], size: CanvasSize
 }
 
 /** 主图动态层：竞价线、竞价更新点、09:30 连接线、分钟价格线与均价线。 */
-export function drawPriceLayer(ctx: Canvas2D, scene: IntradayScene, size: CanvasSize, palette: ChartPalette): void {
+/** 折线线宽（CSS 像素）；移动端沿用原 SVG 的 1.15。 */
+export interface PriceLayerWidths { readonly price: number; readonly average: number }
+const DESKTOP_WIDTHS: PriceLayerWidths = { price: PRICE_LINE_WIDTH, average: 1 };
+
+export function drawPriceLayer(ctx: Canvas2D, scene: PriceLayerScene, size: CanvasSize, palette: ChartPalette, widths: PriceLayerWidths = DESKTOP_WIDTHS): void {
   beginFrame(ctx, size);
-  polyline(ctx, scene.auctionLine, size, palette.line, PRICE_LINE_WIDTH);
+  polyline(ctx, scene.auctionLine, size, palette.line, widths.price);
   if (scene.auctionUpdates.length > 0) {
     ctx.fillStyle = palette.line;
     for (const point of scene.auctionUpdates) {
@@ -78,9 +86,9 @@ export function drawPriceLayer(ctx: Canvas2D, scene: IntradayScene, size: Canvas
       ctx.fill();
     }
   }
-  polyline(ctx, scene.sessionJoin, size, palette.line, PRICE_LINE_WIDTH);
-  polyline(ctx, scene.priceLine, size, palette.line, PRICE_LINE_WIDTH);
-  polyline(ctx, scene.averageLine, size, palette.average, 1);
+  polyline(ctx, scene.sessionJoin, size, palette.line, widths.price);
+  polyline(ctx, scene.priceLine, size, palette.line, widths.price);
+  polyline(ctx, scene.averageLine, size, palette.average, widths.average);
 }
 
 function bar(ctx: Canvas2D, x: number, y0: number, y1: number, size: CanvasSize, color: string) {
@@ -113,4 +121,19 @@ export function readChartPalette(style: Pick<CSSStyleDeclaration, "getPropertyVa
     return value;
   };
   return { line: read("--chart-line"), rise: read("--up"), fall: read("--down"), average: read("--chart-average") };
+}
+
+/** 移动分时量柱：一律按 DESIGN.md 上涨红色空心、下跌绿色实心；横向位置与高度为 0–100 百分比。 */
+export interface MobileVolumeBar { readonly x: number; readonly height: number; readonly buy: boolean }
+export const MOBILE_VOLUME_BAR_WIDTH = 0.5;
+
+export function drawMobileVolumeLayer(ctx: Canvas2D, bars: readonly MobileVolumeBar[], size: CanvasSize, palette: ChartPalette): void {
+  beginFrame(ctx, size);
+  ctx.lineWidth = 1;
+  for (const bar of bars) {
+    if (bar.height <= 0) continue;
+    const x = bar.x / 100 * size.width - MOBILE_VOLUME_BAR_WIDTH / 2, top = (100 - bar.height) / 100 * size.height, height = bar.height / 100 * size.height;
+    if (bar.buy) { ctx.strokeStyle = palette.rise; ctx.strokeRect(x, top, MOBILE_VOLUME_BAR_WIDTH, height); }
+    else { ctx.fillStyle = palette.fall; ctx.fillRect(x, top, MOBILE_VOLUME_BAR_WIDTH, height); }
+  }
 }

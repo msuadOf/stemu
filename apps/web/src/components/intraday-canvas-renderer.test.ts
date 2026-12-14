@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { drawPriceLayer, drawSecondaryLayer, readChartPalette, type Canvas2D } from "./intraday-canvas-renderer.ts";
+import { drawMobileVolumeLayer, drawPriceLayer, drawSecondaryLayer, readChartPalette, type Canvas2D } from "./intraday-canvas-renderer.ts";
 import type { IntradayScene } from "./intraday-scene.ts";
 
 type Call = [string, ...unknown[]];
@@ -12,6 +12,7 @@ function recorder() {
     setTransform: (...args) => { calls.push(["setTransform", ...args]); },
     clearRect: (...args) => { calls.push(["clearRect", ...args]); },
     fillRect: (...args) => { calls.push(["fillRect", ctx.fillStyle, ...args]); },
+    strokeRect: (...args) => { calls.push(["strokeRect", ctx.strokeStyle, ...args]); },
     beginPath: () => { calls.push(["beginPath"]); },
     moveTo: (...args) => { calls.push(["moveTo", ...args]); },
     lineTo: (...args) => { calls.push(["lineTo", ...args]); },
@@ -23,7 +24,7 @@ function recorder() {
 }
 const palette = { line: "#111", rise: "#e00", fall: "#0a0", average: "#ad7900" };
 const size = { width: 200, height: 100, dpr: 2 };
-const emptyScene: IntradayScene = { close: 10, high: 11, low: 9, rows: [], empty: true, hasAuction: false, auctionLine: [], auctionUpdates: [], sessionJoin: [], priceLine: [], averageLine: [], secondary: { kind: "none" } };
+const emptyScene: IntradayScene = { signature: "0:empty", indicator: "none", lastCloseText: "10.00", close: 10, high: 11, low: 9, rows: [], empty: true, hasAuction: false, auctionLine: [], auctionUpdates: [], sessionJoin: [], priceLine: [], averageLine: [], secondary: { kind: "none" } };
 
 test("主图按设备像素比缩放并清屏，归一化坐标映射到 CSS 像素", { timeout: 10000 }, () => {
   const ctx = recorder();
@@ -71,4 +72,10 @@ test("非法尺寸与缺失调色变量显式失败", { timeout: 10000 }, () => 
   assert.throws(() => drawPriceLayer(recorder(), emptyScene, { width: 1, height: 1, dpr: 0 }, palette), /设备像素比/);
   assert.throws(() => readChartPalette({ getPropertyValue: (name: string) => name === "--up" ? "" : "#000" }), /--up/);
   assert.deepEqual(readChartPalette({ getPropertyValue: (name: string) => ` ${name} ` }), { line: "--chart-line", rise: "--up", fall: "--down", average: "--chart-average" });
+});
+
+test("移动量柱上涨空心描边、下跌实心填充，零量不画", { timeout: 10000 }, () => {
+  const ctx = recorder();
+  drawMobileVolumeLayer(ctx, [{ x: 10, height: 50, buy: true }, { x: 20, height: 0, buy: true }, { x: 30, height: 100, buy: false }], size, palette);
+  assert.deepEqual(ctx.calls.filter(call => call[0] === "strokeRect" || call[0] === "fillRect"), [["strokeRect", "#e00", 19.75, 50, 0.5, 50], ["fillRect", "#0a0", 59.75, 0, 0.5, 100]]);
 });
