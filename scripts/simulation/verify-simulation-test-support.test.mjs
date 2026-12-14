@@ -1,3 +1,4 @@
+import { prepareWorkspacePaths } from "../workspace-paths.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -8,7 +9,7 @@ import { it } from "node:test";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const TEMP_PARENT = path.join(REPO_ROOT, ".tmp", "process-tmp", "simulation-acceptance");
+const { processTmpDir: TEMP_PARENT } = await prepareWorkspacePaths({ sourceRoot: REPO_ROOT, scope: "simulation-acceptance" });
 
 it("a failed prepare deadline does not poison a later capture in the same process", { timeout: 10_000 }, async () => {
   const tempRoot = await mkdtemp(path.join(TEMP_PARENT, "verify-simulation-test-support-"));
