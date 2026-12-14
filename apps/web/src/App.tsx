@@ -74,6 +74,7 @@ import { MobileRunToggle } from "./mobile/MobileRunToggle";
 import { MOBILE_PRIMARY_NAV, formatMeasuredSpeed, mobilePrimaryTitle } from "./mobile/mobile-ui-state";
 import { yuan } from "./utils/format";
 import { QuickTrading } from "./app/quick-trading.ts";
+import { splitObservation } from "./app/split-observation.ts";
 import { QuickTradingPanel } from "./app/QuickTradingPanel.tsx";
 import { QuickTradingContext } from "./app/QuickTradingContext.ts";
 import { useMobileUiController } from "./app/useMobileUiController";
@@ -340,7 +341,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         const resync = checkpointGeneration === baseline.generation && baseline.continuation !== true;
         applyBaselineEffects(baseline.continuation === true, {
           replaceSession() {
-            if (quickTrading.jobs().some(job => job.enabled)) setNotice("已重新同步游戏，定时自动下单已停止，请核对后重新开启");
+            if (quickTrading.jobs().some(job => job.enabled) || quickTrading.splitJobs().some(job => job.status === "running" || job.status === "paused")) setNotice("已重新同步游戏，定时自动下单与拆单任务已停止，请核对后重新开启");
             quickTrading.reset();
             saveSelectionGenerationRef.current += 1;
             if (checkpointGeneration !== baseline.generation) {
@@ -392,7 +393,11 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
           }
         }
         acceptReductionRef.current(reduction);
-        void quickTrading.advance(reduction.state.snapshot);
+        void quickTrading.advance(reduction.state.snapshot, splitObservation({
+          frames: reduction.update.kind === "tick-batch" ? reduction.update.frames : [],
+          playerWorkingOrders: reduction.state.playerWorkingOrders,
+          playerOrdersReady: reduction.state.playerOrdersReady,
+        }));
         const playerOrderChanged = reduction.update.kind === "tick-batch" && reduction.update.frames.some((frame) =>
           frame.facts.some(({ event }) =>
             ("OrderAccepted" in event && event.OrderAccepted.account === "0")
