@@ -17,7 +17,7 @@ test("日终写盘失败保持 blocked，迟到较晚成功不得冒充耐久，
   const client = new WasmCheckpointClient();
   let latest = "10";
   const bindings: CheckpointBindings = {
-    market_archive_attach() {}, market_archive_latest() { return latest; }, market_archive_tombstone() { return 1; },
+    market_archive_attach() {}, market_archive_cold() { return null; }, market_archive_latest() { return latest; }, market_archive_tombstone() { return 1; },
     market_archive_receipt(_handle, generation, _epoch, seq, _failure) { assert.equal(generation, 2n); receipts.push(seq); return _failure === undefined ? "durable" : "failed"; },
     market_archive_failed() {}, market_archive_finish() {},
     market_archive_detach() { queueMicrotask(() => FakeWorker.instance.deliver({ type: "closed" })); },
@@ -66,7 +66,7 @@ test("Rust 拒绝 stored 收据时客户端不得发布假耐久", { timeout: 10
   Object.defineProperty(globalThis, "Worker", { configurable: true, value: FakeWorker });
   const client = new WasmCheckpointClient();
   const bindings: CheckpointBindings = {
-    market_archive_attach() {}, market_archive_latest() { return "10"; }, market_archive_tombstone() { return 1; },
+    market_archive_attach() {}, market_archive_cold() { return null; }, market_archive_latest() { return "10"; }, market_archive_tombstone() { return 1; },
     market_archive_receipt() { return "failed"; }, market_archive_failed() {}, market_archive_finish() {},
     market_archive_detach() { queueMicrotask(() => FakeWorker.instance.deliver({ type: "closed" })); },
   };
@@ -101,7 +101,7 @@ test("已确认退出的未耐久关闭释放连接但不报告成功", async ()
   Object.defineProperty(globalThis, "Worker", { configurable: true, value: FakeWorker });
   const finished: boolean[] = [];
   const bindings: CheckpointBindings = {
-    market_archive_attach() {}, market_archive_latest() { return null; }, market_archive_tombstone() { return 1; },
+    market_archive_attach() {}, market_archive_cold() { return null; }, market_archive_latest() { return null; }, market_archive_tombstone() { return 1; },
     market_archive_receipt() { return "durable"; }, market_archive_failed() {},
     market_archive_detach() { queueMicrotask(() => FakeWorker.instance.dispatchEvent(new MessageEvent("message", { data: { type: "closed" } }))); },
     market_archive_finish(abandonedHandle, abandon) { assert.equal(abandonedHandle, 1); finished.push(abandon); if (!abandon) throw new Error("sealed 未耐久"); },
@@ -124,7 +124,7 @@ test("退出预算耗尽保留旧连接且禁止重复挂接", async () => {
   Object.defineProperty(globalThis, "Worker", { configurable: true, value: FakeWorker });
   let finished = false;
   const bindings: CheckpointBindings = {
-    market_archive_attach() {}, market_archive_latest() { return null; }, market_archive_tombstone() { return 1; },
+    market_archive_attach() {}, market_archive_cold() { return null; }, market_archive_latest() { return null; }, market_archive_tombstone() { return 1; },
     market_archive_receipt() { return "durable"; }, market_archive_failed() {}, market_archive_detach() {}, market_archive_finish() { finished = true; },
   };
   const client = new WasmCheckpointClient();
@@ -153,19 +153,24 @@ test("写盘超过退出预算仍等真实收据，关闭时结束尚未确认�
   vi.useFakeTimers();
   let latest = "1";
   const bindings: CheckpointBindings = {
-    market_archive_attach() {}, market_archive_latest() { return latest; }, market_archive_tombstone() { return 1; },
+    market_archive_attach() {}, market_archive_cold() { return null; }, market_archive_latest() { return latest; }, market_archive_tombstone() { return 1; },
     market_archive_receipt() { return "durable"; }, market_archive_failed() {}, market_archive_finish() {},
     market_archive_detach() { FakeWorker.instance.deliver({ type: "closed" }); },
   };
   const client = new WasmCheckpointClient();
   try {
     await client.attach(1, bindings, 1, {} as FacadeSubstrate, () => {});
+    assert.equal(client.readDurable(1, bindings), undefined);
     const writing = client.waitIdle(1, bindings).then(() => "已写入", error => String(error));
     await vi.advanceTimersByTimeAsync(15_000);
     assert.equal(await Promise.race([writing, Promise.resolve("等待中")]), "等待中");
     FakeWorker.instance.deliver({ type: "stored", seq: "1" });
     assert.equal(await writing, "已写入");
+    bindings.market_archive_cold = () => ({ seq: 1, settledDate: "2030-01-05" });
+    assert.throws(() => client.readDurable(1, bindings, { seq: 1, settledDate: "2030-01-06" }), /日期/);
+    bindings.market_archive_cold = () => null;
     latest = "2";
+    assert.equal(client.readDurable(1, bindings), undefined);
     const pending = assert.rejects(client.waitIdle(1, bindings), /关闭/);
     await client.close(true);
     await pending;

@@ -414,7 +414,7 @@ test("G20：无存档新局使用熵端口，E2E固定seed与读档seed不消耗
     if (mode === "save") { f.ports.startupTarget = { kind: "remote", baseUrl: "http://localhost" }; f.source.select({ ...commandDayEndArchiveFixture(), seed: "9007199254740993" }); }
     f.ports.createHost = async (_setup, seed) => { seen = seed; return f.host; };
     if (mode === "e2e") {
-      Object.assign(f.host, { stepOnceForE2E: async () => 0, endCivilForE2E: async () => {} });
+      Object.assign(f.host, { stepOnceForE2E: async () => 0, endCivilForE2E: async () => {}, waitCheckpointIdle: async () => {} });
       f.host.tick = () => 0;
       Object.assign(globalThis, { window: {} });
     }
@@ -426,7 +426,7 @@ test("G20：无存档新局使用熵端口，E2E固定seed与读档seed不消耗
 
 test("E2E snapshot bridge读取Redux当前快照，不读取宿主缓存快照", { timeout: 10_000 }, async () => {
   const f = fixture({ TRADING_E2E_MODE: true });
-  Object.assign(f.host, { stepOnceForE2E: async () => 0, endCivilForE2E: async () => {} });
+  Object.assign(f.host, { stepOnceForE2E: async () => 0, endCivilForE2E: async () => {}, waitCheckpointIdle: async () => {} });
   f.host.tick = () => 0;
   const previousWindow = (globalThis as typeof globalThis & { window?: unknown }).window;
   Object.assign(globalThis, { window: {} });

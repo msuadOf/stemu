@@ -1,3 +1,5 @@
+import { readArchivedJson } from "../save/worker-checkpoint-repository.ts";
+import type { DayEndSaveReference } from "../save/day-end-candidate.ts";
 import { CHECKPOINT_EXIT_BUDGET_MS, shutdownClock } from "./wasm-shutdown-budget.ts";
 // 权威会话的独立归档连接；连接只发送小型控制信号，不传存档正文。
 import { browserWorkerEntry, cancelTimeout, scheduleTimeout, spawnModuleWorker, type TimeoutHandle } from "../../../../packages/libos/browser/browser-transport.ts";
@@ -10,6 +12,7 @@ const workerAssets = import.meta.env === undefined ? undefined : import.meta.glo
 export interface CheckpointBindings {
   market_archive_attach(handle: number, generation: bigint, writerEpoch: bigint): void;
   market_archive_detach(handle: number): void;
+  market_archive_cold(handle: number): DayEndSaveReference | null | undefined;
   market_archive_latest(handle: number): string | null | undefined;
   market_archive_receipt(handle: number, generation: bigint, writerEpoch: bigint, sequence: bigint, failure?: string): "durable" | "stale" | "failed";
   market_archive_failed(handle: number, generation: bigint, writerEpoch: bigint, message: string): void;
@@ -40,6 +43,7 @@ interface ArchiveProgress {
 
 class CheckpointConnection {
   progress?: ArchiveProgress;
+  readonly lease = crypto.randomUUID();
   private readonly ready: Promise<void>;
   private readonly exited: Promise<void>;
   private readonly waiting = new Set<Pending>();
@@ -121,6 +125,7 @@ class CheckpointConnection {
         this.completed = after;
         if (this.progress?.seq === value.seq) this.progress = { ...this.progress, phase: value.type };
         const writeFailure = value.type === "writeFailed" ? new Error(`日终归档 ${after} 写入失败：${value.message}`) : null;
+        if (writeFailure !== null && typeof value.stack === "string") writeFailure.stack = value.stack;
         if (writeFailure !== null && this.writeFailure === null) this.writeFailure = writeFailure;
         if (writeFailure === null) this.stored = after;
         for (const waiter of this.waiting) if (writeFailure !== null || waiter.seq <= after) {
@@ -149,7 +154,7 @@ class CheckpointConnection {
     const address = bindings.market_archive_tombstone();
     worker.postMessage({
       type: "bindCheckpoint", generation: String(generation), writerEpoch: String(writerEpoch),
-      lease: crypto.randomUUID(), address, module: substrate.module, memory: substrate.memory, layout: substrate.layout, diagnostics: substrate.diagnostics,
+      lease: this.lease, address, module: substrate.module, memory: substrate.memory, layout: substrate.layout, diagnostics: substrate.diagnostics,
     });
   }
 
@@ -211,7 +216,7 @@ export class WasmCheckpointClient {
     if (import.meta.env === undefined && typeof Worker === "undefined") return;
     if (this.current !== null) throw new Error("旧归档副实例尚未退出");
     const bindings = wasm as Partial<CheckpointBindings>;
-    for (const member of ["market_archive_attach", "market_archive_detach", "market_archive_latest", "market_archive_receipt", "market_archive_failed", "market_archive_finish", "market_archive_tombstone"] as const) {
+    for (const member of ["market_archive_attach", "market_archive_detach", "market_archive_latest", "market_archive_cold", "market_archive_receipt", "market_archive_failed", "market_archive_finish", "market_archive_tombstone"] as const) {
       if (typeof bindings[member] !== "function") throw new Error(`WASM 缺少归档 ABI ${member}`);
     }
     const source = "./wasm-checkpoint-worker.ts";
@@ -225,6 +230,18 @@ export class WasmCheckpointClient {
   forceUnknownExitForVerification(): void {
     if (this.current === null) throw new Error("验证注入缺少活动归档连接");
     this.current.forceUnknownExitForVerification();
+  }
+
+  // 先同步确定本次导出的日结键。写入中或失败的候选仍由 Rust 持有。
+  readDurable(handle: number, wasm: unknown, requested?: DayEndSaveReference): Promise<unknown> | undefined {
+    const connection = this.current;
+    if (connection === null) return;
+    const key = (wasm as CheckpointBindings).market_archive_cold(handle);
+    if (key == null) return;
+    if (requested && (requested.seq !== key.seq || requested.settledDate !== key.settledDate)) {
+      throw new Error("请求的日终候选已失效或日期不匹配");
+    }
+    return readArchivedJson(globalThis.indexedDB, connection.lease, BigInt(key.seq)).then(json => JSON.parse(json));
   }
 
   async waitIdle(handle: number, wasm: unknown): Promise<void> {

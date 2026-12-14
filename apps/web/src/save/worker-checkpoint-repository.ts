@@ -1,4 +1,5 @@
-import type { PackedQuickStart } from "./quick-start.ts";
+import { IndexedDbSaveStorage } from "./indexed-db-save-repository.ts";
+import { decompressArchive, type PackedQuickStart } from "./quick-start.ts";
 import { OrderedIndexedDbWrite } from "../../../../packages/libos/browser/ordered-indexeddb-write.ts";
 import { QUICK_SAVE_KEY, SAVE_DATABASE, SAVE_OBJECT_STORE } from "./save-storage-keys.ts";
 
@@ -54,12 +55,27 @@ export class WorkerCheckpointRepository {
       });
       const compressed = await new Response(input.pipeThrough(new CompressionStream("gzip"))).blob();
       await this.afterCompression?.();
-      const body = { setup, seed, compressed };
+      const body = { setup, seed, compressed, lease: this.lease, seq: sequence.toString() };
       const applied = await this.storage.change(LEASE_KEY, previous => chooseCheckpointWrite(previous, this.lease, sequence, body, this.allowInitialClaim));
       if (applied) this.allowInitialClaim = false;
       return applied;
     } catch (error) {
       throw new Error(`写入浏览器存档失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
+  }
+}
+
+// 从同一条快速槽记录取正文和身份，避免在两次异步读取之间串到另一个存档。
+export async function readArchivedJson(factory: IDBFactory, lease: string, sequence: bigint): Promise<string> {
+  const storage = new IndexedDbSaveStorage(factory);
+  try {
+    const body = await storage.getItem(QUICK_SAVE_KEY);
+    if (!body || typeof body === "string" || !("lease" in body) || body.lease !== lease) {
+      throw new Error("快速槽已被替换或缺少当前写者的存档");
+    }
+    if (!("seq" in body) || body.seq !== sequence.toString()) throw new Error("快速槽序号已变化");
+    return await decompressArchive(body.compressed);
+  } finally {
+    await storage.close();
   }
 }

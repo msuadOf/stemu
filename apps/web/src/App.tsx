@@ -107,6 +107,7 @@ declare global {
     __STOCK_GAME_E2E__?: {
       pause(): Promise<void>;
       advanceToTick(target: number): Promise<number>;
+      exportDayEnd(): Promise<unknown>;
       snapshot(): ReturnType<EngineHost["snapshot"]>;
     };
   }

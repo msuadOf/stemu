@@ -43,7 +43,9 @@ LibOS 收件合同：协调者通过 `CoordinatorReceiver::recv_deadline` 使用
 
 WASM 实时订阅通过 TickBatch 逐批交付分时，日结时用 CivilSettlement 交付事件和刷新快照。它沿用 CivilUpdate 的 tick 和 seq 屏障，refresh.intraday 为空。引擎先交接存档候选，再释放已交付的分时。完整 CivilUpdate 仍按原协议携带历史。Web 复用当日已归一化的批次，只在重发时比较内容，日结后断开旧批次引用。
 
-浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed，并通过 Rust 写缓冲分块生成 UTF-8 JSON。Worker 收齐字节块后按序压缩成 gzip Blob，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。IndexedDB 快速槽保存最近一次完整日结。运行期间，engine 仍持有日 K、个人确认和 NPC 经历等历史，尚未实现冷历史分库按需读取。页面启动只读取启动参数，通过 MessagePort 传递 Blob。引擎 Worker 解压后直接将 JSON 原文交给 Rust 恢复。手动读档和外部导入仍走完整的 SaveSlot 解析。
+浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed，并通过 Rust 写缓冲分块生成 UTF-8 JSON。Worker 收齐字节块后按序压缩成 gzip Blob，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。IndexedDB 快速槽保存最近一次完整日结。Rust 收到匹配的 Durable 回执后，ProtocolSession 释放该日冻结的 SaveSlot，只保留 seq 和已结算自然日供基线查询。此后显式导出从同一条快速槽记录按 writer lease 和 seq 取回正文。读取期间市场可以继续推进，换代后不向新局返回旧结果。写入尚未确认或失败时，候选仍由引擎持有。
+
+NpcInformationState 的运行态和冻结快照共享同一账户的获知记录。重复阅读保持共享，仅新增获知记录时分离。运行期间，engine 仍持有日 K、个人确认和 NPC 经历等历史，尚未实现冷历史分库按需读取。页面启动只读取启动参数，通过 MessagePort 传递 Blob。引擎 Worker 解压后直接将 JSON 原文交给 Rust 恢复。手动读档和外部导入仍走完整的 SaveSlot 解析。
 
 旧的 `gzip:` 字符串快速槽仍可读取，下一次日结才写入新格式。旧版网页无法读取新格式快速槽，需要回退时先导出 JSON 存档。
 

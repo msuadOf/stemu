@@ -127,9 +127,9 @@ async function bootstrap(raw: unknown): Promise<void> {
       } catch (error) {
         // 先在共享 Rust 写序列中阻断，再异步通知；后续候选不得越过漏档。
         console.error("[日终归档] 写入失败", { seq: packet.seq, jsonBytes, memoryBytes }, error);
-        const message = error instanceof Error ? error.stack ?? error.message : String(error);
+        const message = error instanceof Error ? error.message : String(error);
         bindings.market_archive_write_result(sequence, message);
-        scope.postMessage({ type: "writeFailed", seq: sequence.toString(), message });
+        scope.postMessage({ type: "writeFailed", seq: sequence.toString(), message, stack: error instanceof Error ? error.stack : undefined });
         continue;
       }
       bindings.market_archive_write_result(sequence);

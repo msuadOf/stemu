@@ -68,3 +68,22 @@ test("读档等待的真实压缩写入失败时保留当前局与上一有效�
   await expect(page.locator(".app-error")).toHaveAttribute("data-game-tick", "31");
   expect(await readQuickArchive(page)).toBe(previous);
 });
+
+test("跨日后导出已落盘的日结，当前日内进度不写入历史", async ({ page }) => {
+  await page.goto("/?tradingE2E=1");
+  await expect(page.locator(".app-root")).toHaveAttribute("data-game-tick", "0");
+  await page.evaluate("globalThis.__STOCK_GAME_E2E__.advanceToTick(31)");
+  const saved = await page.evaluate<{ snapshot: { tick: number; seq: number }; civil_clock: { settled_through: string } }>(
+    `globalThis.__STOCK_GAME_E2E__.exportDayEnd().then(({snapshot, civil_clock}) => ({
+      snapshot: { tick: snapshot.tick, seq: snapshot.seq },
+      civil_clock: { settled_through: civil_clock.settled_through }
+    }))`,
+  );
+  expect(saved.snapshot.tick).toBe(30);
+  const raw = await readQuickArchive(page, true);
+  if (!raw) throw new Error("快速槽没有已确认的日结");
+  const stored = JSON.parse(gunzipSync(Buffer.from(raw.slice(5), "base64")).toString("utf8"));
+  expect(saved.snapshot.seq).toBe(stored.snapshot.seq);
+  expect(saved.civil_clock.settled_through).toBe(stored.civil_clock.settled_through);
+  await expect(page.locator(".app-root")).toHaveAttribute("data-game-tick", "31");
+});

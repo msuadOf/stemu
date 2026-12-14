@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { decompressArchive, type PackedQuickStart } from "./quick-start.ts";
-import { chooseCheckpointWrite, WorkerCheckpointRepository } from "./worker-checkpoint-repository.ts";
+import { chooseCheckpointWrite, readArchivedJson, WorkerCheckpointRepository } from "./worker-checkpoint-repository.ts";
 import { QUICK_SAVE_KEY, SAVE_DATABASE } from "./save-storage-keys.ts";
 import { parseSaveSlot } from "./save-schema.ts";
 import { currentSaveFixture } from "./current-save-fixture.ts";
@@ -159,5 +159,20 @@ test("日结 JSON 分块跨越中文字符时，快速槽解压后仍逐字节�
   await writer.writeJson(1n, [bytes.slice(0, split), bytes.slice(split)], slot);
   const stored = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
   assert.equal(await decompressArchive(stored.compressed), text);
+  await writer.close();
+});
+
+test("冷存档仅按同一写者和日结序号读取，换局后不能读到同序号的新局", async () => {
+  const fake = fakeFactory();
+  const writer = new WorkerCheckpointRepository(fake.factory, "first");
+  await writer.activate();
+  await writer.writeJson(8n, chunks, slot);
+  assert.equal(await readArchivedJson(fake.factory, "first", 8n), json);
+  await assert.rejects(readArchivedJson(fake.factory, "first", 7n), /序号/);
+  const next = new WorkerCheckpointRepository(fake.factory, "next");
+  await next.activate();
+  await next.writeJson(8n, chunks, slot);
+  await assert.rejects(readArchivedJson(fake.factory, "first", 8n), /写者/);
+  await next.close();
   await writer.close();
 });

@@ -21,6 +21,7 @@ export const WASM_RESTORE_REQUIRED_EXPORTS = Object.freeze([
   "market_archive_attach",
   "market_archive_detach",
   "market_archive_latest",
+  "market_archive_cold",
   "market_archive_receipt",
   "market_archive_failed",
   "market_archive_finish",

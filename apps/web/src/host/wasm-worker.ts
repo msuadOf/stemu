@@ -439,6 +439,13 @@ function shutdownSessionAndReclaimer() {
 function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
   let message = event.data;
   let controlForActiveHandle: number | undefined;
+  // 等待 IndexedDB 时交回市场控制字，避免归档读写阻塞日内命令。
+  function releaseArchiveControl() {
+    if (controlForActiveHandle === undefined) return;
+    const control = controlForActiveHandle;
+    controlForActiveHandle = undefined;
+    loop.confirmControl(control);
+  }
   void (async () => {
     let initialCreateAttempt = false;
     let restoreAttempt: { handle: number; generation: number; token: number; restartWanted: boolean; sinkRetired: boolean } | null = null;
@@ -724,12 +731,7 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
         case "archiveFence": {
           const requestedGeneration = slot.requireGeneration(message.generation);
           const [handle, wasm] = slot.requireHandle();
-          // 本轮已读取归档水位；持久化收据是异步读围栏，不应占住市场控制字。
-          if (controlForActiveHandle !== undefined) {
-            const control = controlForActiveHandle;
-            controlForActiveHandle = undefined;
-            loop.confirmControl(control);
-          }
+          releaseArchiveControl();
           await checkpoint.waitIdle(handle, wasm);
           slot.requireGeneration(requestedGeneration);
           ctx.postMessage({ type: "archiveFenced", requestId: message.requestId, generation: requestedGeneration });
@@ -738,13 +740,21 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
         case "save": {
           const requestedGeneration = slot.requireGeneration(message.generation);
           const [session, wasm] = slot.requireHandle();
-          const key = message.candidate;
+          const key = message.candidate as { readonly seq: number; readonly settledDate: string } | undefined;
+          const cold = checkpoint.readDurable(session, wasm, key);
+          if (cold !== undefined) {
+            releaseArchiveControl();
+            const savedSlot = parseSaveSlot(await cold);
+            slot.requireGeneration(requestedGeneration);
+            ctx.postMessage({ type: "saved", requestId: message.requestId, generation: requestedGeneration, slot: savedSlot });
+            return;
+          }
           let saved: unknown;
           if (key === undefined) saved = wasm.save(session);
           else {
             const saveCandidate = transportExtensions(wasm).save_candidate;
             if (saveCandidate === undefined) throw new Error("当前 WASM binding 不支持按日终候选保存，请重建 bindings");
-            saved = saveCandidate(session, key as { readonly seq: number; readonly settledDate: string });
+            saved = saveCandidate(session, key);
           }
           const savedSlot = parseSaveSlot(normalizeSerdeMaps(saved));
           ctx.postMessage({ type: "saved", requestId: message.requestId, generation: requestedGeneration, slot: savedSlot });
