@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { observeAuthorityPort } from "./session-authority-happy-scenario.mjs";
+import { fixtureFacts } from "./libos-product-scenario.mjs";
 
 it("真实端口观测器保留提交与恢复事实，不把存档候选假装 durable", { timeout: 10000 }, async () => {
   const calls = [];
@@ -33,4 +34,13 @@ it("端口错误保留原错并记录失败，不生成成功trace", { timeout: 
   const port = observeAuthorityPort({ step: async () => { throw failure; } });
   await assert.rejects(port.host.step(), (error) => error === failure);
   assert.deepEqual(port.evidence().rows, [{ kind: "operation-failed", operation: "step", message: failure.message }]);
+});
+
+it("WASM 实时日结和 Native 完整日结提供同一份对照事实", { timeout: 10000 }, async () => {
+  const day = { tick: 60, seq_from: 90, seq_to: 91, civil_date: "2030-01-05", facts: [{ seq: 91 }] };
+  const compact = { CivilSettlement: day };
+  assert.deepEqual(fixtureFacts(compact), fixtureFacts({ CivilUpdate: day }));
+  const observed = observeAuthorityPort({ civil: async () => compact });
+  await observed.host.civil();
+  assert.deepEqual(observed.evidence().rows, [{ kind: "civil", tick: "60", seq: "91", civilDate: day.civil_date }]);
 });

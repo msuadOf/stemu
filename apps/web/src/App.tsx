@@ -374,13 +374,13 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             seq: reduction.update.update.seq_to,
             settledDate: reduction.update.update.boundary.settled_date,
           });
-          const civilGeneration = reduction.state.cursor.generation;
+          const { generation: civilGeneration, tick: settledTick, seq: settledSeq } = reduction.state.cursor;
           const settledDate = reduction.update.update.boundary.settled_date;
           const waitCheckpointIdle = host.waitCheckpointIdle?.bind(host);
           if (dayEndFileTargetRef.current === null && waitCheckpointIdle !== undefined) {
             void waitCheckpointIdle().then(() => {
               if (host === hostRef.current && checkpointGeneration === civilGeneration) {
-                runtimeLog?.record(`快速槽写入完成 · ${settledDate}`);
+                runtimeLog?.record(`快速槽写入完成 · ${settledDate} · tick ${settledTick} · seq ${settledSeq}`);
                 setNotice(`日终存档已更新（浏览器快速槽） · ${settledDate}`);
               }
             }, (saveError: unknown) => {

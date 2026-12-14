@@ -163,6 +163,14 @@ export class WorkerRequestScope {
     this.port.addEventListener("message", resource.listener);
     // archiveFence 由写入收据、连接失败或会话取消结束。
     if (request.type !== "archiveFence") resource.timeout = scheduleTimeout(() => {
+      // setSpeed 已交给市场，等待时间不能说明它是否生效。仍由回执、换代或关闭结束请求。
+      if (request.type === "setSpeed") {
+        resource.timeout = null;
+        console.warn(`[游戏运行] Worker setSpeed 已等待 ${timeoutMs}ms，仍在等待市场回执`, {
+          generation: request.generation, requestId: request.requestId, speed: request.speed,
+        });
+        return;
+      }
       const error = new Error(`Worker ${request.type} 操作超时（${timeoutMs}ms）`);
       this.finish(resource);
       resource.reject(error);

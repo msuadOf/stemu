@@ -277,7 +277,7 @@ export function createPublishedScenarioState({ createProtocolState, parseBaselin
     const reduction = reduceEngineUpdate(current, generation, update);
     if (reduction.kind === "exact-retry") return reduction.update;
     if (reduction.kind !== "applied") throw new Error(`published scenario reducer 返回未知结果：${reduction.kind}`);
-    if (update !== null && typeof update === "object" && Object.hasOwn(update, "CivilUpdate")) {
+    if (update !== null && typeof update === "object" && (Object.hasOwn(update, "CivilUpdate") || Object.hasOwn(update, "CivilSettlement"))) {
       const normalized = reduction.update;
       if (normalized.kind !== "civil-update") throw new Error("published scenario CivilUpdate normalized 形状无效");
       // envelope 已携带同游标切面；按真实 refresh 的 installBaseline 投影重建，避免额外 Worker 往返。

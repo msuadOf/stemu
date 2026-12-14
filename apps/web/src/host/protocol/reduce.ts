@@ -4,13 +4,15 @@ import { parseEngineUpdate } from "./parse.ts";
 import { applyRuntimeDelta } from "./runtime-delta.ts";
 import { translateEngineUpdate, type WireEngineUpdate } from "./stock-identity.ts";
 import {
+  type AcceptedUpdate,
   type NormalizedEngineUpdate,
   type ProtocolEffect,
   type ProtocolReduction,
   type ProtocolState,
   ProtocolError,
 } from "./types.ts";
-import { canonicalEngineUpdate, validateEngineUpdate } from "./validate.ts";
+import { canonicalJson } from "./canonical.ts";
+import { validateEngineUpdate } from "./validate.ts";
 
 function updateRange(update: WireEngineUpdate): { readonly firstTick: number; readonly tick: number; readonly from: number; readonly to: number; readonly civil: boolean } {
   if ("TickBatch" in update) {
@@ -40,11 +42,28 @@ function sameGeneration(state: ProtocolState, generation: string): void {
   }
 }
 
-function exactRetry(state: ProtocolState, range: ReturnType<typeof updateRange>, canonical: string): boolean {
-  const accepted = state.accepted.get(`${range.tick}\u0000${range.to}`);
-  if (accepted === undefined) return false;
-  if (accepted === canonical) return true;
-  throw new ProtocolError("PROTOCOL_REPLAY", "protocol.reduce.replay", "相同结束游标包含不同规范更新");
+function replayContent(update: NormalizedEngineUpdate) {
+  if (update.kind === "tick-batch") return update;
+  // 比较已经排好事实顺序的分时帧，避免再比较 refresh 中未排序的副本。
+  return { ...update.update, refresh: { ...update.refresh, intraday: update.intraday } };
+}
+
+function exactRetry(state: ProtocolState, range: ReturnType<typeof updateRange>, update: NormalizedEngineUpdate): boolean {
+  if (range.tick > state.cursor.tick || range.to > state.cursor.seq) return false;
+  for (let item = state.accepted.head; item && item.tick >= range.tick; item = item.previous) {
+    if (item.tick !== range.tick || item.seq !== range.to) continue;
+    if (canonicalJson(replayContent(item.update)) === canonicalJson(replayContent(update))) return true;
+    throw new ProtocolError("PROTOCOL_REPLAY", "protocol.reduce.replay", "相同结束游标包含不同规范更新");
+  }
+  return false;
+}
+
+function intradayFrames(head: AcceptedUpdate) {
+  const batches = [];
+  for (let item: AcceptedUpdate | null = head; item?.update.kind === "tick-batch"; item = item.previous) {
+    batches.push(item.update.frames);
+  }
+  return batches.reverse().flat();
 }
 
 function validateMirrorOriginTransition(state: ProtocolState, update: WireEngineUpdate): void {
@@ -70,12 +89,10 @@ function expectedCursor(state: ProtocolState, range: ReturnType<typeof updateRan
   }
 }
 
-function appliedState(state: ProtocolState, generation: string, update: WireEngineUpdate, canonical: string, normalized: NormalizedEngineUpdate): ProtocolState {
+function appliedState(state: ProtocolState, generation: string, update: WireEngineUpdate, normalized: NormalizedEngineUpdate): ProtocolState {
   const range = updateRange(update);
-  const replayKey = `${range.tick}\u0000${range.to}`;
+  const head = { tick: range.tick, seq: range.to, update: normalized, previous: range.civil ? null : state.accepted.head };
   if ("TickBatch" in update) {
-    const accepted = new Map(state.accepted);
-    accepted.set(replayKey, canonical);
     if (normalized.kind !== "tick-batch") {
       throw new ProtocolError("PROTOCOL_MALFORMED", "protocol.reduce", "TickBatch 归一化类型不匹配");
     }
@@ -87,12 +104,16 @@ function appliedState(state: ProtocolState, generation: string, update: WireEngi
       ? applyRuntimeDelta(state, normalized.runtimeDelta, finalFrame.markets, finalFrame.activeDailyCandles)
       : runtimeSnapshot === null ? null : { snapshot: runtimeSnapshot, playerWorkingOrders: {}, playerOrdersReady: false };
     return {
-      ...state,
+      catalogResolver: state.catalogResolver,
+      securities: state.securities,
+      publicPublicationIds: state.publicPublicationIds,
+      playerWorkingOrders: state.playerWorkingOrders,
+      playerOrdersReady: state.playerOrdersReady,
       cursor: { generation, tick: range.tick, seq: range.to },
       snapshot: runtimeSnapshot ?? state.snapshot,
       ...(deltaState === null ? {} : deltaState),
-      intraday: [...state.intraday, ...frames],
-      accepted,
+      get intraday() { return intradayFrames(head); },
+      accepted: { size: state.accepted.size + 1, head },
     };
   }
   const civil = update.CivilUpdate;
@@ -100,7 +121,7 @@ function appliedState(state: ProtocolState, generation: string, update: WireEngi
     throw new ProtocolError("PROTOCOL_MALFORMED", "protocol.reduce", "CivilUpdate 归一化类型不匹配");
   }
   return {
-    ...state,
+    catalogResolver: state.catalogResolver,
     cursor: { generation, tick: range.tick, seq: range.to },
     // normalized 已按 civil-update 收窄，携带同一份翻译后 CodedCivilUpdate（含 refresh.snapshot）。
     snapshot: normalized.refresh.snapshot,
@@ -108,7 +129,7 @@ function appliedState(state: ProtocolState, generation: string, update: WireEngi
     publicPublicationIds: civil.refresh.public_publication_ids,
     // 日界清空旧分时与重放记录，只保留本次更新用于判重。
     intraday: [],
-    accepted: new Map([[replayKey, canonical]]),
+    accepted: { size: 1, head },
     playerWorkingOrders: {},
     playerOrdersReady: false,
   };
@@ -124,16 +145,15 @@ export function reduceEngineUpdate(
   // 先按原始数值形态完成稳定键/seq 校验，再翻译为代码串归一化。
   validateEngineUpdate(update, state.catalogResolver);
   const range = updateRange(update);
-  const canonical = canonicalEngineUpdate(update);
   const normalizedUpdate = normalizeEngineUpdate(translateEngineUpdate(update, "EngineUpdate", state.catalogResolver));
-  if (exactRetry(state, range, canonical)) {
+  if (exactRetry(state, range, normalizedUpdate)) {
     return { kind: "exact-retry", state, update: normalizedUpdate, effects: [] };
   }
   validateMirrorOriginTransition(state, update);
   expectedCursor(state, range);
   return {
     kind: "applied",
-    state: appliedState(state, generation, update, canonical, normalizedUpdate),
+    state: appliedState(state, generation, update, normalizedUpdate),
     update: normalizedUpdate,
     effects: updateEffects(normalizedUpdate),
   };

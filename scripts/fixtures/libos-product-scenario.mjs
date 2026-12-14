@@ -64,8 +64,8 @@ export function fixtureFacts(update) {
     demand(Array.isArray(update.TickBatch.frames) && update.TickBatch.frames.length === 1, "每次单步须提交一帧");
     return { kind: "tick", ...commit(update.TickBatch.frames[0]) };
   }
-  demand(Object.hasOwn(update, "CivilUpdate"), "未知权威更新");
-  const day = update.CivilUpdate;
+  demand(Object.hasOwn(update, "CivilUpdate") || Object.hasOwn(update, "CivilSettlement"), "未知权威更新");
+  const day = Object.hasOwn(update, "CivilSettlement") ? update.CivilSettlement : update.CivilUpdate;
   return { kind: "civil", ...commit(day), boundary: day.boundary, civilDate: day.civil_date };
 }
 

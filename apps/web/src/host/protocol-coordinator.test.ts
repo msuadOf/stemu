@@ -206,3 +206,16 @@ test("无效的同游标委托拒绝整份基线", { timeout: 10000 }, () => {
   assert.equal(coordinator.status().kind, "idle");
   assert.deepEqual(actions, []);
 });
+
+test("实时日结的游标错误保留消息类型、屏障 tick 和序号", () => {
+  let failure: HostFailure | undefined;
+  const coordinator = new ProtocolCoordinator({ onBaseline: () => {}, onApplied: () => {}, onFailure: value => { failure = value; } });
+  coordinator.accept(baseline());
+  coordinator.accept({ type: "protocol", generation: "2", update: { CivilSettlement: { tick: 3, seq_from: 7, seq_to: 8 } }, civilDate: null, revision: null });
+  assert.ok(failure);
+  const text = buildErrorFeedback(failure);
+  assert.match(text, /CivilSettlement/);
+  assert.match(text, /"tickFrom": 3/);
+  assert.match(text, /"seqTo": 8/);
+  assert.match(text, /"tickFrom": 0/);
+});

@@ -45,11 +45,15 @@ export class WorkerCheckpointRepository {
   close(): Promise<void> { return this.storage.close(); }
 
   async write(sequence: bigint, envelope: StrictSaveEnvelope): Promise<boolean> {
+    return this.writeJson(sequence, JSON.stringify(envelope));
+  }
+
+  async writeJson(sequence: bigint, json: string): Promise<boolean> {
     const codec = new CompressedSaveRepository({
       getItem: () => { throw new Error("归档副实例只写压缩快速槽"); },
       setItem: (_key, gzip) => this.storage.change(LEASE_KEY, previous => chooseCheckpointWrite(previous, this.lease, sequence, gzip, this.allowInitialClaim)),
     }, this.compression, QUICK_SAVE_KEY);
-    const applied = await codec.saveParsed(envelope);
+    const applied = await codec.saveJson(json);
     if (applied) this.allowInitialClaim = false;
     return applied;
   }

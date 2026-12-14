@@ -3,11 +3,8 @@ import { readControlWord, readWaitAsync, sharedControlWord } from "../../../../p
 import { bindFacadeThreadEnvironment, getArenaView, installFacadeSlotLayout } from "./engine-clock-env.ts";
 import { instantiateFacadeModule, type FacadeSyncInitializer } from "./facade-wasm-module.ts";
 import { parseFacadePrimarySubstrate } from "./facade-engine-protocol.ts";
-import { normalizeSerdeMaps } from "./serde-normalize.ts";
 import { gzipSaveCodec } from "./gzip-save-codec.ts";
 import { WorkerCheckpointRepository } from "../save/worker-checkpoint-repository.ts";
-import { validateDayEndArchive } from "../save/day-end-candidate.ts";
-import { parseSaveSlot } from "../save/save-schema.ts";
 
 type Bindings = FacadeSyncInitializer & {
   market_archive_take(): unknown;
@@ -125,10 +122,8 @@ async function bootstrap(raw: unknown): Promise<void> {
       const sequence = seq(packet.seq);
       let applied: boolean;
       try {
-        const archive = validateDayEndArchive(parseSaveSlot(normalizeSerdeMaps(packet.slot)));
-        // archive 已完成唯一一次 parseSaveSlot，快速槽 writer 只负责序列化和编码。
-        if (BigInt(archive.snapshot.seq) !== sequence) throw new Error("归档候选与市场序号不一致");
-        applied = await repo.write(sequence, archive);
+        if (typeof packet.json !== "string") throw new Error("归档任务缺少日终 JSON");
+        applied = await repo.writeJson(sequence, packet.json);
         if (!applied) throw new Error("快速槽写入租约已被替换");
       } catch (error) {
         // 先在共享 Rust 写序列中阻断，再异步通知；后续候选不得越过漏档。

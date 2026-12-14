@@ -40,8 +40,16 @@ export class CompressedSaveRepository {
 
   // 调用方须先在边界完成 parseSaveSlot；此处不得再次遍历或校验已解析存档。
   async saveParsed(slot: StrictSaveEnvelope, isCurrent: () => boolean = () => true): Promise<boolean> {
+    return this.encodeAndStore(slot, isCurrent)
+  }
+
+  async saveJson(json: string, isCurrent: () => boolean = () => true): Promise<boolean> {
+    return this.encodeAndStore(json, isCurrent)
+  }
+
+  private async encodeAndStore(source: StrictSaveEnvelope | string, isCurrent: () => boolean): Promise<boolean> {
     try {
-      const compressed = await this.codec.encode(JSON.stringify(slot))
+      const compressed = await this.codec.encode(typeof source === "string" ? source : JSON.stringify(source))
       if (!isCurrent()) return false;
       return await this.storage.setItem(this.key, `gzip:${compressed}`, isCurrent)
     } catch (error) {

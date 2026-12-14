@@ -28,12 +28,18 @@ export type ProtocolState = {
   readonly securities: readonly StockSpec[];
   readonly publicPublicationIds: readonly string[];
   readonly intraday: readonly NormalizedTickFrame[];
-  readonly accepted: ReadonlyMap<string, AcceptedUpdate>;
+  readonly accepted: { readonly size: number; readonly head: AcceptedUpdate | null };
   readonly playerWorkingOrders: Readonly<Record<number, PlayerWorkingOrder>>;
   readonly playerOrdersReady: boolean;
 };
 
-export type AcceptedUpdate = string;
+// 同日批次共享链表，日结断开上一日。日内帧直接引用已归一化的行情。
+export type AcceptedUpdate = {
+  readonly tick: number;
+  readonly seq: number;
+  readonly update: NormalizedEngineUpdate;
+  readonly previous: AcceptedUpdate | null;
+};
 
 export type NormalizedTickFrame = {
   readonly tick: number;
@@ -115,7 +121,7 @@ export function createProtocolState(snapshot: CodedSnapshot, generation: string,
     securities: [],
     publicPublicationIds: [],
     intraday: [],
-    accepted: new Map(),
+    accepted: { size: 0, head: null },
     playerWorkingOrders: {},
     playerOrdersReady: false,
   };

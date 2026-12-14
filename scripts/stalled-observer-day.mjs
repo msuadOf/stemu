@@ -80,7 +80,7 @@ try {
           return;
         }
         const value = normalizeSerdeValue(update.update, "stalled-observer.publication");
-        lastObserverTick = value.TickBatch?.frames.at(-1)?.tick ?? value.CivilUpdate?.tick ?? lastObserverTick;
+        lastObserverTick = value.TickBatch?.frames.at(-1)?.tick ?? value.CivilSettlement?.tick ?? value.CivilUpdate?.tick ?? lastObserverTick;
       }, failure => { publisherFailure = failure; });
       const previousLiveBars = Object.fromEntries(codes.map(code => [code, []]));
       let newIntraday;

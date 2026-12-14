@@ -249,6 +249,8 @@ export function parseEngineUpdate(value: unknown): WireEngineUpdate {
       const batch = { frames: values(field(payload, "frames", "EngineUpdate.TickBatch"), "EngineUpdate.TickBatch.frames").map((entry, index) => frame(entry, `EngineUpdate.TickBatch.frames[${index}]`)), runtime_snapshot: nullable(field(payload, "runtime_snapshot", "EngineUpdate.TickBatch"), parseSnapshotRaw, "EngineUpdate.TickBatch.runtime_snapshot") };
       return { TickBatch: hasDelta ? { ...batch, runtime_delta: parseRuntimeDelta(field(payload, "runtime_delta", "EngineUpdate.TickBatch"), "EngineUpdate.TickBatch.runtime_delta", account) } : batch };
     }
+    case "CivilSettlement":
+      return { CivilUpdate: { ...civil(payloadValue, "EngineUpdate.CivilSettlement"), settlementOnly: true } };
     case "CivilUpdate":
       return { CivilUpdate: civil(payloadValue, "EngineUpdate.CivilUpdate") };
     default:

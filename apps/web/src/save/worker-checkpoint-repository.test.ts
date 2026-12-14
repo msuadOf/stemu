@@ -151,3 +151,16 @@ test("首份日终档在同一事务认领空槽，但不能接管另一副实�
   ]);
   assert.equal(chooseCheckpointWrite({ lease: "other", seq: "-1" }, "initial", 5n, "gzip:payload", true), null);
 });
+
+test("Rust 日终 JSON 原文只压缩一次，保留原有快速槽读取格式和写入顺序", async () => {
+  const fake = fakeFactory();
+  const writer = new WorkerCheckpointRepository(fake.factory, "rust", gzipSaveCodec);
+  await writer.activate();
+  const text = JSON.stringify(currentSaveFixture(), null, 2);
+  assert.equal(await writer.writeJson(8n, text), true);
+  assert.equal(await writer.writeJson(7n, "旧档"), false);
+  const gzip = String(fake.entries.get(QUICK_SAVE_KEY));
+  assert.ok(gzip.startsWith("gzip:"));
+  assert.equal(await gzipSaveCodec.decode(gzip.slice(5)), text);
+  await writer.close();
+});

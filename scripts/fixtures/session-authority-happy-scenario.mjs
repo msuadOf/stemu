@@ -22,7 +22,7 @@ export function observeAuthorityPort(port) {
       const last = frames.at(-1);
       return { kind: "tick", tick: integer(last.tick, "tick"), seq: integer(last.seq_to, "seq") };
     }
-    const civil = update?.CivilUpdate;
+    const civil = update?.CivilSettlement ?? update?.CivilUpdate;
     if (!civil || typeof civil.civil_date !== "string") throw new Error("产品日界提交缺少 CivilUpdate");
     return { kind: "civil", tick: integer(civil.tick, "tick"), seq: integer(civil.seq_to, "seq"), civilDate: civil.civil_date };
   };

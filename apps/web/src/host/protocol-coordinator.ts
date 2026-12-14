@@ -16,15 +16,15 @@ function knownProtocolContext(update: Extract<HostUpdate, { type: "protocol" }>,
   const raw = update.update;
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
     const source = raw as Record<string, unknown>;
-    const kinds = (["TickBatch", "CivilUpdate"] as const).filter((kind) => Object.hasOwn(source, kind));
+    const kinds = (["TickBatch", "CivilUpdate", "CivilSettlement"] as const).filter((kind) => Object.hasOwn(source, kind));
     for (const kind of kinds.length === 1 ? kinds : []) {
       const payload = source[kind];
       if (payload === null || typeof payload !== "object" || Array.isArray(payload)) continue;
       actual.kind = kind;
       const record = payload as Record<string, unknown>;
       const frames = record.frames;
-      const first = kind === "CivilUpdate" ? record : Array.isArray(frames) ? frames[0] : undefined;
-      const last = kind === "CivilUpdate" ? record : Array.isArray(frames) ? frames.at(-1) : undefined;
+      const first = kind !== "TickBatch" ? record : Array.isArray(frames) ? frames[0] : undefined;
+      const last = kind !== "TickBatch" ? record : Array.isArray(frames) ? frames.at(-1) : undefined;
       for (const [entry, fields] of [[first, [["tick", "tickFrom"], ["seq_from", "seqFrom"]]], [last, [["tick", "tickTo"], ["seq_to", "seqTo"]]]] as const) {
         if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
         for (const [wire, name] of fields) {
@@ -37,7 +37,7 @@ function knownProtocolContext(update: Extract<HostUpdate, { type: "protocol" }>,
   const expected = cursor === null ? { baselineRequired: true } : {
     generation: cursor.generation,
     seqFrom: cursor.seq,
-    ...(actual.kind === "CivilUpdate" ? { tickFrom: cursor.tick } : actual.kind === "TickBatch" ? { tickFrom: cursor.tick + 1 } : {}),
+    ...(actual.kind === "CivilUpdate" || actual.kind === "CivilSettlement" ? { tickFrom: cursor.tick } : actual.kind === "TickBatch" ? { tickFrom: cursor.tick + 1 } : {}),
   };
   return { actual, expected, cursor };
 }

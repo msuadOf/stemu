@@ -28,12 +28,19 @@ enum WorkerOutput {
     Recovery(HostFailure),
 }
 
+// 实时订阅已逐帧交付分时。收盘只发日结快照和事件，完整 CivilUpdate 仍供历史协议使用。
+#[derive(Serialize)]
+enum PublishedUpdate {
+    TickBatch(Box<TickBatch>),
+    CivilSettlement(Box<CivilUpdate>),
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum WireOutput {
     #[serde(rename_all = "camelCase")]
     Update {
-        update: EngineUpdate,
+        update: PublishedUpdate,
         barrier_paused: bool,
         publication_ordinal: String,
     },
@@ -587,13 +594,17 @@ impl DrivePort for DriverPort<'_> {
 fn stage_civil_checkpoint(
     session: &ProtocolSession,
     drive: &mut Drive,
-    update: CivilUpdate,
+    mut update: CivilUpdate,
     paused: bool,
 ) -> Result<(), String> {
     let staged = match &mut drive.archive {
         Some(archive) => archive.try_stage(session, &update),
         None => Ok(()), // 独立绑定 ABI 验证可以没有持久化端点。
     };
+    // 在计算邮箱权重之前移交已结束的分时帧，避免跨线程复制整日行情。
+    if !update.refresh.intraday.is_empty() {
+        libos::deferred_drop::defer(std::mem::take(&mut update.refresh.intraday));
+    }
     stage_update(drive, EngineUpdate::CivilUpdate(Box::new(update)), paused);
     staged
 }
@@ -836,7 +847,10 @@ fn take_outbound(
                 .map_err(|_| error("违反观察者发送窗口"))?;
             binding.lifecycle.sent(current, ordinal);
             Some(WireOutput::Update {
-                update,
+                update: match update {
+                    EngineUpdate::TickBatch(batch) => PublishedUpdate::TickBatch(batch),
+                    EngineUpdate::CivilUpdate(civil) => PublishedUpdate::CivilSettlement(civil),
+                },
                 barrier_paused,
                 publication_ordinal: ordinal.to_string(),
             })

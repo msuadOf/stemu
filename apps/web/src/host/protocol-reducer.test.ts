@@ -19,7 +19,6 @@ import type { CatalogResolver } from "./catalog-resolver.ts";
 import type { ProtocolState } from "./protocol/types.ts";
 import { effectsFromFacts, civilBarrierEffects } from "./protocol/effects.ts";
 import { canonicalJson } from "./protocol/canonical.ts";
-import { canonicalEngineUpdate } from "./protocol/validate.ts";
 
 function recordingState(): { state: ProtocolState; calls: string[] } {
   const base = baseState();
@@ -241,7 +240,7 @@ test("TickBatch update/state/effects equal the independently translated normaliz
     const updateBefore = structuredClone(update);
     const snapshotBefore = canonicalJson(state.snapshot);
     const intradayBefore = canonicalJson(state.intraday);
-    const acceptedBefore = new Map(state.accepted);
+    const acceptedBefore = structuredClone(state.accepted);
     const expectedUpdate = expectedNormalizedUpdate(state, update);
     const result = reduceEngineUpdate(state, "generation-1", update);
     assert.equal(result.kind, "applied");
@@ -251,9 +250,11 @@ test("TickBatch update/state/effects equal the independently translated normaliz
     assert.deepEqual(result.state.intraday, expectedUpdate.frames);
     const finalFrame = expectedUpdate.frames.at(-1);
     if (finalFrame === undefined) throw new Error("test fixture invalid");
-    assert.deepEqual(result.state.accepted, new Map([[
-      `${finalFrame.tick}\u0000${finalFrame.seqTo}`, canonicalEngineUpdate(parseEngineUpdate(update)),
-    ]]));
+    assert.deepEqual(result.state.accepted, {
+      size: 1, head: { tick: finalFrame.tick, seq: finalFrame.seqTo, update: expectedUpdate, previous: null },
+    });
+    assert.equal(result.state.accepted.head?.update, result.update);
+    assert.equal(reduceEngineUpdate(result.state, "generation-1", update).kind, "exact-retry");
     assert.equal(result.state.cursor.generation, "generation-1");
     assert.deepEqual(result.state.cursor, { generation: "generation-1", tick: 2, seq: finalFrame.seqTo });
     if (expectedUpdate.runtimeSnapshot !== null) {
@@ -307,4 +308,36 @@ test("CivilUpdate update/state/effects reuse refresh snapshot and preserve input
   assert.deepEqual(stateBefore.cursor, { generation: "generation-1", tick: 1, seq: 1 });
   assert.equal(stateBefore.accepted.size, 1);
   assert.equal(stateBefore.intraday.length, 1);
+});
+
+test("实时日结只接收收盘结果，和携带日内帧的完整更新产生相同状态和交易效果", () => {
+  const state = reduceEngineUpdate(baseState(), "generation-1", tickBatch([frame(1, 0, [0])], snapshot(1, 1))).state;
+  const full = civilUpdate();
+  const expected = reduceEngineUpdate(state, "generation-1", full);
+  const { CivilUpdate: payload } = JSON.parse(JSON.stringify(full));
+  payload.refresh.intraday = [];
+  const compact = { CivilSettlement: payload };
+  assert.throws(() => reduceEngineUpdate(state, "generation-1", { CivilSettlement: structuredClone(full).CivilUpdate }), /不得重复携带/);
+  const actual = reduceEngineUpdate(state, "generation-1", compact);
+  assert.deepEqual(actual.state.snapshot, expected.state.snapshot);
+  assert.deepEqual(actual.state.cursor, expected.state.cursor);
+  assert.deepEqual(actual.effects, expected.effects);
+  assert.deepEqual(actual.state.intraday, []);
+  assert.equal(reduceEngineUpdate(actual.state, "generation-1", compact).kind, "exact-retry");
+  assert.throws(() => reduceEngineUpdate(state, "generation-1", { CivilUpdate: payload }), /完整日内帧/);
+  assert.throws(() => reduceEngineUpdate(baseState(), "generation-1", compact), { code: "PROTOCOL_CURSOR" });
+});
+
+test("增长日内历史不复制或读取旧帧，较早的批次重发仍可识别并拒绝冲突", () => {
+  const early = tickBatch([frame(1, 0, [0])], snapshot(1, 1));
+  const first = reduceEngineUpdate(baseState(), "generation-1", early);
+  const prior = { ...first.state, get intraday(): never { throw new Error("追加时不应展开整日历史"); } };
+  const second = reduceEngineUpdate(prior, "generation-1", tickBatch([frame(2, 1, [1])], snapshot(2, 2)));
+  assert.deepEqual(second.state.intraday.map(item => item.tick), [1, 2]);
+  assert.deepEqual(first.state.intraday.map(item => item.tick), [1]);
+  const retry = reduceEngineUpdate(second.state, "generation-1", early);
+  assert.equal(retry.kind, "exact-retry");
+  assert.equal(retry.state, second.state);
+  assert.deepEqual(retry.effects, []);
+  assert.throws(() => reduceEngineUpdate(second.state, "generation-1", tickBatch([frame(1, 0, [1])], snapshot(1, 1))), { code: "PROTOCOL_REPLAY" });
 });

@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { browserControls } from "./market.ts";
-import { test } from "./session.ts";
+import { readyGame, startLocal, test } from "./session.ts";
 
 test("正式默认开局连续完成两个交易日并进入第三日", async ({ game }, info) => {
   const page = game.page();
@@ -43,10 +43,28 @@ test("正式默认开局连续完成两个交易日并进入第三日", async ({
       await market.pause();
       await market.paused();
     }
-    if (advancedOnThirdDay && (!local || savedDays.size === 2)) break;
+    if (advancedOnThirdDay) {
+      if (!local) break;
+      // 休市自然日也会写档，tick 0 的回执不能算作第一个交易日。通知可能被下一条覆盖。
+      const history = await page.evaluate<string>('localStorage.getItem("stock-game.runtime-log") ?? ""');
+      const receipts = [...history.matchAll(/快速槽写入完成 · (\d{4}-\d{2}-\d{2}) · tick (\d+) · seq (\d+)/g)];
+      const completed = new Set(receipts.map(match => Number(match[2])).filter(value => value > 0));
+      if (completed.size === 2 && savedDays.size >= 2) {
+        expect(new Set(receipts.filter(match => Number(match[2]) > 0).map(match => match[1])).size).toBeGreaterThanOrEqual(2);
+        break;
+      }
+    }
     if (state.day !== day) console.log(`进入第 ${state.day + 1} 个交易日，tick ${state.tick}`);
     ({ day, tick } = state);
     await page.waitForTimeout(250);
   }
   await expect(page.locator(".app-error")).toHaveCount(0);
+  if (local) {
+    // 重新启动同一个浏览器上下文，验证第二次日结写出的快速槽确实可以恢复。
+    await page.reload();
+    await startLocal(page);
+    const restored = await readyGame(page);
+    await expect(restored).toHaveAttribute("data-game-day", "2");
+    await expect(page.locator(".notice")).toContainText("已读档（第 3 个交易日）");
+  }
 });

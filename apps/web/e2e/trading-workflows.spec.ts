@@ -28,6 +28,15 @@ async function openGame(page: Page): Promise<void> {
   await page.getByRole("navigation", {name:"桌面主导航"}).getByRole("button", {name:"交易", exact:true}).click();
 }
 
+async function expectArchivedTick(page: Page, tick: number): Promise<void> {
+  await expect.poll(async () => {
+    const raw = await readQuickArchive(page);
+    if (!raw?.startsWith("gzip:")) return null;
+    const slot = JSON.parse(gunzipSync(Buffer.from(raw.slice(5), "base64")).toString("utf8")) as { snapshot?: { tick?: number } };
+    return slot.snapshot?.tick ?? null;
+  }).toBe(tick);
+}
+
 async function advanceToTick(page: Page, target: number): Promise<number> {
   return page.evaluate(async (nextTick) => {
     const controls = (globalThis as E2EGlobal).__STOCK_GAME_E2E__;
@@ -116,12 +125,7 @@ test("09:20–09:25 的集合竞价委托不可撤销且继续冻结", async ({ 
 test("连续竞价展示活动委托冻结，并明确拒绝资金不足的买单", async ({ page }, testInfo) => {
   await openGame(page);
   await advanceToTick(page, 31);
-  await expect.poll(async () => {
-    const raw = await readQuickArchive(page);
-    if (!raw?.startsWith("gzip:")) return null;
-    const slot = JSON.parse(gunzipSync(Buffer.from(raw.slice(5), "base64")).toString("utf8")) as { snapshot?: { tick?: number } };
-    return slot.snapshot?.tick ?? null;
-  }).toBe(30);
+  await expectArchivedTick(page, 30);
   const savedArchive = await readQuickArchive(page);
   if (!savedArchive?.startsWith("gzip:")) throw new Error("缺少可读取的日终快速槽存档");
   const archive = JSON.parse(gunzipSync(Buffer.from(savedArchive.slice("gzip:".length), "base64")).toString("utf8")) as {
@@ -209,12 +213,7 @@ test("日内不写档，日终委托失效后存档经刷新读档保留资金�
   const savedCash = await availableCash(page).innerText();
   const positions = page.locator("#section-positions tbody");
   const savedPositions = normalizeVisibleText(await positions.innerText());
-  await expect.poll(async () => {
-    const raw = await readQuickArchive(page);
-    if (!raw?.startsWith("gzip:")) return null;
-    const slot = JSON.parse(gunzipSync(Buffer.from(raw.slice(5), "base64")).toString("utf8")) as { snapshot?: { tick?: number } };
-    return slot.snapshot?.tick ?? null;
-  }).toBe(30);
+  await expectArchivedTick(page, 30);
   const archived = await readQuickArchive(page);
   expect(archived).toMatch(/^gzip:/);
   await advanceToTick(page, 32);
@@ -250,17 +249,33 @@ test("LocalStorage 存档容量不足时日终快速槽仍可写入并在刷新�
   await advanceToTick(page, 31);
   await expect(page.locator(".notice")).toContainText("日终存档已更新");
   await expect(page.locator(".notice")).not.toContainText("失败");
-  await expect.poll(async () => {
-    const raw = await readQuickArchive(page);
-    if (!raw?.startsWith("gzip:")) return null;
-    const slot = JSON.parse(gunzipSync(Buffer.from(raw.slice(5), "base64")).toString("utf8")) as { snapshot?: { tick?: number } };
-    return slot.snapshot?.tick ?? null;
-  }).toBe(30);
+  await expectArchivedTick(page, 30);
   await page.reload();
   await expectEngineReady(page);
   await page.getByRole("button", { name: "游戏与存档" }).click();
   await page.getByRole("button", { name: "读取本地进度" }).click();
   await expect(page.locator(".notice")).toContainText("已读档");
   await expect(page.locator(".app-root")).toHaveAttribute("data-game-tick", "30");
+  await expect(page.locator(".app-error")).toHaveCount(0);
+});
+
+test("连续两次日结写入快速槽，刷新后恢复第二次日结并推进到第三天首拍", async ({ page }) => {
+  await openGame(page);
+  // 开局休市也会写档，必须检查实际写入的日终 tick，不能只看成功提示。
+  for (const close of [30, 60]) {
+    await advanceToTick(page, close + 1);
+    await expectArchivedTick(page, close);
+    await expect(page.locator(".app-error")).toHaveCount(0);
+  }
+  await page.reload();
+  await expectEngineReady(page);
+  await page.getByRole("button", { name: "游戏与存档" }).click();
+  await page.getByRole("button", { name: "读取本地进度" }).click();
+  await expect(page.locator(".notice")).toContainText("已读档（第 3 个交易日）");
+  const root = page.locator(".app-root");
+  await expect(root).toHaveAttribute("data-game-tick", "60");
+  await advanceToTick(page, 61);
+  await expect(root).toHaveAttribute("data-game-tick", "61");
+  await expect(root).toHaveAttribute("data-game-day", "2");
   await expect(page.locator(".app-error")).toHaveCount(0);
 });

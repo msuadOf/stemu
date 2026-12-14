@@ -4,11 +4,19 @@ import { ProtocolError, type NormalizedEngineUpdate, type NormalizedTickFrame } 
 import { codedFactIdentity, type CodedEngineUpdate, type CodedTickFrame, translateEngineUpdate } from "./stock-identity.ts";
 import { validateEngineUpdate } from "./validate.ts";
 
+// 每条事实只生成一次排序键，避免在比较器中反复序列化。
+function sortedFacts(facts: CodedTickFrame["facts"]) {
+  if (facts.length < 2) return [...facts];
+  return facts.map(fact => ({ fact, key: codedFactIdentity(fact) }))
+    .sort((left, right) => left.key.localeCompare(right.key))
+    .map(item => item.fact);
+}
+
 function normalizeFrame(frame: CodedTickFrame): NormalizedTickFrame {
   return {
     tick: frame.tick,
     events: frame.facts.map((fact) => fact.event).sort((left, right) => eventSeq(left) - eventSeq(right)),
-    facts: [...frame.facts].sort((left, right) => codedFactIdentity(left).localeCompare(codedFactIdentity(right))),
+    facts: sortedFacts(frame.facts),
     continuousPoints: frame.timeseries_payload.continuous_points,
     auctionPoints: frame.timeseries_payload.auction_points,
     closedDailyCandles: frame.timeseries_payload.closed_daily_candles,
@@ -48,7 +56,7 @@ export function normalizeEngineUpdate(update: CodedEngineUpdate): NormalizedEngi
     update: {
       ...update.CivilUpdate,
       events: update.CivilUpdate.facts.map((fact) => fact.event).sort((left, right) => eventSeq(left) - eventSeq(right)),
-      facts: [...update.CivilUpdate.facts].sort((left, right) => codedFactIdentity(left).localeCompare(codedFactIdentity(right))),
+      facts: sortedFacts(update.CivilUpdate.facts),
     },
     refresh: update.CivilUpdate.refresh,
     intraday: update.CivilUpdate.refresh.intraday.map(normalizeFrame),

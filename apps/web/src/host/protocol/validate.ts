@@ -1,6 +1,6 @@
 import type { CatalogResolver } from "../catalog-resolver.ts";
 import type { StockSpec } from "../../types/generated/StockSpec.ts";
-import { canonicalJson, eventStableKey, factIdentity } from "./canonical.ts";
+import { canonicalJson, eventStableKey } from "./canonical.ts";
 import { ProtocolError } from "./types.ts";
 import { type WireCivilUpdate, type WireEngineUpdate, type WireEvent, type WireEventFact, type WireTickFrame } from "./stock-identity.ts";
 
@@ -42,16 +42,25 @@ export function validateFacts(
   const seqs = new Set<number>();
   for (const fact of facts) {
     const seq = eventSeq(fact.event);
+    const key = fact.key;
+    const expected = eventStableKey(fact.event, key.local_event_index);
+    const entity = key.entity;
+    const target = expected.entity;
+    const sameEntity = entity === "Session" || target === "Session" ? entity === target
+      : "Stock" in entity ? "Stock" in target && entity.Stock === target.Stock
+      : "Account" in target && entity.Account === target.Account;
+    const id = entity === "Session" ? "Session" : "Stock" in entity ? "S" + entity.Stock : "A" + entity.Account;
+    const identity = `${id}:${key.phase_rank}:${key.source}:${key.local_event_index}`;
     if (
-      identities.has(factIdentity(fact))
+      identities.has(identity)
       || seq <= from
       || seq > to
       || seqs.has(seq)
-      || canonicalJson(fact.key) !== canonicalJson(eventStableKey(fact.event, fact.key.local_event_index))
+      || !sameEntity || key.phase_rank !== expected.phase_rank || key.source !== expected.source
     ) {
       malformed(where, "事实身份、稳定键或 seq 覆盖不匹配");
     }
-    identities.add(factIdentity(fact));
+    identities.add(identity);
     seqs.add(seq);
   }
 }
@@ -146,6 +155,10 @@ export function validateCivilUpdate(update: WireCivilUpdate, identity: CatalogRe
       malformed("protocol.civil.refresh", "披露事件必须存在于公开披露 ID 刷新中");
     }
   }
+  if (update.settlementOnly) {
+    if (update.refresh.intraday.length) malformed("protocol.civil.refresh.intraday", "实时日结不得重复携带日内行情");
+    return;
+  }
   if (update.kinds.includes("AfterClose")) {
     if (update.refresh.intraday.length !== update.refresh.ticks_per_day) {
       malformed("protocol.civil.refresh.intraday", "收盘屏障必须保留完整日内帧");
@@ -191,33 +204,4 @@ export function validateEngineUpdate(update: WireEngineUpdate, identity: Catalog
     return;
   }
   assertNever(update);
-}
-
-export function canonicalEngineUpdate(update: WireEngineUpdate): string {
-  if ("TickBatch" in update) {
-    return canonicalJson({
-      TickBatch: {
-        frames: update.TickBatch.frames.map(canonicalFrame),
-        runtime_snapshot: update.TickBatch.runtime_snapshot,
-        ...(update.TickBatch.runtime_delta === undefined ? {} : { runtime_delta: update.TickBatch.runtime_delta }),
-      },
-    });
-  }
-  return canonicalJson({
-    CivilUpdate: {
-      ...update.CivilUpdate,
-      facts: [...update.CivilUpdate.facts].sort((left, right) => factIdentity(left).localeCompare(factIdentity(right))),
-      refresh: {
-        ...update.CivilUpdate.refresh,
-        intraday: update.CivilUpdate.refresh.intraday.map(canonicalFrame),
-      },
-    },
-  });
-}
-
-function canonicalFrame(frame: WireTickFrame): WireTickFrame {
-  return {
-    ...frame,
-    facts: [...frame.facts].sort((left, right) => factIdentity(left).localeCompare(factIdentity(right))),
-  };
 }

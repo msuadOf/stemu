@@ -121,6 +121,7 @@ export type WireCivilRefresh = {
 
 /** wire 自然日更新。 */
 export type WireCivilUpdate = {
+  readonly settlementOnly?: true;
   readonly boundary: CivilBoundary;
   readonly kinds: readonly CivilUpdateKind[];
   readonly tick: number;

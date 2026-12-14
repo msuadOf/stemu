@@ -94,3 +94,30 @@ test("archiveFence 等待真实写入，换代时取消并回收监听器", asyn
   assert.match(await pending, /已换代/);
   assert.equal(port.listeners.size, 0);
 });
+
+test("首拍繁忙时改倍速只报告延迟，迟到的回执、真实错误和换代分别结束等待", async () => {
+  vi.useFakeTimers();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const port = new Port();
+    const scope = new requests.WorkerRequestScope(port);
+    const change = () => scope.request({ type: "setSpeed", requestId: scope.nextRequestId(), generation: 1, speed: Infinity }, "speedSet");
+    const pending = change().then(reply => reply.type, error => String(error));
+    await vi.advanceTimersByTimeAsync(15_000);
+    assert.equal(scope.pendingCount(), 1);
+    assert.match(String(warn.mock.calls[0]), /setSpeed/);
+    port.emit({ type: "speedSet", requestId: 1, generation: 1 });
+    assert.equal(await pending, "speedSet");
+    const rejected = assert.rejects(change(), /市场已停止/);
+    port.emit({ type: "operationError", requestId: 2, generation: 1, message: "市场已停止" });
+    await rejected;
+    const cancelled = assert.rejects(change(), /已换代/);
+    scope.cancelGeneration(1, new Error("已换代"));
+    await cancelled;
+    assert.equal(scope.pendingCount(), 0);
+    assert.equal(port.listeners.size, 0);
+    assert.equal(vi.getTimerCount(), 0);
+  } finally {
+    warn.mockRestore();
+  }
+});

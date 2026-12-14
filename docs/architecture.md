@@ -41,9 +41,13 @@ LibOS 收件合同：协调者通过 `CoordinatorReceiver::recv_deadline` 使用
 
 新局和读档都由浏览器加载同一个 WASM 文件。Pages 在跨源隔离就绪后、显示启动选择页时用 `WebAssembly.compileStreaming` 边下载边编译，并把 Module 共享给 Worker。其他 Web 构建由 Worker 加载。启动页显示当前步骤、耗时和历史记录，在浏览器 Console 中搜索 `[游戏启动]` 可查看下载、实例化、线程配置和读档明细。重复或缺失的进度通知不影响启动。Web 客户端不读取构建清单，也不计算 WASM 或存档的摘要。构建工具的复用收据留在仓库的 `.tmp/`。
 
-浏览器从 IndexedDB 快速槽启动时，页面解压后读取 setup 和 seed，向 Worker 传递存档 JSON 原文，由 Rust 解码恢复。外部导入仍走完整的 SaveSlot 解析。
+WASM 实时订阅通过 TickBatch 逐批交付分时，日结时用 CivilSettlement 交付事件和刷新快照。它沿用 CivilUpdate 的 tick 和 seq 屏障，refresh.intraday 为空。引擎先交接存档候选，再释放已交付的分时。完整 CivilUpdate 仍按原协议携带历史。Web 复用当日已归一化的批次，只在重发时比较内容，日结后断开旧批次引用。
+
+浏览器归档 Worker 由 Rust 直接将 SaveSlot 编码成 JSON，JS 压缩原文并将正文和写入序号在同一个 IndexedDB 事务中提交。浏览器从 IndexedDB 快速槽启动时，页面解压后读取 setup 和 seed，向 Worker 传递存档 JSON 原文，由 Rust 解码恢复。外部导入仍走完整的 SaveSlot 解析。
 
 Web WASM 每个 document 同时只持有一个游戏实例。共享 `WebAssembly.Memory` 的 initial 为 64 MiB，maximum 沿用发布包 import 声明的 32768 页（2 GiB）。这项声明不预分配整个上限。开局不依赖浏览器的 JS Heap 观测、历史分配总量或跨页面内存台账。上一实例须停止增长并释放强引用，收到最终回执后才能创建下一实例。分配、Worker 启动和释放的实际错误由宿主报告。
+
+浏览器的 setSpeed 在收到 speedSet 后确认生效。等待 10 秒只在 Console 记录请求序号和倍速。Worker 明确拒绝、连接失败、会话换代或关闭都会结束等待并释放监听器。
 
 日终归档的待确认队列满时，自动推进等待归档回执，仍处理控制命令。收据腾出空位后继续，显式暂停期间不自动重启。实际写入或交接失败仍保留候选并报告 blocked。浏览器快速槽按写入回执确认完成，连接故障、换代或关闭时结束相应的等待。Worker 退出期限仅用于收尾，不限制正常写入耗时。
 
