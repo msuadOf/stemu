@@ -61,9 +61,17 @@ test("正式默认开局连续完成两个交易日并进入第三日", async ({
   await expect(page.locator(".app-error")).toHaveCount(0);
   if (local) {
     // 重新启动同一个浏览器上下文，验证第二次日结写出的快速槽确实可以恢复。
+    const started = Date.now();
     await page.reload();
     await startLocal(page);
+    // 大档恢复使用本用例剩余的时间，避免普通定位断言在恢复中途提前结束。
+    const result = page.locator('.app-root[data-engine-ready="true"], .app-error');
+    await result.waitFor({ state: "attached", timeout: info.timeout });
+    if (await page.locator(".app-error").count()) throw new Error(await page.locator(".app-error").innerText());
     const restored = await readyGame(page);
+    const elapsed = Date.now() - started;
+    console.log(`刷新并恢复第二份日终档耗时 ${elapsed} ms`);
+    if (elapsed > 5000) console.warn("大档恢复超过 5 秒目标");
     await expect(restored).toHaveAttribute("data-game-day", "2");
     await expect(page.locator(".notice")).toContainText("已读档（第 3 个交易日）");
   }

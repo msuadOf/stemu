@@ -278,10 +278,26 @@ function posixProcesses(deadline, now) {
   });
 }
 
-export function runBoundedCommand({ command, args = [], timeoutMs, cwd = process.cwd(), env = process.env, spawnProcess = spawn, terminateProcessTree = terminateTree, processTreePolicy = "owned", captureOutput = false, onStdout, onStderr, signal, cleanupReserveMs = Math.min(COMMAND_CLEANUP_RESERVE_MAX_MS, Math.max(1, Math.floor(timeoutMs / 5))) }) {
+export function runBoundedCommand(options) {
+  return runCommandWithLimit(LONG_VALIDATION_MAX_MS, options);
+}
+
+// 仅双日联调可按机器负载延时，命令和预算均由此入口确定。
+export async function runTradingDaysSmoke(args) {
+  const { measureTradingDaysBudget } = await import("./trading-days-budget.mjs");
+  const { testMs, batchMs } = await measureTradingDaysBudget();
+  return runCommandWithLimit(batchMs, {
+    command: process.execPath,
+    args: [fileURLToPath(new URL("./run-ui-smoke.mjs", import.meta.url)), "days", ...args],
+    timeoutMs: Math.floor(batchMs - performance.now()),
+    env: { ...process.env, SMOKE_DAYS_TEST_MS: String(testMs) },
+  });
+}
+
+function runCommandWithLimit(limitMs, { command, args = [], timeoutMs, cwd = process.cwd(), env = process.env, spawnProcess = spawn, terminateProcessTree = terminateTree, processTreePolicy = "owned", captureOutput = false, onStdout, onStderr, signal, cleanupReserveMs = Math.min(COMMAND_CLEANUP_RESERVE_MAX_MS, Math.max(1, Math.floor(timeoutMs / 5))) }) {
   if (typeof command !== "string" || command.length === 0) throw new Error("deadline command must be non-empty");
-  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > LONG_VALIDATION_MAX_MS) {
-    throw new Error(`bounded command deadline must be within ${LONG_VALIDATION_MAX_MS}ms; got ${timeoutMs}`);
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > limitMs) {
+    throw new Error(`bounded command deadline must be within ${limitMs}ms; got ${timeoutMs}`);
   }
   if (!Number.isInteger(cleanupReserveMs) || cleanupReserveMs <= 0 || cleanupReserveMs >= timeoutMs) {
     throw new Error(`bounded command cleanup reserve must be a positive integer smaller than ${timeoutMs}ms; got ${cleanupReserveMs}`);

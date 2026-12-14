@@ -13,7 +13,7 @@ export default defineConfig({
     ...["wasm", "remote"].map(host => ({
       name: host + "-days",
       testMatch: "two-days.spec.ts",
-      timeout: 240_000,
+      timeout: process.env.SMOKE_TARGET === "days" && process.env.SMOKE_DAYS_TEST_MS === "720000" ? 720_000 : 240_000,
       // 长验收持续采样行情，默认只保留失败截图，按需开启全程 trace。
       use: { trace: process.env.PLAYWRIGHT_TRACE === "on" ? "on" as const : "off" as const },
     })),
