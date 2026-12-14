@@ -84,13 +84,14 @@ test("归档副实例在首次日结前不新建数据库", async () => {
 
 const slot = parseSaveSlot(currentSaveFixture());
 const json = JSON.stringify(slot, null, 2);
+const chunks = [new TextEncoder().encode(json)];
 
 test("归档仅使用独立的启动参数，正文原样压缩一次，不读取对象中的 snapshot", async () => {
   const fake = fakeFactory();
   const repository = new WorkerCheckpointRepository(fake.factory, "active");
   await repository.activate();
   const header = { setup: slot.setup, seed: slot.seed, get snapshot(): never { return assert.fail("不应再次遍历行情"); } };
-  assert.equal(await repository.writeJson(1n, json, header), true);
+  assert.equal(await repository.writeJson(1n, chunks, header), true);
   const stored = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
   assert.ok(stored.compressed instanceof Blob);
   assert.equal(await decompressArchive(stored.compressed), json);
@@ -102,14 +103,14 @@ test("快速槽保持序号递增、租约换代和旧写者拒绝语义", async
   const repository = new WorkerCheckpointRepository(fake.factory, "active");
   const oldWriter = new WorkerCheckpointRepository(fake.factory, "active");
   await oldWriter.activate();
-  assert.equal(await repository.writeJson(1n, json, slot), true);
+  assert.equal(await repository.writeJson(1n, chunks, slot), true);
   assert.deepEqual(fake.entries.get(QUICK_SAVE_KEY + ":writer"), { lease: "active", seq: "1" });
-  assert.equal(await repository.writeJson(1n, json, slot), false);
-  assert.equal(await repository.writeJson(2n, json, slot), true, JSON.stringify([...fake.entries]));
+  assert.equal(await repository.writeJson(1n, chunks, slot), false);
+  assert.equal(await repository.writeJson(2n, chunks, slot), true, JSON.stringify([...fake.entries]));
   assert.deepEqual(fake.entries.get(QUICK_SAVE_KEY + ":writer"), { lease: "active", seq: "2" });
   const replacement = new WorkerCheckpointRepository(fake.factory, "new");
   await replacement.activate();
-  assert.equal(await oldWriter.writeJson(3n, json, slot), false);
+  assert.equal(await oldWriter.writeJson(3n, chunks, slot), false);
   assert.deepEqual(fake.entries.get(QUICK_SAVE_KEY + ":writer"), { lease: "new", seq: "-1" });
   await replacement.close();
 });
@@ -117,12 +118,12 @@ test("快速槽保持序号递增、租约换代和旧写者拒绝语义", async
 test("快速槽保留编码和存储错误文案", async () => {
   const fake = fakeFactory();
   const encodeFailure = new WorkerCheckpointRepository(fake.factory, "active", async () => { throw new Error("encode unavailable"); });
-  await assert.rejects(encodeFailure.writeJson(1n, json, slot), /写入浏览器存档失败：encode unavailable/)
+  await assert.rejects(encodeFailure.writeJson(1n, chunks, slot), /写入浏览器存档失败：encode unavailable/)
   const storageFailure = new WorkerCheckpointRepository({
     databases: async () => [],
     open: () => { throw new Error("storage unavailable") },
   } as unknown as IDBFactory, "active")
-  await assert.rejects(storageFailure.writeJson(1n, json, slot), /写入浏览器存档失败：storage unavailable/)
+  await assert.rejects(storageFailure.writeJson(1n, chunks, slot), /写入浏览器存档失败：storage unavailable/)
 });
 
 test("首份日终档在同一事务认领空槽，但不能接管另一副实例已经认领的槽", () => {
@@ -138,12 +139,25 @@ test("快速槽原子保存启动参数与二进制正文，旧序号不能覆�
   const fake = fakeFactory();
   const writer = new WorkerCheckpointRepository(fake.factory, "blob");
   await writer.activate();
-  assert.equal(await writer.writeJson(8n, json, slot), true);
-  assert.equal(await writer.writeJson(7n, "旧档", { ...slot, seed: "9" }), false);
+  assert.equal(await writer.writeJson(8n, chunks, slot), true);
+  assert.equal(await writer.writeJson(7n, [new TextEncoder().encode("旧档")], { ...slot, seed: "9" }), false);
   const stored = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
   assert.deepEqual(stored.setup, slot.setup);
   assert.equal(stored.seed, slot.seed);
   assert.equal(await decompressArchive(stored.compressed), json);
   assert.equal((fake.entries.get(QUICK_SAVE_KEY + ":writer") as {seq: string}).seq, "8");
+  await writer.close();
+});
+
+test("日结 JSON 分块跨越中文字符时，快速槽解压后仍逐字节一致", async () => {
+  const fake = fakeFactory();
+  const writer = new WorkerCheckpointRepository(fake.factory, "active");
+  await writer.activate();
+  const text = JSON.stringify({ name: "日结", slot });
+  const bytes = new TextEncoder().encode(text);
+  const split = bytes.findIndex(byte => byte >= 128) + 1;
+  await writer.writeJson(1n, [bytes.slice(0, split), bytes.slice(split)], slot);
+  const stored = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
+  assert.equal(await decompressArchive(stored.compressed), text);
   await writer.close();
 });

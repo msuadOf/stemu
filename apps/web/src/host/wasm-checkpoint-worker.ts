@@ -7,7 +7,7 @@ import { parseSetup } from "../save/schema/market.ts";
 import { WorkerCheckpointRepository } from "../save/worker-checkpoint-repository.ts";
 
 type Bindings = FacadeSyncInitializer & {
-  market_archive_take(): unknown;
+  market_archive_take(chunks: Uint8Array<ArrayBuffer>[]): unknown;
   market_archive_write_result(sequence: bigint, failure?: string): void;
   market_archive_signal(): number;
   market_archive_bind_tombstone(address: number): void;
@@ -96,7 +96,8 @@ async function bootstrap(raw: unknown): Promise<void> {
     scope.postMessage({ type: "ready" });
     while (true) {
       const before = readControlWord(signal);
-      const data = bindings.market_archive_take();
+      const chunks: Uint8Array<ArrayBuffer>[] = [];
+      const data = bindings.market_archive_take(chunks);
       if (data === null) {
         const waiting = waitAsync(signal, 0, before);
         if (waiting.async) await waiting.value;
@@ -112,16 +113,21 @@ async function bootstrap(raw: unknown): Promise<void> {
         throw new Error("归档任务收到不匹配的世代或租约");
       }
       const sequence = seq(packet.seq);
+      const jsonBytes = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+      const memoryBytes = substrate.memory.buffer.byteLength;
+      scope.postMessage({ type: "encodingComplete", seq: packet.seq, jsonBytes, memoryBytes });
+      console.info("[日终归档] 编码完成", { seq: packet.seq, jsonBytes, memoryBytes });
       let applied: boolean;
       try {
-        if (typeof packet.json !== "string") throw new Error("归档任务缺少日终 JSON");
+        if (chunks.length === 0) throw new Error("归档任务缺少日终 JSON");
         if (typeof packet.setupJson !== "string" || typeof packet.seed !== "string") throw new Error("归档任务缺少开局参数");
         const setup = parseSetup(JSON.parse(packet.setupJson), "setup");
-        applied = await repo.writeJson(sequence, packet.json, { setup, seed: packet.seed });
+        applied = await repo.writeJson(sequence, chunks, { setup, seed: packet.seed });
         if (!applied) throw new Error("快速槽写入租约已被替换");
       } catch (error) {
         // 先在共享 Rust 写序列中阻断，再异步通知；后续候选不得越过漏档。
-        const message = error instanceof Error ? error.message : String(error);
+        console.error("[日终归档] 写入失败", { seq: packet.seq, jsonBytes, memoryBytes }, error);
+        const message = error instanceof Error ? error.stack ?? error.message : String(error);
         bindings.market_archive_write_result(sequence, message);
         scope.postMessage({ type: "writeFailed", seq: sequence.toString(), message });
         continue;
@@ -129,6 +135,10 @@ async function bootstrap(raw: unknown): Promise<void> {
       bindings.market_archive_write_result(sequence);
       scope.postMessage({ type: "stored", seq: sequence.toString() });
     }
+  } catch (error) {
+    // WASM 已终止时，清理入口也可能抛错。先保留最早的异常及原始调用栈。
+    console.error("[日终归档] Worker 异常", { memoryBytes: substrate.memory.buffer.byteLength }, error);
+    throw error;
   } finally {
     try { await repo?.close(); }
     finally {
@@ -144,7 +154,7 @@ async function bootstrap(raw: unknown): Promise<void> {
 
 scope.addEventListener("message", (event: MessageEvent<unknown>) => {
   void bootstrap(event.data).catch((error: unknown) => {
-    scope.postMessage({ type: "failed", clean, message: error instanceof Error ? error.message : String(error) });
+    scope.postMessage({ type: "failed", clean, message: error instanceof Error ? error.stack ?? error.message : String(error) });
     scope.close();
   });
 });

@@ -42,9 +42,17 @@ export class WorkerCheckpointRepository {
 
   close(): Promise<void> { return this.storage.close(); }
 
-  async writeJson(sequence: bigint, json: string, { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">): Promise<boolean> {
+  async writeJson(sequence: bigint, chunks: readonly Uint8Array<ArrayBuffer>[], { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">): Promise<boolean> {
     try {
-      const compressed = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+      // 直接按顺序压缩 UTF-8 字节，避免拼接整档字符串或再复制一份未压缩的 Blob。
+      let index = 0;
+      const input = new ReadableStream<Uint8Array<ArrayBuffer>>({
+        pull(controller) {
+          if (index === chunks.length) controller.close();
+          else controller.enqueue(chunks[index++]);
+        },
+      });
+      const compressed = await new Response(input.pipeThrough(new CompressionStream("gzip"))).blob();
       await this.afterCompression?.();
       const body = { setup, seed, compressed };
       const applied = await this.storage.change(LEASE_KEY, previous => chooseCheckpointWrite(previous, this.lease, sequence, body, this.allowInitialClaim));

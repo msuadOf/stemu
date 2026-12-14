@@ -642,7 +642,9 @@ pub fn market_runner_turn(handle: u32) -> Result<JsValue, JsValue> {
                 && drive
                     .archive
                     .as_ref()
-                    .is_some_and(|archive| archive.backpressured());
+                    .is_some_and(|archive| archive.backpressured())
+                // 日内行情与写盘并行，只在即将产生下一份日结快照时等待。
+                && session.civil_day_ready().map_err(|source| error(&source.to_string()))?;
             let delay_ms = match drive.pacing.cadence.wake_plan() {
                 _ if waiting_for_archive => None,
                 WakePlan::Idle => None,

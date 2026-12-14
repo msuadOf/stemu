@@ -31,7 +31,15 @@ export class CheckpointCloseError extends Error {
   }
 }
 
+interface ArchiveProgress {
+  readonly phase: "writing" | "stored" | "writeFailed";
+  readonly seq: string;
+  readonly jsonBytes: number;
+  readonly memoryBytes: number;
+}
+
 class CheckpointConnection {
+  progress?: ArchiveProgress;
   private readonly ready: Promise<void>;
   private readonly exited: Promise<void>;
   private readonly waiting = new Set<Pending>();
@@ -92,6 +100,9 @@ class CheckpointConnection {
       if (value.type === "ready" && this.phase === "starting") {
         this.phase = "ready";
         ready();
+      } else if (value.type === "encodingComplete" && typeof value.seq === "string"
+        && typeof value.jsonBytes === "number" && typeof value.memoryBytes === "number") {
+        this.progress = { phase: "writing", seq: value.seq, jsonBytes: value.jsonBytes, memoryBytes: value.memoryBytes };
       } else if ((value.type === "stored" || (value.type === "writeFailed" && typeof value.message === "string"))
         && this.phase !== "starting" && typeof value.seq === "string" && /^(0|[1-9][0-9]*)$/.test(value.seq)) {
         const after = BigInt(value.seq);
@@ -108,6 +119,7 @@ class CheckpointConnection {
           dead(new Error("Rust 权威未确认当前归档耐久，存储收据与权威状态不一致")); return;
         }
         this.completed = after;
+        if (this.progress?.seq === value.seq) this.progress = { ...this.progress, phase: value.type };
         const writeFailure = value.type === "writeFailed" ? new Error(`日终归档 ${after} 写入失败：${value.message}`) : null;
         if (writeFailure !== null && this.writeFailure === null) this.writeFailure = writeFailure;
         if (writeFailure === null) this.stored = after;
@@ -188,6 +200,8 @@ function bounded<T>(operation: Promise<T>, message: string, budget = DEADLINE_MS
 export class WasmCheckpointClient {
   private current: CheckpointConnection | null = null;
   private writerEpoch = 0n;
+
+  diagnostics(): ArchiveProgress | undefined { return this.current?.progress; }
 
   attach(
     handle: number, wasm: unknown, generation: number, substrate: FacadeSubstrate,

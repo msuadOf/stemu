@@ -26,7 +26,10 @@ test("日终写盘失败保持 blocked，迟到较晚成功不得冒充耐久，
   try {
     let resumes = 0;
     await client.attach(1, bindings, 2, substrate, error => warnings.push(error.message), () => resumes++);
+    FakeWorker.instance.deliver({ type: "encodingComplete", seq: "5", jsonBytes: 123, memoryBytes: 65536 });
+    assert.deepEqual(client.diagnostics(), { seq: "5", jsonBytes: 123, memoryBytes: 65536, phase: "writing" });
     FakeWorker.instance.deliver({ type: "stored", seq: "5" });
+    assert.equal(client.diagnostics()?.phase, "stored");
     FakeWorker.instance.deliver({ type: "stored", seq: "5" });
     assert.equal(resumes, 1, "重复收据只能唤醒一次");
     const inFlight = client.waitIdle(1, bindings);

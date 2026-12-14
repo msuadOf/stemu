@@ -43,7 +43,7 @@ LibOS 收件合同：协调者通过 `CoordinatorReceiver::recv_deadline` 使用
 
 WASM 实时订阅通过 TickBatch 逐批交付分时，日结时用 CivilSettlement 交付事件和刷新快照。它沿用 CivilUpdate 的 tick 和 seq 屏障，refresh.intraday 为空。引擎先交接存档候选，再释放已交付的分时。完整 CivilUpdate 仍按原协议携带历史。Web 复用当日已归一化的批次，只在重发时比较内容，日结后断开旧批次引用。
 
-浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed 和 JSON 原文，压缩成 gzip Blob 后，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。页面启动只读取启动参数，通过 MessagePort 传递 Blob。引擎 Worker 解压后直接将 JSON 原文交给 Rust 恢复。手动读档和外部导入仍走完整的 SaveSlot 解析。
+浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed，并通过 Rust 写缓冲分块生成 UTF-8 JSON。Worker 收齐字节块后按序压缩成 gzip Blob，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。IndexedDB 快速槽保存最近一次完整日结。运行期间，engine 仍持有日 K、个人确认和 NPC 经历等历史，尚未实现冷历史分库按需读取。页面启动只读取启动参数，通过 MessagePort 传递 Blob。引擎 Worker 解压后直接将 JSON 原文交给 Rust 恢复。手动读档和外部导入仍走完整的 SaveSlot 解析。
 
 旧的 `gzip:` 字符串快速槽仍可读取，下一次日结才写入新格式。旧版网页无法读取新格式快速槽，需要回退时先导出 JSON 存档。
 
@@ -51,7 +51,7 @@ Web WASM 每个 document 同时只持有一个游戏实例。共享 `WebAssembly
 
 浏览器的 setSpeed 在收到 speedSet 后确认生效。等待 10 秒只在 Console 记录请求序号和倍速。Worker 明确拒绝、连接失败、会话换代或关闭都会结束等待并释放监听器。
 
-日终归档的待确认队列满时，自动推进等待归档回执，仍处理控制命令。收据腾出空位后继续，显式暂停期间不自动重启。实际写入或交接失败仍保留候选并报告 blocked。浏览器快速槽按写入回执确认完成，连接故障、换代或关闭时结束相应的等待。Worker 退出期限仅用于收尾，不限制正常写入耗时。
+浏览器快速槽只有一个写者。日内行情可与写入并行，到下一个自然日日结前若上一份仍未确认，自动推进等待归档回执，仍处理控制命令。连续休市也逐自然日写入，不积压多份待写快照。收据腾出空位后继续，显式暂停期间不自动重启。实际写入或交接失败仍保留候选并报告 blocked。浏览器快速槽按写入回执确认完成，连接故障、换代或关闭时结束相应的等待。Worker 退出期限仅用于收尾，不限制正常写入耗时。
 
 Web WASM 的 panic 早期死亡通知与有界 tombstone 采用受控 std 构建，诊断记录可能缺席或尚未完成；hard trap 由宿主报告。固定工具链、消息限制、构建平台与尚待验证的边界见 [ADR-0044](decisions/0044-wasm-panic-tombstone.md)。该 ADR 仍为 draft，不能将局部探针视为完整产品验收。
 

@@ -253,7 +253,7 @@ export function postFailure(where: string, error: unknown): void {
     postFailureDetails(where, {
       code: "WASM_RUNTIME_TRAP", where, message: error.message,
       cause: { name: error.name, message: error.message, stack: error.stack, cause: error.cause },
-      context: { operation: "market_runner_turn", generation: slot.readGeneration(), last_committed_tick: "unknown", ...engineInitializer.crashContext() },
+      context: { operation: "market_runner_turn", generation: slot.readGeneration(), archive: checkpoint.diagnostics(), ...engineInitializer.crashContext() },
       recoverable: false,
     });
     return;
