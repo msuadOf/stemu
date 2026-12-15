@@ -581,7 +581,9 @@ fn registry_restore_failure_preserves_existing_session_and_civil_barrier() {
 /// 形态与本测试的 JSON 逐位一致），并打印 wire JSON 供 web 归一层测试对照。
 #[test]
 fn w3_query_surfaces_return_real_traded_data() {
-    let setup = fixture::civil_setup(engine::CivilDate::from_iso("2030-01-02").unwrap());
+    let mut setup = fixture::civil_setup(engine::CivilDate::from_iso("2030-01-02").unwrap());
+    // 用偏重持仓的开局验证玩家买入。现金充足时，NPC 的买盘可能即时吃完卖单。
+    setup.npcs.retail_cash_median = engine::Money::from_cents(1_000_000);
     let handle = REGISTRY
         .with(|registry| registry.borrow_mut().create(setup, 57))
         .unwrap();
@@ -733,6 +735,11 @@ fn w3_query_surfaces_return_real_traded_data() {
         })
         .unwrap();
     assert!(!history.confirmations.is_empty(), "分页查询同源出数");
+    assert_eq!(
+        history.confirmations.first().unwrap().receipt_id,
+        confirmations.first().unwrap().receipt_id,
+        "两个面板应从同一笔最新成交开始"
+    );
     println!(
         "w3 personal_trade_history wire: {}",
         serde_json::to_string(&history).unwrap()
