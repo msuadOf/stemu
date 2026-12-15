@@ -1,3 +1,5 @@
+import type { StockSpec } from "../types/engine.ts";
+import { StockMetrics } from "../components/StockMetrics.tsx";
 import { compareMoney, subtractMoney } from "../utils/money.ts";
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { KlinePoint, LiveIntradayMarket, PricePoint } from "../components/PriceChart";
@@ -33,6 +35,7 @@ const MOBILE_LINE_WIDTHS: PriceLayerWidths = { price: 1.15, average: 1 };
 const infoTabs = MOBILE_INFO_TABS;
 
 interface Props {
+  stock?: StockSpec | undefined;
   code: string;
   name: string;
   market: MarketSnap;
@@ -284,6 +287,7 @@ export function MobileStockDetail(props: Props) {
         <div className="msd-day-prices">{([["高", prices?.high], ["低", prices?.low], ["开", prices?.open]] as const).map(([label, price]) => <span key={label}>{label} <b className={price === undefined ? "flat" : tone(compareMoney(price, market.last_close))}>{price === undefined ? "--" : yuan(price)}</b></span>)}</div>
         <div className="msd-stock-stats"><span>昨收 <b>{yuan(market.last_close)}</b></span><span>当日成交量 <b>{formatTradeLots(facts.volume)}手</b></span><span>买一 <b className="rise">{market.best_bid ? yuan(market.best_bid) : "--"}</b></span><span>卖一 <b className="fall">{market.best_ask ? yuan(market.best_ask) : "--"}</b></span></div>
       </section>
+      <StockMetrics capital={props.stock} price={market.last_price} volume={facts.volume} mobileTurnoverCents={facts.turnoverCents} />
       {props.watchlistControl && <div className="msd-watchlist">{props.watchlistControl}</div>}
       <ChartPeriodTabs period={props.period} onChange={props.onPeriodChange} panelId="mobile-chart-panel" variant="detail" />
       <label>指标数据源<select aria-label="指标数据源" value={props.indicatorDataSource} onChange={(event) => props.onIndicatorDataSourceChange(event.currentTarget.value === "rust" ? "rust" : "frontend")}><option value="frontend">前端</option><option value="rust">Rust</option></select></label>

@@ -1,0 +1,14 @@
+.stock-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  margin: 0;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.stock-metrics > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 4px; }
+.stock-metrics dt { color: var(--muted); }
+.stock-metrics dd { margin: 0; overflow-wrap: anywhere; }
+.desktop-terminal[data-view="stock"] .stock-metrics > div { flex-direction: column; }

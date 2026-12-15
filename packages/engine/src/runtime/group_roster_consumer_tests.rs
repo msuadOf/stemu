@@ -17,10 +17,14 @@ fn world() -> World {
 }
 
 fn world_with_stocks(n_stocks: usize) -> World {
-    world_with_stocks_and_counterparty(n_stocks, false)
+    world_with_stocks_and_counterparty(n_stocks, false, 300)
 }
 
-fn world_with_stocks_and_counterparty(n_stocks: usize, counterparty: bool) -> World {
+fn world_with_stocks_and_counterparty(
+    n_stocks: usize,
+    counterparty: bool,
+    tail_order_size: u32,
+) -> World {
     let mut setup = crate::runtime::bridge_tests::setup_fixture();
     setup.stocks[1] = setup.stocks[0].clone();
     setup.stocks[1].code = crate::account::StockCode("000002".to_owned());
@@ -88,7 +92,7 @@ fn world_with_stocks_and_counterparty(n_stocks: usize, counterparty: bool) -> Wo
                     crate::strategy::BeliefChainParams {
                         position_step_bp: step,
                         margin: 0.01,
-                        order_size: [100, 300][group],
+                        order_size: [100, tail_order_size][group],
                         daily_plan_review: true,
                     },
                     Some(style),
@@ -198,7 +202,22 @@ fn pending_world_with_stocks(n_stocks: usize) -> World {
 }
 
 fn pending_world_with_targets(n_stocks: usize, remaining: [u32; 2]) -> World {
-    let mut world = world_with_stocks(n_stocks);
+    // 权益测试要求把指定数量整笔挂入盘口，显式提供相应的单笔规模。
+    let mut world = world_with_stocks_and_counterparty(n_stocks, false, remaining[1]);
+    submit_sell_targets(&mut world, remaining);
+    assert_pending(&mut world, remaining);
+    world
+}
+
+#[test]
+fn roster_sell_children_use_own_size_and_preserve_unrouted_inventory() {
+    let mut world = world();
+    submit_sell_targets(&mut world, [500, 900]);
+    assert_pending(&mut world, [100, 300]);
+    world.shutdown().expect("释放在途子单");
+}
+
+fn submit_sell_targets(world: &mut World, remaining: [u32; 2]) {
     for (group, tx) in world.group_txs.iter().enumerate() {
         tx.send(GroupIn::MutatePlanBookForTest {
             owner: OWNERS[group],
@@ -222,10 +241,8 @@ fn pending_world_with_targets(n_stocks: usize, remaining: [u32; 2]) -> World {
         })
         .expect("种子计划投递");
     }
-    prepare_tick(&mut world, 1, None);
+    prepare_tick(world, 1, None);
     world.run_ticks(1).expect("真实首拍报价、实扣卖股并受理");
-    assert_pending(&mut world, remaining);
-    world
 }
 
 fn assert_pending(world: &mut World, remaining: [u32; 2]) {
@@ -298,7 +315,7 @@ fn roster_root_equity_adds_only_own_pending_sell_across_real_start() {
 
 #[test]
 fn roster_open_held_survives_real_partial_fill_and_plan_termination() {
-    let mut world = world();
+    let mut world = world_with_stocks_and_counterparty(1, false, 900);
     // 先让另一组的外部买单成为真实对手盘，尾组卖900股后成交800、在途100。
     world.send_external_plan_grouped(
         vec![
@@ -574,7 +591,7 @@ fn roster_urgency_after_own_observation_absorbs_missing_pending_in_peak_max() {
 
 #[test]
 fn plan_identity_owner_order_does_not_override_real_child_fifo() {
-    let mut world = world_with_stocks_and_counterparty(1, true);
+    let mut world = world_with_stocks_and_counterparty(1, true, 300);
     // 真实成交先把价格打到主板10%跌停900分，同价卖单不能继续向下改善。
     world.send_external_plan_grouped(
         vec![

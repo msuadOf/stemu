@@ -96,7 +96,14 @@ export function formatDecimalCentsAsYuan(decimalCents: string): string {
   if (!/^\d+$/.test(decimalCents)) {
     throw new RangeError(`成交额必须是非负十进制整数分，收到 ${decimalCents}`);
   }
-  const cents = BigInt(decimalCents);
+  return formatHundredths(BigInt(decimalCents));
+}
+
+export function formatShareCount(shares: bigint): string {
+  return formatHundredths(shares * 100n);
+}
+
+function formatHundredths(cents: bigint): string {
   const unitStep = 10_000n;
   let tier = 0;
   let centsPerUnit = 100n;

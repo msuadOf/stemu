@@ -4318,6 +4318,7 @@ impl GroupState {
                     let qty = crate::session::next_routable_sell_qty(
                         remaining,
                         sellable,
+                        params.order_size,
                         self.config.lot_size,
                         max_order_qty,
                     );

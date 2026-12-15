@@ -294,8 +294,7 @@ pub(crate) fn retail_position_decision_to_intents(
             code.0
         );
     };
-    // 调仓、止盈按观察价等待。主动单愿意多让一个最小价位（A 股一分），
-    // 避免薄盘口里把未成交余量直接挂到涨跌停。最终按受理时的价格笼子校验。
+    // 耐心调仓与止盈保留个人参考价，风险退出和追势按可见对手一档报价。
     use crate::behavior::DecisionReason;
     let patient = matches!(
         decision.reason,
@@ -311,6 +310,31 @@ pub(crate) fn retail_position_decision_to_intents(
             patient,
             strategy.chase_prob,
         )
+    } else if decision.executable_delta_shares < 0
+        && matches!(
+            decision.reason,
+            DecisionReason::PositionRisk
+                | DecisionReason::AccountDrawdown
+                | DecisionReason::BroadMarketRisk
+                | DecisionReason::Momentum
+                | DecisionReason::RangeBreakdown
+                | DecisionReason::ProfitGiveback
+        )
+    {
+        stock
+            .best_bid
+            .unwrap_or_else(|| Money::from_cents(stock.last_price.cents() - 1))
+            .max(stock.min_sell_price)
+    } else if decision.executable_delta_shares > 0
+        && matches!(
+            decision.reason,
+            DecisionReason::Momentum | DecisionReason::RangeBreakout
+        )
+    {
+        stock
+            .best_ask
+            .unwrap_or_else(|| Money::from_cents(stock.last_price.cents().saturating_add(1)))
+            .min(stock.max_buy_price)
     } else {
         // 追势倾向越强，报价越快跟随最新成交。首个完整分钟之前只用现价。
         let last = stock.last_price.cents();
@@ -406,11 +430,11 @@ mod projection_tests {
 
 #[cfg(test)]
 #[test]
-fn retail_orders_distinguish_waiting_from_urgent_sales_on_an_empty_book() {
+fn retail_orders_distinguish_waiting_from_urgent_sales_with_and_without_quotes() {
     use crate::behavior::{DecisionReason, PositionAction};
     let code = StockId(0);
     let last = Money::from_cents(1000);
-    let market = MarketView {
+    let mut market = MarketView {
         tick: 0,
         market_minute: 0,
         stocks: [(
@@ -477,6 +501,50 @@ fn retail_orders_distinguish_waiting_from_urgent_sales_on_an_empty_book() {
         assert!(
             matches!(orders.as_slice(), [Intent::PlaceLimit { price, qty: 100, .. }] if *price == expected),
             "{orders:?}"
+        );
+    }
+
+    let stock = market.stocks.get_mut(&code).unwrap();
+    stock
+        .recent_market_minute_prices
+        .push(Money::from_cents(1050));
+    stock.best_bid = Some(Money::from_cents(990));
+    stock.best_ask = Some(Money::from_cents(1002));
+    for (action, reason, delta, expected) in [
+        (
+            PositionAction::Exit,
+            DecisionReason::PositionRisk,
+            -100,
+            990,
+        ),
+        (
+            PositionAction::Reduce,
+            DecisionReason::AccountDrawdown,
+            -100,
+            990,
+        ),
+        (PositionAction::Add, DecisionReason::Momentum, 100, 1002),
+        (PositionAction::Reduce, DecisionReason::Momentum, -100, 990),
+        (
+            PositionAction::Reduce,
+            DecisionReason::TakeProfit,
+            -100,
+            1030,
+        ),
+    ] {
+        let decision = PositionDecision {
+            code: Some(code),
+            action,
+            reason,
+            target_position_fraction: 0.0,
+            desired_delta_shares: delta,
+            executable_delta_shares: delta,
+        };
+        let orders =
+            retail_position_decision_to_intents(&data, &decision, &market, &own, &config, None);
+        assert!(
+            matches!(orders.as_slice(), [Intent::PlaceLimit { price: LimitPrice::Fixed(price), .. }] if price.cents() == expected),
+            "{reason:?} {orders:?}"
         );
     }
 }
