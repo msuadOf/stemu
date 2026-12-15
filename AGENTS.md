@@ -62,6 +62,7 @@
 
 - 代码、测试、构建配置及 GitHub Actions 改动默认使用独立 Git worktree 和任务分支，在该 worktree 内修改、验证和 commit。纯文档或协作规范改动可直接在当前工作区处理，仍遵守分支保护和 review 要求。
 - 提交后、合入前，对照最新目标分支 review 全部待合入改动和测试结果。修正问题后重新提交并复核。具体步骤见 [日常 Git 工作流](docs/git/daily-workflow.md)。
+- 仓库所有者已持续授权 Agent 在本仓库完成受托改动后，相关检查和自查通过、没有重大分歧时，自动推送任务分支、创建 PR 并合入 `main`，无需逐次确认。用户对当次任务的范围限制优先。
 - 每次 push 到远端 `main` 都会自动构建 WASM 网页并部署 GitHub Pages，包括合并 PR 和纯文档更新。推送前说明线上影响，推送后跟踪自动运行，避免重复手动部署。
 
 ## 开工 checklist
@@ -111,7 +112,7 @@ scope: engine | web | server | desktop | docs | test
 ## GitHub 操作一律用 `gh` CLI
 
 本项目所有 GitHub 操作（建仓库、PR、Issue、Actions、Release）**统一用 `gh`**（本机已装 2.95）。
-不用网页、不用手动 `git remote`、不用其他封装工具。推送/建公开仓库/发版属对外不可逆操作，执行前须人类确认。
+不用网页、不用手动 `git remote`、不用其他封装工具。常规合入按上文授权执行。其他推送、建仓库和发版须另行确认。
 
 ## 绝对不要
 
@@ -120,7 +121,7 @@ scope: engine | web | server | desktop | docs | test
 - ❌ 未读 ADR 就擅自定技术路线
 - ❌ 一个提交混入多个无关改动
 - ❌ 编造 API / 文件 / 测试结果
-- ❌ 未经确认就 push / 建公开仓库 / 发版
+- ❌ 未经授权就 push / 建公开仓库 / 发版
 - ❌ 用非 `gh` 的方式做 GitHub 操作
 
 ## 文档导航
