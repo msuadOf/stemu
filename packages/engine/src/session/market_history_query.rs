@@ -163,27 +163,11 @@ impl GameSession {
                 )
             };
         }
-        // 历史按时间追加。从页末向前归并，休市日和日期空洞不消耗下一根 K 线。
-        let mut candles = self
-            .state
-            .candle_book
-            .histories()
-            .get(&request.stock)
-            .into_iter()
-            .flat_map(|history| history.iter_rev())
-            .peekable();
+        let history = self.state.candle_book.histories().get(&request.stock);
         let mut entries = Vec::with_capacity(dates.len());
-        for date in dates.into_iter().rev() {
+        for date in dates {
             let candle_time = crate::session::candles::candle_date_time(date);
-            while candles
-                .peek()
-                .is_some_and(|candle| candle.time > candle_time)
-            {
-                candles.next();
-            }
-            let daily_candle = candles
-                .next_if(|candle| candle.time == candle_time)
-                .cloned();
+            let daily_candle = history.and_then(|rows| rows.by_time(candle_time)).cloned();
             let availability = if date < self.state.setup.start_date {
                 MarketHistoryAvailability::BeforeStart
             } else if settled.is_none_or(|settled| date > settled) {
@@ -224,7 +208,6 @@ impl GameSession {
                 },
             });
         }
-        entries.reverse();
         Ok(MarketHistoryPage {
             stock: request.stock,
             next_cursor: cursor.and_then(|_| entries.last().map(|entry| entry.date)),

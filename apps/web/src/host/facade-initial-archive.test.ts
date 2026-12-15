@@ -13,6 +13,7 @@ type FixtureOptions = {
   readonly hasRestore?: boolean;
   readonly clear?: () => void;
   readonly ownsIncomingArchive?: boolean;
+  readonly gzip?: (bytes: Uint8Array) => void;
   readonly restore?: (json: string) => void;
   readonly setup?: (setup: unknown) => void;
 };
@@ -33,6 +34,7 @@ function fixture(options: FixtureOptions = {}) {
       initSync: ({ memory: shared }: { memory: WebAssembly.Memory }) => { calls.push("instantiate"); return { memory: shared, __wbindgen_thread_destroy() {} }; },
       facade_slot_init_for_setup: (setup: unknown) => { calls.push("setup-init"); setups.push(setup); options.setup?.(setup); },
       ...(options.hasRestore === false ? {} : { facade_slot_init_for_restore_json: (json: string) => { calls.push("restore-string-init"); archives.push(json); options.restore?.(json); } }),
+      facade_slot_init_for_restore_gzip: options.gzip,
       clear_prepared_restore: () => options.clear?.(),
       facade_slot_layout: () => { calls.push("layout"); return layout; },
     } }; }, onFailure: (error) => { throw error; },
@@ -200,5 +202,19 @@ test("崩溃诊断从共享内存读取主线程 panic，释放后不保留旧�
     assert.deepEqual(f.initializer.crashContext().tombstone, { state: "live", kind: "panic", message: "engine.rs:71", phase: 0, truncated: false });
     f.initializer.dispose();
     assert.deepEqual(f.initializer.crashContext(), {});
+  } finally { f.close(); }
+});
+
+
+test("压缩快速槽直接传递 gzip 字节，恢复过程不构造整档 JS 字符串", async () => {
+  const slot = dayEndArchive();
+  const data = new Blob([JSON.stringify(slot)]).stream().pipeThrough(new CompressionStream("gzip"));
+  const compressed = await new Response(data).blob();
+  let received: Uint8Array | undefined;
+  const f = fixture({ gzip: bytes => { received = bytes; } });
+  try {
+    await f.initializer.initialize({ type: "init", initialArchive: { compressed, setup: slot.setup, seed: slot.seed }, controlPort: f.channel.port2 });
+    assert.deepEqual(received, new Uint8Array(await compressed.arrayBuffer()));
+    assert.deepEqual(f.archives, []);
   } finally { f.close(); }
 });

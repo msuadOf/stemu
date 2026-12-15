@@ -501,3 +501,94 @@ fn stale_writer_cannot_mutate_other_archive_metadata() {
     assert_eq!(database.list().unwrap()[1].name, "其他档");
     current_writer.save_day_end(&candidate()).unwrap();
 }
+
+#[test]
+fn history_is_incremental_atomic_and_owned_by_the_slot() {
+    let db = NativeDatabase::open_in_memory().unwrap();
+    let writer = ArchiveWriter::activate(db.clone(), "live").unwrap();
+    let mut game = ProtocolSession::new(
+        fixture::civil_setup(CivilDate::from_iso("2030-01-05").unwrap()),
+        41,
+    )
+    .unwrap();
+    game.end_civil_day_update().unwrap();
+    let first = capture_current(&game);
+    writer.save_day_end(&first).unwrap();
+    db.with_connection(|conn| {
+        conn.execute_batch("CREATE TEMP TRIGGER fail_page BEFORE INSERT ON archive_history BEGIN SELECT RAISE(ABORT, '模拟写入失败'); END")?;
+        Ok(())
+    }).unwrap();
+    game.end_civil_day_update().unwrap();
+    let second = capture_current(&game);
+    assert!(writer.save_day_end(&second).is_err());
+    assert_eq!(
+        serde_json::to_string(&db.load("live").unwrap().unwrap()).unwrap(),
+        serde_json::to_string(&first).unwrap()
+    );
+    db.with_connection(|conn| {
+        conn.execute_batch("DROP TRIGGER fail_page; CREATE TEMP TRIGGER preserve_first BEFORE DELETE ON archive_history BEGIN SELECT RAISE(ABORT, '禁止重写旧页'); END")?;
+        Ok(())
+    }).unwrap();
+    writer.save_day_end(&second).unwrap();
+    db.copy("live", "backup", "备份").unwrap();
+    db.with_connection(|conn| {
+        conn.execute_batch("DROP TRIGGER preserve_first")?;
+        Ok(())
+    })
+    .unwrap();
+    db.delete("backup").unwrap();
+    assert_eq!(
+        serde_json::to_string(&db.load("live").unwrap().unwrap()).unwrap(),
+        serde_json::to_string(&second).unwrap()
+    );
+    db.with_connection(|conn| {
+        let orphan: i64 = conn.query_row(
+            "SELECT count(*) FROM archive_history WHERE slot_id='backup'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(orphan, 0);
+        conn.execute("DELETE FROM archive_history WHERE slot_id='live'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(db.load("live").is_err());
+}
+
+#[test]
+fn full_slot_from_previous_database_is_readable_before_first_paged_save() {
+    let directory = physical_database_directory();
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(format!("before-pages-{}.sqlite", std::process::id()));
+    let slot = candidate();
+    let json = serde_json::to_string(&slot).unwrap();
+    {
+        let db = NativeDatabase::open(&path).unwrap();
+        db.with_connection(|conn| {
+            conn.execute_batch("DROP TABLE archive_history")?;
+            conn.execute(
+                "INSERT INTO archive_slots VALUES ('old','旧档',?1,'2030-01-05','0')",
+                [&json],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    {
+        let db = NativeDatabase::open(&path).unwrap();
+        assert_eq!(
+            serde_json::to_string(&db.load("old").unwrap().unwrap()).unwrap(),
+            json
+        );
+        db.copy("old", "backup", "旧档备份").unwrap();
+        let writer = ArchiveWriter::activate(db.clone(), "old").unwrap();
+        writer.save_day_end(&slot).unwrap();
+        for id in ["old", "backup"] {
+            assert_eq!(
+                serde_json::to_string(&db.load(id).unwrap().unwrap()).unwrap(),
+                json
+            );
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}

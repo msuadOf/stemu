@@ -1120,15 +1120,26 @@ enum RestoreFacadeInitError {
 /// 按完整 SaveSlot JSON 校验构造前缀并计算 slot 容量；不分配 arena 或完成恢复。
 #[cfg(test)]
 fn facade_slot_capacity_for_restore_json(save_json: &str) -> Result<u32, RestoreFacadeInitError> {
-    Ok(decode_restore_and_capacity(save_json, HostRuntimeTopology::Standard)?.1)
+    Ok(decode_restore_and_capacity(
+        serde_json::from_str(save_json),
+        HostRuntimeTopology::Standard,
+    )?
+    .1)
+}
+
+#[cfg(any(target_family = "wasm", test))]
+fn decode_gzip_slot(bytes: &[u8]) -> serde_json::Result<SaveSlot> {
+    // 逐段解压送入 serde，避免整档 JSON 同时占用 JS 字符串和 WASM 线性内存。
+    let decoder = flate2::read::MultiGzDecoder::new(bytes);
+    serde_json::from_reader(std::io::BufReader::with_capacity(64 * 1024, decoder))
 }
 
 #[cfg(any(target_family = "wasm", test))]
 fn decode_restore_and_capacity(
-    save_json: &str,
+    decoded: serde_json::Result<SaveSlot>,
     topology: HostRuntimeTopology,
 ) -> Result<(SaveSlot, u32), RestoreFacadeInitError> {
-    let save: SaveSlot = serde_json::from_str(save_json).map_err(RestoreFacadeInitError::Decode)?;
+    let save = decoded.map_err(RestoreFacadeInitError::Decode)?;
     require_wasm_wait_ready().map_err(RestoreFacadeInitError::WasmRuntimeRequired)?;
     let (_, desks) = save
         .restore_runtime_topology()
@@ -1152,19 +1163,23 @@ impl PreparedRestore {
         json: &str,
         initialize: impl FnOnce(u32) -> Result<(), &'static str>,
     ) -> Result<u32, RestoreFacadeInitError> {
-        self.prepare_with_topology(json, HostRuntimeTopology::Standard, initialize)
+        self.prepare_with_topology(
+            || serde_json::from_str(json),
+            HostRuntimeTopology::Standard,
+            initialize,
+        )
     }
 
     fn prepare_with_topology(
         &mut self,
-        json: &str,
+        decode: impl FnOnce() -> serde_json::Result<SaveSlot>,
         topology: HostRuntimeTopology,
         initialize: impl FnOnce(u32) -> Result<(), &'static str>,
     ) -> Result<u32, RestoreFacadeInitError> {
         if self.slot.is_some() {
             return Err(RestoreFacadeInitError::Capacity("已存在待消费的恢复档"));
         }
-        let (slot, capacity) = decode_restore_and_capacity(json, topology)?;
+        let (slot, capacity) = decode_restore_and_capacity(decode(), topology)?;
         initialize(capacity).map_err(RestoreFacadeInitError::Capacity)?;
         self.slot = Some(slot);
         Ok(capacity)
@@ -1224,12 +1239,29 @@ pub fn facade_slot_init_for_restore_json(
     save_json: String,
     parity_groups: Option<u32>,
 ) -> Result<(), JsValue> {
+    init_for_restore(|| serde_json::from_str(&save_json), parity_groups)
+}
+
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen]
+pub fn facade_slot_init_for_restore_gzip(
+    bytes: &[u8],
+    parity_groups: Option<u32>,
+) -> Result<(), JsValue> {
+    init_for_restore(|| decode_gzip_slot(bytes), parity_groups)
+}
+
+#[cfg(target_family = "wasm")]
+fn init_for_restore(
+    decode: impl FnOnce() -> serde_json::Result<SaveSlot>,
+    parity_groups: Option<u32>,
+) -> Result<(), JsValue> {
     let topology = initialization_runtime_topology(parity_groups).map_err(JsValue::from_str)?;
     let capacity = PREPARED_RESTORE
         .with(|prepared| {
             prepared
                 .borrow_mut()
-                .prepare_with_topology(&save_json, topology, |_| Ok(()))
+                .prepare_with_topology(decode, topology, |_| Ok(()))
         })
         .map_err(|error| match error {
             RestoreFacadeInitError::Decode(error) => JsValue::from_str(&error.to_string()),

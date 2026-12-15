@@ -25,9 +25,18 @@ export type InitialArchive = StrictSaveEnvelope | QuickStart | PackedQuickStart;
 
 export async function decompressArchive(compressed: Blob): Promise<string> {
   try {
-    return await new Response(compressed.stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    // Edge 的 Response.text 会把本地流异常改写成 Failed to fetch。
+    const reader = compressed.stream().pipeThrough(new DecompressionStream("gzip"))
+      .pipeThrough(new TextDecoderStream()).getReader();
+    let json = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return json;
+      json += value;
+    }
   } catch (cause) {
-    throw new Error("解压浏览器存档失败", { cause });
+    const detail = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+    throw new Error(`解压浏览器存档失败（压缩数据 ${compressed.size} 字节）：${detail}`, { cause });
   }
 }
 

@@ -91,6 +91,20 @@ pub struct BeliefEntry {
     pub applied_experience_orders: BTreeSet<u64>,
 }
 
+/// 已检查的经历前缀。只加速运行中追加，恢复从头按已消费订单去重。
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FeedbackCursor {
+    pub failures: usize,
+    pub exits: usize,
+}
+
+// 游标是可重建缓存，不参与信念事实的相等判断。
+impl PartialEq for FeedbackCursor {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// 信念簿：每 NPC 一本（条目按股票键控）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +119,8 @@ pub struct BeliefBook {
     #[serde(deserialize_with = "deserialize_institution_policy")]
     pub(super) institution_policy: Option<InstitutionExperiencePolicy>,
     pub(super) institution_account_risk_paused: bool,
+    #[serde(skip)]
+    pub(crate) feedback_cursor: FeedbackCursor,
 }
 
 fn deserialize_institution_policy<'de, Decoder: serde::Deserializer<'de>>(
@@ -138,6 +154,7 @@ impl BeliefBook {
             experience: RetailExperienceState::without_equity_reference(),
             institution_policy,
             institution_account_risk_paused: false,
+            feedback_cursor: FeedbackCursor::default(),
         }
     }
 

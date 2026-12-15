@@ -134,15 +134,9 @@ impl DesktopTrace {
             native_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(|error| error.to_string())?;
-        let payload: String = connection
-            .query_row(
-                "SELECT payload FROM archive_slots WHERE slot_id = ?1",
-                ["current"],
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())?;
-        engine::decode_save_slot(payload.as_bytes(), &engine::SaveDecodeLimits::default())
-            .map_err(|error| error.to_string())
+        native_store::NativeDatabase::read_slot(&connection, "current")
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "独立只读连接缺少归档".to_string())
     }
     async fn finish_day_durable(&mut self) -> Result<(), String> {
         self.reach_boundary().await?;

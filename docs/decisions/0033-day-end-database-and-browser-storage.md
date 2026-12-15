@@ -36,6 +36,8 @@ ADR-0025 的成功经营／披露日结边界保存，不能以交易所休市�
 只接受当前完整 SaveSlot 和当前数据库结构；旧档失效时明确提示，不引入 schema 代际、
 旧字段默认补齐、兼容或迁移。不可用的 IndexedDB／SQLite 明确报错，不静默换存储。
 
+2026-12-16 补充：当前完整 SaveSlot 可在 SQLite 内部分页。对字段完全相同的上一版完整数据库，打开时在事务内新增 archive_history 表，原槽首次成功保存后才改为分页。旧版程序会拒绝带此表的数据库。其余未知结构仍显式拒绝。
+
 ## 实现方向
 
 Native 使用独立适配层的共用 SQLite repository，Server 与 Desktop 复用，不让 Engine

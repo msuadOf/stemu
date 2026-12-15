@@ -391,7 +391,10 @@ impl BeliefBook {
                 .map(|old| old.applied_experience_orders.clone())
                 .unwrap_or_default(),
         };
-        self.entries.insert(*stock, entry);
+        if self.entries.insert(*stock, entry).is_none() {
+            // 首次覆盖该股时，过去未有信念条目可消费的经历也应重新参与。
+            self.feedback_cursor = Default::default();
+        }
     }
 
     /// 方法分发（使用纯函数链接；`None` = 零基本权重 ⇒ 类型化
