@@ -2878,6 +2878,9 @@ fn p2_3d_retail_slot_take_restores_on_abort() {
     driver.adopt_session_seq(&session);
     driver.step_frame_equivalent(&mut session).expect("首拍");
     let before = driver.collect_belief().expect("belief 读面");
+    // 显式安排被拒拍的散户观察，避免依赖开局行情偶然唤醒账户。
+    let retail: Vec<_> = (1..=32).map(crate::AccountId).collect();
+    driver.force_due_for_test_at(&retail, 2);
     // 下一拍装段拒绝（决策已跑——组先 run_round 后收敛装段校验）。
     driver.set_world_validator_for_test(Box::new(|_e| Err("注入：装段拒".to_owned())));
     let rejected = driver.step_frame_equivalent(&mut session);

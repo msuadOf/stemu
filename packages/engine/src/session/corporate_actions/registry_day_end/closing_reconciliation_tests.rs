@@ -530,6 +530,16 @@ fn multigroup_registry_case(reject: bool) {
     setup.par_value_per_share = Some(Money::from_cents(100));
     setup.auto_corporate_foundation = true;
     let mut session = GameSession::new_with_runtime_groups(setup, 119, 3).unwrap();
+    // 这一天只核对指定买卖双方的真实交割，其他自主委托延至次日。
+    for id in 1..=4 {
+        session
+            .state
+            .npc_attention
+            .get_mut(&AccountId(id))
+            .unwrap()
+            .next_attention_candidate_tick = 7;
+    }
+    session.state.runtime_heap_dirty = true;
     let day = session.civil_date();
     let opening = session.corporate_actions().unwrap().registries[0].clone();
     let before_seller = session

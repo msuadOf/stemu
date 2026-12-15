@@ -134,3 +134,44 @@ impl GameSession {
         Ok(InitialAllocation { stocks })
     }
 }
+
+/// 虚拟前史只提供建仓成本，不向本局写入成交。按交易量抽取建仓日，
+/// 用当日收盘价近似持仓均价。按风格复用周、月、季度及完整前史窗口。
+pub(super) struct OpeningCosts(Vec<(u64, crate::Money)>);
+
+impl OpeningCosts {
+    pub(super) fn new(history: &super::DailyCandleHistory) -> Self {
+        let mut volume = 0;
+        Self(
+            history
+                .iter_rev()
+                .map(|day| {
+                    volume += day.volume;
+                    (volume, day.close)
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn sample(
+        &self,
+        profile: crate::strategy::StrategyProfile,
+        rng: &mut super::SplitMix64,
+    ) -> crate::Money {
+        use crate::strategy::{InstitutionStyle, RetailStyle, StrategyProfile::*};
+        let days = match profile {
+            Hot(_) | Retail(RetailStyle::Momentum | RetailStyle::Panic) => 5,
+            Retail(RetailStyle::Noise | RetailStyle::DipBuyer)
+            | Institution(InstitutionStyle::ActiveTrader) => crate::strategy::SMA_SHORT_WINDOW,
+            Institution(InstitutionStyle::Growth | InstitutionStyle::Balanced) => {
+                crate::strategy::SMA_LONG_WINDOW
+            }
+            Retail(RetailStyle::Dormant | RetailStyle::LongTerm)
+            | Institution(InstitutionStyle::DeepValue | InstitutionStyle::Defensive) => {
+                self.0.len()
+            }
+        };
+        let draw = rng.next_u64() % self.0[days - 1].0;
+        self.0[self.0.partition_point(|(volume, _)| *volume <= draw)].1
+    }
+}

@@ -468,7 +468,7 @@ fn retail_analysis_rejects_unknown_market_stock_before_deciding() {
 }
 
 #[test]
-fn retail_analysis_insufficient_information_does_not_create_buy_orders() {
+fn retail_analysis_without_information_preserves_existing_buy_demand() {
     let base = retail_snapshot();
     let account = AccountId(1);
     let input = base
@@ -495,13 +495,26 @@ fn retail_analysis_insufficient_information_does_not_create_buy_orders() {
         .unwrap(),
     );
     let output = run_npc_decisions(snapshot, &crate::GameConfig::proposed_defaults()).unwrap();
-    assert!(output.intents().is_empty());
+    let baseline = run_npc_decisions(base, &crate::GameConfig::proposed_defaults()).unwrap();
+    assert_eq!(
+        output.account_outputs()[0].position_decision(),
+        baseline.account_outputs()[0].position_decision()
+    );
+    assert_eq!(output.intents().len(), 1);
+    assert!(matches!(
+        output.intents()[0].intent(),
+        crate::Intent::PlaceLimit {
+            side: crate::Side::Buy,
+            qty: 100,
+            ..
+        }
+    ));
     assert_eq!(
         output.account_outputs()[0]
             .position_decision()
             .unwrap()
             .action,
-        crate::behavior::PositionAction::Watch
+        crate::behavior::PositionAction::TryBuy
     );
 }
 

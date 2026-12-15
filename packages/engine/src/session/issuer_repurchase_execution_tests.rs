@@ -17,7 +17,17 @@ fn fixture() -> GameSession {
     setup.ticks_per_day = 4;
     setup.auction_ticks = 0;
     setup.closing_auction_ticks = 0;
-    GameSession::new_with_runtime_groups(setup, 531, 2).unwrap()
+    let mut game = GameSession::new_with_runtime_groups(setup, 531, 2).unwrap();
+    // 只让测试提交的卖单参与回购，避免散户在回购窗口自行止盈或止损。
+    for id in [AccountId(1), AccountId(2)] {
+        game.state
+            .npc_attention
+            .get_mut(&id)
+            .unwrap()
+            .next_attention_candidate_tick = 13;
+    }
+    game.state.runtime_heap_dirty = true;
+    game
 }
 fn plan(game: &GameSession) -> IssuerRepurchasePlan {
     let day = game.civil_date();

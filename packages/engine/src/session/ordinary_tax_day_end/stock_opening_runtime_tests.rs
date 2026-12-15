@@ -19,7 +19,8 @@ fn stock_session_with_repurchase(
     let mut setup = template.state.setup.clone();
     setup.start_date = date(start);
     setup.issuer_repurchase_enabled = enabled;
-    let session = GameSession::new_with_runtime_groups(setup, 7, 3).unwrap();
+    let mut session = GameSession::new_with_runtime_groups(setup, 7, 3).unwrap();
+    prepare_observer(&mut session);
     let mut saved = session.save().unwrap();
     let capital = session
         .company_system()
@@ -69,6 +70,17 @@ fn stock_session_with_repurchase(
     restore_with_three_groups(&saved)
 }
 
+// 强制观察的账户尚未到止损线，避免它在除权首拍抢先成交。
+// 成本与昨收不同，仍须分别验证持仓基准和行情按比例调整。
+pub(super) fn prepare_observer(session: &mut GameSession) {
+    let account = session.fixture_account_mut(&AccountId(2)).unwrap();
+    let qty = account.position(&StockId(0)).unwrap().qty();
+    account
+        .grant_position(StockId(0), qty, Money::from_cents(1010))
+        .unwrap();
+    session.initialize_retail_experience().unwrap();
+}
+
 pub(super) fn trade(
     session: &mut GameSession,
     seller: AccountId,
@@ -79,6 +91,8 @@ pub(super) fn trade(
     if session.runtime_driver.is_none() {
         session.construct_runtime_driver_lazy_for_test().unwrap();
     }
+    // 只撮合本次指定的两条腿，隔离其他持仓人的自主止损。
+    session.defer_due_via_runtime(&RETAIL_HOLDERS, session.tick() + 2);
     let sell = Intent::PlaceLimit {
         code: StockId(0),
         side: Side::Sell,
@@ -103,7 +117,8 @@ pub(super) fn trade(
     assert!(
         events.iter().any(|event| matches!(event,
         Event::Trade { maker, taker, qty: actual, price: actual_price, .. }
-        if *maker == seller && *taker == buyer && *actual == qty && actual_price.cents() == price))
+        if *maker == seller && *taker == buyer && *actual == qty && actual_price.cents() == price)),
+        "{events:?}"
     );
 }
 
@@ -139,6 +154,14 @@ fn native_stock_opening_real_registration_restore_first_sale_and_close() {
         .position(&StockId(0))
         .unwrap()
         .invested_cents();
+    let entry = session
+        .state
+        .retail_experience
+        .get(&AccountId(2))
+        .unwrap()
+        .stocks[&StockId(0)]
+        .entry_reference_price
+        .unwrap();
     session.end_civil_day().unwrap();
     let actions = session.corporate_actions().unwrap();
     assert_eq!(
@@ -196,7 +219,7 @@ fn native_stock_opening_real_registration_restore_first_sale_and_close() {
     let experience = session.state.retail_experience.get(&AccountId(2)).unwrap();
     assert_eq!(
         experience.stocks[&StockId(0)].entry_reference_price,
-        Some(Money::from_cents(500))
+        Some(entry.apply_rate(0.5).unwrap())
     );
     assert_eq!(
         experience.feedback.stocks[&StockId(0)]

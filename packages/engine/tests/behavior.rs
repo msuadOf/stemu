@@ -1459,7 +1459,7 @@ fn target_position_is_split_into_a_legal_child_sell_order() {
             side: engine::Side::Sell,
             price,
             qty: 500,
-        }] if intent_code == &code && *price == engine::LimitPrice::Lowest
+        }] if intent_code == &code && *price == engine::LimitPrice::Fixed(Money::from_cents(999))
     ));
 }
 
@@ -1487,7 +1487,7 @@ fn target_position_does_not_bypass_t1_when_forming_the_child_order() {
 }
 
 #[test]
-fn behavior_noise_buy_uses_the_observed_highest_legal_limit() {
+fn behavior_noise_buy_crosses_a_nearby_ask_without_bidding_the_daily_limit() {
     let code = StockId(0);
     let scenario = BehaviorScenario::from_paths([(code, path(None, None))], 0.0);
     let (own, risk) = no_position();
@@ -1506,6 +1506,32 @@ fn behavior_noise_buy_uses_the_observed_highest_legal_limit() {
     assert!(matches!(
         decision.intents.as_slice(),
         [engine::Intent::PlaceLimit { code: actual_code, side: engine::Side::Buy, price, qty: 500 }]
-            if actual_code == &code && *price == engine::LimitPrice::Highest
+            if actual_code == &code && *price == engine::LimitPrice::Fixed(Money::from_cents(1001))
+    ));
+}
+
+#[test]
+fn retailers_with_no_chase_do_not_ratchet_their_bid_after_each_trade() {
+    let code = StockId(0);
+    let mut scenario = BehaviorScenario::from_paths([(code, path(None, None))], 0.0);
+    let stock = scenario.market.stocks.get_mut(&code).unwrap();
+    stock.recent_market_minute_prices = vec![Money::from_cents(990)];
+    let (own, risk) = no_position();
+    let mut strategy = ZiNoiseStrategy::new(1.0, 500, 0.0).unwrap();
+    let decision = strategy.decide_with_behavior(
+        scenario.market(),
+        &own,
+        Some(scenario.observations()),
+        Some(&risk),
+        &mut FixedRng {
+            value: 0.0,
+            index: 0,
+        },
+        &engine::GameConfig::proposed_defaults(),
+    );
+    assert!(matches!(
+        decision.intents.as_slice(),
+        [engine::Intent::PlaceLimit { code: actual_code, side: engine::Side::Buy, price, qty: 500 }]
+            if actual_code == &code && *price == engine::LimitPrice::Fixed(Money::from_cents(991))
     ));
 }

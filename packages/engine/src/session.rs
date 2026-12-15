@@ -3349,15 +3349,19 @@ impl GameSession {
                 .stocks
                 .id(&spec.code.0)
                 .expect("流通盘分配的股票必须已入目录");
-            let price = spec.initial_price;
             let allocation = self.state.setup.float_allocation.clone();
             let alloc = self.split_float(spec.float_shares, &npc_ids, &allocation);
+            let costs =
+                initial_allocation::OpeningCosts::new(&self.state.candle_book.histories()[&code]);
+            // 独立抽样，不改变后续股票的分配或盘中决策序列。
+            let mut rng = SplitMix64::new(self.state.seed ^ stock_code_hash(&spec.code));
             for (id, qty) in alloc {
-                if qty > 0 {
-                    if let Some(acc) = self.state.accounts.get_mut(&id) {
-                        acc.grant_position(code, qty, price)?;
-                    }
+                if qty == 0 {
+                    continue;
                 }
+                let acc = self.state.accounts.get_mut(&id).expect("分配对象已入册");
+                let profile = acc.strategy().expect("持仓 NPC 已装配策略").profile();
+                acc.grant_position(code, qty, costs.sample(profile, &mut rng))?;
             }
         }
         Ok(())

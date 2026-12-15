@@ -236,7 +236,7 @@ impl RetailExperienceState {
             *code,
             RetailStockExperience {
                 entry_reference_price,
-                peak_price_since_entry: Some(current_price),
+                peak_price_since_entry: Some(current_price).max(entry_reference_price),
                 last_observed_market_minute: market_minute,
                 ..RetailStockExperience::default()
             },
