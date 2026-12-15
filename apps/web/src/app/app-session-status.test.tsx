@@ -40,7 +40,7 @@ function mount(remote = false) {
     saveFiles: createSaveFileCommands(platformSaveFiles),
     readLegacy: async () => null, watchlistStorage: () => localStorage, pauseStorage: () => sessionStorage,
   };
-  return render(<Provider store={store}><App startup={createSessionStartup(false)} persistence={persistence} /></Provider>);
+  return render(<Provider store={store}><App startup={{ ...createSessionStartup(false), archive: { has: async () => false, remove: async () => assert.fail("不应删除存档") } }} persistence={persistence} /></Provider>);
 }
 
 function renderError(error: HostFailure | string, returning = false, remote = false) {

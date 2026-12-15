@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { browserControls } from "./market.ts";
-import { readyGame, startLocal, test } from "./session.ts";
+import { readyGame, test } from "./session.ts";
 
 test("正式默认开局连续完成两个交易日并进入第三日", async ({ game }, info) => {
   const page = game.page();
@@ -64,7 +64,7 @@ test("正式默认开局连续完成两个交易日并进入第三日", async ({
     // 重新启动同一个浏览器上下文，验证第二次日结写出的快速槽确实可以恢复。
     const started = Date.now();
     await page.reload();
-    await startLocal(page);
+    await page.getByRole("button", { name: "继续游戏", exact: true }).click();
     // 大档恢复使用本用例剩余的时间，避免普通定位断言在恢复中途提前结束。
     const result = page.locator('.app-root[data-engine-ready="true"], .app-error');
     await result.waitFor({ state: "attached", timeout: info.timeout });

@@ -1,4 +1,4 @@
-import { readDesktopStartupSave, readQuickStart } from "./startup-save-storage.ts";
+import { readDesktopStartupSave, readQuickStart, startupArchive } from "./startup-save-storage.ts";
 import { createSessionHostAdapter } from "./session-host-adapter.ts";
 import { getDocumentWasmMemoryOwner, type WasmMemoryAdmissionTicket } from "./wasm-document-memory-owner.ts";
 import { createTauriHost } from "./tauri-host.ts";
@@ -23,6 +23,7 @@ export function sessionRestorePolicy(target: StartupTarget): SessionRestorePolic
 
 export function createSessionStartup(tradingE2EMode: boolean) {
   return {
+    archive: startupArchive(typeof window !== "undefined" && isDesktopShell(window)),
     restorePolicy: sessionRestorePolicy,
     startupArchiveReader: (target: StartupTarget) => target.kind === "tauri" ? readDesktopStartupSave : undefined,
     selectTarget: (mode: string, remoteAddress: string) =>

@@ -181,3 +181,53 @@ test("启动选择切换模式和编辑地址不建立连接，提交一次并�
   assert.equal(fireEvent.submit(form), false);
   assert.equal(start.mock.calls.length, 1);
 });
+
+function mountLocalMenu(remove = vi.fn(async () => {})) {
+  let shell: AppRootShellProps | undefined;
+  const archive = { has: async () => true, remove };
+  render(createElement(AppRoot, {
+    startup: { selectTarget: () => ({ kind: "wasm" as const }), archive },
+    createCredentialStore: () => assert.fail("本地启动不需要凭据"),
+    renderShell(props) { shell = props; return createElement("div", null, "已进入游戏"); },
+  }));
+  return { remove, current: () => shell };
+}
+
+test("已有日终档时先选择，继续才读档，返回后新局跳过旧档且不立即删除", async () => {
+  const menu = mountLocalMenu();
+  const resume = await screen.findByRole("button", { name: "继续游戏" });
+  assert.equal(menu.current(), undefined);
+  fireEvent.click(resume);
+  const shell = menu.current()!;
+  const read = vi.fn(async () => null);
+  await shell.initialSaveSourceRef.current.read(read);
+  assert.equal(read.mock.calls.length, 1);
+  await act(() => shell.onSelectHost(async () => {}));
+  fireEvent.click(await screen.findByRole("button", { name: "开始新游戏" }));
+  screen.getByText(/首次日终保存成功后/);
+  fireEvent.click(screen.getByRole("button", { name: "确认新开局" }));
+  assert.equal(await menu.current()!.initialSaveSourceRef.current.read(read), null);
+  assert.equal(read.mock.calls.length, 1);
+  assert.equal(menu.remove.mock.calls.length, 0);
+});
+
+test("删除存档可取消，确认成功才进入空档菜单", async () => {
+  const menu = mountLocalMenu();
+  fireEvent.click(await screen.findByRole("button", { name: "删除存档" }));
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  assert.equal(menu.remove.mock.calls.length, 0);
+  fireEvent.click(screen.getByRole("button", { name: "删除存档" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  await screen.findByText(/暂无日终存档/);
+  assert.equal(menu.remove.mock.calls.length, 1);
+  assert.equal(menu.current(), undefined);
+  assert.equal(screen.queryByRole("button", { name: "继续游戏" }), null);
+});
+
+test("删除失败保留继续入口并显示原始原因", async () => {
+  mountLocalMenu(vi.fn(async () => { throw new Error("存储被占用"); }));
+  fireEvent.click(await screen.findByRole("button", { name: "删除存档" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  assert.match((await screen.findByRole("alert")).textContent!, /存储被占用/);
+  screen.getByRole("button", { name: "继续游戏" });
+});

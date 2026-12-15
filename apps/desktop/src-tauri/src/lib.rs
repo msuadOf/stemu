@@ -534,6 +534,24 @@ async fn save_session(
         .map_err(map_send_error)
 }
 
+#[tauri::command]
+async fn has_desktop_archive(state: State<'_, DesktopState>) -> Result<bool, String> {
+    state
+        .manager
+        .has_startup_archive()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn delete_desktop_archive(state: State<'_, DesktopState>) -> Result<(), String> {
+    state
+        .manager
+        .delete_startup_archive()
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// 无会话时读取已落盘的快速槽；运行中在该会话的归档 FIFO 后读取。
 #[tauri::command]
 async fn load_desktop_archive(
@@ -793,6 +811,8 @@ fn command_builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> 
             npc_decision_diagnostics,
             speed_metrics,
             save_session,
+            has_desktop_archive,
+            delete_desktop_archive,
             load_desktop_archive,
             restore_session,
             set_speed,
@@ -837,6 +857,8 @@ fn command_builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> 
             npc_decision_diagnostics,
             speed_metrics,
             save_session,
+            has_desktop_archive,
+            delete_desktop_archive,
             load_desktop_archive,
             restore_session,
             authority_contract_setup,

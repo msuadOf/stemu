@@ -191,7 +191,7 @@ export async function enterGame(client) {
     if (document.querySelector('.app-root')) return 'ready';
     const error = document.querySelector('[role="alert"]');
     if (error) return { error: error.textContent };
-    return document.querySelector('#startup-title') ? 'startup' : null;
+    return document.querySelector('#startup-title') && document.querySelector('button[type="submit"]') ? 'startup' : null;
   })()`);
   const initial = await waitFor("等待启动页面", state, 30_000);
   if (initial.error !== undefined) throw new Error(`游戏启动失败：${initial.error}`);

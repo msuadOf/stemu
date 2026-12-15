@@ -14,7 +14,7 @@ import { clearAutoOrders, setRunning, store } from "../store/store.ts";
 import type { SessionSetup } from "../types/engine.ts";
 import { HostSpawnFailureReport } from "./HostStatusViews.tsx";
 import { TRADING_E2E_MODE } from "../host/runtime-mode.ts";
-import { StartupScreen } from "./StartupScreen.tsx";
+import { StartupScreen, type StartupArchive } from "./StartupScreen.tsx";
 
 const INITIAL_SESSION_SETUP: SessionSetup = TRADING_E2E_MODE
   ? {
@@ -45,6 +45,7 @@ export interface AppRootShellProps {
 }
 
 export interface StartupSelectionPort {
+  archive?: StartupArchive;
   selectTarget(mode: StartupMode, remoteAddress: string): StartupTarget;
 }
 
@@ -90,15 +91,22 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
     }
   }, []);
   if (startupTarget === null) {
-    return <HostSpawnFailureReport failures={spawnFailures} onDismiss={dismissSpawnFailures}><StartupScreen mode={startupMode} remoteAddress={remoteAddress} error={startupError}
+    return <HostSpawnFailureReport failures={spawnFailures} onDismiss={dismissSpawnFailures}><StartupScreen archive={startup.archive} mode={startupMode} remoteAddress={remoteAddress} error={startupError}
       developmentHint={import.meta.env.DEV && (import.meta.env.VITE_ENGINE_HOST !== undefined || import.meta.env.VITE_REMOTE_BASE_URL !== undefined)}
       onModeChange={(mode) => { setStartupMode(mode); setStartupError(null); }}
       onAddressChange={(address) => { setRemoteAddress(address); setStartupError(null); }}
-      onStart={() => {
+      onStart={(choice) => {
         try {
           const target = startup.selectTarget(startupMode, remoteAddress);
           setStartupError(null);
           if (target.kind === "remote") setRemoteSeed(createNewSessionSeed().toString());
+          if (target.kind !== "remote") {
+            initialSaveSourceRef.current = new InitialSaveSource<InitialArchive>();
+            if (choice === "new") {
+              initialSaveSourceRef.current.reset();
+              setSessionSetup(INITIAL_SESSION_SETUP);
+            }
+          }
           setStartupTarget(target);
         } catch (startupFailure) {
           setStartupError(startupFailure instanceof Error ? startupFailure.message : String(startupFailure));
