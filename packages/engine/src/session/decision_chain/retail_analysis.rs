@@ -274,15 +274,11 @@ impl GameSession {
             if !checks_information {
                 continue;
             }
-            for report in discovery_candidates(ctx.library, &company, observation.now) {
-                if personal
+            for report in
+                personal
                     .information
-                    .records_for_company(&company)
-                    .iter()
-                    .any(|record| record.id == report)
-                {
-                    continue;
-                }
+                    .unread_candidates(ctx.library, &company, observation.now)
+            {
                 personal
                     .information
                     .record_acquisition(id, ctx.library, report, observation.now)

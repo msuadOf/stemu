@@ -34,7 +34,7 @@
 use super::*;
 
 use crate::compute::parallel::*;
-use crate::information::{discovery_candidates, NpcObservationContext, PublicationId};
+use crate::information::{NpcObservationContext, PublicationId};
 #[cfg(test)]
 use crate::observation::{build_technical_observation, TechnicalDailyInput};
 use crate::observation::{build_technical_observation_from_recent_trades, TechnicalObservation};

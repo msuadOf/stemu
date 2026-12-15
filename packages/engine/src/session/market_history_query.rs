@@ -148,23 +148,42 @@ impl GameSession {
             None => Some(request.date_from),
         };
         let settled = self.state.civil_clock.settled_through();
-        let mut entries = Vec::new();
+        let mut dates = Vec::new();
         while let Some(date) = cursor {
-            if date > request.date_to || entries.len() >= request.page_size as usize {
+            if date > request.date_to || dates.len() >= request.page_size as usize {
                 break;
             }
+            dates.push(date);
+            cursor = if date == request.date_to {
+                None
+            } else {
+                Some(
+                    date.next()
+                        .map_err(|e| invalid(format!("日期推进失败：{e}")))?,
+                )
+            };
+        }
+        // 历史按时间追加。从页末向前归并，休市日和日期空洞不消耗下一根 K 线。
+        let mut candles = self
+            .state
+            .candle_book
+            .histories()
+            .get(&request.stock)
+            .into_iter()
+            .flat_map(|history| history.iter_rev())
+            .peekable();
+        let mut entries = Vec::with_capacity(dates.len());
+        for date in dates.into_iter().rev() {
             let candle_time = crate::session::candles::candle_date_time(date);
-            let daily_candle = self
-                .state
-                .candle_book
-                .histories()
-                .get(&request.stock)
-                .and_then(|history| {
-                    history
-                        .iter_rev()
-                        .find(|candle| candle.time == candle_time)
-                        .cloned()
-                });
+            while candles
+                .peek()
+                .is_some_and(|candle| candle.time > candle_time)
+            {
+                candles.next();
+            }
+            let daily_candle = candles
+                .next_if(|candle| candle.time == candle_time)
+                .cloned();
             let availability = if date < self.state.setup.start_date {
                 MarketHistoryAvailability::BeforeStart
             } else if settled.is_none_or(|settled| date > settled) {
@@ -204,15 +223,8 @@ impl GameSession {
                     daily_candle
                 },
             });
-            cursor = if date == request.date_to {
-                None
-            } else {
-                Some(
-                    date.next()
-                        .map_err(|e| invalid(format!("日期推进失败：{e}")))?,
-                )
-            };
         }
+        entries.reverse();
         Ok(MarketHistoryPage {
             stock: request.stock,
             next_cursor: cursor.and_then(|_| entries.last().map(|entry| entry.date)),

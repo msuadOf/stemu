@@ -393,15 +393,11 @@ impl InstitutionDecisionRoot {
             let company_id = context
                 .issuer_of_stock(*code)
                 .unwrap_or_else(|error| panic!("root 候选发行人读取失败：{error}"));
-            for publication_id in discovery_candidates(&context.library, &company_id, now) {
-                let already = personal
+            for publication_id in
+                personal
                     .information
-                    .records_for_company(&company_id)
-                    .iter()
-                    .any(|record| record.id == publication_id);
-                if already {
-                    continue;
-                }
+                    .unread_candidates(&context.library, &company_id, now)
+            {
                 personal
                     .information
                     .record_acquisition(id, &context.library, publication_id, now)

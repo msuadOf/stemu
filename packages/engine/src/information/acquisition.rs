@@ -190,6 +190,24 @@ impl NpcInformationState {
         self.companies.get(company).map_or(&[], Vec::as_slice)
     }
 
+    /// 两边均按 PublicationId 递增。逐条求差，允许先读更正、日后再补读原报告。
+    pub fn unread_candidates(
+        &self,
+        library: &PublicLibrary,
+        company: &CompanyId,
+        as_of: CivilInstant,
+    ) -> Vec<PublicationId> {
+        let mut candidates = discovery_candidates(library, company, as_of);
+        let mut known = self.records_for_company(company).iter().peekable();
+        candidates.retain(|id| {
+            while known.peek().is_some_and(|record| record.id < *id) {
+                known.next();
+            }
+            known.peek().is_none_or(|record| record.id != *id)
+        });
+        candidates
+    }
+
     /// 逐公司迭代（公司序；条目 id 序）——上下文装配/确定性投影用。
     pub fn companies(&self) -> impl Iterator<Item = (&CompanyId, &[AcquisitionRecord])> {
         self.companies
