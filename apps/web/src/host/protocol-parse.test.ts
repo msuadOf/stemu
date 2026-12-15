@@ -324,3 +324,15 @@ test("Given a future structurally valid security, when parsed, then transport do
 
   assert.doesNotThrow(() => parseEngineUpdate(civilRefreshWithStock(future)));
 });
+
+test("开盘完成事件保留清算前两种价位的有效申报，旧格式仍可读取", () => {
+  const current = frame(1, 0, [0]);
+  const opening_book = { reference: "1000", buy_at_reference: 900, sell_at_reference: 100,
+    buy_at_open: 500, sell_at_open: 400, largest_buy_at_open: 300, largest_sell_at_open: 200 };
+  const event = { AuctionCompleted: { seq: 1, tick: 1, phase: "CallAuction", code: 0,
+    clearing_price: "1080", matched_volume: 400, opening_book } };
+  const key = { phase_rank: 4, entity: { Stock: 0 }, source: "PriceTick", local_event_index: 1 };
+  const parsed = parseEngineUpdate(tickBatch([{ ...current, facts: [{ event, key }] }], snapshot(1, 1)));
+  assert.ok("TickBatch" in parsed);
+  assert.deepEqual(parsed.TickBatch.frames[0]?.facts[0]?.event, event);
+});

@@ -386,7 +386,10 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         runtimeLog?.market(reduction.state.snapshot, reduction.update.kind, activeSetupRef.current);
         const companyCoordinator = companyCoordinatorRef.current;
         if (reduction.update.kind === "tick-batch") {
-          for (const frame of reduction.update.frames) companyCoordinator?.acceptFrame(frame, metadata);
+          for (const frame of reduction.update.frames) {
+            if (Object.keys(frame.auctionPoints).length) runtimeLog?.opening(reduction.state.snapshot.day, frame.events);
+            companyCoordinator?.acceptFrame(frame, metadata);
+          }
         } else {
           companyCoordinator?.acceptCivil(reduction.update, metadata);
           clearPlayerOrders();

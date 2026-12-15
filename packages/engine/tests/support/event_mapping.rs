@@ -59,6 +59,7 @@ pub fn events() -> Vec<Event> {
             imbalance: 0,
         },
         Event::AuctionCompleted {
+            opening_book: None,
             seq: 3,
             tick: 9,
             phase: TradingPhase::CallAuction,

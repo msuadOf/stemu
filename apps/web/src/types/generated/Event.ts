@@ -7,6 +7,7 @@ import type { CompanyId } from "./CompanyId";
 import type { DailyCandle } from "./DailyCandle";
 import type { DayStatus } from "./DayStatus";
 import type { Money } from "./Money";
+import type { OpeningBook } from "./OpeningBook";
 import type { OrderId } from "./OrderId";
 import type { PublicationId } from "./PublicationId";
 import type { RejectionReason } from "./RejectionReason";
@@ -50,6 +51,7 @@ export type Event = {
     phase: TradingPhase;
     code: StockId;
     clearing_price: Money | null;
+    opening_book?: OpeningBook;
     matched_volume: number;
   };
 } | {

@@ -78,6 +78,18 @@ function stableKey(value: unknown, path: string): EventStableKey {
   };
 }
 
+function openingBook(value: unknown, path: string) {
+  const book = record(value, path);
+  exact(book, ["reference", "buy_at_reference", "sell_at_reference", "buy_at_open", "sell_at_open", "largest_buy_at_open", "largest_sell_at_open"], path);
+  const shares = (key: string) => safeInteger(book[key], path + "." + key);
+  return {
+    reference: parseMoney(book.reference, path + ".reference"),
+    buy_at_reference: shares("buy_at_reference"), sell_at_reference: shares("sell_at_reference"),
+    buy_at_open: shares("buy_at_open"), sell_at_open: shares("sell_at_open"),
+    largest_buy_at_open: shares("largest_buy_at_open"), largest_sell_at_open: shares("largest_sell_at_open"),
+  };
+}
+
 function event(value: unknown, path: string): WireEvent {
   const source = record(value, path);
   const entries = Object.entries(source);
@@ -94,9 +106,11 @@ function event(value: unknown, path: string): WireEvent {
     case "AuctionTick":
       exact(payload, ["seq", "tick", "phase", "code", "indicative_price", "matched_volume", "imbalance"], `${path}.AuctionTick`);
       return { AuctionTick: { seq, tick: safeInteger(field(payload, "tick", `${path}.AuctionTick`), `${path}.AuctionTick.tick`), phase: enumValue(field(payload, "phase", `${path}.AuctionTick`), TRADING_PHASES, `${path}.AuctionTick.phase`), code: safeU32(field(payload, "code", `${path}.AuctionTick`), `${path}.AuctionTick.code`), indicative_price: nullable(field(payload, "indicative_price", `${path}.AuctionTick`), parseMoney, `${path}.AuctionTick.indicative_price`), matched_volume: safeInteger(field(payload, "matched_volume", `${path}.AuctionTick`), `${path}.AuctionTick.matched_volume`), imbalance: safeInteger(field(payload, "imbalance", `${path}.AuctionTick`), `${path}.AuctionTick.imbalance`) } };
-    case "AuctionCompleted":
-      exact(payload, ["seq", "tick", "phase", "code", "clearing_price", "matched_volume"], `${path}.AuctionCompleted`);
-      return { AuctionCompleted: { seq, tick: safeInteger(field(payload, "tick", `${path}.AuctionCompleted`), `${path}.AuctionCompleted.tick`), phase: enumValue(field(payload, "phase", `${path}.AuctionCompleted`), TRADING_PHASES, `${path}.AuctionCompleted.phase`), code: safeU32(field(payload, "code", `${path}.AuctionCompleted`), `${path}.AuctionCompleted.code`), clearing_price: nullable(field(payload, "clearing_price", `${path}.AuctionCompleted`), parseMoney, `${path}.AuctionCompleted.clearing_price`), matched_volume: safeInteger(field(payload, "matched_volume", `${path}.AuctionCompleted`), `${path}.AuctionCompleted.matched_volume`) } };
+    case "AuctionCompleted": {
+      const hasBook = Object.hasOwn(payload, "opening_book");
+      exact(payload, ["seq", "tick", "phase", "code", "clearing_price", "matched_volume", ...(hasBook ? ["opening_book"] : [])], `${path}.AuctionCompleted`);
+      return { AuctionCompleted: { ...(hasBook ? { opening_book: openingBook(payload.opening_book, path + ".AuctionCompleted.opening_book") } : {}), seq, tick: safeInteger(field(payload, "tick", `${path}.AuctionCompleted`), `${path}.AuctionCompleted.tick`), phase: enumValue(field(payload, "phase", `${path}.AuctionCompleted`), TRADING_PHASES, `${path}.AuctionCompleted.phase`), code: safeU32(field(payload, "code", `${path}.AuctionCompleted`), `${path}.AuctionCompleted.code`), clearing_price: nullable(field(payload, "clearing_price", `${path}.AuctionCompleted`), parseMoney, `${path}.AuctionCompleted.clearing_price`), matched_volume: safeInteger(field(payload, "matched_volume", `${path}.AuctionCompleted`), `${path}.AuctionCompleted.matched_volume`) } };
+    }
     case "PriceTick":
       exact(payload, ["seq", "tick", "code", "last_price", "daily_candle", "bids", "asks"], `${path}.PriceTick`);
       return { PriceTick: { seq, tick: safeInteger(field(payload, "tick", `${path}.PriceTick`), `${path}.PriceTick.tick`), code: safeU32(field(payload, "code", `${path}.PriceTick`), `${path}.PriceTick.code`), last_price: parseMoney(field(payload, "last_price", `${path}.PriceTick`), `${path}.PriceTick.last_price`), daily_candle: parseDailyCandle(field(payload, "daily_candle", `${path}.PriceTick`), `${path}.PriceTick.daily_candle`), bids: parseDepth(field(payload, "bids", `${path}.PriceTick`), `${path}.PriceTick.bids`), asks: parseDepth(field(payload, "asks", `${path}.PriceTick`), `${path}.PriceTick.asks`) } };

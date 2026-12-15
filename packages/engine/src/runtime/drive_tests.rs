@@ -5139,6 +5139,11 @@ fn step_clone_projection_preserves_auction_lifecycle_and_receipts() {
     let prepared = driver.prepare_step_for_test(&session).expect("竞价拍准备");
     let rec = driver.world_report_log().last().expect("tick 记录");
     assert!(!rec.desk_auction.is_empty(), "前置：竞价事实非空");
+    assert!(rec
+        .desk_auction
+        .iter()
+        .all(|fact| fact.opening_book.is_none()));
+
     assert!(!rec.desk_lifecycle.is_empty(), "前置：生命周期事实非空");
     assert!(
         !rec.desk_receipts.is_empty() || !rec.group_rejections.is_empty(),
@@ -5163,7 +5168,15 @@ fn step_clone_projection_preserves_auction_lifecycle_and_receipts() {
         prepared.buy_vwap,
         prepared.touched,
     );
-    let actual = clone_projection_hash(&snapshot);
+    // 本场景无清算价，新增复盘字段必须为空。旧字段继续逐字对比原投影。
+    assert!(prepared.events.iter().all(|event| !matches!(
+        event,
+        crate::Event::AuctionCompleted {
+            opening_book: Some(_),
+            ..
+        }
+    )));
+    let actual = clone_projection_hash(&snapshot.replace("opening_book: None, ", ""));
     eprintln!("auction_projection_hash={actual:#018x}");
     assert_eq!(
         actual, 0x4f90a82b49ffbc00,

@@ -443,6 +443,69 @@ pub enum TradingPhase {
     Continuous,
 }
 
+/// 清算前有效限价单按参考价、开盘价分别累计的可参与数量（股），不代表实际成交。
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS,
+)]
+#[ts(export)]
+pub struct OpeningBook {
+    pub reference: Money,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub buy_at_reference: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub sell_at_reference: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub buy_at_open: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub sell_at_open: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub largest_buy_at_open: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub largest_sell_at_open: u64,
+}
+
+impl OpeningBook {
+    pub(crate) fn capture(
+        reference: Money,
+        open: Money,
+        orders: impl Iterator<Item = (Side, Money, u64)>,
+    ) -> Self {
+        let mut book = Self {
+            reference,
+            ..Self::default()
+        };
+        for (side, limit, qty) in orders {
+            match side {
+                Side::Buy => {
+                    if limit >= reference {
+                        book.buy_at_reference += qty;
+                    }
+                    if limit >= open {
+                        book.buy_at_open += qty;
+                        book.largest_buy_at_open = book.largest_buy_at_open.max(qty);
+                    }
+                }
+                Side::Sell => {
+                    if limit <= reference {
+                        book.sell_at_reference += qty;
+                    }
+                    if limit <= open {
+                        book.sell_at_open += qty;
+                        book.largest_sell_at_open = book.largest_sell_at_open.max(qty);
+                    }
+                }
+            }
+        }
+        book
+    }
+}
+
 /// 增量事件（带单调 seq）。非错误类型：运行期失败（意图被拒/结算失败/V 失败）
 /// 进事件流供前端呈现，不中断 tick 循环（铁律二：显式可见，不静默丢弃）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -491,6 +554,9 @@ pub enum Event {
         phase: TradingPhase,
         code: StockId,
         clearing_price: Option<Money>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        opening_book: Option<OpeningBook>,
         #[serde(with = "crate::orderbook::js_safe_u64")]
         #[ts(type = "number")]
         matched_volume: u64,

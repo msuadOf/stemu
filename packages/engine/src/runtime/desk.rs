@@ -2631,6 +2631,7 @@ impl DeskState {
         // AuctionTick 先于 AuctionCompleted（旧管线在竞价窗每 tick
         // 产指示价，完结 tick 含末次；空簿=无交叉，量价如实为零/None）。
         self.auction_facts.push(super::protocol::DeskAuctionFact {
+            opening_book: None,
             stock: self.setup.stock,
             tick: self.cur_tick,
             phase: crate::TradingPhase::CallAuction,
@@ -2644,6 +2645,7 @@ impl DeskState {
             // 活动 K（close=最新价、量=0——与旧管线"无成交以收盘价标记"
             // 对齐；此前空簿既无事件也无 K 标记）。
             self.auction_facts.push(super::protocol::DeskAuctionFact {
+                opening_book: None,
                 stock: self.setup.stock,
                 tick: self.cur_tick,
                 phase: crate::TradingPhase::CallAuction,
@@ -2665,6 +2667,11 @@ impl DeskState {
             return Ok(Some((self.observation_price(), 0)));
         };
         let price = sel.price.cents();
+        let opening_book = crate::session::OpeningBook::capture(
+            Money::from_cents(self.market.last_close),
+            sel.price,
+            orders.iter().map(|o| (o.side, o.limit, o.qty)),
+        );
         // P1-2（Sol）：公开成交量=实际成交量（内部选择量只是上界——
         // 自单剔除后可配对量可低于选择量）。开盘清算成交归固定分钟 565。
         let actual = self.execute_clearing_at(
@@ -2676,6 +2683,7 @@ impl DeskState {
             ),
         )?;
         self.auction_facts.push(super::protocol::DeskAuctionFact {
+            opening_book: Some(opening_book),
             stock: self.setup.stock,
             tick: self.cur_tick,
             phase: crate::TradingPhase::CallAuction,
@@ -3035,6 +3043,7 @@ impl DeskState {
             return;
         };
         self.auction_facts.push(super::protocol::DeskAuctionFact {
+            opening_book: None,
             stock: self.setup.stock,
             tick,
             phase: match phase {
@@ -3383,6 +3392,7 @@ impl DeskState {
             // 末次指示价预演（事实序：AuctionTick 先于 Completed——
             // 与开盘清算的 D4 注释同序）。
             self.auction_facts.push(super::protocol::DeskAuctionFact {
+                opening_book: None,
                 stock: self.setup.stock,
                 tick: self.cur_tick,
                 phase: crate::TradingPhase::ClosingAuction,
@@ -3402,6 +3412,7 @@ impl DeskState {
                     ),
                 )?;
                 self.auction_facts.push(super::protocol::DeskAuctionFact {
+                    opening_book: None,
                     stock: self.setup.stock,
                     tick: self.cur_tick,
                     phase: crate::TradingPhase::ClosingAuction,
@@ -3420,6 +3431,7 @@ impl DeskState {
             // 空簿清算也产 Completed（清算发生、量恰为零——开盘清算
             // 空簿分支同语义）。
             self.auction_facts.push(super::protocol::DeskAuctionFact {
+                opening_book: None,
                 stock: self.setup.stock,
                 tick: self.cur_tick,
                 phase: crate::TradingPhase::ClosingAuction,

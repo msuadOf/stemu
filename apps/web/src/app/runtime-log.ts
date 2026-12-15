@@ -1,3 +1,4 @@
+import type { CodedEvent } from "../host/protocol/stock-identity.ts";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { tradingSecond } from "./quick-trading.ts";
 import { errorLocation } from "./error-details.ts";
@@ -16,7 +17,8 @@ export function createRuntimeLog(page: Window) {
   let latestError = "";
   let latest: Progress | undefined;
   let timing = DEFAULT_SETUP;
-  const text = () => [latestError, ...lines].filter(Boolean).join("\n");
+  let latestOpening = "";
+  const text = () => [latestError, latestOpening, ...lines].filter(Boolean).join("\n");
   const describe = ({ day, tick, seq }: Progress) => `第 ${day + 1} 个交易日 · 日内 ${Math.floor(tradingSecond(tick % timing.ticks_per_day, timing))} 秒 · seq ${seq}`;
   function storageFailed(error: unknown) {
     storageError = "运行日志无法保存到浏览器，仅在本页可用。" + String(error);
@@ -28,7 +30,7 @@ export function createRuntimeLog(page: Window) {
   } catch (error) { storageFailed(error); }
 
   function flush() {
-    if (storageError || (!lines.length && !latestError)) return;
+    if (storageError || (!lines.length && !latestError && !latestOpening)) return;
     try {
       page.localStorage.setItem(historyKey, text());
       nextWrite = performance.now() + 2000;
@@ -58,6 +60,45 @@ export function createRuntimeLog(page: Window) {
       if (heap) memory = ` · JS 堆 ${Math.round(heap.usedJSHeapSize / 1048576)} MiB`;
     }
     record(kind + " · " + describe(latest) + memory, boundary);
+  }
+
+  function opening(day: number, events: readonly CodedEvent[]) {
+    const rows: string[] = [];
+    for (const event of events) {
+      if (!("AuctionCompleted" in event)) continue;
+      const { phase, code, clearing_price, matched_volume, opening_book: book } = event.AuctionCompleted;
+      if (phase !== "CallAuction") continue;
+      if (matched_volume === 0 || clearing_price === null) {
+        rows.push(code + " 集合竞价未成交");
+        continue;
+      }
+      const price = Number(clearing_price);
+      const result = "实际成交 " + matched_volume + " 股";
+      if (!book) {
+        rows.push(code + " 开盘价 " + (price / 100).toFixed(2) + " 元，" + result + "，缺少清算前申报数据");
+        continue;
+      }
+      const reference = Number(book.reference);
+      const change = (price - reference) / reference * 100;
+      const gap = change === 0 ? "平开" : (change > 0 ? "高开 " : "低开 ") + Math.abs(change).toFixed(2) + "%";
+      const atReference = Math.min(book.buy_at_reference, book.sell_at_reference);
+      const atOpen = Math.min(book.buy_at_open, book.sell_at_open);
+      const pressure = book.buy_at_reference > book.sell_at_reference ? "买量较多" :
+        book.buy_at_reference < book.sell_at_reference ? "卖量较多" : "买卖量相等";
+      rows.push([
+        code + " " + gap + "，" + result,
+        "参考价 " + (reference / 100).toFixed(2) + " 元：买 " + book.buy_at_reference + " 股，卖 " + book.sell_at_reference + " 股",
+        "开盘价 " + (price / 100).toFixed(2) + " 元：买 " + book.buy_at_open + " 股，卖 " + book.sell_at_open + " 股",
+        "参考价处" + pressure + "，按限价可配对上限 " + atReference + " 股，开盘价处 " + atOpen + " 股",
+        "开盘价可参与申报中最大单笔买 " + book.largest_buy_at_open + " 股，卖 " + book.largest_sell_at_open + " 股",
+      ].join("\n"));
+    }
+    if (!rows.length) return;
+    latestOpening = ["第 " + (day + 1) + " 个交易日 · 开盘集合竞价复盘",
+      "清算前按各价位累计买入限价不低于该价、卖出限价不高于该价的有效申报。集合竞价优先选择能实现最大成交量的价格。",
+      ...rows].join("\n");
+    if (verbose) console.info("[游戏运行]", latestOpening);
+    flush();
   }
 
   function failure(message: string) {
@@ -91,7 +132,7 @@ export function createRuntimeLog(page: Window) {
   }
 
   return {
-    previous, listen, market, text, record, failure,
+    previous, listen, market, opening, text, record, failure,
     get progress() { return latest && describe(latest); },
     get storageError() { return storageError; },
     get verbose() { return verbose; },

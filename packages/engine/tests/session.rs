@@ -3313,8 +3313,17 @@ fn autonomous_opening_clears_real_orders_without_player_or_injected_liquidity() 
     let mut game = GameSession::new(setup, 42).unwrap();
     let mut traded = std::collections::BTreeMap::new();
     let mut quotes = std::collections::BTreeMap::new();
+    let mut completions = 0;
     for _ in 0..30 {
         for event in game.step().unwrap() {
+            if let Event::AuctionCompleted { matched_volume, .. } = &event {
+                let wire = serde_json::to_value(&event).unwrap();
+                let book = &wire["AuctionCompleted"]["opening_book"];
+                assert_eq!(book["reference"], "1000");
+                assert!(book["buy_at_open"].as_u64().unwrap() >= *matched_volume);
+                assert!(book["sell_at_open"].as_u64().unwrap() >= *matched_volume);
+                completions += 1;
+            }
             if let Event::OrderAccepted { code, price, .. } = &event {
                 quotes
                     .entry(*code)
@@ -3335,6 +3344,7 @@ fn autonomous_opening_clears_real_orders_without_player_or_injected_liquidity() 
             }
         }
     }
+    assert_eq!(completions, 5);
     assert!(
         quotes.values().any(|levels| levels.len() > 3),
         "异质散户的竞价报价不应局限在昨收及相邻两档：{quotes:?}"

@@ -1026,6 +1026,7 @@ fn project_event(event: &Event) -> Result<(&'static str, Value), EvidenceError> 
             code,
             clearing_price,
             matched_volume,
+            ..
         } => serde_json::json!({
             "seq": seq.to_string(),
             "tick": tick.to_string(),

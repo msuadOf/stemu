@@ -101,3 +101,37 @@ test("短交易日沿用游戏时钟的阶段比例，收盘后下一天从零�
   log.market({ day: 2, tick: 60, seq: 63 }, "civil-update", setup);
   expect(log.progress).toBe("第 3 个交易日 · 日内 0 秒 · seq 63");
 });
+
+test("开盘复盘保留有效申报和实际成交，跳过收盘竞价及无成交的虚拟价格", () => {
+  const log = createRuntimeLog(window);
+  const auction = {
+    code: "300260", phase: "CallAuction" as const, seq: 10, tick: 600,
+    clearing_price: "900", matched_volume: 200,
+    opening_book: { reference: "1000", buy_at_reference: 100, sell_at_reference: 900,
+      buy_at_open: 300, sell_at_open: 250, largest_buy_at_open: 200, largest_sell_at_open: 150 },
+  };
+  log.opening(0, [{ AuctionCompleted: auction }, { AuctionCompleted: { ...auction, phase: "ClosingAuction" } }]);
+  for (let i = 0; i < 70; i++) log.record("行情推进");
+  const text = createRuntimeLog(window).previous;
+  expect(text.match(/300260/g)).toHaveLength(1);
+  expect(text).toContain("低开 10.00%");
+  expect(text).toContain("参考价 10.00 元：买 100 股，卖 900 股");
+  expect(text).toContain("开盘价 9.00 元：买 300 股，卖 250 股");
+  expect(text).toContain("实际成交 200 股");
+  log.opening(1, [{ AuctionCompleted: { ...auction, matched_volume: 0 } }]);
+  expect(log.text()).toContain("未成交");
+  expect(log.text()).not.toContain("低开");
+});
+
+test("高开由参考价和实际开盘价比较得出，不把限价申报量写成成交量", () => {
+  const log = createRuntimeLog(window);
+  log.opening(2, [{ AuctionCompleted: {
+    code: "600101", phase: "CallAuction", seq: 11, tick: 600,
+    clearing_price: "1080", matched_volume: 400,
+    opening_book: { reference: "1000", buy_at_reference: 3000, sell_at_reference: 100,
+      buy_at_open: 500, sell_at_open: 400, largest_buy_at_open: 300, largest_sell_at_open: 200 },
+  } }]);
+  expect(log.text()).toContain("高开 8.00%");
+  expect(log.text()).toContain("最大单笔买 300 股，卖 200 股");
+  expect(log.text()).toContain("实际成交 400 股");
+});

@@ -1917,6 +1917,7 @@ pub struct DeskDayCandleFinal {
 /// 集合竞价事实（批 8f：AuctionTick/AuctionCompleted 事件输入）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeskAuctionFact {
+    pub opening_book: Option<crate::session::OpeningBook>,
     /// 股索引。
     pub stock: StockIdx,
     /// tick。
