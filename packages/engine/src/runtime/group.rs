@@ -3315,12 +3315,35 @@ impl GroupState {
                 &mut rng,
             )
         };
+        let opening = position
+            .code
+            .filter(|_| {
+                position.executable_delta_shares != 0
+                    && snapshot.calendar.phase_before() == crate::TradingPhase::CallAuction
+            })
+            .and_then(|code| {
+                // 同一人、同一股、同一交易日保持相同分歧，不因重复观察重抽估价。
+                let key = (day << 32) | u64::from(code.0);
+                let mut opening_rng =
+                    crate::session::SplitMix64::new(crate::session::npc_rng_seed(
+                        projection.session_seed ^ u64::from_le_bytes(*b"open-bid"),
+                        key,
+                        account,
+                    ));
+                crate::strategy::OpeningEstimate::observe(
+                    &snapshot.stocks[code.0 as usize].daily_bars,
+                    retail_style,
+                    assessments.get(&code),
+                    &mut opening_rng,
+                )
+            });
         let intents = crate::strategy::retail_position_decision_to_intents(
             &data,
             &position,
             market,
             &own,
             &self.config,
+            opening,
         );
         let reviewed_stocks: std::collections::BTreeSet<crate::StockId> =
             position.code.iter().cloned().collect();
@@ -4424,12 +4447,7 @@ impl GroupState {
                 price: crate::money::Money::from_cents(view.observation_price()),
                 best_bid: view.best_bid.map(crate::money::Money::from_cents),
                 best_ask: view.best_ask.map(crate::money::Money::from_cents),
-                auction_book_fallback: !phase_is_continuous(
-                    snapshot.tick,
-                    self.ticks_per_day,
-                    projection.auction_ticks,
-                    projection.closing_auction_ticks,
-                ),
+                phase: snapshot.calendar.phase_before(),
                 band_up: crate::money::Money::from_cents(view.daily_upper_limit.max(1)),
                 band_down: crate::money::Money::from_cents(view.min_sell_price.max(1)),
                 legal_bound: match plan.direction() {

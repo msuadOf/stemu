@@ -75,7 +75,7 @@ impl ZiNoiseStrategy {
             return;
         }
         decision.intents =
-            retail_position_decision_to_intents(&data, &position, market, own, config);
+            retail_position_decision_to_intents(&data, &position, market, own, config, None);
         decision.reviewed_stocks = position.code.iter().cloned().collect();
         decision.position_decision = Some(position);
     }
@@ -201,7 +201,7 @@ impl Strategy for ZiNoiseStrategy {
                 );
                 StrategyDecision {
                     intents: retail_position_decision_to_intents(
-                        &data, &decision, market, own, config,
+                        &data, &decision, market, own, config, None,
                     ),
                     reviewed_stocks: decision.code.into_iter().collect(),
                     position_decision: Some(decision),
@@ -243,7 +243,7 @@ impl Strategy for ZiNoiseStrategy {
                 );
                 StrategyDecision {
                     intents: retail_position_decision_to_intents(
-                        &data, &decision, market, own, config,
+                        &data, &decision, market, own, config, None,
                     ),
                     reviewed_stocks: decision.code.into_iter().collect(),
                     position_decision: Some(decision),
@@ -283,6 +283,7 @@ pub(crate) fn retail_position_decision_to_intents(
     market: &MarketView,
     own: &SelfView,
     config: &GameConfig,
+    opening: Option<OpeningEstimate>,
 ) -> Vec<Intent> {
     let Some(code) = decision.code.as_ref() else {
         return Vec::new();
@@ -303,22 +304,35 @@ pub(crate) fn retail_position_decision_to_intents(
             | DecisionReason::BreakEvenRelief
             | DecisionReason::Pullback
     );
-    // 追势倾向越强，报价越快跟随最新成交。首个完整分钟之前只用现价。
-    let last = stock.last_price.cents();
-    let reference = match stock.recent_market_minute_prices.last() {
-        Some(close) => {
-            let movement = Money::from_cents(last - close.cents());
-            close.cents()
-                + movement
-                    .apply_rate(strategy.chase_prob)
-                    .expect("合法价格之差按追势概率缩放不会溢出")
-                    .cents()
+    let limit = if let Some(estimate) = opening {
+        estimate.quote(
+            stock,
+            decision.executable_delta_shares.signum(),
+            patient,
+            strategy.chase_prob,
+        )
+    } else {
+        // 追势倾向越强，报价越快跟随最新成交。首个完整分钟之前只用现价。
+        let last = stock.last_price.cents();
+        let reference = match stock.recent_market_minute_prices.last() {
+            Some(close) => {
+                let movement = Money::from_cents(last - close.cents());
+                close.cents()
+                    + movement
+                        .apply_rate(strategy.chase_prob)
+                        .expect("合法价格之差按追势概率缩放不会溢出")
+                        .cents()
+            }
+            None => last,
+        };
+        let concession = i64::from(!patient);
+        if decision.executable_delta_shares > 0 {
+            Money::from_cents(reference + concession).min(stock.max_buy_price)
+        } else {
+            Money::from_cents(reference - concession).max(stock.min_sell_price)
         }
-        None => last,
     };
-    let concession = i64::from(!patient);
     if decision.executable_delta_shares > 0 {
-        let limit = Money::from_cents(reference + concession).min(stock.max_buy_price);
         let desired = u32::try_from(decision.executable_delta_shares)
             .unwrap_or(u32::MAX)
             .min(strategy.order_size_mean);
@@ -343,9 +357,7 @@ pub(crate) fn retail_position_decision_to_intents(
             vec![Intent::PlaceLimit {
                 code: *code,
                 side: Side::Sell,
-                price: LimitPrice::Fixed(
-                    Money::from_cents(reference - concession).max(stock.min_sell_price),
-                ),
+                price: LimitPrice::Fixed(limit),
                 qty,
             }]
         });
@@ -460,7 +472,8 @@ fn retail_orders_distinguish_waiting_from_urgent_sales_on_an_empty_book() {
             desired_delta_shares: delta,
             executable_delta_shares: delta,
         };
-        let orders = retail_position_decision_to_intents(&data, &decision, &market, &own, &config);
+        let orders =
+            retail_position_decision_to_intents(&data, &decision, &market, &own, &config, None);
         assert!(
             matches!(orders.as_slice(), [Intent::PlaceLimit { price, qty: 100, .. }] if *price == expected),
             "{orders:?}"

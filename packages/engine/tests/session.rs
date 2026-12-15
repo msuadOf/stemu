@@ -3312,8 +3312,15 @@ fn autonomous_opening_clears_real_orders_without_player_or_injected_liquidity() 
     setup.strategy_params.retail.arrival_rate = 1.0;
     let mut game = GameSession::new(setup, 42).unwrap();
     let mut traded = std::collections::BTreeMap::new();
+    let mut quotes = std::collections::BTreeMap::new();
     for _ in 0..30 {
         for event in game.step().unwrap() {
+            if let Event::OrderAccepted { code, price, .. } = &event {
+                quotes
+                    .entry(*code)
+                    .or_insert_with(std::collections::BTreeSet::new)
+                    .insert(price.cents());
+            }
             if let Event::Trade {
                 code,
                 qty,
@@ -3328,6 +3335,10 @@ fn autonomous_opening_clears_real_orders_without_player_or_injected_liquidity() 
             }
         }
     }
+    assert!(
+        quotes.values().any(|levels| levels.len() > 3),
+        "异质散户的竞价报价不应局限在昨收及相邻两档：{quotes:?}"
+    );
     assert!(!traded.is_empty(), "有独立买卖意愿的开盘场景应当能自主成交");
     let snapshot = game.snapshot();
     for (code, candle) in &snapshot.active_daily_candles {
@@ -6029,4 +6040,35 @@ fn zz_probe_s7_events() {
     for event in &events {
         eprintln!("PROBE s7 event: {event:?}");
     }
+}
+
+#[test]
+fn opening_institution_plans_do_not_all_copy_previous_close() {
+    let mut setup = large_retail_account_setup(400);
+    setup.auction_ticks = 30;
+    setup.npcs.hot_count = 0;
+    setup.float_allocation = engine::FloatAllocation::class_percentages(
+        0.45,
+        0.55,
+        0.0,
+        engine::WithinKindDistribution::Random,
+    );
+    let reference = setup.stocks[0].initial_price;
+    assert!(setup.stocks.iter().all(|s| s.initial_price == reference));
+    let mut game = GameSession::new(setup, 7).unwrap();
+    let mut quotes = Vec::new();
+    for _ in 0..30 {
+        for event in game.step().unwrap() {
+            if let Event::OrderAccepted { account, price, .. } = event {
+                if account.0 > 400 {
+                    quotes.push(price);
+                }
+            }
+        }
+    }
+    assert!(!quotes.is_empty(), "场景应有机构申报");
+    assert!(
+        quotes.iter().any(|price| *price != reference),
+        "机构开盘申报全部照抄昨收：{quotes:?}"
+    );
 }

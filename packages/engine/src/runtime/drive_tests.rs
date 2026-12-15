@@ -808,7 +808,7 @@ fn d3a3_group_first_child_quote_matches_shared_decide_plan_quote() {
             price: view.last_price,
             best_bid: view.best_bid,
             best_ask: view.best_ask,
-            auction_book_fallback: true,
+            phase: crate::TradingPhase::CallAuction,
             band_up: view.daily_upper_limit,
             band_down: view.min_sell_price,
             legal_bound: match plan.direction() {
