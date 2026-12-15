@@ -89,8 +89,15 @@ pub(crate) fn apply_personal_analysis(
     ) {
         return original;
     }
+    // 开盘缺少分钟趋势时，独立交易需求只参考所选股票，不能被别的股票
+    // 更强的信号重定向。没有方向性依据时保留原判断。
+    let independent = matches!(
+        original.reason,
+        DecisionReason::InsufficientHistory | DecisionReason::BaselinePositioning
+    );
     let selected = assessments
         .iter()
+        .filter(|(code, _)| !independent || original.code.as_ref() == Some(*code))
         .max_by(|(left_code, left), (right_code, right)| {
             let magnitude = |assessment: &crate::plans::CandidateAssessment| match assessment {
                 crate::plans::CandidateAssessment::Scored { score, .. } => {
@@ -105,6 +112,11 @@ pub(crate) fn apply_personal_analysis(
     let Some((code, assessment)) = selected else {
         return original;
     };
+    if independent
+        && !matches!(assessment, crate::plans::CandidateAssessment::Scored { score, .. } if score.value() != 0)
+    {
+        return original;
+    }
     let context = RetailPositionDecisionContext::from_observations(code, own, market, risk);
     let held = own
         .positions
@@ -422,6 +434,43 @@ mod position_context_tests {
         fn next_range_u32(&mut self, _lo: u32, _hi: u32) -> u32 {
             panic!("仓位信心转换不应抽取股票索引")
         }
+    }
+
+    #[test]
+    fn missing_analysis_does_not_cancel_independent_opening_demand() {
+        let (code, market, risk) = inputs();
+        let own = SelfView {
+            cash: risk.equity,
+            positions: BTreeMap::new(),
+        };
+        let original =
+            RetailPositionDecisionContext::from_observations(&code, &own, &market, &risk)
+                .target_for(
+                    PositionAction::TryBuy,
+                    DecisionReason::InsufficientHistory,
+                    0.25,
+                );
+        assert!(original.executable_delta_shares > 0);
+        let assessments = [(
+            code,
+            crate::plans::CandidateAssessment::InsufficientInformation { excluded: vec![] },
+        )]
+        .into();
+        let actual = apply_personal_analysis(
+            original.clone(),
+            &assessments,
+            &own,
+            &market,
+            &risk,
+            &RetailExperienceState::without_equity_reference(),
+            0,
+            0.25,
+            &mut CountingRng {
+                value: 0.0,
+                draws: 0,
+            },
+        );
+        assert_eq!(actual, original);
     }
 
     #[test]

@@ -55,6 +55,10 @@ describe("game watchlist seed", () => {
     });
   });
 
+  it("新局允许同类交易者有不同持仓和空仓", () => {
+    assert.equal(DEFAULT_SETUP.float_allocation.within_kind, "Random");
+  });
+
   it("separates realistic total capitalization from tradable float", () => {
     const expected = new Map([
       ["600101", { totalShares: "8928571429", floatShares: 3_571_428_571 }],

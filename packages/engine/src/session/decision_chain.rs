@@ -380,9 +380,7 @@ pub(crate) struct PlanQuoteInputs<'a> {
     pub price: Money,
     pub best_bid: Option<Money>,
     pub best_ask: Option<Money>,
-    /// 竞价/收盘竞价空簿回退（book_top 双侧空时以最新价充当——调用方
-    /// 相位判定）。
-    pub auction_book_fallback: bool,
+    pub phase: TradingPhase,
     pub band_up: Money,
     pub band_down: Money,
     pub legal_bound: Money,
@@ -414,7 +412,7 @@ pub(crate) fn decide_plan_quote(
         price,
         best_bid,
         best_ask,
-        auction_book_fallback,
+        phase,
         band_up,
         band_down,
         legal_bound,
@@ -434,9 +432,28 @@ pub(crate) fn decide_plan_quote(
         config,
     } = inputs;
     let mut book_top = BookTop { best_bid, best_ask };
-    if book_top.best_bid.is_none() && book_top.best_ask.is_none() && auction_book_fallback {
-        book_top.best_bid = Some(price);
-        book_top.best_ask = Some(price);
+    if book_top.best_bid.is_none()
+        && book_top.best_ask.is_none()
+        && matches!(
+            phase,
+            TradingPhase::CallAuction | TradingPhase::ClosingAuction
+        )
+    {
+        // 仅供本计划选择限价，绝不发布到市场。开盘时按信号强度让出一部分
+        // 复核前可接受的价格变化，收盘沿用最新成交。个人估值保护仍由 decide_quote 执行。
+        let reference = if phase == TradingPhase::CallAuction {
+            let conviction = f64::from(plan.opinion().signal_score_bp) / 10_000.0;
+            let review_move = f64::from(plan.review().min_price_change_bp) / 10_000.0;
+            let offset = price
+                .apply_rate(conviction * review_move)
+                .expect("计划开盘偏移折算为分");
+            Money::from_cents(price.cents().saturating_add(offset.cents()))
+                .clamp(band_down, band_up)
+        } else {
+            price
+        };
+        book_top.best_bid = Some(reference);
+        book_top.best_ask = Some(reference);
     }
     let cage_bound = apply_price_cage.then_some(legal_bound);
     let protection_limit = match plan.direction() {

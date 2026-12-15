@@ -2495,6 +2495,7 @@ mod tests {
             imbalance: 0,
         };
         let completed = Event::AuctionCompleted {
+            opening_book: None,
             seq: 4,
             tick: 900,
             phase: engine::TradingPhase::CallAuction,

@@ -10,6 +10,7 @@
 
 use super::decision::{decide_account, NpcProfile, PendingOp};
 use super::fees::buy_purse_limit;
+use super::opening_motive::OpeningMotive;
 use super::plans::PlanChain;
 use super::protocol::TickSnapshot;
 use super::protocol::{
@@ -164,7 +165,7 @@ pub struct GroupAccount {
     /// 每股当日买入冻结（T+1：日界解冻，非每 tick——批 5 DayEnd 接线）。
     pub frozen_today: InlineVec<u32, 8>,
     /// 每股在途挂单计数（下标=StockIdx；严格所有权口径的诊断面）。
-    pub foreign_active: InlineVec<u16, 8>,
+    pub foreign_active: InlineVec<u32, 8>,
     /// 每股累计买入成交额（i64 分，仅成交额——开仓派生 cost_price 消费）。
     pub invested_cents: InlineVec<i64, 8>,
     /// 每股累计卖出成交额（i64 分，仅成交额）。
@@ -654,7 +655,7 @@ enum GroupUndo {
     Shares {
         local: LocalIdx,
         stock: StockIdx,
-        delta: i32,
+        delta: i64,
     },
     /// 在途登记变动（下单 +1、Closed 落账 −1）。
     ForeignActive {
@@ -666,7 +667,7 @@ enum GroupUndo {
     Frozen {
         local: LocalIdx,
         stock: StockIdx,
-        delta: i32,
+        delta: i64,
     },
     /// attention 重排（decide 后 next_due 前移；`prev`=重排前值）。
     /// Sol 二审修复集 5：不记则失败 tick Abort 后 NPC 已被排到未来，
@@ -1552,7 +1553,7 @@ impl GroupState {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut self.accounts[local as usize])
                         .shares[stock as usize];
-                    *slot = (*slot as i64 - delta as i64) as u32;
+                    *slot = (i64::from(*slot) - delta) as u32;
                 }
                 GroupUndo::ForeignActive {
                     local,
@@ -1561,7 +1562,7 @@ impl GroupState {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut self.accounts[local as usize])
                         .foreign_active[stock as usize];
-                    *slot = (*slot as i32 - delta as i32) as u16;
+                    *slot = (i64::from(*slot) - i64::from(delta)) as u32;
                 }
                 GroupUndo::Frozen {
                     local,
@@ -1570,7 +1571,7 @@ impl GroupState {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut self.accounts[local as usize])
                         .frozen_today[stock as usize];
-                    *slot = (*slot as i64 - delta as i64) as u32;
+                    *slot = (i64::from(*slot) - delta) as u32;
                 }
                 GroupUndo::NextDue { local, prev } => {
                     // Sol 二审修复集 5：回放恢复重排前 due——重跑同 tick
@@ -2527,12 +2528,12 @@ impl GroupState {
                 self.push_undo(GroupUndo::Shares {
                     local,
                     stock,
-                    delta: qty as i32,
+                    delta: i64::from(qty),
                 });
                 self.push_undo(GroupUndo::Frozen {
                     local,
                     stock,
-                    delta: qty as i32,
+                    delta: i64::from(qty),
                 });
             }
             Entity::RefundedShares { local, qty } => {
@@ -2571,7 +2572,7 @@ impl GroupState {
                 self.push_undo(GroupUndo::Shares {
                     local,
                     stock,
-                    delta: qty as i32,
+                    delta: i64::from(qty),
                 });
             }
             Entity::Closed {
@@ -2890,7 +2891,7 @@ impl GroupState {
                     self.push_undo(GroupUndo::Frozen {
                         local,
                         stock: stock as StockIdx,
-                        delta: -(f as i32),
+                        delta: -i64::from(f),
                     });
                 }
             }
@@ -2952,7 +2953,7 @@ impl GroupState {
                 self.push_undo(GroupUndo::Shares {
                     local,
                     stock,
-                    delta: bonus_qty as i32,
+                    delta: i64::from(bonus_qty),
                 });
             }
             AdminRight::WithholdingTax {
@@ -3026,7 +3027,7 @@ impl GroupState {
             crate::StockId,
             crate::observation::information_clock::InformationTradingAnchor,
         >,
-    ) -> Result<Vec<super::decision::PendingOp>, RuntimeError> {
+    ) -> Result<(Vec<PendingOp>, Option<OpeningMotive>), RuntimeError> {
         let group = self.group;
         let company_facts = Arc::clone(self.current_company_facts()?);
         let projection = match self.root_projection.clone() {
@@ -3208,6 +3209,8 @@ impl GroupState {
             information: snap.information,
             belief: snap.belief,
         };
+        let is_opening = snapshot.calendar.phase_before() == crate::TradingPhase::CallAuction;
+        let mut drivers = std::collections::BTreeMap::new();
         let (assessments, mut _diagnostics) = crate::GameSession::observe_retail_analysis_core(
             &ctx,
             &self.plan_book,
@@ -3215,6 +3218,7 @@ impl GroupState {
             &mut personal,
             observation,
             &thirty_minute_market,
+            is_opening.then_some(&mut drivers),
         )
         .map_err(|e| RuntimeError::ProtocolInvariant {
             detail: format!("组 {group} retail {account:?} 观察失败：{e:?}"),
@@ -3315,12 +3319,35 @@ impl GroupState {
                 &mut rng,
             )
         };
+        let opening = position
+            .code
+            .filter(|_| {
+                position.executable_delta_shares != 0
+                    && snapshot.calendar.phase_before() == crate::TradingPhase::CallAuction
+            })
+            .and_then(|code| {
+                // 同一人、同一股、同一交易日保持相同分歧，不因重复观察重抽估价。
+                let key = (day << 32) | u64::from(code.0);
+                let mut opening_rng =
+                    crate::session::SplitMix64::new(crate::session::npc_rng_seed(
+                        projection.session_seed ^ u64::from_le_bytes(*b"open-bid"),
+                        key,
+                        account,
+                    ));
+                crate::strategy::OpeningEstimate::observe(
+                    &snapshot.stocks[code.0 as usize].daily_bars,
+                    retail_style,
+                    assessments.get(&code),
+                    &mut opening_rng,
+                )
+            });
         let intents = crate::strategy::retail_position_decision_to_intents(
             &data,
             &position,
             market,
             &own,
             &self.config,
+            opening,
         );
         let reviewed_stocks: std::collections::BTreeSet<crate::StockId> =
             position.code.iter().cloned().collect();
@@ -3337,6 +3364,46 @@ impl GroupState {
             experience.observe_stock(code, minute);
         }
         experience.prune_watchlist(&held);
+        let motive = position
+            .code
+            .filter(|_| is_opening && !intents.is_empty())
+            .map(|code| {
+                use crate::behavior::DecisionReason::*;
+                let bp = |value: f64| (value * 10_000.).round() as i32;
+                let held = risk.positions.get(&code);
+                let pnl = held.and_then(|row| row.unrealized_return);
+                let (observed, threshold) = match position.reason {
+                    PositionRisk => (pnl, Some(-data.stop_loss_threshold)),
+                    TakeProfit => (pnl, Some(data.take_profit_threshold)),
+                    AccountDrawdown => (
+                        risk.drawdown_from_peak,
+                        Some(-2. * data.stop_loss_threshold),
+                    ),
+                    ProfitGiveback => (held.and_then(|row| row.drawdown_from_position_peak), None),
+                    _ => (pnl, None),
+                };
+                let score = match assessments.get(&code) {
+                    Some(crate::plans::CandidateAssessment::Scored { score, .. })
+                        if position.reason == PersonalAnalysis =>
+                    {
+                        Some(score.value())
+                    }
+                    _ => None,
+                };
+                OpeningMotive::Retail {
+                    account,
+                    style: retail_style,
+                    action: position.action,
+                    reason: position.reason,
+                    score,
+                    driver: drivers.get(&code).copied(),
+                    basis: risk_inputs
+                        .get(&code)
+                        .and_then(|input| input.cost_price.map(|cost| (cost, input.last_price))),
+                    observed_bp: observed.map(bp),
+                    threshold_bp: threshold.map(bp),
+                }
+            });
         // trace 收集（本拍缓冲——驱动器段投影 session）。
         self.retail_traces
             .push(crate::session::RetailDecisionTrace {
@@ -3396,7 +3463,7 @@ impl GroupState {
         if let Some(flag) = self.belief_dirty.get_mut(local as usize) {
             *flag = true;
         }
-        Ok(ops)
+        Ok((ops, motive))
     }
 
     /// D3a-3：单 belief 位的决策链一轮（observe 直调 → 组态写回 →
@@ -4424,12 +4491,7 @@ impl GroupState {
                 price: crate::money::Money::from_cents(view.observation_price()),
                 best_bid: view.best_bid.map(crate::money::Money::from_cents),
                 best_ask: view.best_ask.map(crate::money::Money::from_cents),
-                auction_book_fallback: !phase_is_continuous(
-                    snapshot.tick,
-                    self.ticks_per_day,
-                    projection.auction_ticks,
-                    projection.closing_auction_ticks,
-                ),
+                phase: snapshot.calendar.phase_before(),
                 band_up: crate::money::Money::from_cents(view.daily_upper_limit.max(1)),
                 band_down: crate::money::Money::from_cents(view.min_sell_price.max(1)),
                 legal_bound: match plan.direction() {
@@ -4616,7 +4678,7 @@ impl GroupState {
         // 决策来源：内联 decide_data（批 4）或测试脚本。
         enum Pending {
             Op(PendingOp),
-            #[cfg(feature = "simulation-diagnostics")]
+            RetailOp(PendingOp, Option<OpeningMotive>),
             InstitutionOp(crate::PlanId, PendingOp),
             #[cfg(feature = "simulation-diagnostics")]
             ObservedNpcOp {
@@ -4624,7 +4686,6 @@ impl GroupState {
                 observed_tick: u64,
                 op: PendingOp,
             },
-            #[cfg(feature = "simulation-diagnostics")]
             ExternalOp(PendingOp),
             CancelAll {
                 local: LocalIdx,
@@ -4926,11 +4987,8 @@ impl GroupState {
                     )?;
                     #[cfg(test)]
                     lifecycle_actions_for_test.extend(_record.lifecycle_actions_for_test);
-                    for (_plan, op) in child_ops {
-                        #[cfg(feature = "simulation-diagnostics")]
-                        pendings.push(Pending::InstitutionOp(_plan, op));
-                        #[cfg(not(feature = "simulation-diagnostics"))]
-                        pendings.push(Pending::Op(op));
+                    for (plan, op) in child_ops {
+                        pendings.push(Pending::InstitutionOp(plan, op));
                     }
                     chain_cancels.extend(cancels);
                 }
@@ -4976,7 +5034,7 @@ impl GroupState {
                         .as_ref()
                         .expect("非空 retail_due 已准备同批 anchor");
                     for local in retail_due {
-                        let ops = self.run_retail_decision(
+                        let (ops, motive) = self.run_retail_decision(
                             local,
                             tick,
                             &snapshot,
@@ -4986,14 +5044,7 @@ impl GroupState {
                             information_anchors,
                         )?;
                         for op in ops {
-                            #[cfg(feature = "simulation-diagnostics")]
-                            pendings.push(Pending::ObservedNpcOp {
-                                kind: crate::AccountKind::Retail,
-                                observed_tick: tick,
-                                op,
-                            });
-                            #[cfg(not(feature = "simulation-diagnostics"))]
-                            pendings.push(Pending::Op(op));
+                            pendings.push(Pending::RetailOp(op, motive));
                         }
                     }
                 }
@@ -5023,10 +5074,7 @@ impl GroupState {
         // 外部注入计划（玩家意图路由，D2）：并入扣除路径（一次消费即清）。
         let external = std::mem::take(&mut self.external_pending);
         for op in external {
-            #[cfg(feature = "simulation-diagnostics")]
             pendings.push(Pending::ExternalOp(op));
-            #[cfg(not(feature = "simulation-diagnostics"))]
-            pendings.push(Pending::Op(op));
         }
         // D5 终程：外部定向撤单延迟到下单 flush 之后（同批 Place+Cancel
         // 的 desk 到达序——Cancel 须晚于 Place 才能命中）。
@@ -5108,15 +5156,18 @@ impl GroupState {
         }
         for pending in &pendings {
             let p = match pending {
-                Pending::Op(op) => *op,
-                #[cfg(feature = "simulation-diagnostics")]
-                Pending::ExternalOp(op) | Pending::InstitutionOp(_, op) => *op,
+                Pending::Op(op) | Pending::RetailOp(op, _) | Pending::InstitutionOp(_, op) => *op,
+                Pending::ExternalOp(op) => *op,
                 #[cfg(feature = "simulation-diagnostics")]
                 Pending::ObservedNpcOp { op, .. } => *op,
                 _ => continue,
             };
             #[cfg(feature = "simulation-diagnostics")]
             let source = match pending {
+                Pending::RetailOp(..) => super::diagnostics::OperationSource::ObservedNpc {
+                    kind: crate::AccountKind::Retail,
+                    observed_tick: tick,
+                },
                 Pending::ExternalOp(_) => super::diagnostics::OperationSource::PlayerExternal,
                 Pending::InstitutionOp(plan, _) => {
                     super::diagnostics::OperationSource::InstitutionPlan {
@@ -5133,6 +5184,21 @@ impl GroupState {
                     observed_tick: *observed_tick,
                 },
                 _ => super::diagnostics::OperationSource::NonPlayerUnresolved,
+            };
+            let motive = match pending {
+                Pending::RetailOp(_, motive) => *motive,
+                Pending::InstitutionOp(id, _)
+                    if self.snapshot.as_ref().is_some_and(|s| {
+                        s.calendar.phase_before() == crate::TradingPhase::CallAuction
+                    }) =>
+                {
+                    let plan = self.plan_book.plan(*id).expect("机构子单引用当前计划");
+                    Some(OpeningMotive::Plan {
+                        account: plan.account(),
+                        opinion: plan.opinion(),
+                    })
+                }
+                _ => None,
             };
             let owner = (group, p.local);
             if !self.stock_is_open(p.stock)? {
@@ -5215,6 +5281,8 @@ impl GroupState {
                         delta: 1,
                     });
                     buffers[p.stock as usize].push(DeskIn::Place {
+                        player_order: matches!(pending, Pending::ExternalOp(_)),
+                        motive,
                         owner,
                         side: p.side,
                         price: p.routed,
@@ -5272,7 +5340,7 @@ impl GroupState {
                     self.push_undo(GroupUndo::Shares {
                         local: p.local,
                         stock: p.stock,
-                        delta: -(p.qty as i32),
+                        delta: -i64::from(p.qty),
                     });
                     self.push_undo(GroupUndo::ForeignActive {
                         local: p.local,
@@ -5292,6 +5360,8 @@ impl GroupState {
                         });
                     }
                     buffers[p.stock as usize].push(DeskIn::Place {
+                        player_order: matches!(pending, Pending::ExternalOp(_)),
+                        motive,
                         owner,
                         side: p.side,
                         price: p.routed,
@@ -8413,6 +8483,30 @@ mod sol_recheck3_tests {
         );
     }
 
+    #[test]
+    fn active_order_count_survives_u16_boundary_and_rollback() {
+        let mut state = chain_harness(Side::Sell);
+        let count = &mut std::sync::Arc::make_mut(&mut state.accounts[0]).foreign_active[0];
+        *count = u16::MAX.into();
+        *count += 1;
+        state
+            .apply_batch_immediate(
+                batch(
+                    vec![Entity::Closed {
+                        local: 0,
+                        order_serial: 88,
+                    }],
+                    Vec::new(),
+                ),
+                1,
+                0,
+            )
+            .unwrap();
+        assert_eq!(u64::from(state.accounts[0].foreign_active[0]), 65_535);
+        state.rollback();
+        assert_eq!(u64::from(state.accounts[0].foreign_active[0]), 65_536);
+    }
+
     // 3c：Closed 按订单身份关联释放——他单（serial 88）的终结不释放本票
     // （serial 5）；本单的 Closed 正常释放（票+执行腿）。
     #[test]
@@ -9304,7 +9398,7 @@ mod eager_domain_tests {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
                         .shares[*stock as usize];
-                    *slot = (*slot as i64 + *delta as i64) as u32;
+                    *slot = (i64::from(*slot) + *delta) as u32;
                 }
                 GroupUndo::ForeignActive {
                     local,
@@ -9313,7 +9407,7 @@ mod eager_domain_tests {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
                         .foreign_active[*stock as usize];
-                    *slot = (*slot as i32 + *delta as i32) as u16;
+                    *slot = (i64::from(*slot) + i64::from(*delta)) as u32;
                 }
                 GroupUndo::Frozen {
                     local,
@@ -9322,7 +9416,7 @@ mod eager_domain_tests {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
                         .frozen_today[*stock as usize];
-                    *slot = (*slot as i64 + *delta as i64) as u32;
+                    *slot = (i64::from(*slot) + *delta) as u32;
                 }
                 GroupUndo::CostBasis {
                     local,

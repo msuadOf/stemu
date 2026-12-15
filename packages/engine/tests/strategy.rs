@@ -1335,19 +1335,19 @@ fn momentum_buys_on_uptrend() {
             side: Side::Buy,
             price,
             ..
-        } if *price == LimitPrice::Highest
+        } if *price == LimitPrice::Fixed(Money::from_cents(1051))
     )));
 }
 
 #[test]
-fn momentum_symbolic_buy_requires_cash_for_the_daily_upper_limit() {
+fn momentum_buy_requires_cash_for_the_ask_and_fees() {
     let mut strategy = MomentumStrategy::new(3, 0.02, 100).unwrap();
     let mut market = stock_with_history("600101", vec![1_000, 1_020, 1_050]);
     let stock = market.stocks.get_mut(&engine::StockId(0)).unwrap();
     stock.max_buy_price = Money::from_cents(1_070);
     stock.daily_upper_limit = Money::from_cents(1_155);
     let own = SelfView {
-        cash: Money::from_cents(110_000),
+        cash: Money::from_cents(105_100),
         positions: BTreeMap::new(),
     };
     assert!(strategy
@@ -1465,7 +1465,7 @@ fn momentum_sells_on_downtrend_with_position() {
             side: Side::Sell,
             price,
             ..
-        } if *price == LimitPrice::Lowest
+        } if *price == LimitPrice::Fixed(Money::from_cents(999))
     )));
 }
 

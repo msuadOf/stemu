@@ -131,6 +131,7 @@ fn reversed_drain_reports_keep_events_and_personal_receipt_ids() {
             for (offset, completed) in [(9, false), (3, true)] {
                 let price = 1000 + 100 * i64::from(stock) + offset;
                 auctions.push(DeskAuctionFact {
+                    opening_book: None,
                     stock,
                     tick: 60,
                     phase: crate::TradingPhase::ClosingAuction,

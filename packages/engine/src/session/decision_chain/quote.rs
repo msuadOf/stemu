@@ -145,10 +145,7 @@ impl GameSession {
                 price,
                 best_bid: view.best_bid,
                 best_ask: view.best_ask,
-                auction_book_fallback: matches!(
-                    self.phase(),
-                    TradingPhase::CallAuction | TradingPhase::ClosingAuction
-                ),
+                phase: self.phase(),
                 band_up,
                 band_down,
                 legal_bound,

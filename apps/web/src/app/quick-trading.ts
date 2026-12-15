@@ -1,12 +1,12 @@
 import type { GameConfig, Intent, MarketSnap, SessionSetup, Snapshot } from "../types/engine.ts";
-import { aSharePriceLimits, maxAShareOrderQuantity, parseShareQuantity, parseYuanPrice, validateAShareQuantity } from "../utils/trade-input.ts";
+import { aSharePriceLimits, MAX_INTENT_SHARES, parseShareQuantity, parseYuanPrice, validateAShareQuantity } from "../utils/trade-input.ts";
 import { moneyToBigInt, moneyFromBigInt, centsToYuanText, yuanTextToCents } from "../utils/money.ts";
 import { checkSplitPlan, decideSplit, outcomeMatches, SPLIT_STATUS_LABELS, SPLIT_WAIT_MESSAGES, type SplitJob, type SplitOutcomeFact, type SplitPlanInput } from "./split-order.ts";
 
 export type TradeSide = "Buy" | "Sell";
 export type PriceMode = "fixed" | "bid" | "ask" | "lowest" | "highest";
 export type BookField = "price" | "quantity";
-export interface TradeDraft { priceText: string; quantityText: string; priceMode: PriceMode; orderKind: "limit" | "market"; interval: number }
+export interface TradeDraft { priceText: string; quantityText: string; priceMode: PriceMode; orderKind: "limit" | "market"; interval: number; multiplier?: number }
 export interface RepeatingTrade { code: string; side: TradeSide; enabled: boolean; status: string; nextSecond: number }
 /** 拆单任务观察的本人事实与活动挂单；workingOrders 为 null 表示活动委托尚未与快照同步。 */
 export interface SplitObservation { readonly facts?: readonly SplitOutcomeFact[]; readonly workingOrders?: readonly { readonly code: string; readonly side: TradeSide }[] | null }
@@ -107,7 +107,7 @@ export class QuickTrading {
     const snapshot = this.snapshot(), account = snapshot.accounts[0]; if (!account) throw new Error("缺少当前玩家账户");
     const spec = this.options.setup().stocks.find(stock => stock.code === code);
     if (!spec) throw new Error(`缺少 ${code} 的交易规则`);
-    const maxLots = BigInt(maxAShareOrderQuantity(spec.category, draft.orderKind === "market") / 100);
+    const maxLots = BigInt(MAX_INTENT_SHARES) / 100n;
     if (side === "Sell") {
       const position = account.positions[code], pending = this.reservations.filter(item => item.code === code && item.side === "Sell").reduce((sum, item) => sum + item.qty, 0);
       const sellableLots = BigInt(Math.max(0, (position ? position.qty - position.t1_locked : 0) - (account.reserved_sell_qty[code] ?? 0) - pending)) / 100n;
@@ -144,7 +144,7 @@ export class QuickTrading {
       const position = account.positions[code];
       const pending = this.reservations.filter(item => item.code === code && item.side === "Sell").reduce((sum, item) => sum + item.qty, 0);
       const sellable = Math.max(0, (position ? position.qty - position.t1_locked : 0) - (account.reserved_sell_qty[code] ?? 0) - pending);
-      validateAShareQuantity(side, qty, sellable, maxAShareOrderQuantity(spec.category, draft.orderKind === "market"));
+      validateAShareQuantity(side, qty, sellable);
       field = "price"; this.price(code, side, draft);
       field = "quantity";
       if (side === "Buy" && BigInt(qty) / 100n > this.capacity(code, side, draft)) throw new Error("可用资金不足（已计入费用及挂单占用）");
@@ -157,18 +157,55 @@ export class QuickTrading {
   async submit(code: string, side: TradeSide): Promise<boolean> {
     return this.submitDraft(code, side, this.draft(code, side), status => this.setStatus(code, side, status));
   }
-  /** 按给定票面提交一笔委托；所有整手、可卖、上限与资金预检与手动委托完全一致。 */
-  private async submitDraft(code: string, side: TradeSide, draft: TradeDraft, report: (status: string) => void): Promise<boolean> {
-    const key = this.key(code, side); if (this.pending.has(key)) return false;
-    const error = this.error(code, side, draft); if (error) { report(`等待：${error}`); return false; }
-    const qty = parseShareQuantity(yuanTextToCents(draft.quantityText)), price = this.price(code, side, draft);
-    const intent: Intent = draft.orderKind === "market" ? { PlaceMarket: { code, side, qty } } : { PlaceLimit: { code, side, qty, price: draft.priceMode === "highest" ? "Highest" : draft.priceMode === "lowest" ? "Lowest" : { Fixed: price } } };
+  /** 按同一票面逐笔提交委托；所有整手、可卖与资金预检与手动委托完全一致。 */
+  private async submitDraft(code: string, side: TradeSide, draft: TradeDraft, report: (status: string) => void, count = 1): Promise<boolean> {
+    const key = this.key(code, side);
+    if (this.pending.has(key)) return false;
     const epoch = this.epoch;
-    const reservation = { tick: this.snapshot().tick, code, side, qty, cash: side === "Buy" ? buyReservation(moneyToBigInt(price) * BigInt(qty), this.options.setup().config) : 0n };
-    this.reservations.push(reservation); this.pending.add(key); this.changed();
-    try { await this.options.submit(intent); if (epoch === this.epoch) report("已提交，等待引擎受理"); return true; }
-    catch (error) { const index = this.reservations.indexOf(reservation); if (index >= 0) this.reservations.splice(index, 1); if (epoch === this.epoch) report(`下单失败：${error instanceof Error ? error.message : String(error)}`); return false; }
-    finally { if (epoch === this.epoch) { this.pending.delete(key); this.changed(); } }
+    const requests: Promise<string | null>[] = [];
+    let blocked = "";
+    this.pending.add(key);
+    try {
+      // 同一次行情交付内完成整批入队。逐笔预留，后面的委托只能使用剩余资源。
+      for (let index = 0; index < count; index++) {
+        const error = this.error(code, side, draft);
+        if (error) {
+          blocked = `等待：${error}`;
+          break;
+        }
+        requests.push(this.enqueue(code, side, draft));
+      }
+      this.changed();
+      const results = await Promise.all(requests);
+      if (epoch !== this.epoch) return false;
+      const failures = results.filter(result => result !== null);
+      const submitted = results.length - failures.length;
+      const detail = [...failures, blocked].filter(Boolean).join("；");
+      const progress = count > 1 ? `已提交 ${submitted}/${count} 笔` : "已提交";
+      report(detail ? (count > 1 ? `${progress}，${detail}` : detail) : `${progress}，等待引擎受理`);
+      return submitted === count;
+    } finally {
+      if (epoch === this.epoch) {
+        this.pending.delete(key);
+        this.changed();
+      }
+    }
+  }
+  private async enqueue(code: string, side: TradeSide, draft: TradeDraft): Promise<string | null> {
+    const qty = parseShareQuantity(yuanTextToCents(draft.quantityText));
+    const price = this.price(code, side, draft);
+    const intent: Intent = draft.orderKind === "market" ? { PlaceMarket: { code, side, qty } } : { PlaceLimit: { code, side, qty, price: draft.priceMode === "highest" ? "Highest" : draft.priceMode === "lowest" ? "Lowest" : { Fixed: price } } };
+    const cash = side === "Buy" ? buyReservation(moneyToBigInt(price) * BigInt(qty), this.options.setup().config) : 0n;
+    const reservation = { tick: this.snapshot().tick, code, side, qty, cash };
+    this.reservations.push(reservation);
+    try {
+      await this.options.submit(intent);
+      return null;
+    } catch (error) {
+      const index = this.reservations.indexOf(reservation);
+      if (index >= 0) this.reservations.splice(index, 1);
+      return `下单失败：${error instanceof Error ? error.message : String(error)}`;
+    }
   }
   private setStatus(code: string, side: TradeSide, status: string) { this.statuses.set(this.key(code, side), status); const job = this.repeating.get(this.key(code, side)); if (job) job.status = status; this.changed(); }
   toggleAuto(code: string, side: TradeSide) {
@@ -226,9 +263,12 @@ export class QuickTrading {
     // 同一交付跨多个间隔时仅用最新权威资源执行一次，不补造过去时点的委托。
     for (const job of this.repeating.values()) if (job.enabled && now >= job.nextSecond && !this.busy(job.code, job.side)) {
       if (!this.options.autoAllowed()) return;
-      job.nextSecond = now + this.draft(job.code, job.side).interval;
-      await this.submit(job.code, job.side);
-      if (epoch !== this.epoch) return;
+      const draft = this.draft(job.code, job.side);
+      job.nextSecond = now + draft.interval;
+      await this.submitDraft(job.code, job.side, draft, status => {
+        if (job.enabled) this.setStatus(job.code, job.side, status);
+      }, draft.multiplier);
+      if (epoch !== this.epoch || snapshot.tick !== this.lastTick) return;
     }
     for (const job of this.splits.values()) {
       const workingOrders = observation?.workingOrders;

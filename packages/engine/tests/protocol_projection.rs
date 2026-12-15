@@ -55,6 +55,7 @@ fn multiple_indications_and_completion_survive_permutation() {
             imbalance: 400,
         },
         Event::AuctionCompleted {
+            opening_book: None,
             seq: 3,
             tick: 8,
             phase: TradingPhase::CallAuction,

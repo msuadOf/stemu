@@ -88,7 +88,6 @@ use super::watchdog::{recv_deadline, Phase, WatchdogConfig};
 use super::DeskReceipt;
 use super::{GroupIdx, StockIdx};
 use crate::config::GameConfig;
-use crate::money::Money;
 use crate::StockExchange;
 use libos::lifecycle::ShutdownWake;
 use libos::thread_facade::{JoinFailure, WorkerHandle};
@@ -117,7 +116,7 @@ pub struct DeskStockSpec {
     /// 市价单笔上限（主板 1_000_000 / 创业板 150_000）。
     pub max_order_qty_market: u32,
     /// D3a-2：种子日 K（会话预置历史——desk 为链观察日 K 权威）。
-    pub initial_daily_bars: Vec<(i64, i64, i64, i64, u64)>,
+    pub initial_daily_bars: Vec<super::type_aliases::DailyBarSeed>,
     /// D5 restore 等价：种子 tick 价格历史（restore/接管场景 desk 起步
     /// 恢复会话历史——save 校验 fault2010 的长度面）。
     pub initial_recent_prices: Vec<i64>,
@@ -1080,22 +1079,6 @@ impl World {
             calendar_start_date: _,
         } = spec;
         // 可失败的行情计算须在启动 worker 前完成，防止构造失败遗留后台线程。
-        // 初始广播是首个 Start 的观察基；只有该拍处于连续竞价时才叠加价格笼子
-        //（集合竞价/盘前不接受连续竞价笼子约束）。相位规则与 desk 单一同源。
-        let cage_on = config.price_cage_enabled;
-        let first_tick = initial_committed_tick.saturating_add(1);
-        let cage_applies_first_tick = super::desk::phase_at_tick(
-            ticks_per_day,
-            auction_ticks,
-            closing_auction_ticks,
-            first_tick,
-        ) == super::desk::DeskPhase::Continuous;
-        let public_views = Arc::new(Self::initial_views(
-            &stocks,
-            history_len,
-            cage_on,
-            cage_applies_first_tick,
-        )?);
         // 任何线程启动前校验完整组集合、唯一账户 writer 与所有 child 引用。
         let roster = root_projection
             .as_ref()
@@ -1150,13 +1133,44 @@ impl World {
         let mut prepared_plans = prepared_plans.into_iter();
         let library_seed: std::sync::Arc<crate::information::PublicLibrary> =
             library.unwrap_or_default();
-        let mut stock_seed_bars: Vec<Vec<super::type_aliases::DailyBarSeed>> = stocks
-            .iter()
-            .map(|spec| spec.initial_daily_bars.clone())
-            .collect();
-        let mut stock_seed_traded: Vec<u64> =
-            stocks.iter().map(|spec| spec.initial_traded_days).collect();
         let n_stocks = stocks.len();
+        let mut desks = Vec::with_capacity(n_stocks);
+        let mut views = Vec::with_capacity(n_stocks);
+        for (s, stock_spec) in stocks.into_iter().enumerate() {
+            let s = s as StockIdx;
+            let setup = DeskSetup {
+                stock: s,
+                exchange: stock_spec.exchange,
+                initial_price: stock_spec.initial_price,
+                limit_bps: stock_spec.limit_bps,
+                max_order_qty_limit: stock_spec.max_order_qty_limit,
+                max_order_qty_market: stock_spec.max_order_qty_market,
+                ticks_per_day,
+                auction_ticks,
+                closing_auction_ticks,
+                order_ttl_ticks,
+                history_len,
+                initial_tick: initial_committed_tick,
+                initial_daily_bars: stock_spec.initial_daily_bars,
+                initial_traded_days: stock_spec.initial_traded_days,
+                initial_orders: initial_desk_orders
+                    .get(s as usize)
+                    .cloned()
+                    .unwrap_or_default(),
+                initial_recent_prices: stock_spec.initial_recent_prices,
+                initial_market: stock_spec.initial_market,
+                initial_public_cutoff: stock_spec.initial_public_cutoff,
+                // Sol 四轮修复：恢复链序号游标贯通（空簿保留已耗序号）。
+                initial_next_serial: initial_desk_next_serial
+                    .get(s as usize)
+                    .copied()
+                    .unwrap_or(0),
+            };
+            let (desk, view) = super::desk::prepare_desk(setup, n_groups, Arc::clone(&config))?;
+            desks.push(desk);
+            views.push(view);
+        }
+        let public_views = Arc::new(views);
         let abort = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let worker_exits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1381,7 +1395,7 @@ impl World {
             };
             construction.push(WorkerId::Group(g), handle);
         }
-        for (s, stock_spec) in stocks.into_iter().enumerate() {
+        for (s, desk) in desks.into_iter().enumerate() {
             let s = s as StockIdx;
             let rx = desk_rxs.remove(0);
             #[cfg(all(test, libos_native))]
@@ -1397,40 +1411,11 @@ impl World {
                     &mut desk_txs,
                 ));
             }
-            let setup = DeskSetup {
-                stock: s,
-                exchange: stock_spec.exchange,
-                initial_price: stock_spec.initial_price,
-                limit_bps: stock_spec.limit_bps,
-                max_order_qty_limit: stock_spec.max_order_qty_limit,
-                max_order_qty_market: stock_spec.max_order_qty_market,
-                ticks_per_day,
-                auction_ticks,
-                closing_auction_ticks,
-                order_ttl_ticks,
-                history_len,
-                initial_tick: initial_committed_tick,
-                initial_daily_bars: stock_seed_bars.remove(0),
-                initial_traded_days: stock_seed_traded.remove(0),
-                initial_orders: initial_desk_orders
-                    .get(s as usize)
-                    .cloned()
-                    .unwrap_or_default(),
-                initial_recent_prices: stock_spec.initial_recent_prices,
-                initial_market: stock_spec.initial_market,
-                initial_public_cutoff: stock_spec.initial_public_cutoff,
-                // Sol 四轮修复：恢复链序号游标贯通（空簿保留已耗序号）。
-                initial_next_serial: initial_desk_next_serial
-                    .get(s as usize)
-                    .copied()
-                    .unwrap_or(0),
-            };
             let handle = WorkerHandle::spawn_ready(format!("rt-desk-{s}"), {
                 let group_txs = group_txs.clone();
                 let up_tx = up_tx.clone();
                 let abort = Arc::clone(&abort);
                 let shutdown = Arc::clone(&worker_shutdown);
-                let config = Arc::clone(&config);
                 let capture = std::sync::Arc::clone(&capture_slot);
                 #[cfg(test)]
                 let worker_exits = Arc::clone(&worker_exits);
@@ -1438,9 +1423,7 @@ impl World {
                     #[cfg(test)]
                     let _worker_exit_guard = WorkerExitProbeGuard { worker_exits };
                     desk_main(
-                        setup,
-                        n_groups,
-                        config,
+                        desk,
                         rx,
                         group_txs,
                         super::worker_context::WorkerContext {
@@ -1871,124 +1854,6 @@ impl World {
         if let Some(tx) = self.group_txs.first() {
             let _ = tx.send(GroupIn::SetSealKnobsForTest { tamper, skip_last });
         }
-    }
-
-    /// 初始公共态是首个 Start 的决策观察基；连续竞价按配置叠加买卖笼子。
-    fn initial_views(
-        specs: &[DeskStockSpec],
-        history_len: usize,
-        cage_on: bool,
-        cage_applies_first_tick: bool,
-    ) -> Result<Vec<StockPublic>, RuntimeError> {
-        specs
-            .iter()
-            .map(|s| {
-                let last = s
-                    .initial_market
-                    .as_ref()
-                    .map_or(s.initial_price, |market| market.last_price)
-                    .max(1);
-                let reference = s
-                    .initial_market
-                    .as_ref()
-                    .map_or(last, |market| market.last_close);
-                let up = super::desk::bound_price(
-                    Money::from_cents(reference),
-                    10_000 + s.limit_bps,
-                    true,
-                )
-                .unwrap_or(Money::from_cents(last));
-                let down = super::desk::bound_price(
-                    Money::from_cents(reference),
-                    10_000 - s.limit_bps,
-                    false,
-                )
-                .unwrap_or(Money::from_cents(1));
-                // 空簿时仅当日已有成交才使用最新价，与 desk 受理同口径。
-                let cage_reference = s.initial_market.as_ref().map_or(reference, |market| {
-                    if market.trade_count == 0 {
-                        reference
-                    } else {
-                        last
-                    }
-                });
-                let min_sell = if cage_on && cage_applies_first_tick {
-                    let pct =
-                        super::desk::bound_price(Money::from_cents(cage_reference), 9_800, false)
-                            .map_err(|error| RuntimeError::ProtocolInvariant {
-                                detail: format!("初始卖向笼子下界计算失败：{error}"),
-                            })?
-                            .cents();
-                    down.cents().max(pct.min(cage_reference - 10).max(1))
-                } else {
-                    down.cents()
-                };
-                let max_buy = if cage_on && cage_applies_first_tick {
-                    let pct =
-                        super::desk::bound_price(Money::from_cents(cage_reference), 10_200, true)
-                            .map_err(|error| RuntimeError::ProtocolInvariant {
-                                detail: format!("初始买向笼子上界计算失败：{error}"),
-                            })?
-                            .cents();
-                    let ten_ticks = cage_reference.checked_add(10).ok_or_else(|| {
-                        RuntimeError::ProtocolInvariant {
-                            detail: format!(
-                                "初始买向十个最小价位上界溢出：reference={cage_reference}"
-                            ),
-                        }
-                    })?;
-                    up.cents().min(pct.max(ten_ticks))
-                } else {
-                    up.cents()
-                };
-                Ok(StockPublic {
-                    last_price: last,
-                    last_close: reference,
-                    best_bid: None,
-                    best_ask: None,
-                    depth_bids: Vec::new(),
-                    depth_asks: Vec::new(),
-                    max_buy_price: max_buy,
-                    daily_upper_limit: up.cents(),
-                    daily_lower_limit: down.cents(),
-                    min_sell_price: min_sell,
-                    recent_prices: if s.initial_recent_prices.is_empty() {
-                        vec![last]
-                    } else {
-                        super::desk::seed_prices(&s.initial_recent_prices, history_len).collect()
-                    },
-                    // 首个 Start 已消费观察价；当前日聚合必须与恢复到 Desk 的同一 seed 一致。
-                    minute_closes: s
-                        .initial_market
-                        .as_ref()
-                        .map_or_else(Vec::new, |market| market.minute_closes.clone()),
-                    minute_bars: std::sync::Arc::new(
-                        s.initial_market
-                            .as_ref()
-                            .map_or_else(Vec::new, |market| market.minute_bars.clone()),
-                    ),
-                    daily_bars: Vec::new(),
-                    daily_active: s.initial_market.as_ref().and_then(|market| market.candle),
-                    daily_active_turnover_cents: s
-                        .initial_market
-                        .as_ref()
-                        .map_or(0, |market| market.turnover_today),
-                    daily_active_trade_count: s
-                        .initial_market
-                        .as_ref()
-                        .map_or(0, |market| market.trade_count),
-                    daily_total_completed: 0,
-                    daily_total_traded: 0,
-                    volume_today: s
-                        .initial_market
-                        .as_ref()
-                        .map_or(0, |market| market.volume_today),
-                    relative_volume: 1.0,
-                    order_book_imbalance: 0.0,
-                    public_cutoff_serial: 0,
-                })
-            })
-            .collect()
     }
 
     /// K 线投影收集（驱动器 candle_book 回写）。Sol 二审修复集 3：发送
@@ -3293,7 +3158,7 @@ impl World {
                 #[cfg(test)]
                 acc_lifecycle_actions_for_test.append(&mut evidence.lifecycle_actions_for_test);
                 acc_group_rejections.extend(evidence.group_rejections.iter().copied());
-                acc_auction.extend(evidence.desk_auction.iter().copied());
+                acc_auction.extend(evidence.desk_auction.iter().cloned());
                 acc_entities_out += evidence.entities_out;
                 if evidence.continuation_any {
                     let next = rounds + 1;
@@ -4942,15 +4807,40 @@ pub(in crate::runtime) fn validate_sparse_echo_reply(
 #[cfg(test)]
 #[test]
 fn initial_start_uses_desk_history_in_chronological_order() {
-    let mut stock = DeskStockSpec::main_board(1000);
-    let first = |stock| {
-        World::initial_views(&[stock], 3, false, false)
+    let first = |initial_recent_prices| {
+        let setup = DeskSetup {
+            stock: 0,
+            exchange: StockExchange::Shanghai,
+            initial_price: 1000,
+            limit_bps: 1000,
+            max_order_qty_limit: 1_000_000,
+            max_order_qty_market: 1_000_000,
+            ticks_per_day: 15_300,
+            auction_ticks: 900,
+            closing_auction_ticks: 180,
+            order_ttl_ticks: 10,
+            history_len: 3,
+            initial_tick: 0,
+            initial_orders: vec![],
+            initial_recent_prices,
+            initial_daily_bars: vec![(950, 1010, 930, 1000, 300)],
+            initial_traded_days: 0,
+            initial_market: None,
+            initial_public_cutoff: 0,
+            initial_next_serial: 0,
+        };
+        super::desk::prepare_desk(setup, 1, Arc::new(crate::GameConfig::proposed_defaults()))
             .unwrap()
-            .remove(0)
+            .1
     };
-    assert_eq!(first(stock.clone()).recent_prices, [1000]);
-    stock.initial_recent_prices = vec![900, 950, 975, 1000];
-    assert_eq!(first(stock).recent_prices, [950, 975, 1000]);
+    let opening = first(vec![]);
+    assert_eq!(opening.recent_prices, [1000]);
+    assert_eq!(opening.daily_bars, [(950, 1010, 930, 1000, 300)]);
+    assert_eq!(opening.daily_total_traded, 1);
+    assert_eq!(
+        first(vec![900, 950, 975, 1000]).recent_prices,
+        [950, 975, 1000]
+    );
 }
 
 #[cfg(test)]

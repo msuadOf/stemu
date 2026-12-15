@@ -195,6 +195,7 @@ impl<'a> CausalReportBuilder<'a> {
             | Termination::Reprice
             | Termination::Expired
             | Termination::DayEnd
+            | Termination::SelfCross
             | Termination::MarketRemainder => row.canceled_qty = u64::from(*qty),
         }
         row.open_qty = 0;

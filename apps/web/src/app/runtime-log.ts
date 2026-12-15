@@ -1,3 +1,5 @@
+import type { OpeningOrder } from "../types/generated/OpeningOrder.ts";
+import type { CodedEvent } from "../host/protocol/stock-identity.ts";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { tradingSecond } from "./quick-trading.ts";
 import { errorLocation } from "./error-details.ts";
@@ -5,6 +7,30 @@ import { errorLocation } from "./error-details.ts";
 const historyKey = "stock-game.runtime-log";
 const verboseKey = "stock-game.verbose";
 type Progress = { day: number; tick: number; seq: number };
+
+function explainOrders(orders: OpeningOrder[] | undefined, details: string[]) {
+  if (!orders?.length) return ["缺少逐单决策记录"];
+  const groups = new Map<string, { accounts: Set<string>; filledAccounts: Set<string>; qty: number; filled: number }>();
+  for (const order of orders) {
+    const side = order.side === "Buy" ? "买入" : "卖出";
+    const key = `${side} · ${order.category}`;
+    const group = groups.get(key) ?? { accounts: new Set<string>(), filledAccounts: new Set<string>(), qty: 0, filled: 0 };
+    if (order.account !== null) {
+      group.accounts.add(order.account);
+      if (order.filled > 0) group.filledAccounts.add(order.account);
+    }
+    group.qty += order.qty;
+    group.filled += order.filled;
+    groups.set(key, group);
+    const owner = order.account === null ? "账户未记录" : `账户 ${order.account}`;
+    details.push(`${owner} ${side} ${order.qty} 股，限价 ${(Number(order.limit) / 100).toFixed(2)} 元，成交 ${order.filled} 股，${order.motive}`);
+  }
+  return [...groups].sort(([, a], [, b]) => b.filled - a.filled).map(([key, group]) => {
+    const placed = group.accounts.size ? `${group.accounts.size} 户` : "户数未知";
+    const filled = group.accounts.size ? `${group.filledAccounts.size} 户` : "户数未知";
+    return `${key}，申报 ${placed} ${group.qty} 股，成交 ${filled} ${group.filled} 股`;
+  });
+}
 
 export function createRuntimeLog(page: Window) {
   let previous = "";
@@ -16,7 +42,10 @@ export function createRuntimeLog(page: Window) {
   let latestError = "";
   let latest: Progress | undefined;
   let timing = DEFAULT_SETUP;
-  const text = () => [latestError, ...lines].filter(Boolean).join("\n");
+  let latestOpening = "";
+  let openingDetails = "";
+  const summary = () => [latestError, latestOpening, ...lines].filter(Boolean).join("\n");
+  const text = () => [summary(), openingDetails].filter(Boolean).join("\n");
   const describe = ({ day, tick, seq }: Progress) => `第 ${day + 1} 个交易日 · 日内 ${Math.floor(tradingSecond(tick % timing.ticks_per_day, timing))} 秒 · seq ${seq}`;
   function storageFailed(error: unknown) {
     storageError = "运行日志无法保存到浏览器，仅在本页可用。" + String(error);
@@ -28,9 +57,9 @@ export function createRuntimeLog(page: Window) {
   } catch (error) { storageFailed(error); }
 
   function flush() {
-    if (storageError || (!lines.length && !latestError)) return;
+    if (storageError || (!lines.length && !latestError && !latestOpening)) return;
     try {
-      page.localStorage.setItem(historyKey, text());
+      page.localStorage.setItem(historyKey, summary());
       nextWrite = performance.now() + 2000;
     } catch (error) { storageFailed(error); }
   }
@@ -58,6 +87,48 @@ export function createRuntimeLog(page: Window) {
       if (heap) memory = ` · JS 堆 ${Math.round(heap.usedJSHeapSize / 1048576)} MiB`;
     }
     record(kind + " · " + describe(latest) + memory, boundary);
+  }
+
+  function opening(day: number, events: readonly CodedEvent[]) {
+    const rows: string[] = [];
+    const details: string[] = [];
+    for (const event of events) {
+      if (!("AuctionCompleted" in event)) continue;
+      const { phase, code, clearing_price, matched_volume, opening_book: book } = event.AuctionCompleted;
+      if (phase !== "CallAuction") continue;
+      if (book?.orders?.length) details.push(`${code} 逐单决策`);
+      const motives = explainOrders(book?.orders, details);
+      if (matched_volume === 0 || clearing_price === null) {
+        rows.push(code + " 集合竞价未成交", ...motives);
+        continue;
+      }
+      const price = Number(clearing_price);
+      const result = "实际成交 " + matched_volume + " 股";
+      if (!book) {
+        rows.push(code + " 开盘价 " + (price / 100).toFixed(2) + " 元，" + result + "，缺少清算前申报数据");
+        continue;
+      }
+      const reference = Number(book.reference);
+      const change = (price - reference) / reference * 100;
+      const gap = change === 0 ? "平开" : (change > 0 ? "高开 " : "低开 ") + Math.abs(change).toFixed(2) + "%";
+      const atReference = Math.min(book.buy_at_reference, book.sell_at_reference);
+      const atOpen = Math.min(book.buy_at_open, book.sell_at_open);
+      rows.push([
+        code + " " + gap + "，" + result,
+        ...motives,
+        "参考价 " + (reference / 100).toFixed(2) + " 元：买 " + book.buy_at_reference + " 股，卖 " + book.sell_at_reference + " 股",
+        "开盘价 " + (price / 100).toFixed(2) + " 元：买 " + book.buy_at_open + " 股，卖 " + book.sell_at_open + " 股",
+        "参考价处按限价可配对上限 " + atReference + " 股，开盘价处 " + atOpen + " 股",
+        "开盘价可参与申报中最大单笔买 " + book.largest_buy_at_open + " 股，卖 " + book.largest_sell_at_open + " 股",
+      ].join("\n"));
+    }
+    if (!rows.length) return;
+    latestOpening = ["第 " + (day + 1) + " 个交易日 · 开盘集合竞价复盘",
+      "按发单时的决策分组，同一账户在各组内分别去重。申报为清算前有效委托，成交按实际配对统计。",
+      ...rows].join("\n");
+    openingDetails = details.join("\n");
+    if (verbose) console.info("[游戏运行]", latestOpening, openingDetails);
+    flush();
   }
 
   function failure(message: string) {
@@ -91,7 +162,7 @@ export function createRuntimeLog(page: Window) {
   }
 
   return {
-    previous, listen, market, text, record, failure,
+    previous, listen, market, opening, text, record, failure,
     get progress() { return latest && describe(latest); },
     get storageError() { return storageError; },
     get verbose() { return verbose; },

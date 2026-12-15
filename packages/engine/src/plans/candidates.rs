@@ -25,7 +25,15 @@ pub fn blend_candidate(
     weights: &AnalysisWeights,
     signals: &CandidateSignals,
 ) -> CandidateAssessment {
-    let components = [
+    let components = weighted_components(weights, signals);
+    blend_components(components)
+}
+
+fn weighted_components<'a>(
+    weights: &AnalysisWeights,
+    signals: &'a CandidateSignals,
+) -> [(SignalComponent, u32, &'a SignalContribution); 5] {
+    [
         (
             SignalComponent::Fundamental,
             weights.fundamental_bp(),
@@ -47,7 +55,31 @@ pub fn blend_candidate(
             weights.experience_cost_bp(),
             &signals.experience,
         ),
-    ];
+    ]
+}
+
+impl CandidateSignals {
+    /// 与综合分同向且加权贡献最大的可用分项。只用于解释，不参与决策。
+    pub(crate) fn leading_signal(
+        &self,
+        weights: &AnalysisWeights,
+        score: SignalScore,
+    ) -> Option<SignalComponent> {
+        weighted_components(weights, self)
+            .into_iter()
+            .filter_map(|(component, weight, input)| {
+                let contribution = i64::from(weight) * i64::from(input.score?.value());
+                (contribution * i64::from(score.value()) > 0)
+                    .then_some((component, contribution.abs()))
+            })
+            .max_by_key(|(_, magnitude)| *magnitude)
+            .map(|(component, _)| component)
+    }
+}
+
+fn blend_components(
+    components: [(SignalComponent, u32, &SignalContribution); 5],
+) -> CandidateAssessment {
     let mut numerator = 0_i128;
     let mut used_weight_bp = 0_u32;
     let mut excluded = Vec::new();
@@ -83,4 +115,25 @@ pub fn blend_candidate(
             excluded,
         }
     }
+}
+
+#[test]
+fn explanation_uses_weighted_contribution_aligned_with_final_score() {
+    let signal = |value| SignalContribution::available(SignalScore::new(value).unwrap());
+    let signals = CandidateSignals {
+        fundamental: signal(-9000),
+        trend: signal(6000),
+        price_volume: signal(8000),
+        technical: signal(10000),
+        experience: signal(0),
+    };
+    let weights = AnalysisWeights::new(4000, 3500, 2500, 0, 0).unwrap();
+    let CandidateAssessment::Scored { score, .. } = blend_candidate(&weights, &signals) else {
+        panic!("所有分项均可用");
+    };
+    assert!(score.value() > 0);
+    assert_eq!(
+        signals.leading_signal(&weights, score),
+        Some(SignalComponent::Trend)
+    );
 }

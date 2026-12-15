@@ -852,10 +852,11 @@ fn lazy_static_handover_preserves_real_trade_price_and_closing_cutoff() {
             995,
             "恢复后的 v0 公开价必须沿用真实成交价"
         );
-        assert_ne!(
+        assert_ne!(cutoff, 0, "测试必须覆盖真实的收盘竞价公开截点");
+        assert_eq!(
             driver.world_public_views()[0].public_cutoff_serial,
             cutoff,
-            "必须判别旧 v0 截点来源错误"
+            "首拍观察与恢复的交易部必须使用同一公开截点"
         );
     }
     assert_eq!(

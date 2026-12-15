@@ -141,6 +141,7 @@ fn fill_fact_is_copy_for_batch_aggregation() {
 fn sol4_auction_fact_projects_actual_volume() {
     use super::protocol::DeskAuctionFact;
     let fact = DeskAuctionFact {
+        opening_book: None,
         stock: 0,
         tick: 10,
         phase: crate::TradingPhase::CallAuction,
@@ -167,4 +168,31 @@ fn sol4_auction_fact_projects_actual_volume() {
         other => panic!("恰投影一条 AuctionCompleted：{other:?}"),
     }
     assert_eq!(seq, 6, "游标推进至最后已用");
+}
+
+#[test]
+fn opening_book_counts_only_orders_whose_limits_reach_each_price() {
+    use crate::{Money, Side};
+    let orders = [
+        (Side::Buy, 1080, 200),
+        (Side::Buy, 1000, 600),
+        (Side::Sell, 990, 100),
+        (Side::Sell, 1080, 150),
+        (Side::Sell, 1090, 900),
+    ];
+    for (reference, expected) in [(1000, (800, 100)), (1090, (0, 1150))] {
+        let book = crate::session::OpeningBook::capture(
+            Money::from_cents(reference),
+            Some(Money::from_cents(1080)),
+            orders
+                .into_iter()
+                .map(|(side, cents, qty)| (side, Money::from_cents(cents), qty)),
+        );
+        assert_eq!((book.buy_at_reference, book.sell_at_reference), expected);
+        assert_eq!((book.buy_at_open, book.sell_at_open), (200, 250));
+        assert_eq!(
+            (book.largest_buy_at_open, book.largest_sell_at_open),
+            (200, 150)
+        );
+    }
 }

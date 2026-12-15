@@ -174,6 +174,7 @@ impl GameSession {
             personal,
             observation,
             thirty_minute_market,
+            None,
         )
         .map(|(assessments, _diagnostics)| assessments)
     }
@@ -222,6 +223,7 @@ impl GameSession {
         personal: &mut PlanPersonalState,
         observation: &DecisionChainObservation,
         thirty_minute_market: &crate::observation::EqualWeightMarketObservation,
+        mut drivers: Option<&mut BTreeMap<StockId, crate::plans::SignalComponent>>,
     ) -> Result<(BTreeMap<StockId, CandidateAssessment>, PlanRootDiagnostics), StepFatal> {
         let invariant = |description: String| StepFatal::InvariantViolation {
             description,
@@ -444,10 +446,16 @@ impl GameSession {
                 .price_memory
                 .record_public_history_read(code, minute, &mut personal.history_reads)
                 .map_err(|error| invariant(error.to_string()))?;
-            assessments.insert(
-                *code,
-                blend_candidate(&personal.belief.analysis().weights(), &signals),
-            );
+            let weights = personal.belief.analysis().weights();
+            let assessment = blend_candidate(&weights, &signals);
+            if let (Some(drivers), CandidateAssessment::Scored { score, .. }) =
+                (drivers.as_deref_mut(), &assessment)
+            {
+                if let Some(driver) = signals.leading_signal(&weights, *score) {
+                    drivers.insert(*code, driver);
+                }
+            }
+            assessments.insert(*code, assessment);
         }
         personal.watchlist.prune(&protected);
         personal.price_memory.prune(&protected);

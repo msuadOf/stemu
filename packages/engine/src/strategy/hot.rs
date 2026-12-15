@@ -26,13 +26,13 @@ pub(super) fn decide_hot(
             && sv.relative_volume >= strategy.volume_confirmation
             && sv.order_book_imbalance > -0.50
         {
-            if let Some(qty) =
-                affordable_buy_qty(strategy.order_size, sv.daily_upper_limit, own.cash, config)
-            {
+            // 动量子单吃对手最优档，余量在该价等候。缺对手盘时按现价排队。
+            let price = sv.best_ask.unwrap_or(sv.last_price).min(sv.max_buy_price);
+            if let Some(qty) = affordable_buy_qty(strategy.order_size, price, own.cash, config) {
                 out.push(Intent::PlaceLimit {
                     code: *code,
                     side: Side::Buy,
-                    price: LimitPrice::Highest,
+                    price: LimitPrice::Fixed(price),
                     qty,
                 });
             }
@@ -46,7 +46,9 @@ pub(super) fn decide_hot(
                 out.push(Intent::PlaceLimit {
                     code: *code,
                     side: Side::Sell,
-                    price: LimitPrice::Lowest,
+                    price: LimitPrice::Fixed(
+                        sv.best_bid.unwrap_or(sv.last_price).max(sv.min_sell_price),
+                    ),
                     qty,
                 });
             }

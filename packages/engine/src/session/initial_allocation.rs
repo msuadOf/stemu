@@ -134,3 +134,135 @@ impl GameSession {
         Ok(InitialAllocation { stocks })
     }
 }
+
+/// 虚拟前史只提供建仓成本，不向本局写入成交。按交易量抽取建仓日，
+/// 用当日收盘价近似持仓均价。按风格复用周、月、季度及完整前史窗口。
+pub(super) struct OpeningCosts(Vec<(u64, crate::Money)>);
+
+impl OpeningCosts {
+    pub(super) fn new(history: &super::DailyCandleHistory) -> Self {
+        let mut volume = 0;
+        Self(
+            history
+                .iter_rev()
+                .map(|day| {
+                    volume += day.volume;
+                    (volume, day.close)
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn sample(
+        &self,
+        strategy: &crate::strategy::StrategyState,
+        qty: u32,
+        ticks_per_day: u64,
+        rng: &mut super::SplitMix64,
+    ) -> crate::Money {
+        use crate::strategy::{InstitutionStyle, RetailStyle, StrategyProfile::*};
+        let profile = strategy.profile();
+        let days = match profile {
+            Hot(_) | Retail(RetailStyle::Momentum | RetailStyle::Panic) => 5,
+            Retail(RetailStyle::Noise | RetailStyle::DipBuyer)
+            | Institution(InstitutionStyle::ActiveTrader) => crate::strategy::SMA_SHORT_WINDOW,
+            Institution(InstitutionStyle::Growth | InstitutionStyle::Balanced) => {
+                crate::strategy::SMA_LONG_WINDOW
+            }
+            Retail(RetailStyle::Dormant | RetailStyle::LongTerm)
+            | Institution(InstitutionStyle::DeepValue | InstitutionStyle::Defensive) => {
+                self.0.len()
+            }
+        };
+        let seed = rng.next_u64();
+        let draw = seed % self.0[days - 1].0;
+        let entry = self.0.partition_point(|(volume, _)| *volume <= draw);
+        let (Retail(style), crate::strategy::StrategyState::ZiNoise(retail)) = (profile, strategy)
+        else {
+            return self.0[entry].1;
+        };
+        let data = retail.strategy_data();
+        let daily_observation =
+            1.0 - (1.0 - data.base_observation_probability).powf(ticks_per_day as f64);
+        self.surviving_cost(
+            entry,
+            style,
+            &data,
+            qty,
+            daily_observation,
+            &mut super::SplitMix64::new(seed),
+        )
+    }
+
+    /// 在固定分配的筹码中，用当日收盘成本替换已卖出的部分。前史没有逐笔成交，
+    /// 每日最多评估一次。建仓日不可卖，昨收首次触线留给首日的真实决策。
+    fn surviving_cost(
+        &self,
+        entry: usize,
+        style: crate::strategy::RetailStyle,
+        data: &crate::strategy::StrategyData,
+        qty: u32,
+        daily_observation: f64,
+        rng: &mut super::SplitMix64,
+    ) -> crate::Money {
+        use crate::behavior::{threshold_action, PositionAction};
+        use crate::strategy::Rng;
+        let mut cost = self.0[entry].1.cents();
+        if data.arrival_rate == 0.0 {
+            return crate::Money::from_cents(cost);
+        }
+        for day in (1..entry).rev() {
+            let close = self.0[day].1.cents();
+            let pnl = (close - cost) as f64 / cost as f64;
+            let loss = pnl <= -data.stop_loss_threshold;
+            if (!loss && pnl < data.take_profit_threshold) || rng.next_f64() >= daily_observation {
+                continue;
+            }
+            // 日线无法推断盘中大盘急跌，只使用成本触线信号。
+            match threshold_action(style, loss, false, rng).0 {
+                PositionAction::Exit => cost = close,
+                PositionAction::Reduce => {
+                    let remainder = qty % 100;
+                    let retained = remainder + (qty / 2).saturating_sub(remainder) / 100 * 100;
+                    let total = i128::from(cost) * i128::from(retained)
+                        + i128::from(close) * i128::from(qty - retained);
+                    cost = ((total + i128::from(qty / 2)) / i128::from(qty)) as i64;
+                }
+                _ => {}
+            }
+        }
+        crate::Money::from_cents(cost)
+    }
+}
+
+#[test]
+fn opening_cost_tracks_individual_exits_reductions_and_last_close_risk() {
+    use crate::strategy::{RetailStyle::*, StrategyData};
+    let cost = |style, data: &StrategyData, path: &[i64]| {
+        let history = OpeningCosts(
+            path.iter()
+                .rev()
+                .map(|&price| (1, crate::Money::from_cents(price)))
+                .collect(),
+        );
+        history
+            .surviving_cost(
+                path.len() - 1,
+                style,
+                data,
+                400,
+                1.0,
+                &mut super::SplitMix64::new(7),
+            )
+            .cents()
+    };
+    let mut data = StrategyData::retail(1.0, 100, 0.5);
+    assert_eq!(cost(Panic, &data, &[1000, 900, 890]), 900);
+    assert_eq!(cost(Momentum, &data, &[1000, 900, 890]), 950);
+    assert_eq!(cost(Panic, &data, &[1000, 1100, 1110]), 1100);
+    assert_eq!(cost(Panic, &data, &[1000, 1000, 900]), 1000);
+    data.stop_loss_threshold = 0.15;
+    assert_eq!(cost(Panic, &data, &[1000, 900, 890]), 1000);
+    data.arrival_rate = 0.0;
+    assert_eq!(cost(Panic, &data, &[1000, 1100, 1110]), 1000);
+}

@@ -811,6 +811,7 @@ impl IncrementalContinuousStockShadow {
                 }
                 data.events.push(owned_market_event(
                     Event::AuctionCompleted {
+                        opening_book: auction.opening_book.clone(),
                         seq: 0,
                         tick: boundary.tick_after,
                         phase: boundary.policy.phase(),

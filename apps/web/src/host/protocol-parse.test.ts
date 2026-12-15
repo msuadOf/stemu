@@ -324,3 +324,22 @@ test("Given a future structurally valid security, when parsed, then transport do
 
   assert.doesNotThrow(() => parseEngineUpdate(civilRefreshWithStock(future)));
 });
+
+test("开盘完成事件保留清算前两种价位的有效申报，旧格式仍可读取", () => {
+  const current = frame(1, 0, [0]);
+  const opening_book = { reference: "1000", buy_at_reference: 900, sell_at_reference: 100,
+    buy_at_open: 500, sell_at_open: 400, largest_buy_at_open: 300, largest_sell_at_open: 200 };
+  const event = { AuctionCompleted: { seq: 1, tick: 1, phase: "CallAuction", code: 0,
+    clearing_price: "1080", matched_volume: 400, opening_book: { ...opening_book, orders: [
+      { account: "19", side: "Buy", limit: "1100", qty: 500, filled: 400, category: "逆势补仓", motive: "达到止损线后选择加仓" },
+      { account: null, side: "Sell", limit: "1080", qty: 400, filled: 400, category: "未记录", motive: "未记录决策依据" },
+    ] } } };
+  const key = { phase_rank: 4, entity: { Stock: 0 }, source: "PriceTick", local_event_index: 1 };
+  const parsed = parseEngineUpdate(tickBatch([{ ...current, facts: [{ event, key }] }], snapshot(1, 1)));
+  assert.ok("TickBatch" in parsed);
+  assert.deepEqual(parsed.TickBatch.frames[0]?.facts[0]?.event, event);
+  const legacy = { AuctionCompleted: { ...event.AuctionCompleted, opening_book } };
+  const old = parseEngineUpdate(tickBatch([{ ...current, facts: [{ event: legacy, key }] }], snapshot(1, 1)));
+  assert.ok("TickBatch" in old);
+  assert.deepEqual(old.TickBatch.frames[0]?.facts[0]?.event, legacy);
+});

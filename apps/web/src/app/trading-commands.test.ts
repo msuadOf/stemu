@@ -54,7 +54,7 @@ test("表单未重渲染时，卖出预检仍读取最新 T+1 锁定和委托冻
   assert.match(f.notices.at(-1)!, /可卖数量不足/);
 });
 
-test("TradingCommands 使用活动 setup 的创业板市价单上限；缺失规则不提交", async () => {
+test("TradingCommands 允许创业板大额市价单；缺失规则不提交", async () => {
   const f = fixture();
   f.options.activeSetup = { ...DEFAULT_SETUP, stocks: DEFAULT_SETUP.stocks.map((stock) => ({ ...stock, category: "ChiNext" as const })) };
   f.rerender();
@@ -63,8 +63,7 @@ test("TradingCommands 使用活动 setup 的创业板市价单上限；缺失规
   act(() => commands.setQtyText("150100"));
   commands = f.commands();
   await act(async () => { await commands.submit("Buy"); });
-  assert.equal(f.intents.length, 0);
-  assert.match(f.notices.at(-1)!, /150000/);
+  assert.deepEqual(f.intents, [{ PlaceMarket: { code: "600101", side: "Buy", qty: 150100 } }]);
   f.options.activeSetup = { ...DEFAULT_SETUP, stocks: [] };
   f.rerender();
   commands = f.commands();

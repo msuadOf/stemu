@@ -38,7 +38,7 @@ impl<'a> PositionExperienceTransition<'a> {
     ) -> HoldingEpoch {
         *self.legacy = RetailStockExperience {
             entry_reference_price: reference,
-            peak_price_since_entry: Some(price),
+            peak_price_since_entry: Some(price).max(reference),
             last_observed_market_minute: moment.market_minute,
             ..RetailStockExperience::default()
         };

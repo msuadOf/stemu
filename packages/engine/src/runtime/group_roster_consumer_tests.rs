@@ -6,7 +6,7 @@ use crate::plans::{CandidateAssessment, PlanOpen, PlanOpinion, PlanTarget, Signa
 use crate::runtime::decision::{DecisionSetup, NpcProfile};
 use crate::runtime::group::TickPlan;
 use crate::runtime::skeleton_tests::basic_spec;
-use crate::{AccountId, GameSession, StockId};
+use crate::{AccountId, GameSession, Money, StockId};
 use std::collections::BTreeMap;
 
 const OWNERS: [AccountId; 2] = [AccountId(1), AccountId(2)];

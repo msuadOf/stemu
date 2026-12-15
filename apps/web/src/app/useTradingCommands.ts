@@ -5,7 +5,7 @@ import { tradingFieldErrors, type TradingFieldErrors } from "./trading-field-err
 import { store, addAutoOrder } from "../store/store.ts";
 import { AUTO_ORDER_LABELS, type AutoOrderManager, type AutoOrderType } from "../components/auto-order-manager.ts";
 import type { PlayerOrderRefreshGate, PlayerWorkingOrder } from "../components/player-orders.ts";
-import { maxAShareOrderQuantity, parseShareQuantity, parseYuanPrice, validateAShareQuantity } from "../utils/trade-input.ts";
+import { parseShareQuantity, parseYuanPrice, validateAShareQuantity } from "../utils/trade-input.ts";
 import { buildPlayerOrderIntent, playerOrderDescription, type LimitPriceChoice } from "../utils/symbolic-limit-order.ts";
 
 interface Options {
@@ -31,8 +31,7 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
   const [qtyText, updateQtyText] = useState<string>("100");
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
   const [submittedErrors, setSubmittedErrors] = useState<TradingFieldErrors>({});
-  const tradeStock = activeSetup.stocks.find((stock) => stock.code === tradeCode);
-  const fieldErrors = tradingFieldErrors(orderKind, priceChoice, priceText, qtyText, tradeStock ? maxAShareOrderQuantity(tradeStock.category, orderKind === "market") : undefined);
+  const fieldErrors = tradingFieldErrors(orderKind, priceChoice, priceText, qtyText);
   const visibleFieldErrors: TradingFieldErrors = { ...submittedErrors };
   if (touched.has("price") || submittedErrors.price !== undefined) visibleFieldErrors.price = fieldErrors.price;
   if (touched.has("quantity")) visibleFieldErrors.quantity = fieldErrors.quantity ?? submittedErrors.quantity;
@@ -74,7 +73,7 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
   const [autoTrigger, updateAutoTrigger] = useState<string>("");
   const [autoQty, updateAutoQty] = useState<string>("100");
   const [autoSubmittedErrors, setAutoSubmittedErrors] = useState<TradingFieldErrors>({});
-  const autoFieldErrors = tradingFieldErrors("limit", "fixed", autoTrigger, autoQty, tradeStock ? maxAShareOrderQuantity(tradeStock.category) : undefined);
+  const autoFieldErrors = tradingFieldErrors("limit", "fixed", autoTrigger, autoQty);
   const visibleAutoErrors: TradingFieldErrors = { ...autoSubmittedErrors };
   if (touched.has("autoPrice")) visibleAutoErrors.price = autoFieldErrors.price;
   if (touched.has("autoQuantity")) visibleAutoErrors.quantity = autoFieldErrors.quantity ?? autoSubmittedErrors.quantity;
@@ -106,7 +105,7 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
       const stock = activeSetup.stocks.find((candidate) => candidate.code === tradeCode);
       if (!stock) throw new Error(`缺少股票 ${tradeCode} 的 A 股规则配置`);
       field = "quantity";
-      validateAShareQuantity(side, qty, sellable, maxAShareOrderQuantity(stock.category, orderKind === "market"));
+      validateAShareQuantity(side, qty, sellable);
       setSubmittedErrors({});
       return buildPlayerOrderIntent(tradeCode, side, qty, orderKind, priceChoice, priceText);
     } catch (error) {
@@ -169,7 +168,7 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
       const stock = activeSetup.stocks.find((candidate) => candidate.code === tradeCode);
       if (!stock) throw new Error(`缺少股票 ${tradeCode} 的 A 股规则配置`);
       field = "quantity";
-      validateAShareQuantity(side, qty, sellable, maxAShareOrderQuantity(stock.category));
+      validateAShareQuantity(side, qty, sellable);
       setAutoSubmittedErrors({});
     } catch (error) {
       setAutoSubmittedErrors({ [field]: error instanceof Error ? error.message : String(error) });

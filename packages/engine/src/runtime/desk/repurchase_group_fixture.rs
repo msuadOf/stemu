@@ -70,6 +70,8 @@ impl SourceDesk {
             .apply_ops(
                 self.state.cur_tick,
                 vec![DeskIn::Place {
+                    player_order: false,
+                    motive: None,
                     owner: (0, 0),
                     side: Side::Sell,
                     price: RoutedPrice::Fixed(price),

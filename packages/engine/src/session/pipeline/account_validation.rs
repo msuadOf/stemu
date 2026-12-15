@@ -763,7 +763,10 @@ impl AccountValidationState {
         stock: StockValidation,
         place: &UnkeyedEnvelopeDraft,
     ) -> Result<Result<PreparedReservation, RejectionReason>, StepFatal> {
-        if place.qty == 0 || place.qty > stock.category.max_order_qty(place.is_market()) {
+        if place.qty == 0
+            || (place.account != AccountId(0)
+                && place.qty > stock.category.max_order_qty(place.is_market()))
+        {
             return Ok(Err(RejectionReason::InvalidQuantity));
         }
         let existing_budget = self

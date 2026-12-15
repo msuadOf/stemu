@@ -3,7 +3,7 @@ import { test } from "vitest";
 import { QuickTrading, fractionLots, pickBookDraft, buyingCapacity, applyFeeRate, tradingSecond } from "./quick-trading.ts";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 import type { Snapshot, Intent } from "../types/engine.ts";
-import { maxAShareOrderQuantity } from "../utils/trade-input.ts";
+
 function snapshot(tick = 0): Snapshot {
   return { tick, seq: tick, day: 0, phase: "Continuous", mirror_origin: { authority_epoch: 1, install_sequence: 2, source_tick: tick, source_generation: 0, day_end_stage: "tick", non_tick_revision: 0, mirror_phase: "Continuous" }, markets: {
     "600101": { last_price: "1000", last_close: "1000", best_bid: "999", best_ask: "1000", bids: [["999", 100], ["998", 200]], asks: [["1000", 100], ["1001", 250]] },
@@ -27,10 +27,10 @@ test("游戏秒只累计存在的竞价阶段，自定义局跨日不会让自�
     current = snapshot(setup.ticks_per_day + 9); await trading.advance(current); assert.equal(submitted.length, 1);
   }
 });
-test("买入整手能力同时受可用资金与证券类别单笔股数上限约束", { timeout: 10000 }, () => {
+test("玩家单笔能力按资金、可卖股份和委托字段范围计算", { timeout: 10000 }, () => {
   const base = snapshot();
   const current: Snapshot = { ...base, accounts: { ...base.accounts, 0: {
-    ...base.accounts[0]!, cash: DEFAULT_SETUP.config.starting_cash,
+    ...base.accounts[0]!, cash: "10000000000",
     positions: {
       ...base.accounts[0]!.positions,
       "600101": { ...base.accounts[0]!.positions["600101"]!, qty: 2_000_000 },
@@ -39,14 +39,14 @@ test("买入整手能力同时受可用资金与证券类别单笔股数上限�
   } } };
   current.markets["300260"] = { last_price: "3680", last_close: "3680", best_bid: "3679", best_ask: "3680", bids: [], asks: [] };
   const trading = new QuickTrading({ setup: () => DEFAULT_SETUP, snapshot: () => current, autoAllowed: () => true, submit: async () => {} });
-  assert.equal(trading.capacity("600101", "Buy"), 10_000n);
-  assert.equal(trading.capacity("300260", "Buy"), 3_000n);
-  assert.equal(trading.capacity("600101", "Sell"), 10_000n);
-  assert.equal(trading.capacity("300260", "Sell"), 3_000n);
+  assert.equal(trading.capacity("600101", "Buy"), buyingCapacity("10000000000", "1000", DEFAULT_SETUP.config));
+  assert.equal(trading.capacity("300260", "Buy"), buyingCapacity("10000000000", "3680", DEFAULT_SETUP.config));
+  assert.equal(trading.capacity("600101", "Sell"), 19_998n);
+  assert.equal(trading.capacity("300260", "Sell"), 20_000n);
   trading.edit("300260", "Buy", { orderKind: "market" });
-  assert.equal(trading.capacity("300260", "Buy"), 1_500n);
+  assert.equal(trading.capacity("300260", "Buy"), buyingCapacity("10000000000", "4416", DEFAULT_SETUP.config));
   trading.edit("300260", "Sell", { orderKind: "market" });
-  assert.equal(trading.capacity("300260", "Sell"), 1_500n);
+  assert.equal(trading.capacity("300260", "Sell"), 20_000n);
 });
 test("比例舍尾保留零手，买入能力含费用与预留资金", { timeout: 10000 }, () => {
   assert.equal(fractionLots(1n, 2), 0n);
@@ -145,8 +145,8 @@ test("面板与跨股可买能力共用扣除pending的精确分现金，失败�
   const submitting = trading.submit("600101", "Buy");
   assert.equal(trading.availableCash(), "9007199254640369");
   const affordableLots = buyingCapacity(trading.availableCash(), "2000", DEFAULT_SETUP.config);
-  const mainBoardLimitLots = BigInt(maxAShareOrderQuantity("MainBoard") / 100);
-  assert.equal(trading.capacity("002156", "Buy"), affordableLots < mainBoardLimitLots ? affordableLots : mainBoardLimitLots);
+  const protocolLots = 0xffff_ffffn / 100n;
+  assert.equal(trading.capacity("002156", "Buy"), affordableLots < protocolLots ? affordableLots : protocolLots);
   reject(new Error("提交失败")); assert.equal(await submitting, false);
   assert.equal(trading.availableCash(), "9007199254740870");
 });
@@ -168,4 +168,52 @@ test("暂停确认发生在提交等待期间，剩余到期自动任务不会�
   const advancing = trading.advance(current); running = false; release(); await advancing;
   assert.equal(submitted.length, 1);
   assert.equal(trading.jobs().every(job => job.enabled), true);
+});
+
+test("倍率按游戏秒提交独立委托，同一秒只触发一轮", async () => {
+  for (const multiplier of [2, 3, 4, 5, 8]) {
+    const f = fixture();
+    f.trading.edit("600101", "Buy", { quantityText: "10", multiplier });
+    f.trading.toggleAuto("600101", "Buy");
+    for (const tick of [1, 1, 2]) {
+      const next = snapshot(tick);
+      next.accounts[0]!.cash = "10000000";
+      await f.update(next);
+      assert.equal(f.submitted.length, tick * multiplier);
+      for (const order of f.submitted) assert.deepEqual(order, { PlaceLimit: { code: "600101", side: "Buy", price: { Fixed: "1000" }, qty: 1000 } });
+    }
+  }
+});
+
+test("倍率每笔单独预留资金和可卖股，余额不足保留已提交部分", async () => {
+  const f = fixture();
+  for (const side of ["Buy", "Sell"] as const) {
+    f.trading.edit("600101", side, { multiplier: 3 });
+    f.trading.toggleAuto("600101", side);
+  }
+  await f.update(snapshot(1));
+  assert.equal(f.submitted.length, 2);
+  assert.match(f.trading.status("600101", "Buy"), /资金不足/);
+  assert.match(f.trading.status("600101", "Sell"), /可卖数量不足/);
+});
+
+test("同秒拆单先发出整批，不等上一笔返回；失败只退回该笔预留", async () => {
+  const current = snapshot();
+  current.accounts[0]!.cash = "1000000";
+  const pending: Array<{ resolve(): void; reject(e: Error): void }> = [];
+  const trading = new QuickTrading({ setup: () => DEFAULT_SETUP, snapshot: () => current, autoAllowed: () => true,
+    submit: () => new Promise<void>((resolve, reject) => pending.push({ resolve, reject })) });
+  trading.edit("600101", "Buy", { multiplier: 3 });
+  trading.toggleAuto("600101", "Buy");
+  current.tick = 1;
+  const sending = trading.advance(current);
+  assert.equal(pending.length, 3);
+  assert.equal(trading.availableCash(), "698497");
+  pending[2]!.resolve();
+  pending[1]!.reject(new Error("入队失败"));
+  pending[0]!.resolve();
+  await sending;
+  assert.equal(trading.availableCash(), "798998");
+  assert.match(trading.status("600101", "Buy"), /入队失败/);
+  assert.equal(trading.busy("600101", "Buy"), false);
 });

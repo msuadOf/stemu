@@ -78,7 +78,8 @@ fn split_session_on(
     let template = payment_session(CashDividendTaxMode::Exempt);
     let mut setup = template.state.setup.clone();
     setup.start_date = date(start);
-    let session = GameSession::new_with_runtime_groups(setup, 7, 3).unwrap();
+    let mut session = GameSession::new_with_runtime_groups(setup, 7, 3).unwrap();
+    super::stock_opening_runtime_tests::prepare_observer(&mut session);
     let mut saved = session.save().unwrap();
     let capital = session
         .company_system()
@@ -159,6 +160,14 @@ fn native_split_and_consolidation_restore_first_sale_and_real_close() {
             .position(&StockId(0))
             .unwrap()
             .invested_cents();
+        let entry = session
+            .state
+            .retail_experience
+            .get(&AccountId(2))
+            .unwrap()
+            .stocks[&StockId(0)]
+            .entry_reference_price
+            .unwrap();
         session.end_civil_day().unwrap();
         let shares = if direction == ShareSplitDirection::Split {
             400
@@ -192,7 +201,15 @@ fn native_split_and_consolidation_restore_first_sale_and_real_close() {
         let experience = session.state.retail_experience.get(&AccountId(2)).unwrap();
         assert_eq!(
             experience.stocks[&StockId(0)].entry_reference_price,
-            Some(Money::from_cents(reference))
+            Some(
+                entry
+                    .apply_rate(if direction == ShareSplitDirection::Split {
+                        0.5
+                    } else {
+                        2.0
+                    })
+                    .unwrap()
+            )
         );
         assert_eq!(
             experience.feedback.stocks[&StockId(0)]

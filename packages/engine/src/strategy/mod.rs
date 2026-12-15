@@ -14,6 +14,8 @@ mod hot;
 mod institution;
 mod institution_experience_policy;
 mod momentum;
+mod opening;
+pub(crate) use opening::OpeningEstimate;
 mod params;
 mod profile;
 mod retail;

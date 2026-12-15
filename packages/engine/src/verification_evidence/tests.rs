@@ -1234,6 +1234,7 @@ fn every_runtime_integer_projection_uses_canonical_decimal_strings() {
             imbalance: u64::MAX,
         },
         Event::AuctionCompleted {
+            opening_book: None,
             seq: u64::MAX,
             tick: u64::MAX,
             phase: TradingPhase::ClosingAuction,

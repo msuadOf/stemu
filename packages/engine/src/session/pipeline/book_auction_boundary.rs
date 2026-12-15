@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug)]
 pub(super) struct BookAuctionSummary {
+    pub(super) opening_book: Option<crate::session::OpeningBook>,
     pub(super) indicative_price: Option<Money>,
     pub(super) matched_volume: u64,
     pub(super) imbalance: u64,
@@ -37,6 +38,18 @@ pub(super) fn finish_book_auction(
         .map_err(|error| invariant(&error.to_string()))?;
     let mut output = BookAuctionFinish {
         summary: BookAuctionSummary {
+            opening_book: selection
+                .filter(|_| complete && !closing)
+                .map(|(price, _)| {
+                    crate::session::OpeningBook::capture(
+                        market.last_close(),
+                        Some(price),
+                        market
+                            .book()
+                            .resting_order_refs()
+                            .map(|o| (o.side, o.price, u64::from(o.qty))),
+                    )
+                }),
             indicative_price: selection.map(|item| item.0),
             matched_volume: selection.map_or(0, |item| item.1),
             imbalance,

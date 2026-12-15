@@ -481,6 +481,19 @@ impl GameSession {
                         reason: Termination::DayEnd,
                     });
                 }
+                DeskCausalKind::SelfCross { order, owner, qty } => {
+                    if drain || qty == 0 {
+                        return Err(fail("SelfCross 必须来自本拍非空自成交撤销量".to_owned()));
+                    }
+                    let (order, account) = identity(order, owner)?;
+                    kinds.push(CausalFactKind::Terminated {
+                        order,
+                        account,
+                        code,
+                        qty,
+                        reason: Termination::SelfCross,
+                    });
+                }
                 DeskCausalKind::MarketRemainder { order, owner, qty } => {
                     if drain || qty == 0 {
                         return Err(fail("MarketRemainder 必须来自本拍非空市价余量".to_owned()));

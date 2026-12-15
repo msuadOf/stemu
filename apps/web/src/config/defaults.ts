@@ -113,7 +113,7 @@ export const DEFAULT_SETUP: SessionSetup = {
   t1_enabled: true,
   float_allocation: {
     between_kinds: { Percentage: { retail: 0.45, inst: 0.53, hot: 0.02 } },
-    within_kind: "EqualPercentage",
+    within_kind: "Random",
   },
   start_date: "2030-01-01",
   simulation_policy_id: "a-share-simulation",

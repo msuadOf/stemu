@@ -22,6 +22,7 @@ pub enum Termination {
     Expired,
     DayEnd,
     MarketRemainder,
+    SelfCross,
     Aborted,
 }
 

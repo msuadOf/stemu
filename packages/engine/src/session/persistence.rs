@@ -2449,7 +2449,8 @@ pub(super) fn validate_saved_order_state(
             let original_qty = order.original_qty;
             if !session.state.accounts.contains_key(&order.owner)
                 || order.qty == 0
-                || original_qty > stock.category.max_order_qty(false)
+                || (order.owner != AccountId(0)
+                    && original_qty > stock.category.max_order_qty(false))
                 || order.filled_value.cents() < 0
                 || order
                     .filled_qty

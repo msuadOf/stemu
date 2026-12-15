@@ -443,6 +443,83 @@ pub enum TradingPhase {
     Continuous,
 }
 
+/// 开盘清算前仍有效的一笔委托，filled 为本次清算实际成交股数。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct OpeningOrder {
+    pub account: Option<AccountId>,
+    pub side: Side,
+    pub limit: Money,
+    pub qty: u32,
+    pub filled: u32,
+    pub category: String,
+    pub motive: String,
+}
+
+/// 清算前有效限价单按参考价、开盘价分别累计的可参与数量（股），不代表实际成交。
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct OpeningBook {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub orders: Option<Vec<OpeningOrder>>,
+    pub reference: Money,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub buy_at_reference: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub sell_at_reference: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub buy_at_open: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub sell_at_open: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub largest_buy_at_open: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub largest_sell_at_open: u64,
+}
+
+impl OpeningBook {
+    pub(crate) fn capture(
+        reference: Money,
+        open: Option<Money>,
+        orders: impl Iterator<Item = (Side, Money, u64)>,
+    ) -> Self {
+        let mut book = Self {
+            reference,
+            ..Self::default()
+        };
+        for (side, limit, qty) in orders {
+            match side {
+                Side::Buy => {
+                    if limit >= reference {
+                        book.buy_at_reference += qty;
+                    }
+                    if open.is_some_and(|price| limit >= price) {
+                        book.buy_at_open += qty;
+                        book.largest_buy_at_open = book.largest_buy_at_open.max(qty);
+                    }
+                }
+                Side::Sell => {
+                    if limit <= reference {
+                        book.sell_at_reference += qty;
+                    }
+                    if open.is_some_and(|price| limit <= price) {
+                        book.sell_at_open += qty;
+                        book.largest_sell_at_open = book.largest_sell_at_open.max(qty);
+                    }
+                }
+            }
+        }
+        book
+    }
+}
+
 /// 增量事件（带单调 seq）。非错误类型：运行期失败（意图被拒/结算失败/V 失败）
 /// 进事件流供前端呈现，不中断 tick 循环（铁律二：显式可见，不静默丢弃）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -491,6 +568,9 @@ pub enum Event {
         phase: TradingPhase,
         code: StockId,
         clearing_price: Option<Money>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        opening_book: Option<OpeningBook>,
         #[serde(with = "crate::orderbook::js_safe_u64")]
         #[ts(type = "number")]
         matched_volume: u64,
@@ -3349,15 +3429,24 @@ impl GameSession {
                 .stocks
                 .id(&spec.code.0)
                 .expect("流通盘分配的股票必须已入目录");
-            let price = spec.initial_price;
             let allocation = self.state.setup.float_allocation.clone();
             let alloc = self.split_float(spec.float_shares, &npc_ids, &allocation);
+            let costs =
+                initial_allocation::OpeningCosts::new(&self.state.candle_book.histories()[&code]);
+            // 独立抽样，不改变后续股票的分配或盘中决策序列。
+            let mut rng = SplitMix64::new(self.state.seed ^ stock_code_hash(&spec.code));
             for (id, qty) in alloc {
-                if qty > 0 {
-                    if let Some(acc) = self.state.accounts.get_mut(&id) {
-                        acc.grant_position(code, qty, price)?;
-                    }
+                if qty == 0 {
+                    continue;
                 }
+                let acc = self.state.accounts.get_mut(&id).expect("分配对象已入册");
+                let strategy = acc
+                    .strategy()
+                    .expect("持仓 NPC 已装配策略")
+                    .production_state()
+                    .expect("开局已验证 NPC 策略");
+                let cost = costs.sample(&strategy, qty, self.state.setup.ticks_per_day, &mut rng);
+                acc.grant_position(code, qty, cost)?;
             }
         }
         Ok(())

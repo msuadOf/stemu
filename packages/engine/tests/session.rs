@@ -601,7 +601,7 @@ fn formal_session_setup_enforces_a_share_baseline_and_category_limits() {
 }
 
 #[test]
-fn chinext_enforces_limit_and_market_order_quantity_caps() {
+fn chinext_player_can_exceed_exchange_order_size() {
     let mut setup = sample_setup();
     setup.stocks[0].code = StockCode("300101".to_string());
     setup.stocks[0].exchange = StockExchange::Shenzhen;
@@ -616,54 +616,38 @@ fn chinext_enforces_limit_and_market_order_quantity_caps() {
     setup.stocks[0].limit_pct = 0.20;
     let code = sid();
 
-    for (intent, should_reject) in [
-        (
-            engine::Intent::PlaceLimit {
-                code,
-                side: engine::Side::Buy,
-                price: LimitPrice::Fixed(Money::from_cents(1000)),
-                qty: 300_000,
-            },
-            false,
-        ),
-        (
-            engine::Intent::PlaceLimit {
-                code,
-                side: engine::Side::Buy,
-                price: LimitPrice::Fixed(Money::from_cents(1000)),
-                qty: 300_100,
-            },
-            true,
-        ),
-        (
-            engine::Intent::PlaceMarket {
-                code,
-                side: engine::Side::Buy,
-                qty: 150_000,
-            },
-            false,
-        ),
-        (
-            engine::Intent::PlaceMarket {
-                code,
-                side: engine::Side::Buy,
-                qty: 150_100,
-            },
-            true,
-        ),
-    ] {
+    for qty in [300_000, 300_100] {
         let mut session = GameSession::new(setup.clone(), 42).unwrap();
+        let intent = engine::Intent::PlaceLimit {
+            code,
+            side: engine::Side::Buy,
+            price: LimitPrice::Fixed(Money::from_cents(1000)),
+            qty,
+        };
         session.enqueue_player_intent(AccountId(0), intent).unwrap();
-        let rejected = session.step().expect("healthy step").iter().any(|event| {
-            matches!(
-                event,
-                Event::IntentRejected {
-                    reason: RejectionReason::InvalidQuantity,
-                    ..
-                }
-            )
-        });
-        assert_eq!(rejected, should_reject);
+        let events = session.step().unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, Event::OrderAccepted { remaining_qty, .. } if *remaining_qty == qty)
+        ));
+        let save = session.save().unwrap();
+        let restored = GameSession::restore(&save).unwrap();
+        assert_eq!(
+            restored.snapshot().markets[&code].bids,
+            vec![(Money::from_cents(1000), u64::from(qty))]
+        );
+    }
+    for qty in [150_000, 150_100] {
+        let mut session = GameSession::new(setup.clone(), 42).unwrap();
+        let intent = engine::Intent::PlaceMarket {
+            code,
+            side: engine::Side::Buy,
+            qty,
+        };
+        session.enqueue_player_intent(AccountId(0), intent).unwrap();
+        let events = session.step().unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, Event::OrderCanceled { remaining_qty, .. } if *remaining_qty == qty)
+        ));
     }
 }
 
@@ -3026,18 +3010,39 @@ fn seed_float_random_class_equal_within_is_deterministic() {
 }
 
 #[test]
-fn seed_float_cost_is_initial_price() {
-    let s = GameSession::new(float_setup(1_000_000), 42).unwrap();
-    // 任一有持仓的 NPC：cost_price == initial_price(1000分)、t1_locked==0
+fn seed_float_cost_uses_each_holders_prehistory_without_locking_shares() {
+    let mut setup = float_setup(1_000_000);
+    setup.npcs.retail_count = 128;
+    let s = GameSession::new(setup.clone(), 42).unwrap();
+    let same = GameSession::new(setup, 42).unwrap();
     let code = sid();
-    let holder = (1..s.account_count() as u64)
-        .filter_map(|id| s.account(AccountId(id)))
-        .find(|a| a.positions().contains_key(&code))
-        .expect("至少一个 NPC 应持有仓位");
-    let p = holder.positions().get(&code).unwrap();
-    assert_eq!(p.cost_price().unwrap().cents(), 1000);
-    assert_eq!(p.t1_locked(), 0);
-    assert_eq!(p.invested_cents(), (p.qty() as i64) * 1000);
+    let snapshot = s.snapshot();
+    let history = &snapshot.daily_candles[&code];
+    let mut costs = std::collections::BTreeSet::new();
+    for id in 1..s.account_count() as u64 {
+        let account = s.account(AccountId(id)).unwrap();
+        let Some(p) = account.positions().get(&code) else {
+            continue;
+        };
+        let price = p.cost_price().unwrap();
+        let closes = history
+            .iter()
+            .filter(|day| day.volume > 0)
+            .map(|day| day.close);
+        let range = closes.clone().min().unwrap()..=closes.max().unwrap();
+        assert!(
+            range.contains(&price),
+            "换手后的加权成本必须落在有成交的历史收盘价范围内"
+        );
+        assert_eq!(
+            same.account(AccountId(id)).unwrap().cost_price(&code),
+            Some(price)
+        );
+        assert_eq!(p.t1_locked(), 0);
+        assert_eq!(p.invested_cents(), i64::from(p.qty()) * price.cents());
+        costs.insert(price.cents());
+    }
+    assert!(costs.len() > 1, "不同持有人不应统一按昨收建仓");
 }
 
 #[test]
@@ -3281,6 +3286,77 @@ fn formal_session_rejects_zero_total_shares_even_when_float_is_zero() {
 }
 
 // 初始持仓市场转活集成测试（分配后 step 出 Trade）+ FloatAllocation 导出。
+
+#[test]
+fn autonomous_opening_clears_real_orders_without_player_or_injected_liquidity() {
+    let mut setup = large_retail_account_setup(400);
+    setup.auction_ticks = 30;
+    setup.npcs.inst_count = 0;
+    setup.npcs.hot_count = 0;
+    setup.float_allocation = engine::FloatAllocation::class_percentages(
+        1.0,
+        0.0,
+        0.0,
+        engine::WithinKindDistribution::Random,
+    );
+    setup.strategy_params.retail.arrival_rate = 1.0;
+    let mut game = GameSession::new(setup, 42).unwrap();
+    let mut traded = std::collections::BTreeMap::new();
+    let mut quotes = std::collections::BTreeMap::new();
+    let mut completions = 0;
+    for _ in 0..30 {
+        for event in game.step().unwrap() {
+            if let Event::AuctionCompleted { matched_volume, .. } = &event {
+                let wire = serde_json::to_value(&event).unwrap();
+                let book = &wire["AuctionCompleted"]["opening_book"];
+                assert_eq!(book["reference"], "1000");
+                let orders = book["orders"].as_array().expect("开盘复盘必须保留逐单决策");
+                for side in ["Buy", "Sell"] {
+                    let mut filled = 0;
+                    for order in orders.iter().filter(|o| o["side"] == side) {
+                        assert!(order["account"].is_string());
+                        assert!(order["motive"].is_string());
+                        let qty = order["filled"].as_u64().unwrap();
+                        assert!(qty <= order["qty"].as_u64().unwrap());
+                        filled += qty;
+                    }
+                    assert_eq!(filled, *matched_volume);
+                }
+                assert!(book["buy_at_open"].as_u64().unwrap() >= *matched_volume);
+                assert!(book["sell_at_open"].as_u64().unwrap() >= *matched_volume);
+                completions += 1;
+            }
+            if let Event::OrderAccepted { code, price, .. } = &event {
+                quotes
+                    .entry(*code)
+                    .or_insert_with(std::collections::BTreeSet::new)
+                    .insert(price.cents());
+            }
+            if let Event::Trade {
+                code,
+                qty,
+                maker,
+                taker,
+                ..
+            } = event
+            {
+                assert_ne!(maker, AccountId(0));
+                assert_ne!(taker, AccountId(0));
+                *traded.entry(code).or_insert(0u64) += u64::from(qty);
+            }
+        }
+    }
+    assert_eq!(completions, 5);
+    assert!(
+        quotes.values().any(|levels| levels.len() > 3),
+        "异质散户的竞价报价不应局限在昨收及相邻两档：{quotes:?}"
+    );
+    assert!(!traded.is_empty(), "有独立买卖意愿的开盘场景应当能自主成交");
+    let snapshot = game.snapshot();
+    for (code, candle) in &snapshot.active_daily_candles {
+        assert_eq!(candle.volume, traded.get(code).copied().unwrap_or(0));
+    }
+}
 
 #[test]
 fn allocated_market_produces_trades() {
@@ -5976,4 +6052,35 @@ fn zz_probe_s7_events() {
     for event in &events {
         eprintln!("PROBE s7 event: {event:?}");
     }
+}
+
+#[test]
+fn opening_institution_plans_do_not_all_copy_previous_close() {
+    let mut setup = large_retail_account_setup(400);
+    setup.auction_ticks = 30;
+    setup.npcs.hot_count = 0;
+    setup.float_allocation = engine::FloatAllocation::class_percentages(
+        0.45,
+        0.55,
+        0.0,
+        engine::WithinKindDistribution::Random,
+    );
+    let reference = setup.stocks[0].initial_price;
+    assert!(setup.stocks.iter().all(|s| s.initial_price == reference));
+    let mut game = GameSession::new(setup, 7).unwrap();
+    let mut quotes = Vec::new();
+    for _ in 0..30 {
+        for event in game.step().unwrap() {
+            if let Event::OrderAccepted { account, price, .. } = event {
+                if account.0 > 400 {
+                    quotes.push(price);
+                }
+            }
+        }
+    }
+    assert!(!quotes.is_empty(), "场景应有机构申报");
+    assert!(
+        quotes.iter().any(|price| *price != reference),
+        "机构开盘申报全部照抄昨收：{quotes:?}"
+    );
 }

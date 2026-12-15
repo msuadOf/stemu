@@ -154,7 +154,7 @@ export type CodedEventStableKey = {
 export type CodedEvent =
   | { readonly Trade: { readonly seq: number; readonly code: string; readonly price: Money; readonly qty: number; readonly maker: AccountId; readonly taker: AccountId } }
   | { readonly AuctionTick: { readonly seq: number; readonly tick: number; readonly phase: TradingPhase; readonly code: string; readonly indicative_price: Money | null; readonly matched_volume: number; readonly imbalance: number } }
-  | { readonly AuctionCompleted: { readonly seq: number; readonly tick: number; readonly phase: TradingPhase; readonly code: string; readonly clearing_price: Money | null; readonly matched_volume: number } }
+  | { readonly AuctionCompleted: { readonly seq: number; readonly tick: number; readonly phase: TradingPhase; readonly code: string; readonly clearing_price: Money | null; readonly opening_book?: import("../../types/generated/OpeningBook.ts").OpeningBook; readonly matched_volume: number } }
   | { readonly PriceTick: { readonly seq: number; readonly tick: number; readonly code: string; readonly last_price: Money; readonly daily_candle: DailyCandle; readonly bids: Array<[Money, number]>; readonly asks: Array<[Money, number]> } }
   | { readonly DayBoundary: { readonly seq: number; readonly day: number; readonly closed_daily_candles: Readonly<Record<string, DailyCandle>> } }
   | { readonly CivilDateAdvanced: { readonly seq: number; readonly settled_date: string; readonly next_date: string; readonly next_status: DayStatus } }

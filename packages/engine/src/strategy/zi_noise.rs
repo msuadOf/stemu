@@ -75,7 +75,7 @@ impl ZiNoiseStrategy {
             return;
         }
         decision.intents =
-            retail_position_decision_to_intents(&data, &position, market, own, config);
+            retail_position_decision_to_intents(&data, &position, market, own, config, None);
         decision.reviewed_stocks = position.code.iter().cloned().collect();
         decision.position_decision = Some(position);
     }
@@ -201,7 +201,7 @@ impl Strategy for ZiNoiseStrategy {
                 );
                 StrategyDecision {
                     intents: retail_position_decision_to_intents(
-                        &data, &decision, market, own, config,
+                        &data, &decision, market, own, config, None,
                     ),
                     reviewed_stocks: decision.code.into_iter().collect(),
                     position_decision: Some(decision),
@@ -243,7 +243,7 @@ impl Strategy for ZiNoiseStrategy {
                 );
                 StrategyDecision {
                     intents: retail_position_decision_to_intents(
-                        &data, &decision, market, own, config,
+                        &data, &decision, market, own, config, None,
                     ),
                     reviewed_stocks: decision.code.into_iter().collect(),
                     position_decision: Some(decision),
@@ -283,6 +283,7 @@ pub(crate) fn retail_position_decision_to_intents(
     market: &MarketView,
     own: &SelfView,
     config: &GameConfig,
+    opening: Option<OpeningEstimate>,
 ) -> Vec<Intent> {
     let Some(code) = decision.code.as_ref() else {
         return Vec::new();
@@ -293,21 +294,56 @@ pub(crate) fn retail_position_decision_to_intents(
             code.0
         );
     };
+    // 调仓、止盈按观察价等待。主动单愿意多让一个最小价位（A 股一分），
+    // 避免薄盘口里把未成交余量直接挂到涨跌停。最终按受理时的价格笼子校验。
+    use crate::behavior::DecisionReason;
+    let patient = matches!(
+        decision.reason,
+        DecisionReason::PersonalAnalysis
+            | DecisionReason::TakeProfit
+            | DecisionReason::BreakEvenRelief
+            | DecisionReason::Pullback
+    );
+    let limit = if let Some(estimate) = opening {
+        estimate.quote(
+            stock,
+            decision.executable_delta_shares.signum(),
+            patient,
+            strategy.chase_prob,
+        )
+    } else {
+        // 追势倾向越强，报价越快跟随最新成交。首个完整分钟之前只用现价。
+        let last = stock.last_price.cents();
+        let reference = match stock.recent_market_minute_prices.last() {
+            Some(close) => {
+                let movement = Money::from_cents(last - close.cents());
+                close.cents()
+                    + movement
+                        .apply_rate(strategy.chase_prob)
+                        .expect("合法价格之差按追势概率缩放不会溢出")
+                        .cents()
+            }
+            None => last,
+        };
+        let concession = i64::from(!patient);
+        if decision.executable_delta_shares > 0 {
+            Money::from_cents(reference + concession).min(stock.max_buy_price)
+        } else {
+            Money::from_cents(reference - concession).max(stock.min_sell_price)
+        }
+    };
     if decision.executable_delta_shares > 0 {
         let desired = u32::try_from(decision.executable_delta_shares)
             .unwrap_or(u32::MAX)
             .min(strategy.order_size_mean);
-        return affordable_buy_qty(desired, stock.daily_upper_limit, own.cash, config).map_or_else(
-            Vec::new,
-            |qty| {
-                vec![Intent::PlaceLimit {
-                    code: *code,
-                    side: Side::Buy,
-                    price: LimitPrice::Highest,
-                    qty,
-                }]
-            },
-        );
+        return affordable_buy_qty(desired, limit, own.cash, config).map_or_else(Vec::new, |qty| {
+            vec![Intent::PlaceLimit {
+                code: *code,
+                side: Side::Buy,
+                price: LimitPrice::Fixed(limit),
+                qty,
+            }]
+        });
     }
     if decision.executable_delta_shares < 0 {
         let desired = u32::try_from(-i128::from(decision.executable_delta_shares))
@@ -321,7 +357,7 @@ pub(crate) fn retail_position_decision_to_intents(
             vec![Intent::PlaceLimit {
                 code: *code,
                 side: Side::Sell,
-                price: LimitPrice::Lowest,
+                price: LimitPrice::Fixed(limit),
                 qty,
             }]
         });
@@ -364,6 +400,83 @@ mod projection_tests {
         assert_eq!(
             strategy.profile(),
             StrategyProfile::Retail(RetailStyle::DipBuyer)
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn retail_orders_distinguish_waiting_from_urgent_sales_on_an_empty_book() {
+    use crate::behavior::{DecisionReason, PositionAction};
+    let code = StockId(0);
+    let last = Money::from_cents(1000);
+    let market = MarketView {
+        tick: 0,
+        market_minute: 0,
+        stocks: [(
+            code,
+            StockView {
+                last_price: last,
+                best_bid: None,
+                best_ask: None,
+                min_sell_price: Money::from_cents(900),
+                max_buy_price: Money::from_cents(1100),
+                daily_upper_limit: Money::from_cents(1100),
+                recent_prices: vec![],
+                recent_market_minute_prices: vec![],
+                relative_volume: 0.0,
+                order_book_imbalance: 0.0,
+            },
+        )]
+        .into(),
+    };
+    let own = SelfView {
+        cash: Money::from_cents(101_000),
+        positions: [(
+            code,
+            PositionView {
+                qty: 100,
+                sellable_qty: 100,
+                cost_price: Some(last),
+            },
+        )]
+        .into(),
+    };
+    let config = GameConfig::proposed_defaults();
+    let data = StrategyData::retail(1.0, 100, 0.4);
+    for (action, reason, delta, expected) in [
+        (
+            PositionAction::Add,
+            DecisionReason::PersonalAnalysis,
+            100,
+            LimitPrice::Fixed(last),
+        ),
+        (
+            PositionAction::Reduce,
+            DecisionReason::TakeProfit,
+            -100,
+            LimitPrice::Fixed(last),
+        ),
+        (
+            PositionAction::Exit,
+            DecisionReason::PositionRisk,
+            -100,
+            LimitPrice::Fixed(Money::from_cents(999)),
+        ),
+    ] {
+        let decision = PositionDecision {
+            code: Some(code),
+            action,
+            reason,
+            target_position_fraction: 0.0,
+            desired_delta_shares: delta,
+            executable_delta_shares: delta,
+        };
+        let orders =
+            retail_position_decision_to_intents(&data, &decision, &market, &own, &config, None);
+        assert!(
+            matches!(orders.as_slice(), [Intent::PlaceLimit { price, qty: 100, .. }] if *price == expected),
+            "{orders:?}"
         );
     }
 }
