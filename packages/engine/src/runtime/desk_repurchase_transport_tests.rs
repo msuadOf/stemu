@@ -137,6 +137,7 @@ fn state_with_auction(auction_ticks: u64) -> DeskState {
 }
 fn ordinary_sell(price: i64, qty: u32) -> DeskIn {
     DeskIn::Place {
+        player_order: false,
         motive: None,
         owner: SELLER,
         side: Side::Sell,
@@ -644,6 +645,7 @@ fn repurchase_x_transport_08_invalid_source_and_serial_exhaustion_publish_no_com
         let before = state.state_hash();
         let operation = if invalid == 6 {
             DeskIn::Place {
+                player_order: false,
                 motive: None,
                 owner,
                 side: Side::Buy,

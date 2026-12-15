@@ -601,7 +601,7 @@ fn formal_session_setup_enforces_a_share_baseline_and_category_limits() {
 }
 
 #[test]
-fn chinext_enforces_limit_and_market_order_quantity_caps() {
+fn chinext_player_can_exceed_exchange_order_size() {
     let mut setup = sample_setup();
     setup.stocks[0].code = StockCode("300101".to_string());
     setup.stocks[0].exchange = StockExchange::Shenzhen;
@@ -616,54 +616,38 @@ fn chinext_enforces_limit_and_market_order_quantity_caps() {
     setup.stocks[0].limit_pct = 0.20;
     let code = sid();
 
-    for (intent, should_reject) in [
-        (
-            engine::Intent::PlaceLimit {
-                code,
-                side: engine::Side::Buy,
-                price: LimitPrice::Fixed(Money::from_cents(1000)),
-                qty: 300_000,
-            },
-            false,
-        ),
-        (
-            engine::Intent::PlaceLimit {
-                code,
-                side: engine::Side::Buy,
-                price: LimitPrice::Fixed(Money::from_cents(1000)),
-                qty: 300_100,
-            },
-            true,
-        ),
-        (
-            engine::Intent::PlaceMarket {
-                code,
-                side: engine::Side::Buy,
-                qty: 150_000,
-            },
-            false,
-        ),
-        (
-            engine::Intent::PlaceMarket {
-                code,
-                side: engine::Side::Buy,
-                qty: 150_100,
-            },
-            true,
-        ),
-    ] {
+    for qty in [300_000, 300_100] {
         let mut session = GameSession::new(setup.clone(), 42).unwrap();
+        let intent = engine::Intent::PlaceLimit {
+            code,
+            side: engine::Side::Buy,
+            price: LimitPrice::Fixed(Money::from_cents(1000)),
+            qty,
+        };
         session.enqueue_player_intent(AccountId(0), intent).unwrap();
-        let rejected = session.step().expect("healthy step").iter().any(|event| {
-            matches!(
-                event,
-                Event::IntentRejected {
-                    reason: RejectionReason::InvalidQuantity,
-                    ..
-                }
-            )
-        });
-        assert_eq!(rejected, should_reject);
+        let events = session.step().unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, Event::OrderAccepted { remaining_qty, .. } if *remaining_qty == qty)
+        ));
+        let save = session.save().unwrap();
+        let restored = GameSession::restore(&save).unwrap();
+        assert_eq!(
+            restored.snapshot().markets[&code].bids,
+            vec![(Money::from_cents(1000), u64::from(qty))]
+        );
+    }
+    for qty in [150_000, 150_100] {
+        let mut session = GameSession::new(setup.clone(), 42).unwrap();
+        let intent = engine::Intent::PlaceMarket {
+            code,
+            side: engine::Side::Buy,
+            qty,
+        };
+        session.enqueue_player_intent(AccountId(0), intent).unwrap();
+        let events = session.step().unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, Event::OrderCanceled { remaining_qty, .. } if *remaining_qty == qty)
+        ));
     }
 }
 

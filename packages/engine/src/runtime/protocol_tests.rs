@@ -81,6 +81,7 @@ fn desk_batch_mismatch_messages_carry_expected_and_actual() {
 #[test]
 fn desk_in_place_carries_owner_side_price_qty_purse() {
     let op = DeskIn::Place {
+        player_order: false,
         motive: None,
         owner: (3, 42),
         side: Side::Buy,
@@ -91,6 +92,7 @@ fn desk_in_place_carries_owner_side_price_qty_purse() {
         source: super::diagnostics::OperationSource::PlayerExternal,
     };
     let DeskIn::Place {
+        player_order: false,
         motive: None,
         owner,
         side,

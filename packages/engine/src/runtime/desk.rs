@@ -1234,6 +1234,7 @@ impl DeskState {
                         qty,
                         purse,
                         Some(request),
+                        false,
                         None,
                         #[cfg(feature = "simulation-diagnostics")]
                         super::diagnostics::OperationSource::IssuerRepurchase {
@@ -1242,6 +1243,7 @@ impl DeskState {
                     )?;
                 }
                 DeskIn::Place {
+                    player_order,
                     motive,
                     owner,
                     side,
@@ -1259,6 +1261,7 @@ impl DeskState {
                         qty,
                         purse,
                         None,
+                        player_order,
                         motive,
                         #[cfg(feature = "simulation-diagnostics")]
                         source,
@@ -1293,6 +1296,7 @@ impl DeskState {
         qty: u32,
         purse: i64,
         repurchase: Option<super::RepurchaseRequestKey>,
+        player_order: bool,
         motive: Option<super::opening_motive::OpeningMotive>,
         #[cfg(feature = "simulation-diagnostics")] source: super::diagnostics::OperationSource,
     ) -> Result<(), RuntimeError> {
@@ -1344,7 +1348,7 @@ impl DeskState {
                 ),
             });
         }
-        if qty > cap {
+        if !player_order && qty > cap {
             self.reject(
                 owner,
                 side,

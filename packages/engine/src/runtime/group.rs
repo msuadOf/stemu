@@ -165,7 +165,7 @@ pub struct GroupAccount {
     /// 每股当日买入冻结（T+1：日界解冻，非每 tick——批 5 DayEnd 接线）。
     pub frozen_today: InlineVec<u32, 8>,
     /// 每股在途挂单计数（下标=StockIdx；严格所有权口径的诊断面）。
-    pub foreign_active: InlineVec<u16, 8>,
+    pub foreign_active: InlineVec<u32, 8>,
     /// 每股累计买入成交额（i64 分，仅成交额——开仓派生 cost_price 消费）。
     pub invested_cents: InlineVec<i64, 8>,
     /// 每股累计卖出成交额（i64 分，仅成交额）。
@@ -655,7 +655,7 @@ enum GroupUndo {
     Shares {
         local: LocalIdx,
         stock: StockIdx,
-        delta: i32,
+        delta: i64,
     },
     /// 在途登记变动（下单 +1、Closed 落账 −1）。
     ForeignActive {
@@ -667,7 +667,7 @@ enum GroupUndo {
     Frozen {
         local: LocalIdx,
         stock: StockIdx,
-        delta: i32,
+        delta: i64,
     },
     /// attention 重排（decide 后 next_due 前移；`prev`=重排前值）。
     /// Sol 二审修复集 5：不记则失败 tick Abort 后 NPC 已被排到未来，
@@ -1553,7 +1553,7 @@ impl GroupState {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut self.accounts[local as usize])
                         .shares[stock as usize];
-                    *slot = (*slot as i64 - delta as i64) as u32;
+                    *slot = (i64::from(*slot) - delta) as u32;
                 }
                 GroupUndo::ForeignActive {
                     local,
@@ -1562,7 +1562,7 @@ impl GroupState {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut self.accounts[local as usize])
                         .foreign_active[stock as usize];
-                    *slot = (*slot as i32 - delta as i32) as u16;
+                    *slot = (i64::from(*slot) - i64::from(delta)) as u32;
                 }
                 GroupUndo::Frozen {
                     local,
@@ -1571,7 +1571,7 @@ impl GroupState {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut self.accounts[local as usize])
                         .frozen_today[stock as usize];
-                    *slot = (*slot as i64 - delta as i64) as u32;
+                    *slot = (i64::from(*slot) - delta) as u32;
                 }
                 GroupUndo::NextDue { local, prev } => {
                     // Sol 二审修复集 5：回放恢复重排前 due——重跑同 tick
@@ -2528,12 +2528,12 @@ impl GroupState {
                 self.push_undo(GroupUndo::Shares {
                     local,
                     stock,
-                    delta: qty as i32,
+                    delta: i64::from(qty),
                 });
                 self.push_undo(GroupUndo::Frozen {
                     local,
                     stock,
-                    delta: qty as i32,
+                    delta: i64::from(qty),
                 });
             }
             Entity::RefundedShares { local, qty } => {
@@ -2572,7 +2572,7 @@ impl GroupState {
                 self.push_undo(GroupUndo::Shares {
                     local,
                     stock,
-                    delta: qty as i32,
+                    delta: i64::from(qty),
                 });
             }
             Entity::Closed {
@@ -2891,7 +2891,7 @@ impl GroupState {
                     self.push_undo(GroupUndo::Frozen {
                         local,
                         stock: stock as StockIdx,
-                        delta: -(f as i32),
+                        delta: -i64::from(f),
                     });
                 }
             }
@@ -2953,7 +2953,7 @@ impl GroupState {
                 self.push_undo(GroupUndo::Shares {
                     local,
                     stock,
-                    delta: bonus_qty as i32,
+                    delta: i64::from(bonus_qty),
                 });
             }
             AdminRight::WithholdingTax {
@@ -4686,7 +4686,6 @@ impl GroupState {
                 observed_tick: u64,
                 op: PendingOp,
             },
-            #[cfg(feature = "simulation-diagnostics")]
             ExternalOp(PendingOp),
             CancelAll {
                 local: LocalIdx,
@@ -5075,10 +5074,7 @@ impl GroupState {
         // 外部注入计划（玩家意图路由，D2）：并入扣除路径（一次消费即清）。
         let external = std::mem::take(&mut self.external_pending);
         for op in external {
-            #[cfg(feature = "simulation-diagnostics")]
             pendings.push(Pending::ExternalOp(op));
-            #[cfg(not(feature = "simulation-diagnostics"))]
-            pendings.push(Pending::Op(op));
         }
         // D5 终程：外部定向撤单延迟到下单 flush 之后（同批 Place+Cancel
         // 的 desk 到达序——Cancel 须晚于 Place 才能命中）。
@@ -5161,7 +5157,6 @@ impl GroupState {
         for pending in &pendings {
             let p = match pending {
                 Pending::Op(op) | Pending::RetailOp(op, _) | Pending::InstitutionOp(_, op) => *op,
-                #[cfg(feature = "simulation-diagnostics")]
                 Pending::ExternalOp(op) => *op,
                 #[cfg(feature = "simulation-diagnostics")]
                 Pending::ObservedNpcOp { op, .. } => *op,
@@ -5286,6 +5281,7 @@ impl GroupState {
                         delta: 1,
                     });
                     buffers[p.stock as usize].push(DeskIn::Place {
+                        player_order: matches!(pending, Pending::ExternalOp(_)),
                         motive,
                         owner,
                         side: p.side,
@@ -5344,7 +5340,7 @@ impl GroupState {
                     self.push_undo(GroupUndo::Shares {
                         local: p.local,
                         stock: p.stock,
-                        delta: -(p.qty as i32),
+                        delta: -i64::from(p.qty),
                     });
                     self.push_undo(GroupUndo::ForeignActive {
                         local: p.local,
@@ -5364,6 +5360,7 @@ impl GroupState {
                         });
                     }
                     buffers[p.stock as usize].push(DeskIn::Place {
+                        player_order: matches!(pending, Pending::ExternalOp(_)),
                         motive,
                         owner,
                         side: p.side,
@@ -8486,6 +8483,30 @@ mod sol_recheck3_tests {
         );
     }
 
+    #[test]
+    fn active_order_count_survives_u16_boundary_and_rollback() {
+        let mut state = chain_harness(Side::Sell);
+        let count = &mut std::sync::Arc::make_mut(&mut state.accounts[0]).foreign_active[0];
+        *count = u16::MAX.into();
+        *count += 1;
+        state
+            .apply_batch_immediate(
+                batch(
+                    vec![Entity::Closed {
+                        local: 0,
+                        order_serial: 88,
+                    }],
+                    Vec::new(),
+                ),
+                1,
+                0,
+            )
+            .unwrap();
+        assert_eq!(u64::from(state.accounts[0].foreign_active[0]), 65_535);
+        state.rollback();
+        assert_eq!(u64::from(state.accounts[0].foreign_active[0]), 65_536);
+    }
+
     // 3c：Closed 按订单身份关联释放——他单（serial 88）的终结不释放本票
     // （serial 5）；本单的 Closed 正常释放（票+执行腿）。
     #[test]
@@ -9377,7 +9398,7 @@ mod eager_domain_tests {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
                         .shares[*stock as usize];
-                    *slot = (*slot as i64 + *delta as i64) as u32;
+                    *slot = (i64::from(*slot) + *delta) as u32;
                 }
                 GroupUndo::ForeignActive {
                     local,
@@ -9386,7 +9407,7 @@ mod eager_domain_tests {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
                         .foreign_active[*stock as usize];
-                    *slot = (*slot as i32 + *delta as i32) as u16;
+                    *slot = (i64::from(*slot) + i64::from(*delta)) as u32;
                 }
                 GroupUndo::Frozen {
                     local,
@@ -9395,7 +9416,7 @@ mod eager_domain_tests {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
                         .frozen_today[*stock as usize];
-                    *slot = (*slot as i64 + *delta as i64) as u32;
+                    *slot = (i64::from(*slot) + *delta) as u32;
                 }
                 GroupUndo::CostBasis {
                     local,

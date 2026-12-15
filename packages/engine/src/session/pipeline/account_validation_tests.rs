@@ -608,11 +608,11 @@ fn account_validation_rejects_unknown_quantity_cash_and_t1_share_failures_with_t
             ),
             (
                 IntentCandidateKey::player(6),
-                RejectionReason::InvalidQuantity
+                RejectionReason::InsufficientCash
             ),
             (
                 IntentCandidateKey::player(7),
-                RejectionReason::InvalidQuantity
+                RejectionReason::InsufficientCash
             ),
             (
                 IntentCandidateKey::player(8),
@@ -732,7 +732,7 @@ fn account_validation_near_order_id_overflow_is_fatal_before_any_output_is_obser
 }
 
 #[test]
-fn account_validation_quantity_caps_accept_exact_limits_and_reject_the_next_board_lot() {
+fn account_validation_player_can_exceed_board_lot_caps() {
     let account = crate::AccountId(0);
     let main = crate::StockId(0);
     let chinext = crate::StockId(1);
@@ -817,37 +817,9 @@ fn account_validation_quantity_caps_accept_exact_limits_and_reject_the_next_boar
 
     assert_eq!(
         output.accepted().cloned().collect::<Vec<_>>(),
-        vec![
-            IntentCandidateKey::player(0),
-            IntentCandidateKey::player(2),
-            IntentCandidateKey::player(4),
-            IntentCandidateKey::player(6),
-        ]
+        (0..8).map(IntentCandidateKey::player).collect::<Vec<_>>()
     );
-    assert_eq!(
-        output
-            .rejected()
-            .map(|(key, reason)| (key.clone(), reason.clone()))
-            .collect::<Vec<_>>(),
-        vec![
-            (
-                IntentCandidateKey::player(1),
-                RejectionReason::InvalidQuantity
-            ),
-            (
-                IntentCandidateKey::player(3),
-                RejectionReason::InvalidQuantity
-            ),
-            (
-                IntentCandidateKey::player(5),
-                RejectionReason::InvalidQuantity
-            ),
-            (
-                IntentCandidateKey::player(7),
-                RejectionReason::InvalidQuantity
-            ),
-        ]
-    );
+    assert_eq!(output.rejected().count(), 0);
     assert_eq!(
         output
             .drafts()
@@ -856,9 +828,13 @@ fn account_validation_quantity_caps_accept_exact_limits_and_reject_the_next_boar
             .collect::<Vec<_>>(),
         vec![
             (PlaceKind::Limit, 1_000_000, 0),
+            (PlaceKind::Limit, 1_000_100, 1),
             (PlaceKind::Market, 1_000_000, 2),
+            (PlaceKind::Market, 1_000_100, 3),
             (PlaceKind::Limit, 300_000, 4),
+            (PlaceKind::Limit, 300_100, 5),
             (PlaceKind::Market, 150_000, 6),
+            (PlaceKind::Market, 150_100, 7),
         ]
     );
 }

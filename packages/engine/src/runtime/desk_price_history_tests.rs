@@ -290,6 +290,7 @@ fn ex_empty_tick_marks_new_reference_then_real_trade_preserves_old_history() {
             100,
             purse,
             None,
+            false,
             None,
             #[cfg(feature = "simulation-diagnostics")]
             super::super::diagnostics::OperationSource::NonPlayerUnresolved,
@@ -325,6 +326,7 @@ fn group_admission_preserves_fifo_when_later_group_arrives_first() {
     let mut desk = state_with_groups(8, 8, 3, 2, 2);
     begin(&mut desk, 1);
     let place = |owner| DeskIn::Place {
+        player_order: false,
         motive: None,
         owner,
         side: Side::Sell,
@@ -359,6 +361,7 @@ fn one_sided_opening_preserves_unfilled_decision() {
         100,
         0,
         None,
+        false,
         Some(super::super::opening_motive::OpeningMotive::Retail {
             account: crate::AccountId(17),
             style: crate::strategy::RetailStyle::Panic,
