@@ -188,3 +188,18 @@ fn prepared_restore_still_rejects_poisoned_runtime_and_consumes_archive() {
     }
     assert!(prepared.take().is_err());
 }
+
+#[test]
+fn gzip_restore_reads_same_slot_and_rejects_truncation() {
+    let original = save(1);
+    let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    serde_json::to_writer(&mut writer, &original).unwrap();
+    let mut bytes = writer.finish().unwrap();
+    let restored = super::decode_gzip_slot(&bytes).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&original).unwrap(),
+        serde_json::to_vec(&restored).unwrap()
+    );
+    bytes.pop();
+    assert!(super::decode_gzip_slot(&bytes).is_err());
+}

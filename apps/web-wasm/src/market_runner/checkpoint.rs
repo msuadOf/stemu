@@ -263,15 +263,13 @@ pub fn market_archive_take(
                 receipts: R,
                 plans: P,
             }
-            let mut page = BufWriter::with_capacity(64 * 1024, ArchiveChunks(receipts));
-            serde_json::to_writer(
-                &mut page,
+            encode_body(
+                ArchiveChunks(receipts),
                 &HistoryPage {
                     receipts: rows,
                     plans,
                 },
             )?;
-            page.flush().map_err(serde_json::Error::io)?;
         }
         Ok((setup, json_bytes))
     });

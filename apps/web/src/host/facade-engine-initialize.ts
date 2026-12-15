@@ -11,6 +11,7 @@ import { parseWasmWaitDeathLayout, type WasmWaitDeathLayout } from "./wasm-wait-
 
 export interface FacadeEngineGlue extends FacadeSyncInitializer {
   readonly facade_slot_init_for_setup: (setup: unknown, e2eRuntimeGroups?: 2) => void;
+  readonly facade_slot_init_for_restore_gzip?: (bytes: Uint8Array, e2eRuntimeGroups?: 2) => void;
   readonly facade_slot_init_for_restore_json?: (saveJson: string, e2eRuntimeGroups?: 2) => void;
   readonly clear_prepared_restore?: () => void;
   readonly facade_slot_layout: () => FacadeSlotLayout;
@@ -183,13 +184,22 @@ export function createFacadeEngineInitializer(options: {
           const clear = loaded.glue.clear_prepared_restore;
           if (typeof clear !== "function") throw new Error("facade glue 缺少初始档释放接口");
           clearPrepared = clear;
-          if ("compressed" in initialArchive) trace("正在解压日终存档");
-          const archive = "compressed" in initialArchive ? await decompressArchive(initialArchive.compressed)
-            : "json" in initialArchive ? initialArchive.json : JSON.stringify(initialArchive);
-          if (disposed) throw new Error("日终存档解压后实例已 dispose");
-          trace("正在向 Rust 传入日终存档");
-          if (e2eRuntimeGroups === undefined) initializeRestore(archive);
-          else initializeRestore(archive, e2eRuntimeGroups);
+          const initializeGzip = loaded.glue.facade_slot_init_for_restore_gzip;
+          if ("compressed" in initialArchive && initializeGzip) {
+            trace("正在读取日终存档压缩数据");
+            const bytes = new Uint8Array(await initialArchive.compressed.arrayBuffer());
+            if (disposed) throw new Error("读取存档后实例已 dispose");
+            trace("正在由 Rust 流式解压并恢复日终存档");
+            initializeGzip(bytes, e2eRuntimeGroups);
+          } else {
+            // 旧版 glue 只接受 JSON，导入的明文档也走原入口。
+            const archive = "compressed" in initialArchive ? await decompressArchive(initialArchive.compressed)
+              : "json" in initialArchive ? initialArchive.json : JSON.stringify(initialArchive);
+            if (disposed) throw new Error("日终存档解压后实例已 dispose");
+            trace("正在向 Rust 传入日终存档");
+            if (e2eRuntimeGroups === undefined) initializeRestore(archive);
+            else initializeRestore(archive, e2eRuntimeGroups);
+          }
         } else if (e2eRuntimeGroups === undefined) loaded.glue.facade_slot_init_for_setup(setup);
         else loaded.glue.facade_slot_init_for_setup(setup, e2eRuntimeGroups);
         const layout = loaded.glue.facade_slot_layout();

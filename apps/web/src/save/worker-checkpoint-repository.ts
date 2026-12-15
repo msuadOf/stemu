@@ -22,7 +22,8 @@ export function chooseCheckpointWrite(previous: unknown, lease: string, sequence
 
 type ArchiveChunks = Iterable<Uint8Array<ArrayBuffer>>;
 
-async function compress(chunks: ArchiveChunks): Promise<Blob> {
+async function compress(chunks: ArchiveChunks | Blob): Promise<Blob> {
+  if (chunks instanceof Blob) return chunks;
   const source = chunks[Symbol.iterator]();
   const input = new ReadableStream<Uint8Array<ArrayBuffer>>({
     pull(controller) {
@@ -88,10 +89,10 @@ export class WorkerCheckpointRepository {
   close(): Promise<void> { return this.storage.close(); }
 
   // Blob 是 WASM 已完成的 gzip 正文，字节迭代器传入原始 UTF-8 JSON。
-  async writeJson(sequence: bigint, source: ArchiveChunks | Blob, { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">, receipts?: ArchiveChunks): Promise<boolean> {
+  async writeJson(sequence: bigint, source: ArchiveChunks | Blob, { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">, receipts?: ArchiveChunks | Blob): Promise<boolean> {
     let stage = "压缩存档正文";
     try {
-      const compressed = source instanceof Blob ? source : await compress(source);
+      const compressed = await compress(source);
       stage = "压缩日终历史页";
       const receiptTail = receipts && !(Array.isArray(receipts) && receipts.length === 0)
         ? await compress(receipts) : undefined;

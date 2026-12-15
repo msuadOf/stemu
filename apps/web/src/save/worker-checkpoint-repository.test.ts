@@ -288,3 +288,37 @@ test("加载期间另一标签页已换局，旧游标不能重新认领写者�
   assert.equal(await second.writeJson(2n, chunks, slot), true);
   await Promise.all([first.close(), second.close(), stale.close()]);
 });
+
+test("读回 gzip 存档时保留底层流的异常和读取位置", async () => {
+  const failure = new Error("读取历史页失败");
+  const blob = new Blob(["旧存档"]);
+  vi.spyOn(blob, "stream").mockImplementation(() => new ReadableStream({
+    pull(controller) { controller.error(failure); },
+  }));
+  await assert.rejects(decompressArchive(blob), (error: Error) => {
+    assert.equal(error.cause, failure);
+    assert.match(error.message, /读取历史页失败/);
+    assert.match(error.message, /9 字节/);
+    return true;
+  });
+});
+
+test("WASM 压缩的交割页和正文原样写入，归档不依赖浏览器压缩流", async () => {
+  const fake = fakeFactory();
+  const repo = new WorkerCheckpointRepository(fake.factory, "gzip");
+  const pack = async (text: string) => new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  const body = await pack(json);
+  const page = await pack('{"receipts":{},"plans":[]}');
+  await repo.activate();
+  const original = globalThis.CompressionStream;
+  try {
+    globalThis.CompressionStream = class { constructor() { throw new Error("本地压缩流不可用"); } } as unknown as typeof CompressionStream;
+    assert.equal(await repo.writeJson(1n, body, slot, page), true);
+    const stored = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
+    assert.equal(await decompressArchive(stored.receiptTail!), '{"receipts":{},"plans":[]}');
+    assert.equal(await decompressArchive(stored.compressed), json);
+  } finally {
+    globalThis.CompressionStream = original;
+    await repo.close();
+  }
+});
