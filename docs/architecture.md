@@ -43,7 +43,7 @@ LibOS 收件合同：协调者通过 `CoordinatorReceiver::recv_deadline` 使用
 
 WASM 实时订阅通过 TickBatch 逐批交付分时，日结时用 CivilSettlement 交付事件和刷新快照。它沿用 CivilUpdate 的 tick 和 seq 屏障，refresh.intraday 为空。引擎先交接存档候选，再释放已交付的分时。完整 CivilUpdate 仍按原协议携带历史。Web 复用当日已归一化的批次，只在重发时比较内容，日结后断开旧批次引用。
 
-浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed，由 Rust 在序列化正文时通过 flate2 流式生成 gzip，避免 JS 同时持有整份未压缩的 UTF-8 JSON。Worker 将压缩块组成 Blob，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。IndexedDB 快速槽保存最近一次完整日结。Rust 收到匹配的 Durable 回执后，ProtocolSession 释放该日冻结的 SaveSlot，只保留 seq 和已结算自然日供基线查询。此后显式导出按 writer lease 和 seq 取回快速槽正文和历史游标，再按游标读取对应的独立历史页。读取期间市场可以继续推进，换代后不向新局返回旧结果。写入尚未确认或失败时，候选仍由引擎持有。
+浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed，由 Rust 在序列化正文与历史页时分别通过 flate2 流式生成 gzip，避免 JS 同时持有整份未压缩的 UTF-8 JSON。Worker 将压缩块组成 Blob，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。IndexedDB 快速槽保存最近一次完整日结。Rust 收到匹配的 Durable 回执后，ProtocolSession 释放该日冻结的 SaveSlot，只保留 seq 和已结算自然日供基线查询。此后显式导出按 writer lease 和 seq 取回快速槽正文和历史游标，再按游标读取对应的独立历史页。读取期间市场可以继续推进，换代后不向新局返回旧结果。写入尚未确认或失败时，候选仍由引擎持有。
 
 三端共用的 GameSession 在自然日结提交后释放已消费的 World.report_log，只保留最后一个 TickRecord 作为市场提交点。日结失败时保留本日记录供重试。行情查询和交割单使用各自的业务历史，独立运行 World 的诊断工具仍可读取完整报告。
 
@@ -54,6 +54,12 @@ NpcInformationState 的运行态和冻结快照共享同一账户的获知记录
 最新一批归档记录同时包含在恢复正文和压缩尾页 receiptTail 中。下一次日结把前一尾页追加为独立 IndexedDB 记录，快速槽的 receiptPages 只保存系列和页数。旧格式的 Blob 数组在续玩后首次成功日结时迁移。换局首份日结或删除快速槽时，在同一事务中清除旧页。恢复只展开正文，第一次日结重新冻结恢复时的尾页。显式完整导出才合并历史交割单和计划，按账户和计划序号恢复计划顺序。
 
 日 K、公司账簿和 NPC 获知记录仍属于运行态。页面启动只读取启动参数，通过 MessagePort 传递 Blob。引擎 Worker 解压后直接将 JSON 原文交给 Rust 恢复。手动读档和外部导入仍走完整的 SaveSlot 解析。
+
+浏览器继续游戏时只向 WASM 传入快速槽的压缩字节。Rust 通过 MultiGzDecoder 和 serde_json 流式读取，沿用 JSON 导入的拓扑初始化与恢复入口。显式导出需要解压历史页时直接读取流，保留原始读错误。
+
+Server 与 Desktop 共用 native-store。SQLite 的 archive_slots 保存快速槽正文和历史数组行数，archive_history 按槽、字段路径和页号存储日 K、保留交易日、交割、计划、个人获知、经历、信念已消费订单、账簿批次及报告版本。写入只更新发生变化的页。正文、页和选中槽共用事务，复制槽同时复制所有页，删除槽级联清理。加载在同一读事务内恢复完整 SaveSlot，再校验交易和税务引用。旧的完整正文在第一次成功保存时分页。旧版程序无法打开加表后的数据库，回退需使用升级前的数据库副本。
+
+日 K 按页首时间和页内时间二分查找。信念簿只扫描新增失败和退出事件，首次形成新股票信念或恢复时重新按已消费订单去重。游标只用于运行期加速，衰减时钟和个人获知时点仍由原有事实决定。
 
 旧的 `gzip:` 字符串快速槽仍可读取，下一次日结才写入新格式。旧版网页无法读取新格式快速槽，需要回退时先导出 JSON 存档。
 
