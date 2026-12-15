@@ -1,7 +1,10 @@
 //! 权威日 K 的生成、盘中维护与收盘归档。
 
 use super::*;
-use crate::shared_history::AppendOnlyHistory;
+use std::sync::Arc;
+
+// 页长仅决定写时复制的粒度，历史长度无限制。
+const CANDLES_PER_PAGE: usize = 64;
 use std::collections::VecDeque;
 use std::ops::Index;
 
@@ -11,27 +14,36 @@ const TECHNICAL_RECENT_VALID_DAYS: usize = crate::strategy::SMA_LONG_WINDOW;
 /// tick candidate clone 共享旧历史；收盘追加只复制最新 history chunk。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct DailyCandleHistory {
-    candles: AppendOnlyHistory<DailyCandle>,
+    pages: Arc<Vec<Arc<Vec<DailyCandle>>>>,
     traded_count: usize,
     recent_traded: VecDeque<DailyCandle>,
 }
 
 impl DailyCandleHistory {
     pub(super) fn len(&self) -> usize {
-        self.candles.len()
+        self.pages.last().map_or(0, |last| {
+            (self.pages.len() - 1) * CANDLES_PER_PAGE + last.len()
+        })
     }
 
     #[cfg(test)]
     pub(super) fn last(&self) -> Option<&DailyCandle> {
-        self.candles.last()
+        self.pages.last()?.last()
     }
 
     pub(super) fn iter(&self) -> impl ExactSizeIterator<Item = &DailyCandle> {
-        self.candles.iter()
+        (0..self.len()).map(|index| &self[index])
     }
 
     pub(super) fn iter_rev(&self) -> impl ExactSizeIterator<Item = &DailyCandle> {
-        self.candles.iter_rev()
+        (0..self.len()).rev().map(|index| &self[index])
+    }
+
+    pub(super) fn by_time(&self, time: i64) -> Option<&DailyCandle> {
+        let page = self.pages.partition_point(|rows| rows[0].time <= time);
+        let rows = self.pages.get(page.checked_sub(1)?)?;
+        let index = rows.binary_search_by_key(&time, |row| row.time).ok()?;
+        Some(&rows[index])
     }
 
     pub(super) fn recent(&self, count: usize) -> Vec<&DailyCandle> {
@@ -59,7 +71,11 @@ impl DailyCandleHistory {
                 self.recent_traded.pop_front();
             }
         }
-        self.candles.push(candle);
+        let pages = Arc::make_mut(&mut self.pages);
+        match pages.last_mut() {
+            Some(page) if page.len() < CANDLES_PER_PAGE => Arc::make_mut(page).push(candle),
+            _ => pages.push(Arc::new(vec![candle])),
+        }
     }
 }
 
@@ -77,13 +93,13 @@ impl Index<usize> for DailyCandleHistory {
     type Output = DailyCandle;
 
     fn index(&self, index: usize) -> &Self::Output {
-        &self.candles[index]
+        &self.pages[index / CANDLES_PER_PAGE][index % CANDLES_PER_PAGE]
     }
 }
 
 impl serde::Serialize for DailyCandleHistory {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.candles.serialize(serializer)
+        serializer.collect_seq(self.iter())
     }
 }
 
@@ -402,6 +418,14 @@ mod shared_daily_history_tests {
             ..candle
         });
 
+        assert_eq!(candidate.by_time(0), Some(&original[0]));
+        assert_eq!(
+            candidate.by_time(511 * SECONDS_PER_DAY),
+            Some(&original[511])
+        );
+        assert_eq!(candidate.by_time(1_024 * SECONDS_PER_DAY), candidate.last());
+        assert_eq!(original.by_time(1_024 * SECONDS_PER_DAY), None);
+        assert_eq!(candidate.by_time(511 * SECONDS_PER_DAY + 1), None);
         assert_eq!(original.len(), 1_024);
         assert_eq!(candidate.len(), 1_025);
         assert_eq!(original.last().unwrap().time, 1_023 * SECONDS_PER_DAY);

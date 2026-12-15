@@ -176,19 +176,25 @@ fn apply_personal_experience_feedback(
     anchors: &BTreeMap<StockId, crate::observation::information_clock::InformationTradingAnchor>,
 ) -> Result<(), crate::strategy::BeliefError> {
     belief.validate_information_anchors(|stock| anchors.get(&stock).copied())?;
-    let failures = experience
-        .feedback
+    let feedback = &experience.feedback;
+    let mut cursor = belief.feedback_cursor;
+    if cursor.failures > feedback.failure_events.len() || cursor.exits > feedback.exit_records.len()
+    {
+        cursor = Default::default();
+    }
+    let failures = feedback
         .failure_events
-        .iter()
+        .iter_rev()
+        .take(feedback.failure_events.len() - cursor.failures)
         .filter_map(|event| {
             event
                 .order_id
                 .map(|order| (event.moment, event.code, OrderId(order), false))
         });
-    let profits = experience
-        .feedback
+    let profits = feedback
         .exit_records
-        .iter()
+        .iter_rev()
+        .take(feedback.exit_records.len() - cursor.exits)
         .filter(|exit| exit.realized_profit)
         .filter_map(|exit| {
             exit.order_id
@@ -231,6 +237,8 @@ fn apply_personal_experience_feedback(
             )?;
         }
     }
+    belief.feedback_cursor.failures = feedback.failure_events.len();
+    belief.feedback_cursor.exits = feedback.exit_records.len();
     Ok(())
 }
 
@@ -2878,11 +2886,33 @@ mod chain_restructure_tests {
         assert_eq!(after.forecast, before.forecast);
         assert!(after.applied_experience_orders.contains(&999));
         let once = serde_json::to_vec(&belief).unwrap();
-        apply_institution_experience_feedback(
-            &mut belief,
-            &session.prepare_information_anchors().unwrap(),
-        );
+        let anchors = session.prepare_information_anchors().unwrap();
+        let (_, reread) = crate::shared_history::yield_probe::measure(|| {
+            apply_institution_experience_feedback(&mut belief, &anchors);
+        });
+        assert_eq!(reread, 0, "没有新增经历时不应重读旧事件");
+        let mut restored: BeliefBook = serde_json::from_slice(&once).unwrap();
+        apply_institution_experience_feedback(&mut restored, &anchors);
+        assert_eq!(serde_json::to_vec(&restored).unwrap(), once);
         assert_eq!(serde_json::to_vec(&belief).unwrap(), once);
+        let mut next = belief
+            .experience()
+            .feedback
+            .exit_records
+            .last()
+            .unwrap()
+            .clone();
+        next.order_id = Some(1_000);
+        belief.experience_mut().feedback.exit_records.push(next);
+        let (_, reads) = crate::shared_history::yield_probe::measure(|| {
+            apply_institution_experience_feedback(&mut belief, &anchors);
+        });
+        assert_eq!(reads, 1);
+        assert!(belief
+            .entry(&code)
+            .unwrap()
+            .applied_experience_orders
+            .contains(&1_000));
     }
 
     #[test]

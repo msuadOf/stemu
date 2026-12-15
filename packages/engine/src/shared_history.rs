@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 const CHUNK_CAPACITY: usize = 32;
 
-/// 仅测试计真实正向迭代yield；线程局部且只在量测闭包内armed，不进入生产路径。
+/// 仅测试计真实双向迭代yield；线程局部且只在量测闭包内armed，不进入生产路径。
 #[cfg(test)]
 pub(crate) mod yield_probe {
     use std::cell::Cell;
@@ -274,6 +274,8 @@ impl<'a, T> Iterator for HistoryRevIter<'a, T> {
             if self.next_index > 0 {
                 self.next_index -= 1;
                 self.remaining -= 1;
+                #[cfg(test)]
+                yield_probe::record();
                 return chunk.values.get(self.next_index);
             }
             self.chunk = chunk.previous.as_deref();
