@@ -153,6 +153,7 @@ enum WireCheckpoint {
         writer_epoch: String,
         seq: String,
         setup_json: String,
+        json_bytes: u64,
         seed: String,
     },
 }
@@ -167,9 +168,9 @@ pub fn market_archive_signal() -> Result<u32, JsValue> {
 }
 
 // 每块复制到归档 Worker 自己的 ArrayBuffer。WASM 只复用写缓冲，不分配整档字符串。
-struct JsonChunks<'a>(&'a js_sys::Array);
+struct ArchiveChunks<'a>(&'a js_sys::Array);
 
-impl Write for JsonChunks<'_> {
+impl Write for ArchiveChunks<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.push(&js_sys::Uint8Array::from(bytes));
         Ok(bytes.len())
@@ -178,6 +179,38 @@ impl Write for JsonChunks<'_> {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+// 在归档线程边序列化边压缩，跨 WASM 边界的正文只有 gzip 字节。
+struct JsonEncoder<W: Write> {
+    gzip: flate2::write::GzEncoder<W>,
+    bytes: u64,
+}
+
+impl<W: Write> Write for JsonEncoder<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.gzip.write(bytes)?;
+        self.bytes += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.gzip.flush()
+    }
+}
+
+fn encode_body(output: impl Write, slot: &impl Serialize) -> Result<u64, serde_json::Error> {
+    let mut encoder = JsonEncoder {
+        gzip: flate2::write::GzEncoder::new(output, flate2::Compression::fast()),
+        bytes: 0,
+    };
+    let mut writer = BufWriter::with_capacity(64 * 1024, &mut encoder);
+    serde_json::to_writer(&mut writer, slot)?;
+    writer
+        .into_inner()
+        .map_err(|err| serde_json::Error::io(err.into_error()))?;
+    encoder.gzip.finish().map_err(serde_json::Error::io)?;
+    Ok(encoder.bytes)
 }
 
 #[wasm_bindgen]
@@ -211,9 +244,7 @@ pub fn market_archive_take(
     // 直接编码权威 SaveSlot，与 restore_json 共用 serde 格式，不在 JS 重建对象树。
     // 启动页只需要开局参数，和正文取自同一份不可变候选。
     let encoded = serde_json::to_string(&value.slot.setup).and_then(|setup| {
-        let mut writer = BufWriter::with_capacity(64 * 1024, JsonChunks(chunks));
-        serde_json::to_writer(&mut writer, value.slot.as_ref())?;
-        writer.flush().map_err(serde_json::Error::io)?;
+        let json_bytes = encode_body(ArchiveChunks(chunks), value.slot.as_ref())?;
         // 正文包含本次日结的增量，下一次写入时只需带上这一页，无需重新编码旧交割单。
         if matches!(
             value.slot.company_state,
@@ -226,14 +257,14 @@ pub fn market_archive_take(
                 .filter(|(account, _)| **account != engine::AccountId(0))
                 .collect::<std::collections::BTreeMap<_, _>>();
             if !rows.is_empty() {
-                let mut page = BufWriter::with_capacity(64 * 1024, JsonChunks(receipts));
+                let mut page = BufWriter::with_capacity(64 * 1024, ArchiveChunks(receipts));
                 serde_json::to_writer(&mut page, &rows)?;
                 page.flush().map_err(serde_json::Error::io)?;
             }
         }
-        Ok(setup)
+        Ok((setup, json_bytes))
     });
-    let setup_json = match encoded {
+    let (setup_json, json_bytes) = match encoded {
         Ok(setup) => setup,
         Err(source) => {
             let message = format!("日终存档编码失败：{source}");
@@ -249,6 +280,7 @@ pub fn market_archive_take(
         writer_epoch: value.key.writer_epoch.to_string(),
         seq: value.key.seq.to_string(),
         setup_json,
+        json_bytes,
         seed: value.slot.seed.to_string(),
     })
 }
@@ -319,5 +351,31 @@ mod tests {
             assert!(!archive.backpressured());
         }
         market_archive_release().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod archive_encoding_tests {
+    use super::encode_body;
+    use std::io::Read;
+
+    #[test]
+    fn gzip_round_trip_preserves_json_across_buffers() {
+        let slot = vec!["跨块成交记录"; 20_000];
+        let mut compressed = Vec::new();
+        let bytes = encode_body(&mut compressed, &slot).unwrap();
+        let mut restored = Vec::new();
+        flate2::read::GzDecoder::new(compressed.as_slice())
+            .read_to_end(&mut restored)
+            .unwrap();
+        assert_eq!(restored, serde_json::to_vec(&slot).unwrap());
+        assert_eq!(bytes, restored.len() as u64);
+    }
+
+    #[test]
+    fn failed_gzip_output_cannot_be_acknowledged_as_encoded() {
+        let mut short_output = [0u8; 12];
+        let error = encode_body(&mut short_output[..], &"日终").unwrap_err();
+        assert!(error.is_io());
     }
 }

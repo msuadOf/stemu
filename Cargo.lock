@@ -5796,6 +5796,7 @@ name = "web-wasm"
 version = "0.1.0"
 dependencies = [
  "engine",
+ "flate2",
  "js-sys",
  "libos",
  "serde",

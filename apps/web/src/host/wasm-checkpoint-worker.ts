@@ -120,16 +120,18 @@ async function bootstrap(raw: unknown): Promise<void> {
         throw new Error("归档任务收到不匹配的世代或租约");
       }
       const sequence = seq(packet.seq);
-      const jsonBytes = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+      const jsonBytes = Number(packet.jsonBytes);
       const memoryBytes = substrate.memory.buffer.byteLength;
-      scope.postMessage({ type: "encodingComplete", seq: packet.seq, jsonBytes, memoryBytes });
-      console.info("[日终归档] 编码完成", { seq: packet.seq, jsonBytes, memoryBytes });
       let applied: boolean;
       try {
-        if (chunks.length === 0) throw new Error("归档任务缺少日终 JSON");
+        if (chunks.length === 0) throw new Error("归档任务缺少日终 gzip 正文");
+        const compressed = new Blob(chunks);
+        chunks.length = 0;
+        scope.postMessage({ type: "encodingComplete", seq: packet.seq, jsonBytes, memoryBytes });
+        console.info("[日终归档] 编码完成", { seq: packet.seq, jsonBytes, gzipBytes: compressed.size, memoryBytes });
         if (typeof packet.setupJson !== "string" || typeof packet.seed !== "string") throw new Error("归档任务缺少开局参数");
         const setup = parseSetup(JSON.parse(packet.setupJson), "setup");
-        applied = await repo.writeJson(sequence, consumeChunks(chunks), { setup, seed: packet.seed },
+        applied = await repo.writeJson(sequence, compressed, { setup, seed: packet.seed },
           receipts.length ? consumeChunks(receipts) : undefined);
         if (!applied) throw new Error("快速槽写入租约已被替换");
       } catch (error) {

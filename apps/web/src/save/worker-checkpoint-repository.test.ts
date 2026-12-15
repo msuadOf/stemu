@@ -219,3 +219,16 @@ test("浏览器 Response.blob 抛出 Failed to fetch 时，分块正文与交割
     await repository.close();
   }
 });
+
+test("WASM 已流式压缩的正文直接入库，单次解压还原原始 JSON", async () => {
+  const fake = fakeFactory();
+  const repository = new WorkerCheckpointRepository(fake.factory, "active");
+  await repository.activate();
+  const gzip = new Blob(chunks).stream().pipeThrough(new CompressionStream("gzip"));
+  const compressed = await new Response(gzip).blob();
+  assert.equal(await repository.writeJson(1n, compressed, slot, chunks), true);
+  const stored = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
+  assert.equal(await decompressArchive(stored.compressed), json);
+  assert.equal(await decompressArchive(stored.receiptTail!), json);
+  await repository.close();
+});

@@ -72,10 +72,11 @@ export class WorkerCheckpointRepository {
 
   close(): Promise<void> { return this.storage.close(); }
 
-  async writeJson(sequence: bigint, chunks: ArchiveChunks, { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">, receipts?: ArchiveChunks): Promise<boolean> {
+  // Blob 是 WASM 已完成的 gzip 正文，字节迭代器传入原始 UTF-8 JSON。
+  async writeJson(sequence: bigint, source: ArchiveChunks | Blob, { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">, receipts?: ArchiveChunks): Promise<boolean> {
     let stage = "压缩存档正文";
     try {
-      const compressed = await compress(chunks);
+      const compressed = source instanceof Blob ? source : await compress(source);
       stage = "压缩交割记录";
       const receiptTail = receipts && !(Array.isArray(receipts) && receipts.length === 0)
         ? await compress(receipts) : undefined;

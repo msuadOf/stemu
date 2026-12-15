@@ -43,7 +43,7 @@ LibOS 收件合同：协调者通过 `CoordinatorReceiver::recv_deadline` 使用
 
 WASM 实时订阅通过 TickBatch 逐批交付分时，日结时用 CivilSettlement 交付事件和刷新快照。它沿用 CivilUpdate 的 tick 和 seq 屏障，refresh.intraday 为空。引擎先交接存档候选，再释放已交付的分时。完整 CivilUpdate 仍按原协议携带历史。Web 复用当日已归一化的批次，只在重发时比较内容，日结后断开旧批次引用。
 
-浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed，并通过 Rust 写缓冲分块生成 UTF-8 JSON。Worker 收齐字节块后按序压缩成 gzip Blob，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。IndexedDB 快速槽保存最近一次完整日结。Rust 收到匹配的 Durable 回执后，ProtocolSession 释放该日冻结的 SaveSlot，只保留 seq 和已结算自然日供基线查询。此后显式导出从同一条快速槽记录按 writer lease 和 seq 取回正文。读取期间市场可以继续推进，换代后不向新局返回旧结果。写入尚未确认或失败时，候选仍由引擎持有。
+浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed，由 Rust 在序列化正文时通过 flate2 流式生成 gzip，避免 JS 同时持有整份未压缩的 UTF-8 JSON。Worker 将压缩块组成 Blob，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。IndexedDB 快速槽保存最近一次完整日结。Rust 收到匹配的 Durable 回执后，ProtocolSession 释放该日冻结的 SaveSlot，只保留 seq 和已结算自然日供基线查询。此后显式导出从同一条快速槽记录按 writer lease 和 seq 取回正文。读取期间市场可以继续推进，换代后不向新局返回旧结果。写入尚未确认或失败时，候选仍由引擎持有。
 
 三端共用的 GameSession 在自然日结提交后释放已消费的 World.report_log，只保留最后一个 TickRecord 作为市场提交点。日结失败时保留本日记录供重试。行情查询和交割单使用各自的业务历史，独立运行 World 的诊断工具仍可读取完整报告。
 
