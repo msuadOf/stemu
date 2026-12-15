@@ -85,7 +85,18 @@ async fn automatic_close_archives_the_committed_day_without_observers() {
         .unwrap()
         .values()
         .all(|v| v.as_array().is_some_and(Vec::is_empty)));
-    for entry in json["retained_market_days"].as_array().unwrap() {
+    let days = database.with_connection(|connection| {
+        let mut query = connection.prepare("SELECT payload FROM archive_history WHERE slot_id='current' AND path='/retained_market_days' ORDER BY page")?;
+        let pages = query.query_map([], |row| row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+        Ok(pages)
+    }).unwrap();
+    let entries: Vec<serde_json::Value> = days
+        .iter()
+        .flat_map(|page| serde_json::from_str::<Vec<serde_json::Value>>(page).unwrap())
+        .collect();
+    assert!(!entries.is_empty());
+    assert_eq!(entries.len(), saved.retained_market_days.len());
+    for entry in entries {
         for security in entry["securities"].as_object().unwrap().values() {
             assert!(security
                 .get("bars")

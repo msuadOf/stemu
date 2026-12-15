@@ -180,14 +180,9 @@ impl ServerTracePort {
             native_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(|e| e.to_string())?;
-        let payload: String = reopened
-            .query_row(
-                "SELECT payload FROM archive_slots WHERE slot_id = ?1",
-                ["trace"],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        let slot: SaveSlot = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+        let slot = native_store::NativeDatabase::read_slot(&reopened, "trace")
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "独立只读连接缺少归档".to_string())?;
         ProtocolSession::restore(&slot).map_err(|e| e.to_string())?;
         let connected = self
             .database

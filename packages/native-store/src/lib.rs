@@ -1,4 +1,5 @@
 pub mod archive_lane;
+mod history;
 pub mod identities;
 mod writer_lock;
 
@@ -198,7 +199,7 @@ impl NativeDatabase {
             })?;
             rows.collect::<Result<BTreeMap<_, _>, _>>()?
         };
-        let expected = BTreeMap::from([
+        let mut expected = BTreeMap::from([
             ("archive_slots".to_owned(), ARCHIVES_SQL.to_owned()),
             ("credentials".to_owned(), CREDENTIALS_SQL.to_owned()),
             ("subjects".to_owned(), SUBJECTS_SQL.to_owned()),
@@ -215,6 +216,12 @@ impl NativeDatabase {
             ] {
                 transaction.execute_batch(sql)?;
             }
+        }
+        let previous_schema = existing == expected;
+        expected.insert("archive_history".into(), history::SQL.into());
+        if existing.is_empty() || previous_schema {
+            // 旧槽保留完整正文，首次成功日结时才分离历史。
+            transaction.execute_batch(history::SQL)?;
         } else if existing != expected {
             return Err(StoreError::Invalid(
                 "SQLite 结构不是当前完整 archive/identity 结构；请选择新数据库，不执行迁移".into(),
@@ -277,17 +284,28 @@ impl NativeDatabase {
     }
 
     pub fn load(&self, slot_id: &str) -> Result<Option<SaveSlot>, StoreError> {
+        self.with_connection(|connection| Self::read_slot(connection, slot_id))
+    }
+
+    /// 独立只读连接和活动连接均在同一读事务内取得正文与对应历史。
+    pub fn read_slot(
+        connection: &Connection,
+        slot_id: &str,
+    ) -> Result<Option<SaveSlot>, StoreError> {
         validate_text(slot_id, "slot_id")?;
-        self.with_connection(|connection| {
-            let payload = connection
-                .query_row(
-                    "SELECT payload FROM archive_slots WHERE slot_id = ?1",
-                    [slot_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            payload.map(|payload| decode_day_end(&payload)).transpose()
-        })
+        let transaction = connection.unchecked_transaction()?;
+        let payload = transaction
+            .query_row(
+                "SELECT payload FROM archive_slots WHERE slot_id = ?1",
+                [slot_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let slot = payload
+            .map(|payload| history::restore(&transaction, slot_id, &payload))
+            .transpose()?;
+        transaction.commit()?;
+        Ok(slot)
     }
 
     pub fn copy(
@@ -302,9 +320,10 @@ impl NativeDatabase {
         self.with_connection(|connection| {
             let transaction = connection.transaction()?;
             let payload = transaction.query_row("SELECT payload FROM archive_slots WHERE slot_id = ?1", [source], |row| row.get::<_, String>(0)).optional()?.ok_or_else(|| StoreError::Invalid(format!("复制来源槽 {source} 不存在")))?;
-            let slot = decode_day_end(&payload)?;
+            let slot = history::restore(&transaction, source, &payload)?;
             let civil_date = settled_date(&slot)?;
             transaction.execute("INSERT INTO archive_slots(slot_id,name,payload,civil_date,tick) VALUES (?1,?2,?3,?4,?5)", params![target, name, payload, civil_date, slot.snapshot.tick.to_string()])?;
+            transaction.execute("INSERT INTO archive_history(slot_id,path,page,payload) SELECT ?1,path,page,payload FROM archive_history WHERE slot_id=?2", params![target,source])?;
             transaction.commit()?;
             Ok(ArchiveMetadata { slot_id: target.into(), name: name.into(), civil_date, tick: slot.snapshot.tick })
         })
@@ -633,7 +652,7 @@ impl ArchiveWriter {
         // DayEndCandidate 仅可由已通过恢复校验的不可变 Arc 构造。
         let slot = candidate.as_slot();
         let civil_date = settled_date(slot)?;
-        let payload = serde_json::to_string(slot)?;
+        let partition = history::Partition::from_slot(slot)?;
         let mut generations = self
             .database
             .generations
@@ -651,7 +670,8 @@ impl ArchiveWriter {
         }
         self.database.with_connection(|connection| {
             let transaction = connection.transaction()?;
-            transaction.execute("INSERT INTO archive_slots(slot_id,name,payload,civil_date,tick) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(slot_id) DO UPDATE SET payload=excluded.payload,civil_date=excluded.civil_date,tick=excluded.tick", params![self.slot_id, self.slot_id, payload, civil_date, slot.snapshot.tick.to_string()])?;
+            transaction.execute("INSERT INTO archive_slots(slot_id,name,payload,civil_date,tick) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(slot_id) DO UPDATE SET payload=excluded.payload,civil_date=excluded.civil_date,tick=excluded.tick", params![self.slot_id, self.slot_id, partition.body, civil_date, slot.snapshot.tick.to_string()])?;
+            partition.write(&transaction, &self.slot_id)?;
             transaction.execute("INSERT INTO archive_selection(singleton,slot_id) VALUES (1,?1) ON CONFLICT(singleton) DO UPDATE SET slot_id=excluded.slot_id", [&self.slot_id])?;
             transaction.commit()?;
             Ok(())
