@@ -3602,30 +3602,12 @@ pub(super) fn seed_prices(prices: &[i64], history_len: usize) -> impl Iterator<I
         .map(|&price| price.max(1))
 }
 
-pub(crate) fn desk_main(
+/// 在启动 worker 前装入行情与挂单，首拍观察和后续撮合共用同一份状态。
+pub(super) fn prepare_desk(
     mut setup: DeskSetup,
     n_groups: usize,
     config: Arc<GameConfig>,
-    rx: Receiver<DeskMsg>,
-    group_txs: Vec<Sender<super::protocol::GroupIn>>,
-    context: super::worker_context::WorkerContext,
-) -> Result<(), RuntimeError> {
-    let super::worker_context::WorkerContext {
-        up_tx,
-        abort,
-        shutdown,
-        watchdog,
-        capture,
-    } = context;
-    /// D4：消息处理期安装捕获绑定（无捕获零开销；上报在绑定释放后）。
-    fn with_capture<R>(
-        capture: &Arc<std::sync::Mutex<crate::verification_evidence::PhaseTimingBinding>>,
-        work: impl FnOnce() -> R,
-    ) -> R {
-        let binding = capture.lock().expect("capture 槽锁被 poison").clone();
-        crate::verification_evidence::with_phase_timing_binding(binding, work)
-    }
-    let who = WorkerId::Desk(setup.stock);
+) -> Result<(DeskState, super::protocol::StockPublic), RuntimeError> {
     let initial_orders = std::mem::take(&mut setup.initial_orders);
     let initial_recent_prices = std::mem::take(&mut setup.initial_recent_prices);
     let initial_market = setup.initial_market.take();
@@ -3697,6 +3679,35 @@ pub(crate) fn desk_main(
         m.minute_closes = seed.minute_closes;
         m.minute_bars = seed.minute_bars;
     }
+    let mut view = state.build_public(initial_tick.saturating_add(1))?;
+    if view.recent_prices.is_empty() {
+        view.recent_prices.push(view.last_price);
+    }
+    Ok((state, view))
+}
+
+pub(crate) fn desk_main(
+    mut state: DeskState,
+    rx: Receiver<DeskMsg>,
+    group_txs: Vec<Sender<super::protocol::GroupIn>>,
+    context: super::worker_context::WorkerContext,
+) -> Result<(), RuntimeError> {
+    let super::worker_context::WorkerContext {
+        up_tx,
+        abort,
+        shutdown,
+        watchdog,
+        capture,
+    } = context;
+    /// D4：消息处理期安装捕获绑定（无捕获零开销；上报在绑定释放后）。
+    fn with_capture<R>(
+        capture: &Arc<std::sync::Mutex<crate::verification_evidence::PhaseTimingBinding>>,
+        work: impl FnOnce() -> R,
+    ) -> R {
+        let binding = capture.lock().expect("capture 槽锁被 poison").clone();
+        crate::verification_evidence::with_phase_timing_binding(binding, work)
+    }
+    let who = WorkerId::Desk(state.setup.stock);
     let mut result = Ok(());
     loop {
         // Sol 终审三审：退出判定用 shutdown（永久关停）；abort 只管
