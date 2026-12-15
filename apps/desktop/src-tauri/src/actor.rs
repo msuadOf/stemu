@@ -965,15 +965,39 @@ impl SessionManager {
             .map_err(|_| StoreError::Invalid("桌面存档数据库重复初始化".into()))
     }
 
-    pub async fn read_startup_archive(&self) -> Result<Option<SaveSlot>, StoreError> {
+    async fn with_startup_archive<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&NativeDatabase) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
         let database = self
             .archive_database
             .get()
             .cloned()
             .ok_or_else(|| StoreError::Invalid("桌面存档数据库未初始化".into()))?;
-        native_async::spawn_blocking(move || load_selected_archive(&database))
+        native_async::spawn_blocking(move || operation(&database))
             .await
-            .map_err(|error| StoreError::Invalid(format!("启动读档任务异常退出：{error}")))?
+            .map_err(|error| StoreError::Invalid(format!("启动存档任务异常退出：{error}")))?
+    }
+
+    pub async fn read_startup_archive(&self) -> Result<Option<SaveSlot>, StoreError> {
+        self.with_startup_archive(load_selected_archive).await
+    }
+
+    pub async fn has_startup_archive(&self) -> Result<bool, StoreError> {
+        self.with_startup_archive(|database| {
+            Ok(matches!(database.selection()?, ArchiveSelection::Selected(_)))
+        })
+        .await
+    }
+
+    pub async fn delete_startup_archive(&self) -> Result<(), StoreError> {
+        self.with_startup_archive(|database| {
+            if let ArchiveSelection::Selected(slot) = database.selection()? {
+                database.delete(&slot)?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// 创建新 session：构造 `GameSession` → 建 mpsc → spawn actor task → 注册。
@@ -2259,6 +2283,10 @@ mod tests {
         let startup = manager.read_startup_archive().await.unwrap().unwrap();
         assert_eq!(startup.snapshot.seq, first.snapshot.seq);
         assert_eq!(startup.snapshot.daily_candles, first.snapshot.daily_candles);
+        assert!(manager.has_startup_archive().await.unwrap());
+        manager.delete_startup_archive().await.unwrap();
+        assert!(!manager.has_startup_archive().await.unwrap());
+        assert!(manager.read_startup_archive().await.unwrap().is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

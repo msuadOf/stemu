@@ -57,6 +57,29 @@ export class IndexedDbSaveStorage implements AsyncSaveStorage {
     if (connection !== null) (await connection).close();
   }
 
+  async hasQuickSave(): Promise<boolean> {
+    if (!(await this.factory.databases()).some(db => db.name === this.database)) return false;
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction(SAVE_OBJECT_STORE, "readonly");
+      const count = tx.objectStore(SAVE_OBJECT_STORE).count(QUICK_SAVE_KEY);
+      tx.oncomplete = () => resolve(count.result > 0);
+      tx.onabort = () => reject(new Error(`查询快速槽失败：${describe(tx.error)}`));
+    });
+  }
+
+  async deleteQuickSave(): Promise<void> {
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction(SAVE_OBJECT_STORE, "readwrite");
+      const slots = tx.objectStore(SAVE_OBJECT_STORE);
+      slots.delete(QUICK_SAVE_KEY);
+      slots.delete(QUICK_SAVE_KEY + ":writer");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(new Error(`删除快速槽失败：${describe(tx.error)}`));
+    });
+  }
+
   async getItem(key: string): Promise<string | PackedQuickStart | null> {
     // 首次读档检查不创建数据库；正常首日只在日结时写盘。
     if (this.connection === null && !(await this.factory.databases()).some(database => database.name === this.database)) return null;

@@ -51,7 +51,8 @@ const desktop = test.extend<{ market: MarketControls }>({
       const toggle = 'document.querySelector(".controls .simulation-button")';
       await waitFor('window.__TAURI_INTERNALS__ && document.querySelector("#startup-title")');
       await waitFor('document.querySelector("input[value=local]")?.checked');
-      await click('//button[@type="submit" and text()="启动游戏"]');
+      await waitFor('document.querySelector(".startup-slot button[type=submit]")');
+      await click('//button[@type="submit" and (text()="启动游戏" or text()="继续游戏")]');
       await waitFor(`${root}?.dataset.engineReady === "true" && !document.querySelector(".app-error")`);
       await runTest({
         tick: () => execute(`return ${root}.dataset.gameTick`),

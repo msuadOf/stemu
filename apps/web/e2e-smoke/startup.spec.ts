@@ -33,3 +33,23 @@ test("运行异常显示文件行列，刷新后仍可查看上一次记录并�
   await page.locator(".runtime-diagnostics summary").click();
   await expect(verbose).not.toBeChecked();
 });
+
+test("损坏的快速槽可在启动前删除，保留其他偏好并允许直接新开局", async ({ page }) => {
+  await page.evaluate(`localStorage.setItem('stock-game-save', 'broken'); localStorage.setItem('other', 'keep')`);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "继续游戏" })).toBeVisible();
+  await page.getByRole("button", { name: "删除存档" }).click();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  expect(await page.evaluate(`localStorage.getItem('stock-game-save')`)).toBe("broken");
+  await page.getByRole("button", { name: "删除存档" }).click();
+  await page.getByRole("button", { name: "确认删除" }).click();
+  await expect(page.getByText(/暂无日终存档/)).toBeVisible();
+  expect(await page.evaluate(`localStorage.getItem('stock-game-save')`)).toBeNull();
+  expect(await page.evaluate(`localStorage.getItem('other')`)).toBe("keep");
+  await page.evaluate(`localStorage.setItem('stock-game-save', 'broken')`);
+  await page.reload();
+  await page.getByRole("button", { name: "开始新游戏" }).click();
+  await page.getByRole("button", { name: "确认新开局" }).click();
+  await readyGame(page);
+  expect(await page.evaluate(`localStorage.getItem('stock-game-save')`)).toBe("broken");
+});

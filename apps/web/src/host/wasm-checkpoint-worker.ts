@@ -60,6 +60,12 @@ function createE2EWriteGate() {
 
 const e2eWriteGate = import.meta.env.MODE === "e2e" ? createE2EWriteGate() : null;
 
+// 编码块仅归此 Worker 所有。压缩每取走一块就释放引用，避免整档滞留到写盘结束。
+function* consumeChunks(chunks: Uint8Array<ArrayBuffer>[]) {
+  chunks.reverse();
+  while (chunks.length) yield chunks.pop()!;
+}
+
 let booted = false;
 let clean = false;
 async function bootstrap(raw: unknown): Promise<void> {
@@ -114,21 +120,27 @@ async function bootstrap(raw: unknown): Promise<void> {
         throw new Error("归档任务收到不匹配的世代或租约");
       }
       const sequence = seq(packet.seq);
-      const jsonBytes = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+      const jsonBytes = Number(packet.jsonBytes);
       const memoryBytes = substrate.memory.buffer.byteLength;
-      scope.postMessage({ type: "encodingComplete", seq: packet.seq, jsonBytes, memoryBytes });
-      console.info("[日终归档] 编码完成", { seq: packet.seq, jsonBytes, memoryBytes });
       let applied: boolean;
       try {
-        if (chunks.length === 0) throw new Error("归档任务缺少日终 JSON");
+        if (chunks.length === 0) throw new Error("归档任务缺少日终 gzip 正文");
+        const compressed = new Blob(chunks);
+        chunks.length = 0;
+        scope.postMessage({ type: "encodingComplete", seq: packet.seq, jsonBytes, memoryBytes });
+        console.info("[日终归档] 编码完成", { seq: packet.seq, jsonBytes, gzipBytes: compressed.size, memoryBytes });
         if (typeof packet.setupJson !== "string" || typeof packet.seed !== "string") throw new Error("归档任务缺少开局参数");
         const setup = parseSetup(JSON.parse(packet.setupJson), "setup");
-        applied = await repo.writeJson(sequence, chunks, { setup, seed: packet.seed }, receipts);
+        applied = await repo.writeJson(sequence, compressed, { setup, seed: packet.seed },
+          receipts.length ? consumeChunks(receipts) : undefined);
         if (!applied) throw new Error("快速槽写入租约已被替换");
       } catch (error) {
         // 先在共享 Rust 写序列中阻断，再异步通知；后续候选不得越过漏档。
         console.error("[日终归档] 写入失败", { seq: packet.seq, jsonBytes, memoryBytes }, error);
-        const message = error instanceof Error ? error.message : String(error);
+        const cause = error instanceof Error ? error.cause : undefined;
+        const message = [error instanceof Error ? error.stack ?? error.message : String(error),
+          cause instanceof Error ? cause.stack ?? cause.message : cause,
+          `jsonBytes=${jsonBytes} memoryBytes=${memoryBytes}`].filter(Boolean).join("\n");
         bindings.market_archive_write_result(sequence, message);
         scope.postMessage({ type: "writeFailed", seq: sequence.toString(), message, stack: error instanceof Error ? error.stack : undefined });
         continue;
