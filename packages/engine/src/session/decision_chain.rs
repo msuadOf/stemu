@@ -472,9 +472,8 @@ pub(crate) fn decide_plan_quote(
         Side::Buy => {
             next_routable_buy_qty(remaining, order_size, lot, max_order_qty).unwrap_or_default()
         }
-        Side::Sell => {
-            next_routable_sell_qty(remaining, sellable, lot, max_order_qty).unwrap_or_default()
-        }
+        Side::Sell => next_routable_sell_qty(remaining, sellable, order_size, lot, max_order_qty)
+            .unwrap_or_default(),
     };
     if desired_qty == 0 {
         return None;
@@ -1519,6 +1518,7 @@ impl GameSession {
                         let qty = next_routable_sell_qty(
                             remaining,
                             sellable,
+                            chain_params.order_size,
                             self.state.setup.config.lot_size,
                             stock.category.max_order_qty(false),
                         )?;
@@ -1844,6 +1844,7 @@ pub(crate) fn next_routable_buy_qty(
 pub(crate) fn next_routable_sell_qty(
     remaining: u32,
     sellable: u32,
+    order_size: u32,
     lot_size: u32,
     max_order_qty: u32,
 ) -> Option<u32> {
@@ -1851,7 +1852,7 @@ pub(crate) fn next_routable_sell_qty(
         lot_size > 0,
         "session configuration requires a positive lot size"
     );
-    let capped = remaining.min(sellable).min(max_order_qty);
+    let capped = remaining.min(sellable).min(order_size).min(max_order_qty);
     if capped == sellable {
         return (capped > 0).then_some(capped);
     }
@@ -4470,8 +4471,23 @@ mod chain_restructure_tests {
     }
 
     #[test]
+    fn institution_sell_child_respects_personal_order_size() {
+        let personal_size = probe_session()
+            .chain_strategy_params(AccountId(1))
+            .order_size;
+        let events = route_sell_plan(80_000, 60_000, 1_000);
+        assert!(
+            events.iter().any(|event| matches!(event,
+                Event::OrderAccepted { account: AccountId(1), remaining_qty, .. }
+                    if *remaining_qty == personal_size
+            )),
+            "个人规模 {personal_size}，实际事件 {events:?}"
+        );
+    }
+
+    #[test]
     fn partial_sell_plan_does_not_split_or_include_the_odd_lot_remainder() {
-        let events = route_sell_plan(25_500, 25_491);
+        let events = route_sell_plan(25_500, 25_491, 100_000);
 
         assert!(
             events.iter().any(|event| matches!(
@@ -4485,7 +4501,7 @@ mod chain_restructure_tests {
 
     #[test]
     fn full_sell_plan_exits_the_available_odd_lot_in_one_order() {
-        let events = route_sell_plan(25_491, 25_491);
+        let events = route_sell_plan(25_491, 25_491, 100_000);
 
         assert!(
             events.iter().any(|event| matches!(
@@ -5987,6 +6003,10 @@ mod chain_restructure_tests {
     }
 
     fn probe_session() -> GameSession {
+        probe_session_with_size(1_000)
+    }
+
+    fn probe_session_with_size(order_size: u32) -> GameSession {
         let setup = SessionSetup {
             company_system: None,
             dividend_tax_mode: None,
@@ -6023,7 +6043,7 @@ mod chain_restructure_tests {
                 },
                 inst: crate::strategy::InstParams {
                     margin: 0.05,
-                    order_size: 1_000,
+                    order_size,
                 },
                 hot: crate::strategy::HotParams {
                     lookback: 3,
@@ -6047,8 +6067,8 @@ mod chain_restructure_tests {
     /// Runs the plan-chain allocation, quote, and router path for a sell plan.  It uses a
     /// call-auction window to give the quote policy a protected two-sided empty-book quote,
     /// so the assertion observes a real routed child rather than a policy wait.
-    fn route_sell_plan(holding_qty: u32, target_qty: u32) -> Vec<Event> {
-        let mut session = probe_session();
+    fn route_sell_plan(holding_qty: u32, target_qty: u32, order_size: u32) -> Vec<Event> {
+        let mut session = probe_session_with_size(order_size);
         let owner = AccountId(1);
         let code = session.stock_id("000812").unwrap();
         session.state.setup.auction_ticks = 10;
