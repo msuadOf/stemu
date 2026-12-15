@@ -135,3 +135,21 @@ test("高开由参考价和实际开盘价比较得出，不把限价申报量�
   expect(log.text()).toContain("最大单笔买 300 股，卖 200 股");
   expect(log.text()).toContain("实际成交 400 股");
 });
+
+test("按委托记录真实动机，同户两次决策和未成交单分别显示", () => {
+  const log = createRuntimeLog(window);
+  const orders = [
+    { account: "18", side: "Sell" as const, limit: "900", qty: 200, filled: 100, category: "止损", motive: "触发止损线，减仓" },
+    { account: "18", side: "Sell" as const, limit: "990", qty: 100, filled: 0, category: "看空", motive: "个人分析看空" },
+  ];
+  log.opening(0, [{ AuctionCompleted: {
+    code: "300260", phase: "CallAuction", seq: 10, tick: 600, clearing_price: "900", matched_volume: 100,
+    opening_book: { reference: "1000", buy_at_reference: 0, sell_at_reference: 300,
+      buy_at_open: 100, sell_at_open: 200, largest_buy_at_open: 100, largest_sell_at_open: 200, orders },
+  } }]);
+  expect(log.text()).toContain("卖出 · 止损，申报 1 户 200 股，成交 1 户 100 股");
+  expect(log.text()).toContain("卖出 · 看空，申报 1 户 100 股，成交 0 户 0 股");
+  expect(createRuntimeLog(window).previous).not.toContain("账户 18");
+  expect(log.text()).toContain("账户 18 卖出 200 股，限价 9.00 元，成交 100 股，触发止损线，减仓");
+  expect(log.text()).toContain("账户 18 卖出 100 股，限价 9.90 元，成交 0 股，个人分析看空");
+});

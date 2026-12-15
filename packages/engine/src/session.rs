@@ -443,12 +443,26 @@ pub enum TradingPhase {
     Continuous,
 }
 
+/// 开盘清算前仍有效的一笔委托，filled 为本次清算实际成交股数。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct OpeningOrder {
+    pub account: Option<AccountId>,
+    pub side: Side,
+    pub limit: Money,
+    pub qty: u32,
+    pub filled: u32,
+    pub category: String,
+    pub motive: String,
+}
+
 /// 清算前有效限价单按参考价、开盘价分别累计的可参与数量（股），不代表实际成交。
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS,
-)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct OpeningBook {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub orders: Option<Vec<OpeningOrder>>,
     pub reference: Money,
     #[serde(with = "crate::orderbook::js_safe_u64")]
     #[ts(type = "number")]
@@ -473,7 +487,7 @@ pub struct OpeningBook {
 impl OpeningBook {
     pub(crate) fn capture(
         reference: Money,
-        open: Money,
+        open: Option<Money>,
         orders: impl Iterator<Item = (Side, Money, u64)>,
     ) -> Self {
         let mut book = Self {
@@ -486,7 +500,7 @@ impl OpeningBook {
                     if limit >= reference {
                         book.buy_at_reference += qty;
                     }
-                    if limit >= open {
+                    if open.is_some_and(|price| limit >= price) {
                         book.buy_at_open += qty;
                         book.largest_buy_at_open = book.largest_buy_at_open.max(qty);
                     }
@@ -495,7 +509,7 @@ impl OpeningBook {
                     if limit <= reference {
                         book.sell_at_reference += qty;
                     }
-                    if limit <= open {
+                    if open.is_some_and(|price| limit <= price) {
                         book.sell_at_open += qty;
                         book.largest_sell_at_open = book.largest_sell_at_open.max(qty);
                     }

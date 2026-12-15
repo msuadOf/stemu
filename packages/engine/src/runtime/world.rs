@@ -3158,7 +3158,7 @@ impl World {
                 #[cfg(test)]
                 acc_lifecycle_actions_for_test.append(&mut evidence.lifecycle_actions_for_test);
                 acc_group_rejections.extend(evidence.group_rejections.iter().copied());
-                acc_auction.extend(evidence.desk_auction.iter().copied());
+                acc_auction.extend(evidence.desk_auction.iter().cloned());
                 acc_entities_out += evidence.entities_out;
                 if evidence.continuation_any {
                     let next = rounds + 1;

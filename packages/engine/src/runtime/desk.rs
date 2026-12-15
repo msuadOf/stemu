@@ -234,6 +234,7 @@ impl DeskSetup {
 /// 挂单：资源实体随单驻留交易部（买单 purse=剩余可花；卖单 qty=剩余股数）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeskOrder {
+    pub motive: Option<super::opening_motive::OpeningMotive>,
     /// 复合挂单标识。
     pub order_ref: OrderRef,
     /// 所有者。
@@ -1267,6 +1268,7 @@ impl DeskState {
                         qty,
                         purse,
                         Some(request),
+                        None,
                         #[cfg(feature = "simulation-diagnostics")]
                         super::diagnostics::OperationSource::IssuerRepurchase {
                             plan: request.plan_id,
@@ -1274,6 +1276,7 @@ impl DeskState {
                     )?;
                 }
                 DeskIn::Place {
+                    motive,
                     owner,
                     side,
                     price,
@@ -1290,6 +1293,7 @@ impl DeskState {
                         qty,
                         purse,
                         None,
+                        motive,
                         #[cfg(feature = "simulation-diagnostics")]
                         source,
                     )?;
@@ -1323,6 +1327,7 @@ impl DeskState {
         qty: u32,
         purse: i64,
         repurchase: Option<super::RepurchaseRequestKey>,
+        motive: Option<super::opening_motive::OpeningMotive>,
         #[cfg(feature = "simulation-diagnostics")] source: super::diagnostics::OperationSource,
     ) -> Result<(), RuntimeError> {
         // D5 复核（off-by-one 对齐）：本拍处理的委托属上一收束点到本拍
@@ -1489,6 +1494,7 @@ impl DeskState {
             })?;
         self.undo.push(DeskUndo::Serial);
         let order = DeskOrder {
+            motive,
             order_ref,
             owner,
             side,
@@ -2640,12 +2646,43 @@ impl DeskState {
             completed: false,
             imbalance: selection.as_ref().map(|s| s.imbalance).unwrap_or(0),
         });
+        let mut decisions = std::collections::BTreeMap::new();
+        for order in self.bids.values().chain(self.asks.values()).flatten() {
+            let (account, category, motive) = match order.motive {
+                Some(reason) => {
+                    let (account, category, motive) = reason.describe();
+                    (Some(account), category, motive)
+                }
+                None => (None, "未记录".into(), "未记录决策依据".into()),
+            };
+            decisions.insert(
+                super::group::desk_order_id(order.order_ref.0, order.order_ref.1),
+                crate::session::OpeningOrder {
+                    account,
+                    category,
+                    motive,
+                    side: order.side,
+                    limit: Money::from_cents(order.price),
+                    qty: order.qty,
+                    filled: 0,
+                },
+            );
+        }
+        let mut opening_book = crate::session::OpeningBook::capture(
+            Money::from_cents(self.market.last_close),
+            selection.as_ref().map(|selected| selected.price),
+            orders.iter().map(|o| (o.side, o.limit, o.qty)),
+        );
         let Some(sel) = selection else {
+            let opening_book = (!decisions.is_empty()).then(|| {
+                opening_book.orders = Some(decisions.into_values().collect());
+                opening_book
+            });
             // 空簿清算也产 Completed 事实（清算发生、量恰为零）+ 标记
             // 活动 K（close=最新价、量=0——与旧管线"无成交以收盘价标记"
             // 对齐；此前空簿既无事件也无 K 标记）。
             self.auction_facts.push(super::protocol::DeskAuctionFact {
-                opening_book: None,
+                opening_book,
                 stock: self.setup.stock,
                 tick: self.cur_tick,
                 phase: crate::TradingPhase::CallAuction,
@@ -2667,11 +2704,7 @@ impl DeskState {
             return Ok(Some((self.observation_price(), 0)));
         };
         let price = sel.price.cents();
-        let opening_book = crate::session::OpeningBook::capture(
-            Money::from_cents(self.market.last_close),
-            sel.price,
-            orders.iter().map(|o| (o.side, o.limit, o.qty)),
-        );
+        let first_trade = self.trade_facts.len();
         // P1-2（Sol）：公开成交量=实际成交量（内部选择量只是上界——
         // 自单剔除后可配对量可低于选择量）。开盘清算成交归固定分钟 565。
         let actual = self.execute_clearing_at(
@@ -2682,6 +2715,15 @@ impl DeskState {
                 super::protocol::MinuteBarPhase::OpenAuction,
             ),
         )?;
+        for trade in &self.trade_facts[first_trade..] {
+            for serial in [trade.maker_order_serial, trade.taker_order_serial] {
+                decisions
+                    .get_mut(&serial)
+                    .expect("开盘成交来自清算前有效单")
+                    .filled += trade.qty;
+            }
+        }
+        opening_book.orders = Some(decisions.into_values().collect());
         self.auction_facts.push(super::protocol::DeskAuctionFact {
             opening_book: Some(opening_book),
             stock: self.setup.stock,
@@ -3642,6 +3684,7 @@ pub(super) fn prepare_desk(
         let order_ref = (state.setup.stock, seed.serial);
         state.next_serial = state.next_serial.max(seed.serial.saturating_add(1));
         let order = DeskOrder {
+            motive: None,
             order_ref,
             owner: seed.owner,
             side: seed.side,

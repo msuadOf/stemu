@@ -78,11 +78,28 @@ function stableKey(value: unknown, path: string): EventStableKey {
   };
 }
 
+function openingOrder(value: unknown, path: string) {
+  const order = record(value, path);
+  exact(order, ["account", "side", "limit", "qty", "filled", "category", "motive"], path);
+  return {
+    account: nullable(order.account, parseDecimalId, `${path}.account`),
+    side: enumValue(order.side, ["Buy", "Sell"] as const, `${path}.side`),
+    limit: parseMoney(order.limit, `${path}.limit`),
+    qty: safeU32(order.qty, `${path}.qty`),
+    filled: safeU32(order.filled, `${path}.filled`),
+    category: text(order.category, `${path}.category`),
+    motive: text(order.motive, `${path}.motive`),
+  };
+}
+
 function openingBook(value: unknown, path: string) {
   const book = record(value, path);
-  exact(book, ["reference", "buy_at_reference", "sell_at_reference", "buy_at_open", "sell_at_open", "largest_buy_at_open", "largest_sell_at_open"], path);
+  const hasOrders = Object.hasOwn(book, "orders");
+  exact(book, [...(hasOrders ? ["orders"] : []), "reference", "buy_at_reference", "sell_at_reference", "buy_at_open", "sell_at_open", "largest_buy_at_open", "largest_sell_at_open"], path);
   const shares = (key: string) => safeInteger(book[key], path + "." + key);
   return {
+    ...(hasOrders ? { orders: values(book.orders, `${path}.orders`).map((entry, index) =>
+      openingOrder(entry, `${path}.orders[${index}]`)) } : {}),
     reference: parseMoney(book.reference, path + ".reference"),
     buy_at_reference: shares("buy_at_reference"), sell_at_reference: shares("sell_at_reference"),
     buy_at_open: shares("buy_at_open"), sell_at_open: shares("sell_at_open"),

@@ -39,6 +39,7 @@ pub enum DeskIn {
     /// 下单。买单 `purse` = 现金实体（最坏情况对价 + 佣金上限 + 过户费上限，已从组
     /// 账户实际扣除）；卖单 `purse` = 0、`qty` 股已从持仓实际扣除。
     Place {
+        motive: Option<super::opening_motive::OpeningMotive>,
         /// 下单账户身份。
         owner: Owner,
         /// 买卖方向。
@@ -1915,7 +1916,7 @@ pub struct DeskDayCandleFinal {
 }
 
 /// 集合竞价事实（批 8f：AuctionTick/AuctionCompleted 事件输入）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeskAuctionFact {
     pub opening_book: Option<crate::session::OpeningBook>,
     /// 股索引。

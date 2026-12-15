@@ -290,6 +290,7 @@ fn ex_empty_tick_marks_new_reference_then_real_trade_preserves_old_history() {
             100,
             purse,
             None,
+            None,
             #[cfg(feature = "simulation-diagnostics")]
             super::super::diagnostics::OperationSource::NonPlayerUnresolved,
         )
@@ -324,6 +325,7 @@ fn group_admission_preserves_fifo_when_later_group_arrives_first() {
     let mut desk = state_with_groups(8, 8, 3, 2, 2);
     begin(&mut desk, 1);
     let place = |owner| DeskIn::Place {
+        motive: None,
         owner,
         side: Side::Sell,
         price: RoutedPrice::Fixed(1000),
@@ -343,4 +345,49 @@ fn group_admission_preserves_fifo_when_later_group_arrives_first() {
         .unwrap());
     let owners: Vec<_> = desk.lifecycle_facts.iter().map(|fact| fact.owner).collect();
     assert_eq!(owners, [(0, 1), (0, 0), (1, 0)]);
+}
+
+#[test]
+fn one_sided_opening_preserves_unfilled_decision() {
+    let mut desk = state(8, 8, 2, 2);
+    begin(&mut desk, 1);
+    desk.place(
+        1,
+        (0, 0),
+        Side::Sell,
+        RoutedPrice::Fixed(990),
+        100,
+        0,
+        None,
+        Some(super::super::opening_motive::OpeningMotive::Retail {
+            account: crate::AccountId(17),
+            style: crate::strategy::RetailStyle::Panic,
+            reason: crate::behavior::DecisionReason::PositionRisk,
+            action: crate::behavior::PositionAction::Exit,
+            basis: Some((Money::from_cents(1000), Money::from_cents(913))),
+            observed_bp: Some(-870),
+            threshold_bp: Some(-800),
+            driver: None,
+            score: None,
+        }),
+        #[cfg(feature = "simulation-diagnostics")]
+        super::super::diagnostics::OperationSource::NonPlayerUnresolved,
+    )
+    .unwrap();
+    desk.finish_round(1).unwrap();
+    begin(&mut desk, 2);
+    let book = desk
+        .auction_facts
+        .last()
+        .unwrap()
+        .opening_book
+        .as_ref()
+        .unwrap();
+    let orders = book.orders.as_ref().unwrap();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].filled, 0);
+    assert!(orders[0].motive.contains("触发个人止损线，计划清仓"));
+    assert!(orders[0].motive.contains("成本 10.00 元，观察价 9.13 元"));
+    assert!(orders[0].motive.contains("-8.70%"));
+    assert!(orders[0].motive.contains("-8.00%"));
 }

@@ -337,7 +337,7 @@ fn converge_round_inner<R: DeadlineRx<UpMsg>>(
                 }
                 desk_lifecycle.extend(r.lifecycle.iter().copied());
                 desk_receipts.extend(r.receipts_out_list.iter().copied());
-                desk_auction.extend(r.auction.iter().copied());
+                desk_auction.extend(r.auction.iter().cloned());
             }
             UpMsg::TaskDied { who, payload } => {
                 return RoundOutcome::TaskDied { who, payload };

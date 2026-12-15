@@ -257,7 +257,7 @@ pub fn project_auction_events(facts: &[DeskAuctionFact], next_seq: &mut u64) -> 
         let seq = take_seq(next_seq);
         if f.completed {
             events.push(Event::AuctionCompleted {
-                opening_book: f.opening_book,
+                opening_book: f.opening_book.clone(),
                 seq,
                 tick: f.tick,
                 phase: f.phase,

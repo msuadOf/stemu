@@ -3320,6 +3320,18 @@ fn autonomous_opening_clears_real_orders_without_player_or_injected_liquidity() 
                 let wire = serde_json::to_value(&event).unwrap();
                 let book = &wire["AuctionCompleted"]["opening_book"];
                 assert_eq!(book["reference"], "1000");
+                let orders = book["orders"].as_array().expect("开盘复盘必须保留逐单决策");
+                for side in ["Buy", "Sell"] {
+                    let mut filled = 0;
+                    for order in orders.iter().filter(|o| o["side"] == side) {
+                        assert!(order["account"].is_string());
+                        assert!(order["motive"].is_string());
+                        let qty = order["filled"].as_u64().unwrap();
+                        assert!(qty <= order["qty"].as_u64().unwrap());
+                        filled += qty;
+                    }
+                    assert_eq!(filled, *matched_volume);
+                }
                 assert!(book["buy_at_open"].as_u64().unwrap() >= *matched_volume);
                 assert!(book["sell_at_open"].as_u64().unwrap() >= *matched_volume);
                 completions += 1;

@@ -183,7 +183,7 @@ fn opening_book_counts_only_orders_whose_limits_reach_each_price() {
     for (reference, expected) in [(1000, (800, 100)), (1090, (0, 1150))] {
         let book = crate::session::OpeningBook::capture(
             Money::from_cents(reference),
-            Money::from_cents(1080),
+            Some(Money::from_cents(1080)),
             orders
                 .into_iter()
                 .map(|(side, cents, qty)| (side, Money::from_cents(cents), qty)),

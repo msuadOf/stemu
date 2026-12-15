@@ -10,6 +10,7 @@
 
 use super::decision::{decide_account, NpcProfile, PendingOp};
 use super::fees::buy_purse_limit;
+use super::opening_motive::OpeningMotive;
 use super::plans::PlanChain;
 use super::protocol::TickSnapshot;
 use super::protocol::{
@@ -3026,7 +3027,7 @@ impl GroupState {
             crate::StockId,
             crate::observation::information_clock::InformationTradingAnchor,
         >,
-    ) -> Result<Vec<super::decision::PendingOp>, RuntimeError> {
+    ) -> Result<(Vec<PendingOp>, Option<OpeningMotive>), RuntimeError> {
         let group = self.group;
         let company_facts = Arc::clone(self.current_company_facts()?);
         let projection = match self.root_projection.clone() {
@@ -3208,6 +3209,8 @@ impl GroupState {
             information: snap.information,
             belief: snap.belief,
         };
+        let is_opening = snapshot.calendar.phase_before() == crate::TradingPhase::CallAuction;
+        let mut drivers = std::collections::BTreeMap::new();
         let (assessments, mut _diagnostics) = crate::GameSession::observe_retail_analysis_core(
             &ctx,
             &self.plan_book,
@@ -3215,6 +3218,7 @@ impl GroupState {
             &mut personal,
             observation,
             &thirty_minute_market,
+            is_opening.then_some(&mut drivers),
         )
         .map_err(|e| RuntimeError::ProtocolInvariant {
             detail: format!("组 {group} retail {account:?} 观察失败：{e:?}"),
@@ -3360,6 +3364,46 @@ impl GroupState {
             experience.observe_stock(code, minute);
         }
         experience.prune_watchlist(&held);
+        let motive = position
+            .code
+            .filter(|_| is_opening && !intents.is_empty())
+            .map(|code| {
+                use crate::behavior::DecisionReason::*;
+                let bp = |value: f64| (value * 10_000.).round() as i32;
+                let held = risk.positions.get(&code);
+                let pnl = held.and_then(|row| row.unrealized_return);
+                let (observed, threshold) = match position.reason {
+                    PositionRisk => (pnl, Some(-data.stop_loss_threshold)),
+                    TakeProfit => (pnl, Some(data.take_profit_threshold)),
+                    AccountDrawdown => (
+                        risk.drawdown_from_peak,
+                        Some(-2. * data.stop_loss_threshold),
+                    ),
+                    ProfitGiveback => (held.and_then(|row| row.drawdown_from_position_peak), None),
+                    _ => (pnl, None),
+                };
+                let score = match assessments.get(&code) {
+                    Some(crate::plans::CandidateAssessment::Scored { score, .. })
+                        if position.reason == PersonalAnalysis =>
+                    {
+                        Some(score.value())
+                    }
+                    _ => None,
+                };
+                OpeningMotive::Retail {
+                    account,
+                    style: retail_style,
+                    action: position.action,
+                    reason: position.reason,
+                    score,
+                    driver: drivers.get(&code).copied(),
+                    basis: risk_inputs
+                        .get(&code)
+                        .and_then(|input| input.cost_price.map(|cost| (cost, input.last_price))),
+                    observed_bp: observed.map(bp),
+                    threshold_bp: threshold.map(bp),
+                }
+            });
         // trace 收集（本拍缓冲——驱动器段投影 session）。
         self.retail_traces
             .push(crate::session::RetailDecisionTrace {
@@ -3419,7 +3463,7 @@ impl GroupState {
         if let Some(flag) = self.belief_dirty.get_mut(local as usize) {
             *flag = true;
         }
-        Ok(ops)
+        Ok((ops, motive))
     }
 
     /// D3a-3：单 belief 位的决策链一轮（observe 直调 → 组态写回 →
@@ -4634,7 +4678,7 @@ impl GroupState {
         // 决策来源：内联 decide_data（批 4）或测试脚本。
         enum Pending {
             Op(PendingOp),
-            #[cfg(feature = "simulation-diagnostics")]
+            RetailOp(PendingOp, Option<OpeningMotive>),
             InstitutionOp(crate::PlanId, PendingOp),
             #[cfg(feature = "simulation-diagnostics")]
             ObservedNpcOp {
@@ -4944,11 +4988,8 @@ impl GroupState {
                     )?;
                     #[cfg(test)]
                     lifecycle_actions_for_test.extend(_record.lifecycle_actions_for_test);
-                    for (_plan, op) in child_ops {
-                        #[cfg(feature = "simulation-diagnostics")]
-                        pendings.push(Pending::InstitutionOp(_plan, op));
-                        #[cfg(not(feature = "simulation-diagnostics"))]
-                        pendings.push(Pending::Op(op));
+                    for (plan, op) in child_ops {
+                        pendings.push(Pending::InstitutionOp(plan, op));
                     }
                     chain_cancels.extend(cancels);
                 }
@@ -4994,7 +5035,7 @@ impl GroupState {
                         .as_ref()
                         .expect("非空 retail_due 已准备同批 anchor");
                     for local in retail_due {
-                        let ops = self.run_retail_decision(
+                        let (ops, motive) = self.run_retail_decision(
                             local,
                             tick,
                             &snapshot,
@@ -5004,14 +5045,7 @@ impl GroupState {
                             information_anchors,
                         )?;
                         for op in ops {
-                            #[cfg(feature = "simulation-diagnostics")]
-                            pendings.push(Pending::ObservedNpcOp {
-                                kind: crate::AccountKind::Retail,
-                                observed_tick: tick,
-                                op,
-                            });
-                            #[cfg(not(feature = "simulation-diagnostics"))]
-                            pendings.push(Pending::Op(op));
+                            pendings.push(Pending::RetailOp(op, motive));
                         }
                     }
                 }
@@ -5126,15 +5160,19 @@ impl GroupState {
         }
         for pending in &pendings {
             let p = match pending {
-                Pending::Op(op) => *op,
+                Pending::Op(op) | Pending::RetailOp(op, _) | Pending::InstitutionOp(_, op) => *op,
                 #[cfg(feature = "simulation-diagnostics")]
-                Pending::ExternalOp(op) | Pending::InstitutionOp(_, op) => *op,
+                Pending::ExternalOp(op) => *op,
                 #[cfg(feature = "simulation-diagnostics")]
                 Pending::ObservedNpcOp { op, .. } => *op,
                 _ => continue,
             };
             #[cfg(feature = "simulation-diagnostics")]
             let source = match pending {
+                Pending::RetailOp(..) => super::diagnostics::OperationSource::ObservedNpc {
+                    kind: crate::AccountKind::Retail,
+                    observed_tick: tick,
+                },
                 Pending::ExternalOp(_) => super::diagnostics::OperationSource::PlayerExternal,
                 Pending::InstitutionOp(plan, _) => {
                     super::diagnostics::OperationSource::InstitutionPlan {
@@ -5151,6 +5189,21 @@ impl GroupState {
                     observed_tick: *observed_tick,
                 },
                 _ => super::diagnostics::OperationSource::NonPlayerUnresolved,
+            };
+            let motive = match pending {
+                Pending::RetailOp(_, motive) => *motive,
+                Pending::InstitutionOp(id, _)
+                    if self.snapshot.as_ref().is_some_and(|s| {
+                        s.calendar.phase_before() == crate::TradingPhase::CallAuction
+                    }) =>
+                {
+                    let plan = self.plan_book.plan(*id).expect("机构子单引用当前计划");
+                    Some(OpeningMotive::Plan {
+                        account: plan.account(),
+                        opinion: plan.opinion(),
+                    })
+                }
+                _ => None,
             };
             let owner = (group, p.local);
             if !self.stock_is_open(p.stock)? {
@@ -5233,6 +5286,7 @@ impl GroupState {
                         delta: 1,
                     });
                     buffers[p.stock as usize].push(DeskIn::Place {
+                        motive,
                         owner,
                         side: p.side,
                         price: p.routed,
@@ -5310,6 +5364,7 @@ impl GroupState {
                         });
                     }
                     buffers[p.stock as usize].push(DeskIn::Place {
+                        motive,
                         owner,
                         side: p.side,
                         price: p.routed,

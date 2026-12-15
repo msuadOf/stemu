@@ -43,7 +43,7 @@ pub(super) fn finish_book_auction(
                 .map(|(price, _)| {
                     crate::session::OpeningBook::capture(
                         market.last_close(),
-                        price,
+                        Some(price),
                         market
                             .book()
                             .resting_order_refs()
