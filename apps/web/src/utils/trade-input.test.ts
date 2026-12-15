@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import {
   aSharePriceLimits,
-  maxAShareOrderQuantity,
   parseShareQuantity,
   parseYuanPrice,
   validateAShareQuantity,
@@ -36,14 +35,9 @@ test("A-share UI limits use category rules and positive half-up rounding", () =>
   );
 });
 
-test("ChiNext quantity caps are explicit at the UI validation boundary", () => {
-  assert.equal(maxAShareOrderQuantity("ChiNext"), 300_000);
-  assert.equal(maxAShareOrderQuantity("ChiNext", true), 150_000);
-  assert.doesNotThrow(() => validateAShareQuantity("Buy", 300_000, 0, 300_000));
-  assert.throws(() => validateAShareQuantity("Buy", 300_100, 0, 300_000), /300000 股/);
-  assert.doesNotThrow(() => validateAShareQuantity("Buy", 150_000, 0, maxAShareOrderQuantity("ChiNext", true)));
-  assert.throws(
-    () => validateAShareQuantity("Buy", 150_100, 0, maxAShareOrderQuantity("ChiNext", true)),
-    /150000 股/,
-  );
+test("玩家允许大额委托，股数必须能通过 u32 传输", () => {
+  for (const qty of [150_100, 300_100, 1_000_100, 4_294_967_200]) {
+    assert.doesNotThrow(() => validateAShareQuantity("Buy", parseShareQuantity(String(qty)), 0));
+  }
+  assert.throws(() => parseShareQuantity("4294967296"), /u32/);
 });

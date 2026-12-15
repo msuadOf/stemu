@@ -11,7 +11,7 @@ test("即时字段错误分别关联价格和股数，符号限价与市价不�
   assert.deepEqual(tradingFieldErrors("limit", "fixed", "12.34", "100"), {});
 });
 
-test("即时数量上限消费当前证券/委托类型参数", { timeout: 10000 }, () => {
-  assert.deepEqual(tradingFieldErrors("market", "fixed", "", "150100", 150000), { quantity: "该证券单笔数量不能超过 150000 股" });
-  assert.deepEqual(tradingFieldErrors("limit", "highest", "", "150100", 300000), {});
+test("市价与限价均允许玩家大额委托", { timeout: 10000 }, () => {
+  assert.deepEqual(tradingFieldErrors("market", "fixed", "", "150100"), {});
+  assert.deepEqual(tradingFieldErrors("limit", "highest", "", "1000100"), {});
 });

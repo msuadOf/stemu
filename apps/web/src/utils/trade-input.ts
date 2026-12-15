@@ -2,7 +2,8 @@ import type { SecurityCategory, Side } from "../types/engine";
 import { moneyFromBigInt, moneyToBigInt, yuanTextToCents } from "./money.ts";
 
 export const A_SHARE_LOT_SIZE = 100;
-export const A_SHARE_MAX_ORDER_QUANTITY = 1_000_000;
+// engine 的 Intent.qty 使用 u32，单位为股。
+export const MAX_INTENT_SHARES = 0xffff_ffff;
 
 export function parseYuanPrice(text: string): string {
   try {
@@ -20,23 +21,17 @@ export function parseShareQuantity(text: string): number {
   if (!/^\d+$/.test(normalized)) throw new Error("数量必须是正整数股");
   const quantity = Number(normalized);
   if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error("数量必须是正整数股");
-  if (quantity > A_SHARE_MAX_ORDER_QUANTITY) {
-    throw new Error(`单笔数量不能超过 ${A_SHARE_MAX_ORDER_QUANTITY} 股`);
+  if (quantity > MAX_INTENT_SHARES) {
+    throw new Error("股数超出委托字段 u32 的表示范围");
   }
   return quantity;
-}
-
-export function maxAShareOrderQuantity(category: SecurityCategory, isMarket = false): number {
-  return category === "ChiNext" ? (isMarket ? 150_000 : 300_000) : A_SHARE_MAX_ORDER_QUANTITY;
 }
 
 export function validateAShareQuantity(
   side: Side,
   quantity: number,
   sellable: number,
-  maxQuantity = A_SHARE_MAX_ORDER_QUANTITY,
 ): void {
-  if (quantity > maxQuantity) throw new Error(`该证券单笔数量不能超过 ${maxQuantity} 股`);
   if (side === "Buy") {
     if (quantity % A_SHARE_LOT_SIZE !== 0) throw new Error("买入数量必须是 100 股的整数倍");
     return;
