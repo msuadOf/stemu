@@ -1,0 +1,31 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, expect, test } from "vitest";
+import { StockMetrics } from "./StockMetrics.tsx";
+
+afterEach(cleanup);
+
+function value(label: string) {
+  return screen.getByText(label).nextElementSibling?.textContent;
+}
+
+test("市值按现价和各自股本计算，成交股数只换算一次，换手分母为流通股本", () => {
+  const capital = { total_shares: "100000000", float_shares: 20000000 };
+  const view = render(<StockMetrics capital={capital} price="1250" volume={1500000} />);
+  expect(value("总市值")).toBe("12.5亿元");
+  expect(value("流通市值")).toBe("2.5亿元");
+  expect(value("总股本")).toBe("1亿股");
+  expect(value("流通股本")).toBe("2000万股");
+  expect(value("成交量")).toBe("1.5万手");
+  expect(value("换手率")).toBe("7.50%");
+  view.rerender(<StockMetrics capital={capital} price="1000" volume={0} />);
+  expect(value("流通市值")).toBe("2亿元");
+  expect(value("换手率")).toBe("0.00%");
+  expect(value("成交量")).toBe("0手");
+  view.rerender(<StockMetrics capital={capital} price="1000" volume={100} />);
+  expect(value("换手率")).toBe("<0.01%");
+  view.rerender(<StockMetrics capital={{ total_shares: "9007199254740993", float_shares: 0 }} price="1250" volume={0} />);
+  expect(value("换手率")).toBe("--");
+  expect(screen.getByTitle("9007199254740993股")).toBeTruthy();
+  expect(value("流通市值")).toBe("0元");
+});
