@@ -773,6 +773,7 @@ pub struct InformationObservation {
 pub enum InformationMemoryRetention {
     Preserve,
     CivilDayEnd,
+    CivilDayEndWithPlanArchive,
 }
 
 /// Some 即有信息作用域；observation=None 仍向全部 live 组安装库及 current facts。

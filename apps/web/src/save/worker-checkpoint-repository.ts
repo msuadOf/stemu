@@ -1,7 +1,7 @@
-import { IndexedDbSaveStorage } from "./indexed-db-save-repository.ts";
-import { fullArchiveJson, unpackArchive, type PackedQuickStart } from "./quick-start.ts";
+import { IndexedDbSaveStorage, historyRange } from "./indexed-db-save-repository.ts";
+import { fullArchiveJson, historyPages, unpackArchive, type HistoryPages, type PackedQuickStart } from "./quick-start.ts";
 import { OrderedIndexedDbWrite } from "../../../../packages/libos/browser/ordered-indexeddb-write.ts";
-import { QUICK_SAVE_KEY, SAVE_DATABASE, SAVE_OBJECT_STORE } from "./save-storage-keys.ts";
+import { HISTORY_PREFIX, QUICK_SAVE_KEY, SAVE_DATABASE, SAVE_OBJECT_STORE } from "./save-storage-keys.ts";
 
 const LEASE_KEY = QUICK_SAVE_KEY + ":writer";
 type WriterRecord = { readonly lease: string; readonly seq: string };
@@ -41,9 +41,13 @@ async function compress(chunks: ArchiveChunks): Promise<Blob> {
   }
 }
 
-function priorPages(body: PackedQuickStart): readonly Blob[] {
-  const pages = body.receiptPages ?? [];
-  return body.receiptTail ? [...pages, body.receiptTail] : pages;
+export async function loadHistory(factory: IDBFactory, pages: HistoryPages): Promise<readonly Blob[]> {
+  const storage = new IndexedDbSaveStorage(factory);
+  try {
+    return await historyPages(pages, cursor => storage.readHistory(cursor));
+  } finally {
+    await storage.close();
+  }
 }
 
 export class WorkerCheckpointRepository {
@@ -52,10 +56,10 @@ export class WorkerCheckpointRepository {
   private readonly lease: string;
   private readonly afterCompression?: () => Promise<void>;
   private allowInitialClaim = false;
-  private lastStored?: bigint;
-  private initialPages: readonly Blob[];
-  constructor(factory: IDBFactory, lease: string, afterCompression?: () => Promise<void>, initialPages: readonly Blob[] = []) {
-    this.initialPages = initialPages;
+  private pages: HistoryPages;
+  private tail?: Blob;
+  constructor(factory: IDBFactory, lease: string, afterCompression?: () => Promise<void>, initialPages: HistoryPages = []) {
+    this.pages = initialPages;
     this.factory = factory;
     this.lease = lease;
     this.afterCompression = afterCompression;
@@ -65,8 +69,19 @@ export class WorkerCheckpointRepository {
   async activate(): Promise<void> {
     // 不存在的快速槽在首份实际存档中被原子认领，启动不写空库。
     this.allowInitialClaim = !(await this.factory.databases()).some(database => database.name === SAVE_DATABASE);
-    if (this.allowInitialClaim) return;
     const value: WriterRecord = { lease: this.lease, seq: "-1" };
+    const pages = this.pages;
+    if ("series" in pages) {
+      // 加载正文到启动 Worker 之间可能已换局。旧游标引用的页已随新局清除。
+      const claimed = !this.allowInitialClaim && await this.storage.change(QUICK_SAVE_KEY, previous => {
+        const current = (previous as PackedQuickStart | undefined)?.receiptPages;
+        if (!current || !("series" in current) || current.series !== pages.series || current.length !== pages.length) return null;
+        return [[LEASE_KEY, value]];
+      });
+      if (!claimed) throw new Error("快速槽历史已被替换，请重新选择存档");
+      return;
+    }
+    if (this.allowInitialClaim) return;
     await this.storage.change(LEASE_KEY, () => [[LEASE_KEY, value]]);
   }
 
@@ -77,20 +92,28 @@ export class WorkerCheckpointRepository {
     let stage = "压缩存档正文";
     try {
       const compressed = source instanceof Blob ? source : await compress(source);
-      stage = "压缩交割记录";
+      stage = "压缩日终历史页";
       const receiptTail = receipts && !(Array.isArray(receipts) && receipts.length === 0)
         ? await compress(receipts) : undefined;
-      stage = "读取历史交割页";
-      const receiptPages = this.lastStored === undefined ? this.initialPages
-        : priorPages(await readCheckpoint(this.factory, this.lease, this.lastStored));
       stage = "提交 IndexedDB 快速槽";
       await this.afterCompression?.();
+      // 继续游戏时最后一页仍在恢复正文内，首次日结重新冻结它。只迁移旧格式的独立页。
+      const previousPages = this.pages;
+      const cursor = "series" in previousPages ? previousPages : { series: this.lease, length: 0 };
+      const append = "series" in previousPages ? [] : [...previousPages];
+      if (this.tail) append.push(this.tail);
+      const receiptPages = { series: cursor.series, length: cursor.length + append.length };
       const body = { setup, seed, compressed, receiptPages, receiptTail, lease: this.lease, seq: sequence.toString() };
-      const applied = await this.storage.change(LEASE_KEY, previous => chooseCheckpointWrite(previous, this.lease, sequence, body, this.allowInitialClaim));
+      const applied = await this.storage.change(LEASE_KEY, previous => {
+        const writes = chooseCheckpointWrite(previous, this.lease, sequence, body, this.allowInitialClaim);
+        if (!writes) return null;
+        const pages = append.map((page, index) => [`${HISTORY_PREFIX}${cursor.series}:${cursor.length + index}`, page] as const);
+        return [...writes, ...pages];
+      }, "series" in previousPages ? undefined : historyRange());
       if (applied) {
         this.allowInitialClaim = false;
-        this.lastStored = sequence;
-        this.initialPages = [];
+        this.pages = receiptPages;
+        this.tail = receiptTail;
       }
       return applied;
     } catch (error) {
@@ -115,13 +138,15 @@ async function readCheckpoint(factory: IDBFactory, lease: string, sequence: bigi
 }
 
 export async function readArchivedSlot(factory: IDBFactory, lease: string, sequence: bigint): Promise<unknown> {
-  return unpackArchive(await readCheckpoint(factory, lease, sequence));
+  return unpackArchive(await readCheckpoint(factory, lease, sequence), cursor => loadHistory(factory, cursor));
 }
 
 export async function readArchivedJson(factory: IDBFactory, lease: string, sequence: bigint): Promise<string> {
-  return fullArchiveJson(await readCheckpoint(factory, lease, sequence));
+  return fullArchiveJson(await readCheckpoint(factory, lease, sequence), cursor => loadHistory(factory, cursor));
 }
 
 export async function readReceiptPages(factory: IDBFactory, lease: string, sequence: bigint): Promise<readonly Blob[]> {
-  return priorPages(await readCheckpoint(factory, lease, sequence));
+  const body = await readCheckpoint(factory, lease, sequence);
+  const pages = await loadHistory(factory, body.receiptPages ?? []);
+  return body.receiptTail ? [...pages, body.receiptTail] : pages;
 }

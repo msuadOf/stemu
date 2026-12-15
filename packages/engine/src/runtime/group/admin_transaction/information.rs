@@ -7,6 +7,7 @@ use crate::StockId;
 
 /// 私有候选尚未安装；before image 连 dirty 与引用一并保留，以限定 abort 作用域。
 pub(super) struct PendingInformation {
+    archive_terminal_plans: bool,
     pub prepared: PreparedInformationResult,
     before: Vec<(LocalIdx, BeliefParticipantSnapshot, bool)>,
     pending_dirty: Vec<LocalIdx>,
@@ -247,7 +248,7 @@ impl GroupState {
                         > crate::MAX_UNHELD_WATCHLIST_STOCKS
                 };
                 let needs_prune = point.memory_retention
-                    == crate::runtime::protocol::InformationMemoryRetention::CivilDayEnd
+                    != crate::runtime::protocol::InformationMemoryRetention::Preserve
                     && (over_limit(&mut snapshot.watchlist.stocks.keys())
                         || over_limit(&mut snapshot.price_memory.stocks.keys()));
                 let ended_holdings: Vec<_> = accounts
@@ -348,6 +349,9 @@ impl GroupState {
             prepared_signature = Some(signature);
         }
         Ok(PendingInformation {
+            archive_terminal_plans: payload.observation.as_ref().is_some_and(|point| {
+                point.memory_retention == crate::runtime::protocol::InformationMemoryRetention::CivilDayEndWithPlanArchive
+            }),
             prepared: PreparedInformationResult {
                 personals,
                 observed_through: payload.observation.as_ref().map(|p| p.through),
@@ -364,6 +368,11 @@ impl GroupState {
         })
     }
     pub(super) fn commit_information(&mut self, pending: PendingInformation) {
+        // prepare 已冻结同版本 SaveSlot。只有提交才移动热簿边界，abort 仍保留原簿。
+        if pending.archive_terminal_plans {
+            self.plan_book.retire_archived_plans();
+            self.plan_book_dirty = true;
+        }
         for (local, _, snapshot) in pending.prepared.personals {
             self.belief_states[local as usize] = Some(snapshot);
             self.belief_dirty[local as usize] = true;

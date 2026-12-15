@@ -1,8 +1,12 @@
-import type { PackedQuickStart } from "./quick-start.ts";
+import type { HistoryCursor, PackedQuickStart } from "./quick-start.ts";
 import { CompressedSaveRepository, type AsyncSaveStorage, type SaveCompressionCodec } from "./save-repository.ts";
 
-import { SAVE_DATABASE, SAVE_OBJECT_STORE, QUICK_SAVE_KEY } from "./save-storage-keys.ts";
+import { HISTORY_PREFIX, SAVE_DATABASE, SAVE_OBJECT_STORE, QUICK_SAVE_KEY } from "./save-storage-keys.ts";
 export { SAVE_DATABASE, SAVE_OBJECT_STORE, QUICK_SAVE_KEY } from "./save-storage-keys.ts";
+
+export function historyRange(): IDBKeyRange {
+  return IDBKeyRange.bound(HISTORY_PREFIX, HISTORY_PREFIX + "\uffff");
+}
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -73,10 +77,29 @@ export class IndexedDbSaveStorage implements AsyncSaveStorage {
     return new Promise((resolve, reject) => {
       const tx = database.transaction(SAVE_OBJECT_STORE, "readwrite");
       const slots = tx.objectStore(SAVE_OBJECT_STORE);
+      slots.delete(historyRange());
       slots.delete(QUICK_SAVE_KEY);
       slots.delete(QUICK_SAVE_KEY + ":writer");
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(new Error(`删除快速槽失败：${describe(tx.error)}`));
+    });
+  }
+
+  async readHistory({ series, length }: HistoryCursor): Promise<readonly Blob[]> {
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction(SAVE_OBJECT_STORE, "readonly");
+      const store = tx.objectStore(SAVE_OBJECT_STORE);
+      const pages: Blob[] = [];
+      for (let index = 0; index < length; index++) {
+        const request = store.get(`${HISTORY_PREFIX}${series}:${index}`);
+        request.onsuccess = () => {
+          if (!(request.result instanceof Blob)) reject(new Error(`存档历史页 ${index} 缺失`));
+          else pages[index] = request.result;
+        };
+      }
+      tx.oncomplete = () => resolve(pages);
+      tx.onabort = () => reject(new Error(`读取历史页失败：${describe(tx.error)}`));
     });
   }
 
@@ -110,7 +133,12 @@ export class IndexedDbSaveStorage implements AsyncSaveStorage {
     if (!isCurrent()) return false;
     return new Promise((resolve, reject) => {
       const transaction = database.transaction(SAVE_OBJECT_STORE, "readwrite");
-      const request = transaction.objectStore(SAVE_OBJECT_STORE).put(value, key);
+      const store = transaction.objectStore(SAVE_OBJECT_STORE);
+      if (key === QUICK_SAVE_KEY) {
+        store.delete(historyRange());
+        store.delete(QUICK_SAVE_KEY + ":writer");
+      }
+      const request = store.put(value, key);
       let obsolete = false;
       request.onsuccess = () => {
         // 压缩、开库与 put 都可能异步等待；提交前再检查 Session generation。
@@ -141,6 +169,7 @@ export class CompressedIndexedDbSaveRepository extends CompressedSaveRepository 
     codec: SaveCompressionCodec, database = SAVE_DATABASE) {
     const storage = new IndexedDbSaveStorage(factory, database);
     super({
+      readHistory: cursor => storage.readHistory(cursor),
       async getItem(key) {
         const current = await storage.getItem(key);
         // 仅在新库尚无快速槽时读取已有的同格式槽；坏档或开库失败仍显式报错。

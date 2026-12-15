@@ -226,7 +226,11 @@ impl GameSession {
                     as_of_anchors,
                     market: Arc::new(self.build_market_view()),
                     company_facts: facts,
-                    memory_retention: InformationMemoryRetention::CivilDayEnd,
+                    memory_retention: if self.archive_terminal_plans {
+                        InformationMemoryRetention::CivilDayEndWithPlanArchive
+                    } else {
+                        InformationMemoryRetention::CivilDayEnd
+                    },
                 }),
             };
             let repurchase_rejected = &mut repurchase_inspect_rejected;

@@ -202,10 +202,7 @@ pub(crate) fn deliver_information_for_npc(
         let mut new_reports = false;
         let mut corrections = Vec::new();
         let mut defaults = Vec::new();
-        for publication in crate::information::discovery_candidates(library, &company, now) {
-            if information.observed_at_of(publication).is_some() {
-                continue;
-            }
+        for publication in information.unread_candidates(library, &company, now) {
             information
                 .record_acquisition(id, library, publication, now)
                 .map_err(|_error| {

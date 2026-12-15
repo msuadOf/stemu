@@ -1,4 +1,4 @@
-import { withReceiptPages, type PackedQuickStart } from "../save/quick-start.ts";
+import { withReceiptPages, type HistoryPages, type PackedQuickStart } from "../save/quick-start.ts";
 import { closeCheckpointAndCleanup } from "./wasm-checkpoint-shutdown.ts";
 import { shutdownClock, WASM_SHUTDOWN_BUDGET_MS } from "./wasm-shutdown-budget.ts";
 import { authorityContractCleanupLease } from "./authority-contract-result.ts";
@@ -108,7 +108,7 @@ function marketBindings(wasm: typeof import("../../wasm-pkg/web_wasm.js")): Mark
   return checked as MarketBindings;
 }
 
-let initialReceiptPages: readonly Blob[] | undefined;
+let initialReceiptPages: HistoryPages | undefined;
 
 function attachMarketRuntime(): Promise<void> | undefined {
   const [handle, wasm] = slot.requireHandle();
@@ -118,7 +118,7 @@ function attachMarketRuntime(): Promise<void> | undefined {
   return attachCheckpoint(pages);
 }
 
-function attachCheckpoint(pages?: readonly Blob[]): Promise<void> | undefined {
+function attachCheckpoint(pages?: HistoryPages): Promise<void> | undefined {
   const [handle, wasm] = slot.requireHandle();
   const generation = slot.readGeneration();
   return checkpoint.attach(handle, wasm, generation, engineInitializer.requireConfigured().substrate, (_error, _scope) => {

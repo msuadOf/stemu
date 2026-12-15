@@ -203,3 +203,28 @@ fn discovery_candidates_index_publications_without_reading() {
         AcquisitionError::NotAcquired { .. }
     ));
 }
+
+#[test]
+fn later_read_does_not_hide_earlier_unread_publications() {
+    let mut sc = Scenario::new();
+    let npc = primary_information_npc();
+    let mut state = NpcInformationState::new(npc);
+    let correction = sc.publish_correction();
+    let now = hour_after(sc.correction_instant);
+    state
+        .record_acquisition(npc, &sc.library, correction, now)
+        .unwrap();
+    let mut unread = vec![sc.original_annual_report_id, sc.announcement_id];
+    unread.sort_unstable();
+    assert_eq!(
+        state.unread_candidates(&sc.library, &sc.company, now),
+        unread
+    );
+    assert_eq!(state.acquired_count(), 1);
+    for id in unread {
+        state.record_acquisition(npc, &sc.library, id, now).unwrap();
+    }
+    assert!(state
+        .unread_candidates(&sc.library, &sc.company, now)
+        .is_empty());
+}

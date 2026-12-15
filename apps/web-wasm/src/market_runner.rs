@@ -208,11 +208,12 @@ pub fn market_archive_attach(
     generation: u64,
     writer_epoch: u64,
 ) -> Result<(), JsValue> {
-    with_drive(handle, |drive| {
+    with_manual_authority(handle, |session, drive| {
         if drive.archive.is_some() || generation == 0 || writer_epoch == 0 {
             return Err(error("归档身份无效或通道重复安装"));
         }
         drive.archive = Some(ArchivePort::open(generation, writer_epoch)?);
+        session.set_plan_archive(true);
         Ok(())
     })
 }
@@ -315,7 +316,7 @@ pub fn market_archive_failed(
 /// close 先停止入队，存储副实例退出后才消费完毕并移除权威归档状态。
 #[wasm_bindgen]
 pub fn market_archive_finish(handle: u32, abandon: bool) -> Result<(), JsValue> {
-    with_drive(handle, |drive| {
+    with_manual_authority(handle, |session, drive| {
         let Some(archive) = drive.archive.as_ref() else {
             return Err(error("归档通道未安装"));
         };
@@ -323,6 +324,7 @@ pub fn market_archive_finish(handle: u32, abandon: bool) -> Result<(), JsValue> 
             archive.ensure_drained().map_err(|reason| error(&reason))?;
         }
         drop(drive.archive.take());
+        session.set_plan_archive(false);
         Ok(())
     })
 }

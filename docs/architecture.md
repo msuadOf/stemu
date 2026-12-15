@@ -43,13 +43,17 @@ LibOS 收件合同：协调者通过 `CoordinatorReceiver::recv_deadline` 使用
 
 WASM 实时订阅通过 TickBatch 逐批交付分时，日结时用 CivilSettlement 交付事件和刷新快照。它沿用 CivilUpdate 的 tick 和 seq 屏障，refresh.intraday 为空。引擎先交接存档候选，再释放已交付的分时。完整 CivilUpdate 仍按原协议携带历史。Web 复用当日已归一化的批次，只在重发时比较内容，日结后断开旧批次引用。
 
-浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed，由 Rust 在序列化正文时通过 flate2 流式生成 gzip，避免 JS 同时持有整份未压缩的 UTF-8 JSON。Worker 将压缩块组成 Blob，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。IndexedDB 快速槽保存最近一次完整日结。Rust 收到匹配的 Durable 回执后，ProtocolSession 释放该日冻结的 SaveSlot，只保留 seq 和已结算自然日供基线查询。此后显式导出从同一条快速槽记录按 writer lease 和 seq 取回正文。读取期间市场可以继续推进，换代后不向新局返回旧结果。写入尚未确认或失败时，候选仍由引擎持有。
+浏览器归档 Worker 从同一份不可变 SaveSlot 取得 setup、seed，由 Rust 在序列化正文时通过 flate2 流式生成 gzip，避免 JS 同时持有整份未压缩的 UTF-8 JSON。Worker 将压缩块组成 Blob，将启动参数、Blob 和写入序号在同一个 IndexedDB 事务中提交。IndexedDB 快速槽保存最近一次完整日结。Rust 收到匹配的 Durable 回执后，ProtocolSession 释放该日冻结的 SaveSlot，只保留 seq 和已结算自然日供基线查询。此后显式导出按 writer lease 和 seq 取回快速槽正文和历史游标，再按游标读取对应的独立历史页。读取期间市场可以继续推进，换代后不向新局返回旧结果。写入尚未确认或失败时，候选仍由引擎持有。
 
 三端共用的 GameSession 在自然日结提交后释放已消费的 World.report_log，只保留最后一个 TickRecord 作为市场提交点。日结失败时保留本日记录供重试。行情查询和交割单使用各自的业务历史，独立运行 World 的诊断工具仍可读取完整报告。
 
 NpcInformationState 的运行态和冻结快照共享同一账户的获知记录。重复阅读保持共享，仅新增获知记录时分离。PlanRecords 只在计划编号真正分叉的位置建索引，快照共享未修改的计划。
 
-浏览器 LegacyOperations 局的非玩家交割单按日结分页。快速槽正文只包含上次确认后新增的非玩家交割单，玩家记录仍完整保留。本次非玩家交割单还会压缩为 receiptTail，下一次写入时转入 receiptPages。正文与各页引用随快速槽原子提交，收到 Durable 后才释放已结算的内存记录，保留次日成交和全局回执水位。启动时只恢复正文，后续写入继承旧页，显式导出或手动读档时按时间顺序合并旧页与正文。CompanySystem 的登记和税务依赖完整成交来源，仍保留全量记录。日 K、公司账簿和 NPC 获知记录仍属于运行态。页面启动只读取启动参数，通过 MessagePort 传递 Blob。引擎 Worker 解压后直接将 JSON 原文交给 Rust 恢复。手动读档和外部导入仍走完整的 SaveSlot 解析。
+浏览器日结时，行情线程和会话镜像在冻结 SaveSlot 后移出已终止且无在途子单的投资者计划。冻结候选持有原记录直到 Durable。活动计划、暂停计划、公司回购和账户编号游标继续保留在热簿。LegacyOperations 局还将非玩家交割单分到历史页，在 Durable 后按已结算日期释放，保留玩家交割单和全局回执水位。CompanySystem 的登记和税务依赖完整成交来源，交割单仍保留在正文中。
+
+最新一批归档记录同时包含在恢复正文和压缩尾页 receiptTail 中。下一次日结把前一尾页追加为独立 IndexedDB 记录，快速槽的 receiptPages 只保存系列和页数。旧格式的 Blob 数组在续玩后首次成功日结时迁移。换局首份日结或删除快速槽时，在同一事务中清除旧页。恢复只展开正文，第一次日结重新冻结恢复时的尾页。显式完整导出才合并历史交割单和计划，按账户和计划序号恢复计划顺序。
+
+日 K、公司账簿和 NPC 获知记录仍属于运行态。页面启动只读取启动参数，通过 MessagePort 传递 Blob。引擎 Worker 解压后直接将 JSON 原文交给 Rust 恢复。手动读档和外部导入仍走完整的 SaveSlot 解析。
 
 旧的 `gzip:` 字符串快速槽仍可读取，下一次日结才写入新格式。旧版网页无法读取新格式快速槽，需要回退时先导出 JSON 存档。
 

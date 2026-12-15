@@ -1,4 +1,5 @@
-import { readArchivedSlot, readReceiptPages } from "../save/worker-checkpoint-repository.ts";
+import type { HistoryPages } from "../save/quick-start.ts";
+import { loadHistory, readArchivedSlot, readReceiptPages } from "../save/worker-checkpoint-repository.ts";
 import type { DayEndSaveReference } from "../save/day-end-candidate.ts";
 import { CHECKPOINT_EXIT_BUDGET_MS, shutdownClock } from "./wasm-shutdown-budget.ts";
 // 权威会话的独立归档连接；连接只发送小型控制信号，不传存档正文。
@@ -44,7 +45,7 @@ interface ArchiveProgress {
 class CheckpointConnection {
   progress?: ArchiveProgress;
   readonly lease = crypto.randomUUID();
-  private initialPages: readonly Blob[];
+  private initialPages: HistoryPages;
   private readonly ready: Promise<void>;
   private readonly exited: Promise<void>;
   private readonly waiting = new Set<Pending>();
@@ -62,7 +63,7 @@ class CheckpointConnection {
 
   constructor(
     worker: Worker, handle: number, bindings: CheckpointBindings, generation: number, writerEpoch: bigint,
-    substrate: FacadeSubstrate, report: ReportArchiveError, onDurable?: () => void, initialPages: readonly Blob[] = [],
+    substrate: FacadeSubstrate, report: ReportArchiveError, onDurable?: () => void, initialPages: HistoryPages = [],
   ) {
     this.initialPages = initialPages;
     this.report = report;
@@ -164,7 +165,7 @@ class CheckpointConnection {
   }
 
   priorReceipts(): Promise<readonly Blob[]> | undefined {
-    if (this.stored < 0n) return this.initialPages.length ? Promise.resolve(this.initialPages) : undefined;
+    if (this.stored < 0n) return this.initialPages.length ? loadHistory(globalThis.indexedDB, this.initialPages) : undefined;
     return readReceiptPages(globalThis.indexedDB, this.lease, this.stored);
   }
 
@@ -220,7 +221,7 @@ export class WasmCheckpointClient {
 
   attach(
     handle: number, wasm: unknown, generation: number, substrate: FacadeSubstrate,
-    report: ReportArchiveError, onDurable?: () => void, initialPages?: readonly Blob[],
+    report: ReportArchiveError, onDurable?: () => void, initialPages?: HistoryPages,
   ): Promise<void> | undefined {
     // 直接执行的 Node 桩没有 Worker；Vite 浏览器构建的真实路径必须具备完整 ABI。
     if (import.meta.env === undefined && typeof Worker === "undefined") return;

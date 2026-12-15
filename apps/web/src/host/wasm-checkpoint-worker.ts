@@ -1,3 +1,4 @@
+import type { HistoryPages } from "../save/quick-start.ts";
 // 持久化副实例：不消费观察流，序列化和存储都在此执行。
 import { readControlWord, readWaitAsync, sharedControlWord } from "../../../../packages/libos/browser/shared-substrate-publisher.ts";
 import { bindFacadeThreadEnvironment, getArenaView, installFacadeSlotLayout } from "./engine-clock-env.ts";
@@ -95,7 +96,7 @@ async function bootstrap(raw: unknown): Promise<void> {
     installFacadeSlotLayout(substrate.layout);
     getArenaView();
     const signal = sharedControlWord(substrate.memory, bindings.market_archive_signal());
-    repo = new WorkerCheckpointRepository(scope.indexedDB, message.lease, e2eWriteGate?.afterCompression, message.receiptPages as Blob[] | undefined);
+    repo = new WorkerCheckpointRepository(scope.indexedDB, message.lease, e2eWriteGate?.afterCompression, message.receiptPages as HistoryPages | undefined);
     await repo.activate();
 
     const waitAsync = readWaitAsync();
