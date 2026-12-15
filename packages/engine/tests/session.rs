@@ -3041,9 +3041,15 @@ fn seed_float_cost_uses_each_holders_prehistory_without_locking_shares() {
             continue;
         };
         let price = p.cost_price().unwrap();
-        assert!(history
+        let closes = history
             .iter()
-            .any(|day| day.volume > 0 && day.close == price));
+            .filter(|day| day.volume > 0)
+            .map(|day| day.close);
+        let range = closes.clone().min().unwrap()..=closes.max().unwrap();
+        assert!(
+            range.contains(&price),
+            "换手后的加权成本必须落在有成交的历史收盘价范围内"
+        );
         assert_eq!(
             same.account(AccountId(id)).unwrap().cost_price(&code),
             Some(price)

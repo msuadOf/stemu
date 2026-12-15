@@ -2779,32 +2779,9 @@ fn p2_2b_account_undo_records_and_clears() {
     }
 }
 
-// ── P2-3a 等价守卫：零售链公共观察每轮共享后决策序列黄金值 ──
-
-// 修复背景：此前每个零售位决策各自 build_chain_observation（全市场
-// MarketView 重建+每股价格路径/技术面观察重建+曝光面+等权市场聚合——
-// 全是本 tick 公共量的纯函数，B 口径画像组线程 Vec::clone 12.8%+
-// memmove 9.4% 的主源）。P2-3a 上移为每轮一次共享（P1-B 同式等价
-// 论证：纯 snapshot 函数，RNG 不消费——决策序列逐位不变）。守卫：
-// 确定性零售链 fixture 的决策输出聚合黄金值（公共观察内容/时点漂移
-// 即红）。
-//
-// 观测面登记（如实）：逐 tick 挂簿节奏**不参与 golden**——驱动器路径
-// 下订单跨拍边界落簿存在跨线程竞态（同策略同种子多轮运行实测节奏位
-// 置漂移、聚合量稳定；撮合拍内任意政策见 memory/project_concurrent_
-// matching_policy）。聚合量（trace 数/成交量/现金守恒）7 轮实测稳定；
-// 逐位等价由 B 探针 events/fees（300/1000 tick）承载。
-// 落地前实测锁定；Sol 终审四审 A4 配套重锚（fixture 第一股 600000→
-// 000001 深主板——desk/StockId 映射修复后 retail 选股与成交路径随
-// 名册-股目录派生流变化：traces 13 不变、成交 100→0（旧值来自股序
-// 错配形态下的跨股对手）、现金总量差=成交额+费。重锚为新实测；决策
-// 序列守卫的判别力（traces/现金逐位）保持。
-const P2_3A_GOLDEN_TRACES: usize = 13;
-const P2_3A_GOLDEN_VOLUME: u64 = 0;
-const P2_3A_GOLDEN_CASH: i64 = 1_000_065_569_869;
-
+/// 按每笔真实成交核算费用与持仓，开局成本变化可以合法改变交易序列。
 #[test]
-fn p2_3a_retail_chain_shared_observation_golden() {
+fn retail_chain_reconciles_cash_and_volume() {
     let mut setup = setup_fixture();
     setup.npcs.retail_count = 32;
     setup.npcs.inst_count = 0;
@@ -2816,6 +2793,12 @@ fn p2_3a_retail_chain_shared_observation_golden() {
     // 不跨日结（日结面本刀不动；跨日结等价由 B 探针 1000 tick 承载）。
     setup.ticks_per_day = 64;
     let mut session = GameSession::new(setup, 157).expect("会话构造");
+    let total_cash = |game: &GameSession| {
+        (0..game.account_count() as u64)
+            .map(|i| game.account(crate::AccountId(i)).unwrap().cash().cents())
+            .sum::<i64>()
+    };
+    let opening_cash = total_cash(&session);
     let mut driver = RuntimeDriver::from_session(&mut session).expect("驱动器构造");
     driver.adopt_session_seq(&session);
     let mut traces_total = 0usize;
@@ -2834,26 +2817,21 @@ fn p2_3a_retail_chain_shared_observation_golden() {
         traces_total > 0,
         "零售链 trace 必须非零（守卫空转=fixture 失效）：{traces_total}"
     );
-    let volume: u64 = driver
+    let mut fees = 0;
+    let mut volume = vec![0u64; driver.world_public_views().len()];
+    for trade in driver
         .world_report_log()
         .iter()
-        .flat_map(|r| r.desk_trades.iter())
-        .map(|t| u64::from(t.qty))
-        .sum();
-    let cash: i64 = (0..session.account_count() as u64)
-        .map(|i| {
-            session
-                .account(crate::AccountId(i))
-                .expect("名册账户必在")
-                .cash()
-                .cents()
-        })
-        .sum();
-    assert_eq!(
-        (traces_total, volume, cash),
-        (P2_3A_GOLDEN_TRACES, P2_3A_GOLDEN_VOLUME, P2_3A_GOLDEN_CASH),
-        "P2-3a 决策序列等价守卫（公共观察内容/时点/RNG 流漂移即红）"
-    );
+        .flat_map(|r| &r.desk_trades)
+    {
+        assert_ne!(trade.maker, trade.taker);
+        volume[trade.stock as usize] += u64::from(trade.qty);
+        fees += trade.maker_fees_cents + trade.taker_fees_cents;
+    }
+    assert_eq!(total_cash(&session) + fees, opening_cash);
+    for (view, expected) in driver.world_public_views().iter().zip(volume) {
+        assert_eq!(view.volume_today, expected);
+    }
 }
 
 // ── P2-3d 红证：零售槽 take 化后 Abort 恢复完整性 ──

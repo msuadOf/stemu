@@ -3440,8 +3440,13 @@ impl GameSession {
                     continue;
                 }
                 let acc = self.state.accounts.get_mut(&id).expect("分配对象已入册");
-                let profile = acc.strategy().expect("持仓 NPC 已装配策略").profile();
-                acc.grant_position(code, qty, costs.sample(profile, &mut rng))?;
+                let strategy = acc
+                    .strategy()
+                    .expect("持仓 NPC 已装配策略")
+                    .production_state()
+                    .expect("开局已验证 NPC 策略");
+                let cost = costs.sample(&strategy, qty, self.state.setup.ticks_per_day, &mut rng);
+                acc.grant_position(code, qty, cost)?;
             }
         }
         Ok(())

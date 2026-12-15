@@ -9,6 +9,7 @@ use crate::observation::{
 };
 use crate::strategy::{MarketView, RetailStyle, Rng, SelfView, StrategyData};
 use crate::{RetailExperienceState, StockId};
+pub(crate) use decision::threshold_action;
 pub(crate) use heuristics::apply_personal_analysis;
 
 /// 一个 tick 内可由所有 NPC 共享的只读市场背景。

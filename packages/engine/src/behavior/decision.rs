@@ -145,62 +145,13 @@ pub(super) fn decide_retail_position_inner(
                 }
                 _ => (PositionAction::Hold, DecisionReason::BroadMarketRisk),
             }
-        } else if pnl <= -strategy.stop_loss_threshold {
-            let action = match style {
-                RetailStyle::Panic => PositionAction::Exit,
-                RetailStyle::Momentum => PositionAction::Reduce,
-                RetailStyle::Noise => {
-                    if rng.next_f64() < 0.70 {
-                        PositionAction::Reduce
-                    } else {
-                        PositionAction::Hold
-                    }
-                }
-                RetailStyle::DipBuyer => {
-                    if broad_stress {
-                        PositionAction::Reduce
-                    } else if rng.next_f64() < 0.80 {
-                        PositionAction::Add
-                    } else {
-                        PositionAction::Reduce
-                    }
-                }
-                RetailStyle::LongTerm => {
-                    if rng.next_f64() < 0.95 {
-                        PositionAction::Hold
-                    } else {
-                        PositionAction::Reduce
-                    }
-                }
-                RetailStyle::Dormant => {
-                    if rng.next_f64() < 0.98 {
-                        PositionAction::Hold
-                    } else {
-                        PositionAction::Reduce
-                    }
-                }
-            };
-            (action, DecisionReason::PositionRisk)
         } else {
-            let action = match style {
-                RetailStyle::Momentum | RetailStyle::Panic => PositionAction::Exit,
-                RetailStyle::Noise | RetailStyle::DipBuyer => PositionAction::Reduce,
-                RetailStyle::LongTerm => {
-                    if rng.next_f64() < 0.90 {
-                        PositionAction::Hold
-                    } else {
-                        PositionAction::Reduce
-                    }
-                }
-                RetailStyle::Dormant => {
-                    if rng.next_f64() < 0.98 {
-                        PositionAction::Hold
-                    } else {
-                        PositionAction::Reduce
-                    }
-                }
-            };
-            (action, DecisionReason::TakeProfit)
+            threshold_action(
+                style,
+                pnl <= -strategy.stop_loss_threshold,
+                broad_stress,
+                rng,
+            )
         };
         let context = RetailPositionDecisionContext::from_position_inputs(
             code,
@@ -563,4 +514,70 @@ pub(super) fn decide_retail_position_inner(
     };
     let decision = context.target_for(action, reason, position_step_fraction);
     context.apply_experience_confidence(decision, experience, position_step_fraction, rng)
+}
+
+/// 盘中与开局前史共用个体触线后的动作分布。
+pub(crate) fn threshold_action(
+    style: RetailStyle,
+    stop_loss: bool,
+    broad_stress: bool,
+    rng: &mut dyn Rng,
+) -> (PositionAction, DecisionReason) {
+    if stop_loss {
+        let action = match style {
+            RetailStyle::Panic => PositionAction::Exit,
+            RetailStyle::Momentum => PositionAction::Reduce,
+            RetailStyle::Noise => {
+                if rng.next_f64() < 0.70 {
+                    PositionAction::Reduce
+                } else {
+                    PositionAction::Hold
+                }
+            }
+            RetailStyle::DipBuyer => {
+                if broad_stress {
+                    PositionAction::Reduce
+                } else if rng.next_f64() < 0.80 {
+                    PositionAction::Add
+                } else {
+                    PositionAction::Reduce
+                }
+            }
+            RetailStyle::LongTerm => {
+                if rng.next_f64() < 0.95 {
+                    PositionAction::Hold
+                } else {
+                    PositionAction::Reduce
+                }
+            }
+            RetailStyle::Dormant => {
+                if rng.next_f64() < 0.98 {
+                    PositionAction::Hold
+                } else {
+                    PositionAction::Reduce
+                }
+            }
+        };
+        (action, DecisionReason::PositionRisk)
+    } else {
+        let action = match style {
+            RetailStyle::Momentum | RetailStyle::Panic => PositionAction::Exit,
+            RetailStyle::Noise | RetailStyle::DipBuyer => PositionAction::Reduce,
+            RetailStyle::LongTerm => {
+                if rng.next_f64() < 0.90 {
+                    PositionAction::Hold
+                } else {
+                    PositionAction::Reduce
+                }
+            }
+            RetailStyle::Dormant => {
+                if rng.next_f64() < 0.98 {
+                    PositionAction::Hold
+                } else {
+                    PositionAction::Reduce
+                }
+            }
+        };
+        (action, DecisionReason::TakeProfit)
+    }
 }
