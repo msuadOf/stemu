@@ -91,9 +91,10 @@ test("归档仅使用独立的启动参数，正文原样压缩一次，不读�
   const repository = new WorkerCheckpointRepository(fake.factory, "active");
   await repository.activate();
   const header = { setup: slot.setup, seed: slot.seed, get snapshot(): never { return assert.fail("不应再次遍历行情"); } };
-  assert.equal(await repository.writeJson(1n, chunks, header), true);
+  assert.equal(await repository.writeJson(1n, chunks, header, []), true);
   const stored = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
   assert.ok(stored.compressed instanceof Blob);
+  assert.equal(stored.receiptTail, undefined);
   assert.equal(await decompressArchive(stored.compressed), json);
   await repository.close();
 });
@@ -198,4 +199,23 @@ test("换日和重启后快速槽只保留当日增量，导出按顺序补齐�
   await resumed.writeJson(4n, day(3), slot, receipts(3));
   assert.deepEqual(JSON.parse(await readArchivedJson(fake.factory, "two", 4n)).personal_trade_confirmations, { 0: ["player"], 1: [1, 2, 3] });
   await resumed.close();
+});
+
+test("浏览器 Response.blob 抛出 Failed to fetch 时，分块正文与交割页仍能独立落盘", async () => {
+  const fake = fakeFactory();
+  const repository = new WorkerCheckpointRepository(fake.factory, "active");
+  const original = Response.prototype.blob;
+  Response.prototype.blob = async () => { throw new TypeError("Failed to fetch"); };
+  try {
+    await repository.activate();
+    const bytes = new TextEncoder().encode('"成交"');
+    const pieces = [bytes.slice(0, 2), bytes.slice(2)];
+    assert.equal(await repository.writeJson(1n, pieces, slot, pieces), true);
+    const stored = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
+    assert.equal(await decompressArchive(stored.compressed), '"成交"');
+    assert.equal(await decompressArchive(stored.receiptTail!), '"成交"');
+  } finally {
+    Response.prototype.blob = original;
+    await repository.close();
+  }
 });

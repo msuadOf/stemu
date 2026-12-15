@@ -20,16 +20,25 @@ export function chooseCheckpointWrite(previous: unknown, lease: string, sequence
   return [[LEASE_KEY, next], [QUICK_SAVE_KEY, body]] as const;
 }
 
-async function compress(chunks: readonly Uint8Array<ArrayBuffer>[]): Promise<Blob> {
-  // 直接按顺序压缩 UTF-8 字节，避免拼接整档字符串或再复制一份未压缩的 Blob。
-  let index = 0;
+type ArchiveChunks = Iterable<Uint8Array<ArrayBuffer>>;
+
+async function compress(chunks: ArchiveChunks): Promise<Blob> {
+  const source = chunks[Symbol.iterator]();
   const input = new ReadableStream<Uint8Array<ArrayBuffer>>({
     pull(controller) {
-      if (index === chunks.length) controller.close();
-      else controller.enqueue(chunks[index++]);
+      const chunk = source.next();
+      if (chunk.done) controller.close();
+      else controller.enqueue(chunk.value);
     },
   });
-  return new Response(input.pipeThrough(new CompressionStream("gzip"))).blob();
+  // 直接消费 gzip 输出，避免 Response.blob 将本地流错误折叠成 Failed to fetch。
+  const reader = input.pipeThrough(new CompressionStream("gzip")).getReader();
+  const parts: BlobPart[] = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return new Blob(parts);
+    parts.push(value);
+  }
 }
 
 function priorPages(body: PackedQuickStart): readonly Blob[] {
@@ -63,12 +72,17 @@ export class WorkerCheckpointRepository {
 
   close(): Promise<void> { return this.storage.close(); }
 
-  async writeJson(sequence: bigint, chunks: readonly Uint8Array<ArrayBuffer>[], { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">, receipts: readonly Uint8Array<ArrayBuffer>[] = []): Promise<boolean> {
+  async writeJson(sequence: bigint, chunks: ArchiveChunks, { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">, receipts?: ArchiveChunks): Promise<boolean> {
+    let stage = "压缩存档正文";
     try {
       const compressed = await compress(chunks);
-      const receiptTail = receipts.length ? await compress(receipts) : undefined;
+      stage = "压缩交割记录";
+      const receiptTail = receipts && !(Array.isArray(receipts) && receipts.length === 0)
+        ? await compress(receipts) : undefined;
+      stage = "读取历史交割页";
       const receiptPages = this.lastStored === undefined ? this.initialPages
         : priorPages(await readCheckpoint(this.factory, this.lease, this.lastStored));
+      stage = "提交 IndexedDB 快速槽";
       await this.afterCompression?.();
       const body = { setup, seed, compressed, receiptPages, receiptTail, lease: this.lease, seq: sequence.toString() };
       const applied = await this.storage.change(LEASE_KEY, previous => chooseCheckpointWrite(previous, this.lease, sequence, body, this.allowInitialClaim));
@@ -79,7 +93,7 @@ export class WorkerCheckpointRepository {
       }
       return applied;
     } catch (error) {
-      throw new Error(`写入浏览器存档失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw new Error(`写入浏览器存档失败：${error instanceof Error ? error.message : String(error)}（${stage}，seq ${sequence}）`, { cause: error });
     }
   }
 }
