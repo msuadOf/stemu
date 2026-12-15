@@ -1479,9 +1479,53 @@ fn r09_fully_filled_cancel_returns_already_filled_receipt() {
     );
 }
 
-/// R01b/#7 连续竞价自成交终止（死亡断言再锚定·census 自成交 #7）：
-/// 同账户买卖同价挂单——taker 交叉档遇自单**终止撮合**（不与自单成
-/// 交）。零 Trade、双边挂单原位保留（卖 1000 在 ask、买 1000 在 bid）。
+#[test]
+fn sealed_book_respects_fifo_before_cancelling_self_cross() {
+    for down in [true, false] {
+        let limit = if down { 900 } else { 1100 };
+        let script = move |_g: GroupIdx| -> GroupScript {
+            Box::new(move |tick, _| {
+                type Order = fn(u32, u16, i64, u32) -> PlaceSpec;
+                let (seal, cross): (Order, Order) = if down { (sell, buy) } else { (buy, sell) };
+                match tick {
+                    1 => place_at(1, vec![seal(0, 0, limit, 100), seal(1, 0, limit, 200)]),
+                    7 => place_at(7, vec![cross(1, 0, if down { 918 } else { 1078 }, 300)]),
+                    8 => place_at(8, vec![seal(2, 0, limit, 100)]),
+                    9 => place_at(9, vec![cross(2, 0, limit, 100)]),
+                    _ => TickPlan::default(),
+                }
+            })
+        };
+        // 集合竞价先形成单边封单，连续竞价再按真实价格笼子申报。
+        let spec = auction_spec(1, 1, 3, Box::new(script));
+        let mut world = World::spawn(
+            spec,
+            crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+        )
+        .unwrap();
+        world.run_ticks(9).unwrap();
+        let fills: Vec<_> = world
+            .report_log
+            .iter()
+            .flat_map(|r| &r.desk_trades)
+            .map(|f| (f.price, f.qty))
+            .collect();
+        assert_eq!(fills, [(limit, 100), (limit, 100)]);
+        let view = &world.public_views()[0];
+        assert_eq!(
+            (view.best_bid, view.best_ask),
+            if down {
+                (None, Some(limit))
+            } else {
+                (Some(limit), None)
+            }
+        );
+        let report = world.shutdown().unwrap();
+        assert_eq!(report.group_finals[0].accounts[1].shares[0], 1000);
+    }
+}
+
+/// 连续竞价遇到队首自单，撤销新单余量并保留原单。
 #[test]
 fn r07_continuous_self_cross_terminates_without_self_trade() {
     let script = |_g: GroupIdx| -> GroupScript {
@@ -1520,11 +1564,7 @@ fn r07_continuous_self_cross_terminates_without_self_trade() {
     );
     let views = world.public_views().to_vec();
     assert_eq!(views[0].best_ask, Some(1000), "自单（卖）原位保留在簿");
-    assert_eq!(
-        views[0].best_bid,
-        Some(1000),
-        "taker（买）终止后挂簿（未与自单成交）"
-    );
+    assert_eq!(views[0].best_bid, None, "自成交被阻止后新单余量不得挂簿");
     let report = world.shutdown().expect("关停");
     assert_eq!(report.desk_finals[0].market.volume_today, 0, "零成交量");
     let a1 = &report.group_finals[0].accounts[1];
@@ -2456,4 +2496,108 @@ fn solfinal3_probe_sol3_sequence_timing() {
     drop(driver);
     eprintln!("sol3 序列 Drop 回收耗时：{:?}", started.elapsed());
     let _ = session;
+}
+
+#[test]
+fn chinext_low_price_seal_only_moves_after_top_bid_is_consumed() {
+    let script = |_g: GroupIdx| -> GroupScript {
+        Box::new(|tick, _| match tick {
+            1 => place_at(1, vec![buy(0, 0, 55, 300), buy(1, 0, 45, 300)]),
+            2 => place_at(2, vec![sell(0, 0, 45, 100)]),
+            3 => place_at(3, vec![buy(1, 0, 55, 100)]),
+            4 => place_at(4, vec![sell(2, 0, 45, 100)]),
+            5 => place_at(5, vec![sell(2, 0, 45, 400)]),
+            _ => TickPlan::default(),
+        })
+    };
+    let mut spec = basic_spec(1, 1, 3, Box::new(script));
+    spec.auction_ticks = 0;
+    spec.stocks[0].initial_price = 46;
+    spec.stocks[0].limit_bps = 2000;
+    spec.stocks[0].exchange = StockExchange::Shenzhen;
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .unwrap();
+    world.run_ticks(4).unwrap();
+    let view = &world.public_views()[0];
+    assert_eq!((view.best_bid, view.best_ask), (Some(55), None));
+    assert!(world.report_log[2].desk_trades.is_empty());
+    world.run_ticks(1).unwrap();
+    let fills: Vec<_> = world
+        .report_log
+        .iter()
+        .flat_map(|r| &r.desk_trades)
+        .map(|f| (f.price, f.qty))
+        .collect();
+    assert_eq!(fills, [(55, 100), (55, 200), (55, 100), (45, 100)]);
+    world.shutdown().unwrap();
+}
+
+#[test]
+fn final_call_orders_join_clearing_before_continuous_quotes() {
+    let script = |_g: GroupIdx| -> GroupScript {
+        Box::new(|tick, _| match tick {
+            1 => place_at(1, vec![buy(0, 0, 137, 300)]),
+            4 => place_at(4, vec![sell(1, 0, 137, 100)]),
+            7 => place_at(7, vec![sell(0, 0, 137, 100)]),
+            8 => place_at(8, vec![sell(1, 0, 137, 100)]),
+            _ => TickPlan::default(),
+        })
+    };
+    let mut spec = auction_spec(1, 1, 2, Box::new(script));
+    spec.stocks[0].initial_price = 114;
+    spec.stocks[0].limit_bps = 2000;
+    spec.stocks[0].exchange = StockExchange::Shenzhen;
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .unwrap();
+    world.run_ticks(8).unwrap();
+    let fills: Vec<_> = world
+        .report_log
+        .iter()
+        .enumerate()
+        .flat_map(|(i, r)| r.desk_trades.iter().map(move |f| (i + 1, f.price, f.qty)))
+        .collect();
+    assert_eq!(fills, [(4, 137, 100), (8, 137, 100)]);
+    let view = &world.public_views()[0];
+    assert_eq!((view.best_bid, view.best_ask), (Some(137), None));
+    world.shutdown().unwrap();
+}
+
+#[test]
+fn opening_self_exclusion_cannot_strand_a_crossed_third_party_ask() {
+    let script = |_g: GroupIdx| -> GroupScript {
+        Box::new(|tick, _| match tick {
+            1 => place_at(
+                1,
+                vec![
+                    buy(0, 0, 1100, 100),
+                    sell(0, 0, 900, 100),
+                    sell(1, 0, 1050, 100),
+                ],
+            ),
+            _ => TickPlan::default(),
+        })
+    };
+    let spec = auction_spec(1, 1, 2, Box::new(script));
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .unwrap();
+    world.run_ticks(6).unwrap();
+    let view = &world.public_views()[0];
+    assert_eq!((view.best_bid, view.best_ask), (None, None));
+    let fills = &world.report_log[3].desk_trades;
+    assert_eq!(fills.len(), 1);
+    assert_eq!(
+        (fills[0].maker, fills[0].taker, fills[0].qty),
+        ((0, 1), (0, 0), 100)
+    );
+    assert!((1050..=1100).contains(&fills[0].price));
+    world.shutdown().unwrap();
 }

@@ -487,11 +487,6 @@ pub struct DeskState {
     lifecycle_facts: Vec<super::protocol::DeskLifecycleFact>,
     /// 本 tick 竞价事实缓冲。
     auction_facts: Vec<super::protocol::DeskAuctionFact>,
-    /// 自成交快速索引：owner → 卖侧自单价集合（价→计数）。taker 到达先查
-    /// 索引（无交叉自单则零簿扫描走原快速路径）。
-    self_asks: std::collections::HashMap<Owner, std::collections::BTreeMap<i64, u32>>,
-    /// owner → 买侧自单价集合。
-    self_bids: std::collections::HashMap<Owner, std::collections::BTreeMap<i64, u32>>,
     /// 最近一次 Abort 回滚完成时刻的态哈希（回滚等价判据：应等于 committed_hash；
     /// 之后的 Drain 关停属于合法的后续状态变化，不污染本判据）。
     rollback_hash: Option<u64>,
@@ -697,8 +692,6 @@ impl DeskState {
             causal_drain_date: None,
             lifecycle_facts: Vec::new(),
             auction_facts: Vec::new(),
-            self_asks: std::collections::HashMap::new(),
-            self_bids: std::collections::HashMap::new(),
             rollback_hash: None,
             book_ver: 0,
             market_ver: 0,
@@ -867,12 +860,6 @@ impl DeskState {
                     self.remove_by_ref(&o.order_ref);
                 }
                 DeskUndo::Removed(o) => {
-                    let idx = if o.side == Side::Buy {
-                        &mut self.self_bids
-                    } else {
-                        &mut self.self_asks
-                    };
-                    *idx.entry(o.owner).or_default().entry(o.price).or_insert(0) += 1;
                     let level = if o.side == Side::Buy {
                         &mut self.bids
                     } else {
@@ -961,7 +948,6 @@ impl DeskState {
     fn remove_by_ref(&mut self, order_ref: &OrderRef) {
         // 刀 2a：撤单/成交/TTL/清簿移除——簿内容变。
         self.bump_book_ver();
-        let mut removed: Option<DeskOrder> = None;
         for book in [&mut self.bids, &mut self.asks] {
             let mut hit_price: Option<i64> = None;
             for (price, level) in book.iter_mut() {
@@ -973,7 +959,7 @@ impl DeskState {
                     }
                 }
                 if let Some(i) = drain_at {
-                    removed = level.remove(i);
+                    level.remove(i);
                     hit_price = Some(*price);
                     break;
                 }
@@ -987,26 +973,6 @@ impl DeskState {
                     book.remove(&price);
                 }
                 break;
-            }
-        }
-        // P1-3（Sol）：回放移除同步自成交索引（此前漏——自单残留
-        // 阻断后续第三方配对）。
-        if let Some(o) = removed {
-            let idx = if o.side == Side::Buy {
-                &mut self.self_bids
-            } else {
-                &mut self.self_asks
-            };
-            if let Some(prices) = idx.get_mut(&o.owner) {
-                if let Some(cnt) = prices.get_mut(&o.price) {
-                    *cnt = cnt.saturating_sub(1);
-                    if *cnt == 0 {
-                        prices.remove(&o.price);
-                    }
-                }
-                if prices.is_empty() {
-                    idx.remove(&o.owner);
-                }
             }
         }
     }
@@ -1337,7 +1303,8 @@ impl DeskState {
         let phase = self.setup.phase_at(tick.saturating_sub(1));
         let is_market = matches!(rp, RoutedPrice::Market);
         // 相位门禁：盘前拒收；竞价阶段只收限价。
-        if phase == DeskPhase::PreOpen {
+        if phase == DeskPhase::PreOpen || (phase == DeskPhase::CallAuction && self.opening_cleared)
+        {
             self.reject(
                 owner,
                 side,
@@ -1541,7 +1508,7 @@ impl DeskState {
             }
             DeskPhase::PreOpen | DeskPhase::Continuous => {
                 let mut order = order;
-                self.match_incoming(
+                let self_cross = self.match_incoming(
                     tick,
                     &mut order,
                     #[cfg(feature = "simulation-diagnostics")]
@@ -1554,20 +1521,29 @@ impl DeskState {
                 if order.qty == 0 {
                     // 全成：purse slack（最坏情况预留 − 实际扣费）退款 + Closed。
                     self.close_order_entities(&order);
-                } else if rest_remainder {
+                } else if rest_remainder && !self_cross {
                     self.trim_buy_purse_to_exact(&mut order)?;
                     self.rest(order);
                 } else {
-                    // 市价余量不进簿：原路退回 + **显式撤销事实**（Sol
-                    // 复审修复 2：玩家逐请求可见结果——OrderCanceled
-                    // 的 remaining=余量，部分成交时注明撤销的是余量）。
                     self.note_terminated(&order, super::protocol::LifecycleKind::Cancelled);
                     #[cfg(feature = "simulation-diagnostics")]
-                    self.note_causal(super::diagnostics::DeskCausalKind::MarketRemainder {
-                        order: order.order_ref,
-                        owner: order.owner,
-                        qty: order.qty,
-                    });
+                    {
+                        use super::diagnostics::DeskCausalKind;
+                        let fact = if self_cross {
+                            DeskCausalKind::SelfCross {
+                                order: order.order_ref,
+                                owner,
+                                qty: order.qty,
+                            }
+                        } else {
+                            DeskCausalKind::MarketRemainder {
+                                order: order.order_ref,
+                                owner,
+                                qty: order.qty,
+                            }
+                        };
+                        self.note_causal(fact);
+                    }
                     self.close_order_entities(&order);
                     self.cancelled_orders += 1;
                     self.undo.push(DeskUndo::Cancelled(1));
@@ -1662,15 +1638,6 @@ impl DeskState {
     fn rest_inner(&mut self, order: DeskOrder) -> super::protocol::DeskLifecycleFact {
         // 刀 2a：挂单入簿。
         self.bump_book_ver();
-        let idx = if order.side == Side::Buy {
-            &mut self.self_bids
-        } else {
-            &mut self.self_asks
-        };
-        *idx.entry(order.owner)
-            .or_default()
-            .entry(order.price)
-            .or_insert(0) += 1;
         let fact = super::protocol::DeskLifecycleFact {
             stock: self.setup.stock,
             owner: order.owner,
@@ -1695,6 +1662,7 @@ impl DeskState {
     }
 
     /// 连续竞价撮合：逐档吃对面最优（价格时间优先），成交价取 maker 价。
+    /// 返回是否遇到队首自单。此时只撤新单余量，避免同价或倒挂双边留簿。
     fn match_incoming(
         &mut self,
         _tick: u64,
@@ -1702,7 +1670,7 @@ impl DeskState {
         #[cfg(feature = "simulation-diagnostics")] causal_before: Option<
             super::diagnostics::DeskQuote,
         >,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<bool, RuntimeError> {
         loop {
             if order.qty == 0 {
                 break;
@@ -1719,25 +1687,6 @@ impl DeskState {
             if !crossed {
                 break;
             }
-            // A 股自成交限制（索引快速路径）：taker 先查自己在对手侧
-            // 有无 ≤/≥ 本档价的自单（O(log) 索引查，无自单零簿扫描）。
-            let has_self_at_or_better = match order.side {
-                Side::Buy => self
-                    .self_asks
-                    .get(&order.owner)
-                    .and_then(|m| m.range(..=best).next_back())
-                    .is_some(),
-                Side::Sell => self
-                    .self_bids
-                    .get(&order.owner)
-                    .and_then(|m| m.range(best..).next())
-                    .is_some(),
-            };
-            if has_self_at_or_better {
-                // 档首是自单（FIFO 档首即最早自单）——保守终止撮合。
-                // 语义与批 2 版一致：仅当交叉档存在自单竞争时终止。
-                break;
-            }
             // 取档首 maker（同价先到先成交）。
             let maker = {
                 let book = if order.side == Side::Buy {
@@ -1749,6 +1698,9 @@ impl DeskState {
                     .and_then(|level| level.front().cloned())
                     .expect("crossed => 档非空")
             };
+            if maker.owner == order.owner {
+                return Ok(true);
+            }
             let fill_qty = order.qty.min(maker.qty);
             // 连续竞价：成交价=maker 价（对手档申报价，价格改善归 taker）。
             let maker_price = maker.price;
@@ -1761,7 +1713,7 @@ impl DeskState {
                 causal_before,
             )?;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// 单笔成交结算：实体互换 + 费用 + FillFact 双边 + 行情更新（全部记撤销日志）。
@@ -2158,25 +2110,6 @@ impl DeskState {
         }
         if after.qty == 0 {
             let removed = level.pop_front().expect("front 已核验");
-            // 自成交索引同步（全成移除路径——cancel/expire 之外的第三路径）。
-            {
-                let idx = if removed.side == Side::Buy {
-                    &mut self.self_bids
-                } else {
-                    &mut self.self_asks
-                };
-                if let Some(prices) = idx.get_mut(&removed.owner) {
-                    if let Some(cnt) = prices.get_mut(&removed.price) {
-                        *cnt -= 1;
-                        if *cnt == 0 {
-                            prices.remove(&removed.price);
-                        }
-                    }
-                    if prices.is_empty() {
-                        idx.remove(&removed.owner);
-                    }
-                }
-            }
             self.undo.push(DeskUndo::Removed(removed));
             self.resting_count -= 1;
             self.undo.push(DeskUndo::RestingCount(-1));
@@ -2310,25 +2243,6 @@ impl DeskState {
     fn remove_order(&mut self, order: &DeskOrder) {
         // 刀 2a：直接簿移除（drain/撤单路径——不走 remove_by_ref）。
         self.bump_book_ver();
-        // 自成交索引同步移除。
-        {
-            let idx = if order.side == Side::Buy {
-                &mut self.self_bids
-            } else {
-                &mut self.self_asks
-            };
-            if let Some(prices) = idx.get_mut(&order.owner) {
-                if let Some(cnt) = prices.get_mut(&order.price) {
-                    *cnt -= 1;
-                    if *cnt == 0 {
-                        prices.remove(&order.price);
-                    }
-                }
-                if prices.is_empty() {
-                    idx.remove(&order.owner);
-                }
-            }
-        }
         let book = if order.side == Side::Buy {
             &mut self.bids
         } else {
@@ -2606,6 +2520,46 @@ impl DeskState {
         }
     }
 
+    /// 按价格、时间顺序预演同主排除。只从选价量中扣除会被撤回的卖单余量，
+    /// 先遇到第三方买单的部分仍参与统一定价。买卖游标各走一遍。
+    fn auction_orders(&self) -> Vec<ClearingOrder> {
+        let mut orders = Vec::with_capacity(self.resting_count as usize);
+        let bids = self.bids.values().rev().flatten();
+        orders.extend(bids.clone().map(|buy| ClearingOrder {
+            side: Side::Buy,
+            limit: Money::from_cents(buy.price),
+            qty: u64::from(buy.qty),
+        }));
+        let mut buyers = bids.map(|buy| (buy, buy.qty)).peekable();
+        for sell in self.asks.values().flatten() {
+            let mut left = sell.qty;
+            let mut eligible = sell.qty;
+            while let Some((buy, available)) = buyers.peek_mut() {
+                if left == 0 || buy.price < sell.price {
+                    break;
+                }
+                if buy.owner == sell.owner {
+                    eligible -= left;
+                    break;
+                }
+                let qty = left.min(*available);
+                left -= qty;
+                *available -= qty;
+                if *available == 0 {
+                    buyers.next();
+                }
+            }
+            if eligible > 0 {
+                orders.push(ClearingOrder {
+                    side: Side::Sell,
+                    limit: Money::from_cents(sell.price),
+                    qty: u64::from(eligible),
+                });
+            }
+        }
+        orders
+    }
+
     /// 开盘集合竞价一次清算（相位离开申报窗的首个 tick 触发）：
     /// 沪深选价（`select_clearing` 复用）→ 按清算价 FIFO 配对 → 余单保留原档转连续。
     fn execute_opening_clearing(&mut self) -> Result<Option<(i64, u64)>, RuntimeError> {
@@ -2613,17 +2567,7 @@ impl DeskState {
         self.bump_book_ver();
         self.bump_market_ver();
         self.opening_cleared = true;
-        let orders: Vec<ClearingOrder> = self
-            .bids
-            .values()
-            .chain(self.asks.values())
-            .flat_map(|l| l.iter())
-            .map(|o| ClearingOrder {
-                side: o.side,
-                limit: Money::from_cents(o.price),
-                qty: o.qty as u64,
-            })
-            .collect();
+        let orders = self.auction_orders();
         let selection = select_clearing(
             &orders,
             Money::from_cents(self.market.last_close),
@@ -2671,9 +2615,12 @@ impl DeskState {
         let mut opening_book = crate::session::OpeningBook::capture(
             Money::from_cents(self.market.last_close),
             selection.as_ref().map(|selected| selected.price),
-            orders.iter().map(|o| (o.side, o.limit, o.qty)),
+            decisions
+                .values()
+                .map(|o| (o.side, o.limit, u64::from(o.qty))),
         );
         let Some(sel) = selection else {
+            self.cancel_auction_self_crosses();
             let opening_book = (!decisions.is_empty()).then(|| {
                 opening_book.orders = Some(decisions.into_values().collect());
                 opening_book
@@ -2752,58 +2699,59 @@ impl DeskState {
         result
     }
 
+    /// 选价时已排除的卖单在实际到达队首时释放，含最后一笔成交后的自单。
+    fn cancel_auction_self_crosses(&mut self) {
+        while let (Some(buy), Some(sell)) = (
+            self.bids
+                .values()
+                .next_back()
+                .and_then(|level| level.front()),
+            self.asks.values().next().and_then(|level| level.front()),
+        ) {
+            if buy.price < sell.price || buy.owner != sell.owner {
+                break;
+            }
+            let sell = sell.clone();
+            #[cfg(feature = "simulation-diagnostics")]
+            self.note_causal(super::diagnostics::DeskCausalKind::Unsupported {
+                detail: "auction 自成交排除终止尚未接通",
+                source: super::diagnostics::UnsupportedSource::AuctionSelfTradeExcluded {
+                    sell: sell.order_ref,
+                    buy: buy.order_ref,
+                    owner: sell.owner,
+                    qty: sell.qty,
+                },
+            });
+            self.note_terminated(&sell, super::protocol::LifecycleKind::Cancelled);
+            self.remove_order(&sell);
+            self.close_order_entities(&sell);
+        }
+    }
+
     fn execute_clearing_inner(&mut self, price: i64, volume: u64) -> Result<u64, RuntimeError> {
         let mut matched = 0u64;
-        while matched < volume {
-            let buy = {
-                let best = self.bids.keys().next_back().copied();
-                best.and_then(|p| {
-                    if p >= price {
-                        self.bids.get(&p).and_then(|l| l.front().cloned())
-                    } else {
-                        None
-                    }
-                })
-            };
-            let sell = {
-                let best = self.asks.keys().next().copied();
-                best.and_then(|p| {
-                    if p <= price {
-                        self.asks.get(&p).and_then(|l| l.front().cloned())
-                    } else {
-                        None
-                    }
-                })
-            };
+        loop {
+            self.cancel_auction_self_crosses();
+            if matched == volume {
+                break;
+            }
+            let buy = self
+                .bids
+                .values()
+                .next_back()
+                .and_then(|level| level.front())
+                .cloned();
+            let sell = self
+                .asks
+                .values()
+                .next()
+                .and_then(|level| level.front())
+                .cloned();
             let (Some(buy), Some(sell)) = (buy, sell) else {
-                // 自成交排除后的可配对量可能低于选择量（同主单剔除）——
-                // 允许提前结束（matched < volume 合法：选择量是上界）。
                 break;
             };
-            // A 股自成交限制（拍卖清算，索引判同主）：同 owner 配对
-            // 只撤卖侧自单、不成交（买侧续找第三方流动性——语义见
-            // 下方 P1-1 注释）——索引 O(1) 比较，无簿扫描。
-            if buy.owner == sell.owner {
-                // P1-1（Sol）：同主配对闭合资源。修正常次序问题：
-                // 只撤卖侧自单（让买侧继续找下一非自卖单——成对双撤
-                // 会把买侧可配对的第三方流动性一并消耗）；卖侧皆自单时
-                // 买侧无对手，循环自然终止且资源全部闭合（Sol 二审：
-                // 该终止与"双撤"只是资源闭合结论相同，行为面是
-                // 只撤卖侧——措辞以此为准）。
-                #[cfg(feature = "simulation-diagnostics")]
-                self.note_causal(super::diagnostics::DeskCausalKind::Unsupported {
-                    detail: "auction 自成交排除终止尚未接通",
-                    source: super::diagnostics::UnsupportedSource::AuctionSelfTradeExcluded {
-                        sell: sell.order_ref,
-                        buy: buy.order_ref,
-                        owner: sell.owner,
-                        qty: sell.qty,
-                    },
-                });
-                self.note_terminated(&sell, super::protocol::LifecycleKind::Cancelled);
-                self.remove_order(&sell);
-                self.close_order_entities(&sell);
-                continue;
+            if buy.price < price || sell.price > price {
+                break;
             }
             let qty = buy.qty.min(sell.qty);
             if qty == 0 || matched + qty as u64 > volume {
@@ -3006,15 +2954,7 @@ impl DeskState {
         // 委托受理窗口为 N−1；最后一拍及其 Continue 都必须使用当日昨收。
         // 自然日日结的 Drain 在收盘清算后统一归档与 roll，Start 不提前换基准。
         self.snapshot_market();
-        // 开盘清算：上一 tick 还在申报窗、本 tick 已离开 → 09:25 一次撮合。
-        let prev_phase = self.setup.phase_at(tick.saturating_sub(1));
         let phase = self.setup.phase_at(tick);
-        if prev_phase == DeskPhase::CallAuction
-            && phase != DeskPhase::CallAuction
-            && !self.opening_cleared
-        {
-            self.execute_opening_clearing()?;
-        }
         // D5 attention 公开可见性门禁：连续→收盘竞价切换时点记公开截点
         //（老单公开、竞价新单隐藏——旧管线 set_matching_mode 的 cutoff
         // 语义等价，desk 权威域承载）。
@@ -3065,17 +3005,7 @@ impl DeskState {
         if phase == DeskPhase::CallAuction && self.opening_cleared {
             return;
         }
-        let orders: Vec<ClearingOrder> = self
-            .bids
-            .values()
-            .chain(self.asks.values())
-            .flat_map(|l| l.iter())
-            .map(|o| ClearingOrder {
-                side: o.side,
-                limit: Money::from_cents(o.price),
-                qty: o.qty as u64,
-            })
-            .collect();
+        let orders = self.auction_orders();
         let Ok(sel) = select_clearing(
             &orders,
             Money::from_cents(self.market.last_close),
@@ -3246,6 +3176,13 @@ impl DeskState {
                 return Ok(());
             }
         }
+        // 最后一拍的申报仍属开盘集合竞价。各组交齐后统一清算，再发布盘口。
+        if !self.opening_cleared
+            && self.setup.phase_at(tick.saturating_sub(1)) == DeskPhase::CallAuction
+            && self.setup.phase_at(tick) != DeskPhase::CallAuction
+        {
+            self.execute_opening_clearing()?;
+        }
         let continuous = match &self.calendar_tick {
             Some(context) => context.phase_before() == crate::TradingPhase::Continuous,
             None => self.setup.phase_at(tick.saturating_sub(1)) == DeskPhase::Continuous,
@@ -3401,17 +3338,7 @@ impl DeskState {
         if self.cur_tick > 0 && self.setup.phase_at(self.cur_tick - 1) == DeskPhase::ClosingAuction
         {
             // 清算前保留真正前一交易日昨收，不能先 roll 再用当日价冒充昨收。
-            let orders: Vec<ClearingOrder> = self
-                .bids
-                .values()
-                .chain(self.asks.values())
-                .flat_map(|l| l.iter())
-                .map(|o| ClearingOrder {
-                    side: o.side,
-                    limit: Money::from_cents(o.price),
-                    qty: o.qty as u64,
-                })
-                .collect();
+            let orders = self.auction_orders();
             let selection = select_clearing(
                 &orders,
                 Money::from_cents(self.market.last_close),
@@ -3470,6 +3397,7 @@ impl DeskState {
                 self.drain_remaining_orders();
                 return cleared;
             }
+            self.cancel_auction_self_crosses();
             // 空簿清算也产 Completed（清算发生、量恰为零——开盘清算
             // 空簿分支同语义）。
             self.auction_facts.push(super::protocol::DeskAuctionFact {

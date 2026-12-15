@@ -1042,30 +1042,34 @@ fn solmid_execution_leg_lifecycle_matches_independent_fills() {
     driver.adopt_session_seq(&session);
     // 独立源：belief 位（local>=2）按 (账户, 买卖方向) 的成交股数累计。
     let mut expect: std::collections::BTreeMap<(crate::AccountId, u8), u32> = Default::default();
-    for _ in 0..12 {
+    // 玩家提供买一，散户提供卖一。机构在买一排队后，散户吃掉玩家的
+    // 100 股和机构子单的 100 股。买卖分属不同账户，不依赖自成交。
+    for step in 0..4 {
         let views = driver.world_public_views().to_vec();
         let mut intents = Vec::new();
+        let quotes: &[(u64, Side, i64, u32)] = match step {
+            0 => &[(0, Side::Buy, -1, 100), (1, Side::Sell, 1, 100)],
+            3 => &[(1, Side::Sell, -1, 200)],
+            _ => &[],
+        };
         for (stock, view) in views.iter().enumerate() {
-            for (side, price) in [
-                (Side::Buy, view.last_price + 1),
-                (Side::Sell, view.last_price - 1),
-            ] {
+            for &(owner, side, offset, qty) in quotes {
                 intents.push(crate::session::ReceiptBearingIntent {
-                    owner: crate::AccountId(1),
+                    owner: crate::AccountId(owner),
                     intent: crate::Intent::PlaceLimit {
                         code: crate::StockId(stock as u32),
                         side,
                         price: crate::strategy::LimitPrice::Fixed(crate::money::Money::from_cents(
-                            price,
+                            view.last_price + offset,
                         )),
-                        qty: 100,
+                        qty,
                     },
                     account_ordinal: 0,
                     stock_ordinal: 0,
                 });
             }
         }
-        let upper: Vec<i64> = views.iter().map(|v| v.last_price + 1).collect();
+        let upper: Vec<i64> = views.iter().map(|v| v.daily_upper_limit).collect();
         driver
             .inject_player_intents(&intents, &upper)
             .expect("注入");
@@ -5117,49 +5121,26 @@ fn step_clone_projection_preserves_auction_lifecycle_and_receipts() {
     let prepared = driver.prepare_step_for_test(&session).expect("竞价拍准备");
     let rec = driver.world_report_log().last().expect("tick 记录");
     assert!(!rec.desk_auction.is_empty(), "前置：竞价事实非空");
-    assert!(rec
+    let completed = rec
         .desk_auction
         .iter()
-        .all(|fact| fact.opening_book.is_none()));
-
-    assert!(!rec.desk_lifecycle.is_empty(), "前置：生命周期事实非空");
-    assert!(
-        !rec.desk_receipts.is_empty() || !rec.group_rejections.is_empty(),
-        "前置：拒收事实非空"
-    );
-    let record_snapshot = format!(
-        "tick={} rounds={} trades={:?} lifecycle={:?} receipts={:?} group_rejections={:?} auction={:?}",
-        rec.tick,
-        rec.rounds,
-        rec.desk_trades,
-        rec.desk_lifecycle,
-        rec.desk_receipts,
-        rec.group_rejections,
-        rec.desk_auction,
-    );
-    let (retail, rejections) = driver.pending_retail_facts();
-    let personal = driver.take_pending_receipts();
-    let snapshot = format!(
-        "{record_snapshot} events={:?} seq={} buy_vwap={:?} touched={:?} retail={retail:?} rejections={rejections:?} personal={personal:?}",
-        prepared.events,
-        driver.next_seq(),
-        prepared.buy_vwap,
-        prepared.touched,
-    );
-    // 本场景无清算价，新增复盘字段必须为空。旧字段继续逐字对比原投影。
-    assert!(prepared.events.iter().all(|event| !matches!(
-        event,
-        crate::Event::AuctionCompleted {
-            opening_book: Some(_),
-            ..
-        }
-    )));
-    let actual = clone_projection_hash(&snapshot.replace("opening_book: None, ", ""));
-    eprintln!("auction_projection_hash={actual:#018x}");
+        .find(|f| f.completed && f.stock == 0)
+        .unwrap();
     assert_eq!(
-        actual, 0x4f90a82b49ffbc00,
-        "竞价/生命周期/拒收投影须与旧实现逐字一致：{snapshot}"
+        (completed.indicative_price, completed.matched_volume),
+        (Some(1000), 100)
     );
+    assert_eq!(rec.desk_trades.len(), 1);
+    assert_eq!(rec.desk_lifecycle.len(), 2);
+    assert!(!rec.desk_receipts.is_empty() || !rec.group_rejections.is_empty());
+    assert!(prepared.events.iter().any(|event| matches!(event,
+        crate::Event::AuctionCompleted { code: crate::StockId(0), opening_book: Some(book), matched_volume: 100, .. }
+        if Some(book) == completed.opening_book.as_ref())));
+    assert!(prepared
+        .events
+        .iter()
+        .any(|e| matches!(e, crate::Event::IntentRejected { .. })));
+    assert_eq!(driver.take_pending_receipts().len(), 2);
 }
 
 #[test]

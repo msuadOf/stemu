@@ -100,6 +100,11 @@ pub enum DeskCausalKind {
         owner: Owner,
         qty: u32,
     },
+    SelfCross {
+        order: OrderRef,
+        owner: Owner,
+        qty: u32,
+    },
     MarketRemainder {
         order: OrderRef,
         owner: Owner,

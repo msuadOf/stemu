@@ -376,6 +376,7 @@ fn one_sided_opening_preserves_unfilled_decision() {
     .unwrap();
     desk.finish_round(1).unwrap();
     begin(&mut desk, 2);
+    desk.finish_round(2).unwrap();
     let book = desk
         .auction_facts
         .last()
