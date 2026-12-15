@@ -245,22 +245,33 @@ pub fn market_archive_take(
     // 启动页只需要开局参数，和正文取自同一份不可变候选。
     let encoded = serde_json::to_string(&value.slot.setup).and_then(|setup| {
         let json_bytes = encode_body(ArchiveChunks(chunks), value.slot.as_ref())?;
-        // 正文包含本次日结的增量，下一次写入时只需带上这一页，无需重新编码旧交割单。
-        if matches!(
+        // 与引擎移出热簿的集合共用同一筛选规则，尾页与正文一起提交。
+        let archive_receipts = matches!(
             value.slot.company_state,
             engine::session::SavedSessionCompanies::LegacyOperations { .. }
-        ) {
-            let rows = value
-                .slot
-                .personal_trade_confirmations
-                .iter()
-                .filter(|(account, _)| **account != engine::AccountId(0))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            if !rows.is_empty() {
-                let mut page = BufWriter::with_capacity(64 * 1024, ArchiveChunks(receipts));
-                serde_json::to_writer(&mut page, &rows)?;
-                page.flush().map_err(serde_json::Error::io)?;
+        );
+        let rows = value
+            .slot
+            .personal_trade_confirmations
+            .iter()
+            .filter(|(account, _)| archive_receipts && **account != engine::AccountId(0))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let plans = value.slot.plans.archivable_plans().collect::<Vec<_>>();
+        if !rows.is_empty() || !plans.is_empty() {
+            #[derive(serde::Serialize)]
+            struct HistoryPage<R, P> {
+                receipts: R,
+                plans: P,
             }
+            let mut page = BufWriter::with_capacity(64 * 1024, ArchiveChunks(receipts));
+            serde_json::to_writer(
+                &mut page,
+                &HistoryPage {
+                    receipts: rows,
+                    plans,
+                },
+            )?;
+            page.flush().map_err(serde_json::Error::io)?;
         }
         Ok((setup, json_bytes))
     });

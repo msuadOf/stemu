@@ -2024,6 +2024,7 @@ pub struct GameSession {
     /// Last published Session-domain index and its tick. Raw game steps can advance
     /// the clock without publishing protocol facts, so projection checks the tick.
     published_session_index: Option<(u64, u64)>,
+    archive_terminal_plans: bool,
     #[cfg(test)]
     injected_failure: Option<StepFatal>,
     #[cfg(test)]
@@ -2583,6 +2584,7 @@ impl GameSession {
             ),
             fresh_initial_allocation: self.fresh_initial_allocation,
             published_session_index: self.published_session_index,
+            archive_terminal_plans: self.archive_terminal_plans,
             #[cfg(test)]
             injected_failure: None,
             #[cfg(test)]
@@ -2766,6 +2768,7 @@ impl GameSession {
             poison: None,
             fresh_initial_allocation: true,
             published_session_index: None,
+            archive_terminal_plans: false,
             #[cfg(test)]
             injected_failure: None,
             #[cfg(test)]

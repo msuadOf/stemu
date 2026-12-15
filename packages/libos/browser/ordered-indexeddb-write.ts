@@ -36,7 +36,7 @@ export class OrderedIndexedDbWrite {
     return promise;
   }
 
-  async change(key: IDBValidKey, decide: (previous: unknown) => IndexedUpdate): Promise<boolean> {
+  async change(key: IDBValidKey, decide: (previous: unknown) => IndexedUpdate, remove?: IDBKeyRange): Promise<boolean> {
     const database = await this.open();
     return new Promise((resolve, reject) => {
       const transaction = database.transaction(this.storeName, "readwrite");
@@ -48,6 +48,7 @@ export class OrderedIndexedDbWrite {
         try {
           const writes = decide(request.result);
           if (writes === null) return;
+          if (remove) store.delete(remove);
           for (const [nextKey, value] of writes) store.put(value, nextKey);
           applied = true;
         } catch (error) {

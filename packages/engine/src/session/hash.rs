@@ -91,7 +91,8 @@ impl GameSession {
             state,
             poison: _,
             fresh_initial_allocation: _,
-            published_session_index: _, // Protocol publication metadata.
+            published_session_index: _,
+            archive_terminal_plans: _, // Protocol publication metadata.
             #[cfg(test)]
                 injected_failure: _,
             #[cfg(test)]

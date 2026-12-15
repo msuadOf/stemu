@@ -432,6 +432,11 @@ impl ProtocolSession {
         Ok(snapshot)
     }
 
+    /// 宿主承诺逐次持久化冻结候选的终止计划，并在导出时合并历史页。
+    pub fn set_plan_archive(&mut self, enabled: bool) {
+        self.state.game.archive_terminal_plans = enabled;
+    }
+
     /// 仅由能够按键读回正文的宿主在耐久回执后调用。迟到的收据不得释放下一日。
     pub fn release_archived_save(&mut self, seq: u64) {
         if let Some(key) = self.latest_day_end_key().filter(|key| key.seq == seq) {
@@ -698,6 +703,9 @@ impl ProtocolSession {
         }
         self.state.archived_day_end = None;
         self.state.day_end_save = Some(save);
+        if self.state.game.archive_terminal_plans {
+            self.state.game.state.plans.retire_archived_plans();
+        }
         *self.state.published_runtime.borrow_mut() = None;
         Ok(update)
     }
@@ -1501,6 +1509,59 @@ mod rollback_tests {
             let reports = driver.world_report_log();
             assert_eq!(reports.len(), 1, "日结后只保留最后一个提交点");
             assert_eq!(reports[0].tick, tick);
+        }
+    }
+
+    #[test]
+    fn archived_plan_stays_in_frozen_candidate_and_does_not_return_from_runtime() {
+        let mut setup = crate::session::protocol::civil::publication_tests::setup();
+        setup.start_date = crate::CivilDate::from_iso("2030-01-05").unwrap();
+        let mut session = ProtocolSession::new(setup, 77).unwrap();
+        session.set_plan_archive(true);
+        let code = crate::StockId(0);
+        let candidate = &mut session.state.game.state;
+        let plan_id = candidate
+            .plans
+            .create(crate::plans::PlanOpen {
+                account: crate::AccountId(2),
+                code,
+                direction: crate::Side::Buy,
+                target: crate::plans::PlanTarget::ShareCount(200),
+                opinion: crate::plans::PlanOpinion {
+                    signal_score_bp: 3_000,
+                    source: crate::plans::OpinionSource::Blended,
+                },
+                confidence_bp: 8_000,
+                urgency: crate::plans::Urgency::Normal,
+                horizon_trading_days: 5,
+                created_trading_day: 0,
+            })
+            .unwrap();
+        candidate
+            .plans
+            .apply(
+                plan_id,
+                crate::plans::PlanEvent::Terminated {
+                    reason: crate::plans::TerminationReason::Cancelled,
+                    trading_day: 0,
+                },
+            )
+            .unwrap();
+        session.end_civil_day_update().unwrap();
+        let key = session.latest_day_end_key().unwrap();
+        let frozen = session.take_unstaged_save_candidate(&key).unwrap();
+        assert!(frozen.plans.plan(plan_id).is_ok());
+        assert!(session.game().state.plans.plan(plan_id).is_err());
+        assert!(session.save().unwrap().plans.plan(plan_id).is_ok());
+        session.release_archived_save(key.seq);
+        for _ in 0..2 {
+            while !session.civil_day_ready().unwrap() {
+                session.step_frame().unwrap();
+            }
+            session.end_civil_day_update().unwrap();
+            let hot = session.save().unwrap();
+            assert!(hot.plans.plan(plan_id).is_err());
+            ProtocolSession::restore(&hot).unwrap();
         }
     }
 

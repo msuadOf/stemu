@@ -325,6 +325,32 @@ impl PlanBook {
         Some(self.entry(*id).expect("活动索引必须对应真实条目"))
     }
 
+    /// 冻结候选仍持有这些记录。公司回购和仍有在途委托的计划继续参与恢复。
+    pub fn archivable_plans(&self) -> impl Iterator<Item = &PlanEntry> {
+        self.plans
+            .iter()
+            .filter_map(|(_, entry)| Self::can_archive(entry).then_some(entry))
+    }
+
+    fn can_archive(entry: &PlanEntry) -> bool {
+        matches!(entry, PlanEntry::Investor(plan)
+            if plan.is_terminal() && plan.active_child_order_id().is_none())
+    }
+
+    pub(crate) fn retire_archived_plans(&mut self) {
+        if self.archivable_plans().next().is_none() {
+            return;
+        }
+        // 终止时已从活动索引移除。保留所有账户的编号游标，包括已无计划的账户。
+        self.plans = self
+            .plans
+            .iter()
+            .filter(|(_, entry)| !Self::can_archive(entry))
+            .map(|(id, entry)| (*id, entry.clone()))
+            .collect::<BTreeMap<_, _>>()
+            .into();
+    }
+
     /// 只用于个人判断的读取面，不将公司授权当个人观点。
     pub fn investor_plans(&self) -> impl Iterator<Item = &TradingPlan> {
         self.plans.iter().filter_map(|(_, entry)| match entry {
@@ -1048,6 +1074,34 @@ mod atomic_event_tests {
 
         assert!(result.is_err());
         assert_eq!(plans, before);
+    }
+
+    #[test]
+    fn archive_preserves_frozen_history_live_plans_and_owner_cursor() {
+        let mut book = PlanBook::default();
+        let terminal = book.create(open(0)).unwrap();
+        let active = book.create(open(1)).unwrap();
+        book.apply(
+            terminal,
+            PlanEvent::Terminated {
+                reason: TerminationReason::Cancelled,
+                trading_day: 0,
+            },
+        )
+        .unwrap();
+        let frozen = book.clone();
+        book.retire_archived_plans();
+        assert_eq!(book.plan_ids().collect::<Vec<_>>(), vec![active]);
+        assert_eq!(book.plan(active).unwrap(), frozen.plan(active).unwrap());
+        assert_eq!(
+            frozen.archivable_plans().next().unwrap().plan_id(),
+            terminal
+        );
+        let mut restored: PlanBook =
+            serde_json::from_slice(&serde_json::to_vec(&book).unwrap()).unwrap();
+        let next = restored.create(open(0)).unwrap();
+        assert!(next.sequence > active.sequence);
+        assert_ne!(next, terminal);
     }
 
     #[test]

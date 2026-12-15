@@ -2,12 +2,23 @@ import { validateDayEndArchive } from "./day-end-candidate.ts";
 import { parseSetup } from "./schema/market.ts";
 import type { StrictSaveEnvelope } from "./schema/root.ts";
 
+export type HistoryCursor = { readonly series: string; readonly length: number };
+export type HistoryPages = readonly Blob[] | HistoryCursor;
+export type ReadHistory = (cursor: HistoryCursor) => Promise<readonly Blob[]>;
+
+export async function historyPages(pages: HistoryPages = [], read?: ReadHistory): Promise<readonly Blob[]> {
+  if (!("series" in pages)) return pages;
+  if (!pages.length) return [];
+  if (!read) throw new Error("存档缺少历史页读取器");
+  return read(pages);
+}
+
 export type QuickStart = Pick<StrictSaveEnvelope, "setup" | "seed"> & { readonly json: string };
 // Blob 由 IndexedDB 和 MessagePort 共享，只有引擎 Worker 展开正文。
 export type PackedQuickStart = Pick<StrictSaveEnvelope, "setup" | "seed"> & {
   readonly compressed: Blob;
-  // 旧页仅供显式导出。最后一页仍在启动正文中，下一次日结才转入旧页。
-  readonly receiptPages?: readonly Blob[];
+  // 旧格式为交割页数组。新格式引用独立历史页，尾页仍包含在启动正文中。
+  readonly receiptPages?: HistoryPages;
   readonly receiptTail?: Blob;
 };
 export type InitialArchive = StrictSaveEnvelope | QuickStart | PackedQuickStart;
@@ -26,8 +37,16 @@ export function decodeQuickStart(json: string): QuickStart {
   return { setup: parseSetup(slot.setup, "setup"), seed: slot.seed, json };
 }
 
-// 逐页展开，只在请求完整存档时恢复早期交割单。玩家交割单始终在正文内。
-export async function withReceiptPages<T extends { personal_trade_confirmations: Record<string, unknown[]> }>(
+type PlanEntry = StrictSaveEnvelope["plans"]["plans"][number];
+
+function comparePlans(left: PlanEntry, right: PlanEntry): number {
+  const a = ("Investor" in left ? left.Investor : left.IssuerRepurchase).plan_id;
+  const b = ("Investor" in right ? right.Investor : right.IssuerRepurchase).plan_id;
+  return Number(BigInt(a.owner) - BigInt(b.owner) || BigInt(a.sequence) - BigInt(b.sequence));
+}
+
+// 仅在完整导出时逐页合并交割单和终止计划。旧页只有按账户排列的交割单。
+export async function withReceiptPages<T extends Pick<StrictSaveEnvelope, "plans" | "personal_trade_confirmations">>(
   slot: T, pages: readonly Blob[],
 ): Promise<T> {
   if (!pages.length) return slot;
@@ -38,17 +57,29 @@ export async function withReceiptPages<T extends { personal_trade_confirmations:
       for (const entry of entries) target.push(entry);
     }
   }
-  for (const page of pages) append(JSON.parse(await decompressArchive(page)));
+  const plans: PlanEntry[] = [];
+  for (const page of pages) {
+    const rows = JSON.parse(await decompressArchive(page));
+    if ("plans" in rows) {
+      append(rows.receipts);
+      for (const plan of rows.plans) plans.push(plan);
+    } else {
+      append(rows);
+    }
+  }
   append(slot.personal_trade_confirmations);
-  return { ...slot, personal_trade_confirmations: history };
+  const result = { ...slot, personal_trade_confirmations: history };
+  if (!plans.length) return result;
+  for (const plan of slot.plans.plans) plans.push(plan);
+  return { ...result, plans: { ...slot.plans, plans: plans.sort(comparePlans) } };
 }
 
-export async function unpackArchive(body: PackedQuickStart): Promise<unknown> {
+export async function unpackArchive(body: PackedQuickStart, read?: ReadHistory): Promise<unknown> {
   const slot = JSON.parse(await decompressArchive(body.compressed));
-  return withReceiptPages(slot, body.receiptPages ?? []);
+  return withReceiptPages(slot, await historyPages(body.receiptPages, read));
 }
 
-export async function fullArchiveJson(body: PackedQuickStart): Promise<string> {
+export async function fullArchiveJson(body: PackedQuickStart, read?: ReadHistory): Promise<string> {
   if (!body.receiptPages?.length) return decompressArchive(body.compressed);
-  return JSON.stringify(await unpackArchive(body));
+  return JSON.stringify(await unpackArchive(body, read));
 }

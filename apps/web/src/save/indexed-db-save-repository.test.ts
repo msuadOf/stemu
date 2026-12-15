@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import { CompressedIndexedDbSaveRepository, IndexedDbSaveStorage, QUICK_SAVE_KEY, SAVE_DATABASE } from "./indexed-db-save-repository.ts";
 import { currentSaveFixture } from "./current-save-fixture.ts";
 import { parseSaveSlot } from "./save-schema.ts";
+
+vi.stubGlobal("IDBKeyRange", { bound: (lower: string, upper: string) => ({ lower, upper }) });
 
 interface FakeRequest {
   result: unknown;
@@ -34,6 +36,7 @@ function fakeFactory(options: {
       if (closed) throw new Error("数据库连接已关闭");
       const transaction = request(undefined);
       let aborted = false;
+      const deletions = new Set<string>();
       let write: { key: string; value: string } | null = null;
       return Object.assign(transaction, {
         abort() {
@@ -43,6 +46,7 @@ function fakeFactory(options: {
         commit() {
           if (options.commitError) throw options.commitError;
           if (write === null) throw new Error("测试事务缺少 put");
+          for (const key of deletions) entries.delete(key);
           entries.set(write.key, write.value);
           commits += 1;
           queueMicrotask(() => transaction.oncomplete?.());
@@ -56,6 +60,10 @@ function fakeFactory(options: {
                 if (!aborted) transaction.oncomplete?.();
               });
               return read;
+            },
+            delete(range: string | IDBKeyRange) {
+              if (typeof range === "string") deletions.add(range);
+              else for (const key of entries.keys()) if (key >= range.lower && key <= range.upper) deletions.add(key);
             },
             put(value: string, key: string) {
               write = { key, value };
@@ -192,4 +200,25 @@ test("快速启动只读开局参数，显式读档仍解压和解析全部正�
   await assert.rejects(repository.load(), /解压/);
   fake.entries.set(QUICK_SAVE_KEY, { compressed });
   await assert.rejects(repository.loadQuickStart(), /开局参数/);
+});
+
+
+test("替换快速槽成功才清理历史页和旧写者，保留其他槽", async () => {
+  for (const current of [false, true]) {
+    const fake = fakeFactory();
+    const history = QUICK_SAVE_KEY + ":history:old:0";
+    const writer = QUICK_SAVE_KEY + ":writer";
+    for (const key of [history, writer, "other"]) fake.entries.set(key, "original");
+    const storage = new IndexedDbSaveStorage(fake.factory);
+    let opened = false;
+    assert.equal(await storage.setItem(QUICK_SAVE_KEY, "new", () => {
+      if (opened) return current;
+      opened = true;
+      return true;
+    }), current);
+    assert.equal(fake.entries.has(history), !current);
+    assert.equal(fake.entries.has(writer), !current);
+    assert.equal(fake.entries.get("other"), "original");
+    await storage.close();
+  }
 });

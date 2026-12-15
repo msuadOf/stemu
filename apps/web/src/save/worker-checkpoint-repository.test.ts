@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import { decompressArchive, type PackedQuickStart } from "./quick-start.ts";
 import { chooseCheckpointWrite, readArchivedJson, WorkerCheckpointRepository } from "./worker-checkpoint-repository.ts";
 import { QUICK_SAVE_KEY, SAVE_DATABASE } from "./save-storage-keys.ts";
 import { parseSaveSlot } from "./save-schema.ts";
 import { currentSaveFixture } from "./current-save-fixture.ts";
+
+vi.stubGlobal("IDBKeyRange", { bound: (lower: string, upper: string) => ({ lower, upper }) });
 
 interface FakeRequest {
   result: unknown;
@@ -34,6 +36,9 @@ function fakeFactory() {
                 queueMicrotask(() => transaction.oncomplete?.());
               });
               return read;
+            },
+            delete(range: IDBKeyRange) {
+              for (const key of entries.keys()) if (key >= range.lower && key <= range.upper) entries.delete(key);
             },
             put(value: unknown, key: string) {
               entries.set(key, value);
@@ -231,4 +236,55 @@ test("WASM 已流式压缩的正文直接入库，单次解压还原原始 JSON"
   assert.equal(await decompressArchive(stored.compressed), json);
   assert.equal(await decompressArchive(stored.receiptTail!), json);
   await repository.close();
+});
+
+test("旧快速槽迁移一次，后续日结只追加一页，缺失历史时拒绝导出残档", async () => {
+  const fake = fakeFactory();
+  const encode = (value: unknown) => [new TextEncoder().encode(JSON.stringify(value))];
+  const old = await new Response(new Blob(encode({ 1: [1] })).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  const writer = new WorkerCheckpointRepository(fake.factory, "resume", undefined, [old]);
+  await writer.activate();
+  for (const day of [2, 3, 4]) {
+    await writer.writeJson(BigInt(day), encode({ personal_trade_confirmations: { 1: [day] } }), slot, encode({ 1: [day] }));
+    const current = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
+    assert.equal(Array.isArray(current.receiptPages), false);
+    assert.equal([...fake.entries.values()].filter(value => value instanceof Blob).length, day - 1);
+  }
+  assert.deepEqual(JSON.parse(await readArchivedJson(fake.factory, "resume", 4n)).personal_trade_confirmations[1], [1, 2, 3, 4]);
+  for (const [key, value] of fake.entries) if (value === old) fake.entries.delete(key);
+  await assert.rejects(readArchivedJson(fake.factory, "resume", 4n), /历史页/);
+  await writer.close();
+});
+
+
+test("完整导出合并旧交割页和新计划页，按数值顺序恢复计划，保留编号游标", async () => {
+  const fake = fakeFactory();
+  const encode = (value: unknown) => [new TextEncoder().encode(JSON.stringify(value))];
+  const plan = (sequence: string) => ({ Investor: { plan_id: { owner: "1", sequence } } });
+  const owner_sequences = [{ owner: "1", next_sequence: "11" }];
+  const writer = new WorkerCheckpointRepository(fake.factory, "plans");
+  await writer.activate();
+  await writer.writeJson(1n, chunks, slot, encode({ 1: [1] }));
+  await writer.writeJson(2n, chunks, slot, encode({ receipts: { 1: [2] }, plans: [plan("2")] }));
+  await writer.writeJson(3n, encode({ personal_trade_confirmations: {}, plans: { owner_sequences, plans: [plan("10")] } }), slot);
+  const full = JSON.parse(await readArchivedJson(fake.factory, "plans", 3n));
+  assert.deepEqual(full.personal_trade_confirmations, { 1: [1, 2] });
+  assert.deepEqual(full.plans, { owner_sequences, plans: [plan("2"), plan("10")] });
+  await writer.close();
+});
+
+test("加载期间另一标签页已换局，旧游标不能重新认领写者或覆盖新局", async () => {
+  const fake = fakeFactory();
+  const first = new WorkerCheckpointRepository(fake.factory, "old");
+  await first.activate();
+  await first.writeJson(1n, chunks, slot, chunks);
+  await first.writeJson(2n, chunks, slot);
+  const old = fake.entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
+  const second = new WorkerCheckpointRepository(fake.factory, "new");
+  await second.activate();
+  await second.writeJson(1n, chunks, slot);
+  const stale = new WorkerCheckpointRepository(fake.factory, "stale", undefined, old.receiptPages);
+  await assert.rejects(stale.activate(), /历史.*替换/);
+  assert.equal(await second.writeJson(2n, chunks, slot), true);
+  await Promise.all([first.close(), second.close(), stale.close()]);
 });
