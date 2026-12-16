@@ -169,9 +169,17 @@ impl GameSession {
                 _ => PatienceStyle::Other,
             },
         };
-        let urgency = assess_urgency(&inputs, &self.state.urgency_policy).unwrap_or_else(|error| {
+        let is_active_trader = self.belief_style(plan.account())
+            == Some(crate::strategy::InstitutionStyle::ActiveTrader);
+        let mut urgency = assess_urgency(&inputs, &self.state.urgency_policy).unwrap_or_else(|error| {
             panic!("plan urgency failed for {:?}: {error}", plan.plan_id())
         });
+        // 日内活跃机构的 1 日有效期不应因 HorizonDeadline 升级为 Urgent 涨跌停扫单；
+        // 仅在真正触发账户回撤风控减仓时才允许升级为 Urgent。
+        if is_active_trader && urgency.reason == crate::plans::UrgencyReason::HorizonDeadline {
+            urgency.urgency = Urgency::Normal;
+            urgency.reason = crate::plans::UrgencyReason::DefaultNormal;
+        }
         (urgency, risk)
     }
 }

@@ -81,10 +81,10 @@ export const DEFAULT_SETUP: SessionSetup = {
   stocks: STOCK_SPECS,
   npcs: {
     retail_count: 20_000,
-    inst_count: 5,
-    hot_count: 2,
-    // 当前字段作为散户现金基准：20 万元（分）；分类型财富分布在后续模型中显式化。
-    retail_cash_median: "20000000",
+    inst_count: 25,
+    hot_count: 6,
+    // 当前字段作为散户现金基准：50 万元（分），匹配整手盘口深度与日内换手。
+    retail_cash_median: "50000000",
   },
   config: {
     commission_rate: 0.00025,
@@ -98,11 +98,12 @@ export const DEFAULT_SETUP: SessionSetup = {
   },
   strategy_params: {
     // 三个数量字段是群体中心；基准不少于一手时，每个 NPC 在 60%–140% 内采样一次整手规模。
-    // 散户取 300 股，使严格比例区间内存在 200/300/400 三个合法整手档位。
-    retail: { arrival_rate: 0.3, order_size_mean: 300, chase_prob: 0.4 },
+    // 散户基准 2000 股（20 手，耐心拆 1/4 为 5 手），机构 50000 股（500 手），游资 30000 股（300 手），
+    // 避免单笔机构巨单瞬间扫穿薄盘口并保证健康的日内换手率。
+    retail: { arrival_rate: 0.55, order_size_mean: 2_000, chase_prob: 0.4 },
     // 大账户每次仍只提交合法的子单；库存和现金属于各自账户，不是聚合成交量。
-    inst: { margin: 0.02, order_size: 200_000 },
-    hot: { lookback: 20, trend_threshold: 0.03, order_size: 100_000 },
+    inst: { margin: 0.02, order_size: 50_000 },
+    hot: { lookback: 20, trend_threshold: 0.03, order_size: 30_000 },
   },
   // 09:15–09:25 集合竞价申报、09:25–09:30 盘前静默、09:30–14:57 连续竞价、
   // 14:57–15:00 收盘集合竞价；一个 tick 为一秒。

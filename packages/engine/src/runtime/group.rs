@@ -5925,8 +5925,14 @@ fn group_urgency_at_view(
             _ => crate::plans::PatienceStyle::Other,
         },
     };
-    let urgency = crate::plans::assess_urgency(&inputs, &projection.urgency_policy)
+    let mut urgency = crate::plans::assess_urgency(&inputs, &projection.urgency_policy)
         .expect("组内计划紧迫度评估失败");
+    if style == Some(&crate::strategy::InstitutionStyle::ActiveTrader)
+        && urgency.reason == crate::plans::UrgencyReason::HorizonDeadline
+    {
+        urgency.urgency = crate::plans::Urgency::Normal;
+        urgency.reason = crate::plans::UrgencyReason::DefaultNormal;
+    }
     (urgency, risk)
 }
 

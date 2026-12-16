@@ -382,8 +382,9 @@ pub(super) fn decide_retail_position_inner(
             }
         }
         RetailStyle::LongTerm => {
+            let five_day_return = path.five_day.return_ratio;
             if short_return <= -strategy.dip_threshold
-                && path.five_day.return_ratio.is_some_and(|value| value > 0.0)
+                && five_day_return.is_some_and(|value| value > 0.0)
             {
                 (
                     if position.is_some() {
@@ -393,8 +394,20 @@ pub(super) fn decide_retail_position_inner(
                     },
                     DecisionReason::Pullback,
                 )
-            } else {
-                if rng.next_f64() < 0.70 {
+            } else if five_day_return.is_some_and(|value| value <= -0.10) {
+                // 阶段回撤较深时，价值/长期型参与者按连续概率分批低吸（回撤越深安全边际越厚，但仍保留犹豫）。
+                let drawdown = (-five_day_return.unwrap_or(0.0)).max(0.0);
+                let value_buy_prob = ((drawdown - 0.08) / 0.30).clamp(0.10, 0.60);
+                if rng.next_f64() < value_buy_prob {
+                    (
+                        if position.is_some() {
+                            PositionAction::Add
+                        } else {
+                            PositionAction::TryBuy
+                        },
+                        DecisionReason::Pullback,
+                    )
+                } else {
                     (
                         if position.is_some() {
                             PositionAction::Hold
@@ -403,12 +416,34 @@ pub(super) fn decide_retail_position_inner(
                         },
                         DecisionReason::NoSignal,
                     )
-                } else {
-                    baseline_position_action(position.is_some(), rng)
                 }
+            } else if position.is_some() && short_return >= 0.025 {
+                // 盘中连续拉升时，长期持仓者也按连续概率逢高兑现部分筹码，为拉升提供真实换手供给。
+                let trim_prob = (short_return / 0.10).clamp(0.05, 0.40);
+                if rng.next_f64() < trim_prob {
+                    (PositionAction::Reduce, DecisionReason::TakeProfit)
+                } else {
+                    (PositionAction::Hold, DecisionReason::NoSignal)
+                }
+            } else if rng.next_f64() < 0.70 {
+                (
+                    if position.is_some() {
+                        PositionAction::Hold
+                    } else {
+                        PositionAction::Watch
+                    },
+                    DecisionReason::NoSignal,
+                )
+            } else {
+                baseline_position_action(position.is_some(), rng)
             }
         }
         RetailStyle::DipBuyer => {
+            let deep_drawdown = path
+                .five_day
+                .return_ratio
+                .map_or(0.0, |v| (-v).max(0.0))
+                .max((-short_return * 2.0).max(0.0));
             if (short_return <= -strategy.dip_threshold || range_breakdown) && !broad_stress {
                 (
                     if position.is_some() {
@@ -422,8 +457,19 @@ pub(super) fn decide_retail_position_inner(
                         DecisionReason::Pullback
                     },
                 )
-            } else {
-                if rng.next_f64() < 0.60 {
+            } else if broad_stress && deep_drawdown >= 0.06 {
+                // 即使大盘普跌，区间深度回撤仍会按连续概率激发抄底承接，避免买盘一刀切枯竭。
+                let dip_prob = ((deep_drawdown - 0.05) / 0.25).clamp(0.08, 0.75);
+                if rng.next_f64() < dip_prob {
+                    (
+                        if position.is_some() {
+                            PositionAction::Add
+                        } else {
+                            PositionAction::TryBuy
+                        },
+                        DecisionReason::Pullback,
+                    )
+                } else {
                     (
                         if position.is_some() {
                             PositionAction::Hold
@@ -432,9 +478,26 @@ pub(super) fn decide_retail_position_inner(
                         },
                         DecisionReason::NoSignal,
                     )
-                } else {
-                    baseline_position_action(position.is_some(), rng)
                 }
+            } else if position.is_some() && short_return >= 0.015 {
+                // 抄底型持仓者在盘中拉升途中按连续概率做T高抛，形成拉升放量卖盘。
+                let take_prob = (short_return / 0.06).clamp(0.08, 0.65);
+                if rng.next_f64() < take_prob {
+                    (PositionAction::Reduce, DecisionReason::TakeProfit)
+                } else {
+                    (PositionAction::Hold, DecisionReason::NoSignal)
+                }
+            } else if rng.next_f64() < 0.60 {
+                (
+                    if position.is_some() {
+                        PositionAction::Hold
+                    } else {
+                        PositionAction::Watch
+                    },
+                    DecisionReason::NoSignal,
+                )
+            } else {
+                baseline_position_action(position.is_some(), rng)
             }
         }
         RetailStyle::Momentum => {
@@ -496,17 +559,32 @@ pub(super) fn decide_retail_position_inner(
             }
         }
         RetailStyle::Noise => {
-            if rng.next_f64() < 0.50 {
+            // 连续动态对手盘：横盘维持 50/50 买卖平衡；拉升时持仓者卖出意愿随涨幅连续上升
+            // （恐高/做T兑现形成放量卖盘），下跌时买入意愿随跌幅连续上升（低吸承接）。
+            let rally_bias = (short_return / 0.06).clamp(-0.38, 0.38);
+            let buy_prob = (0.50 - rally_bias).clamp(0.12, 0.88);
+            if rng.next_f64() < buy_prob {
                 (
                     if position.is_some() {
                         PositionAction::Add
                     } else {
                         PositionAction::TryBuy
                     },
-                    DecisionReason::BaselinePositioning,
+                    if short_return <= -0.005 {
+                        DecisionReason::Pullback
+                    } else {
+                        DecisionReason::BaselinePositioning
+                    },
                 )
             } else if position.is_some() {
-                (PositionAction::Reduce, DecisionReason::BaselinePositioning)
+                (
+                    PositionAction::Reduce,
+                    if short_return >= 0.005 {
+                        DecisionReason::TakeProfit
+                    } else {
+                        DecisionReason::BaselinePositioning
+                    },
+                )
             } else {
                 (PositionAction::Watch, DecisionReason::BaselinePositioning)
             }
