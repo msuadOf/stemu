@@ -889,6 +889,7 @@ fn independent_allocation_cash(
         view.daily_upper_limit,
         remaining,
         100,
+        plan.urgency(),
         config.lot_size,
         1_000_000,
     );
@@ -1035,7 +1036,8 @@ fn solmid_execution_leg_lifecycle_matches_independent_fills() {
     let mut setup = setup_fixture();
     setup.npcs.retail_count = 1;
     setup.npcs.inst_count = 3;
-    setup.strategy_params.inst.order_size = 200;
+    // 耐心吸筹按 1/4 拆小单，配置 800 股使子单达到 200 股，从而观察同子单部分成交余量。
+    setup.strategy_params.inst.order_size = 800;
     setup.auction_ticks = 0;
     let mut session = GameSession::new(setup, 51).expect("会话构造");
     let mut driver = RuntimeDriver::from_session(&mut session).expect("驱动器构造");

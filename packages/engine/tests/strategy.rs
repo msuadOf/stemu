@@ -2476,3 +2476,118 @@ fn retail_covers_all_stocks_not_just_first() {
         seen
     );
 }
+
+#[test]
+fn hot_pulse_cushion_and_dump_cap_prevent_empty_book_snapback_on_orderbook() {
+    use engine::orderbook::{AccountId, Order, OrderBook, OrderId};
+    let config = engine::GameConfig::proposed_defaults();
+    let mut strategy = MomentumStrategy::new(3, 0.02, 400).unwrap();
+
+    // 1. 拉升脉冲 + 买盘垫单：原买一远在 10.00，卖盘 10.51(300) 与 10.53(300)。
+    let mut up_book = OrderBook::new(Money::from_cents(1)).unwrap();
+    let mut seq = 0u64;
+    let mut place = |book: &mut OrderBook, owner: u64, side: Side, price_cents: i64, qty: u32| {
+        seq += 1;
+        book.place(Order {
+            id: OrderId(seq),
+            side,
+            price: Money::from_cents(price_cents),
+            qty,
+            original_qty: qty,
+            filled_qty: 0,
+            filled_value: Money::ZERO,
+            owner: AccountId(owner),
+            seq,
+        })
+        .expect("合法限价单")
+    };
+    place(&mut up_book, 10, Side::Buy, 1000, 500);
+    place(&mut up_book, 11, Side::Sell, 1051, 300);
+    place(&mut up_book, 12, Side::Sell, 1053, 300);
+
+    let mut up_mv = stock_with_history("600101", vec![1000, 1020, 1050]);
+    let up_stock = up_mv.stocks.get_mut(&engine::StockId(0)).unwrap();
+    up_stock.best_bid = Some(Money::from_cents(1000));
+    up_stock.best_ask = Some(Money::from_cents(1051));
+    up_stock.relative_volume = 1.6;
+    up_stock.order_book_imbalance = 0.30;
+    let own_buy = SelfView {
+        cash: Money::from_cents(5_000_000),
+        positions: BTreeMap::new(),
+    };
+    let buy_intents = strategy.decide(&up_mv, &own_buy, &mut SeqRng::new_f64(0.5), &config);
+    assert_eq!(
+        buy_intents.len(),
+        2,
+        "拉升应发出脉冲主单 + 垫单：{buy_intents:?}"
+    );
+    for intent in buy_intents {
+        if let Intent::PlaceLimit {
+            side,
+            price: LimitPrice::Fixed(price),
+            qty,
+            ..
+        } = intent
+        {
+            place(&mut up_book, 99, side, price.cents(), qty);
+        }
+    }
+    // 随后市场出现一笔 100 股卖单：直接成交在 10.51 垫单上，不会砸回 10.00。
+    let follow_sell = place(&mut up_book, 20, Side::Sell, 1000, 100);
+    assert_eq!(follow_sell.trades.len(), 1);
+    assert_eq!(
+        follow_sell.trades[0].price,
+        Money::from_cents(1051),
+        "拉升后的买盘垫单应托住后续卖压，防止直接砸回 10.00"
+    );
+
+    // 2. 反向：砸盘脉冲 + 卖盘压单：原卖一远在 10.50，买盘 9.99(300) 与 9.97(300)。
+    let mut down_book = OrderBook::new(Money::from_cents(1)).unwrap();
+    place(&mut down_book, 10, Side::Sell, 1050, 500);
+    place(&mut down_book, 11, Side::Buy, 999, 300);
+    place(&mut down_book, 12, Side::Buy, 997, 300);
+
+    let mut down_mv = stock_with_history("600101", vec![1050, 1020, 1000]);
+    let down_stock = down_mv.stocks.get_mut(&engine::StockId(0)).unwrap();
+    down_stock.best_bid = Some(Money::from_cents(999));
+    down_stock.best_ask = Some(Money::from_cents(1050));
+    down_stock.relative_volume = 1.6;
+    down_stock.order_book_imbalance = -0.30;
+    let own_sell = SelfView {
+        cash: Money::from_cents(1_000_000),
+        positions: [(
+            engine::StockId(0),
+            PositionView {
+                qty: 1_000,
+                sellable_qty: 1_000,
+                cost_price: Some(Money::from_cents(1020)),
+            },
+        )]
+        .into(),
+    };
+    let sell_intents = strategy.decide(&down_mv, &own_sell, &mut SeqRng::new_f64(0.5), &config);
+    assert_eq!(
+        sell_intents.len(),
+        2,
+        "砸盘应发出脉冲卖单 + 上方压单：{sell_intents:?}"
+    );
+    for intent in sell_intents {
+        if let Intent::PlaceLimit {
+            side,
+            price: LimitPrice::Fixed(price),
+            qty,
+            ..
+        } = intent
+        {
+            place(&mut down_book, 99, side, price.cents(), qty);
+        }
+    }
+    // 随后市场出现一笔 100 股买单：被压在 9.99 压单成交，不会直接反抽回 10.50。
+    let follow_buy = place(&mut down_book, 20, Side::Buy, 1050, 100);
+    assert_eq!(follow_buy.trades.len(), 1);
+    assert_eq!(
+        follow_buy.trades[0].price,
+        Money::from_cents(999),
+        "砸盘后的卖盘压单应压住后续反抽，防止直接拉回 10.50"
+    );
+}

@@ -3,13 +3,51 @@
 use super::*;
 
 /// 按 A 股 100 股申报单位把机构计划单拆成试探/加仓档位。
-pub(super) fn a_share_tranche(order_size: u32, divisor: u32) -> Option<u32> {
+pub(crate) fn a_share_tranche(order_size: u32, divisor: u32) -> Option<u32> {
+    assert!(divisor > 0, "tranche divisor must be positive");
     const LOT: u32 = 100;
     if order_size < LOT {
         return None;
     }
     let raw = (order_size / divisor).max(LOT);
     Some(raw - raw % LOT)
+}
+
+/// 按比例缩放买单规模并向下对齐到申报整手（如吸筹拆小单、拉升脉冲放大）。
+/// 显式不足一手的策略规模返回 None，绝不静默放大。
+pub(crate) fn a_share_scaled_buy_qty(
+    order_size: u32,
+    numerator: u32,
+    denominator: u32,
+    lot_size: u32,
+) -> Option<u32> {
+    assert!(denominator > 0, "buy scale denominator must be positive");
+    assert!(lot_size > 0, "lot size must be positive");
+    if order_size < lot_size || numerator == 0 {
+        return None;
+    }
+    let scaled = (u64::from(order_size).saturating_mul(u64::from(numerator))
+        / u64::from(denominator))
+    .min(u64::from(u32::MAX)) as u32;
+    let lots = (scaled / lot_size).max(1);
+    Some(lots.saturating_mul(lot_size))
+}
+
+/// 扣除已生成买单的最坏情况资金预留（成交额 + 真实费用），用于同一 tick 后续垫单或多股决策防透支。
+pub(crate) fn remaining_cash_after_buy(
+    cash: Money,
+    price: Money,
+    qty: u32,
+    config: &crate::config::GameConfig,
+) -> Money {
+    let reserved = crate::config::buy_order_reservation(config, price, qty, Money::ZERO)
+        .unwrap_or_else(|error| panic!("buy reservation failed after affordable sizing: {error}"));
+    if reserved >= cash {
+        Money::ZERO
+    } else {
+        cash.sub(reserved)
+            .expect("non-negative remaining cash after validated buy reservation")
+    }
 }
 
 /// 卖出量与会话边界使用同一规则：整手之外，可一次性带走全部可卖零股余量。

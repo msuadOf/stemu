@@ -4309,16 +4309,18 @@ impl GroupState {
                         reservation_price,
                         remaining,
                         params.order_size,
+                        plan.urgency(),
                         self.config.lot_size,
                         max_order_qty,
                     )
                 }
                 crate::orderbook::Side::Sell => {
                     let sellable = group_account.sellable(stock_idx as StockIdx);
-                    let qty = crate::session::next_routable_sell_qty(
+                    let qty = crate::session::next_routable_sell_qty_for_urgency(
                         remaining,
                         sellable,
                         params.order_size,
+                        plan.urgency(),
                         self.config.lot_size,
                         max_order_qty,
                     );

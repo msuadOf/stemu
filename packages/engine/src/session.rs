@@ -285,7 +285,8 @@ pub(crate) use observation_clock::intraday_observation_second;
 // D3a-2c 件2/3：组线程直调 observe 的类型面（决策链深移植——方向 A；
 // crate 内可见——runtime 组线程组装/直调）。
 pub(crate) use decision_chain::{
-    buy_allocation_request, decide_plan_quote, exposed_stocks_shared, next_routable_sell_qty,
+    buy_allocation_request, decide_plan_quote, exposed_stocks_shared,
+    next_routable_sell_qty_for_urgency,
     open_position_action, DecisionChainObservation, InstitutionDecisionRoot,
     OpenPositionAssessment, OpenPositionPolicy, PlanLifecycleAction, PlanPersonalState,
     PlanQuoteInputs, RootReadContext,
