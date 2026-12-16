@@ -89,9 +89,10 @@ test("详情读取所选蜡烛，涨跌使用前收，股转手且不虚构成�
  assert.match(html, /成交额<\/dt><dd>—/); assert.match(html, /10.123/); assert.match(html, /关闭K线详细信息/);
 });
 
-test("详情优先精确Cents，聚合周期明确标注起始日", { timeout: 10000 }, () => {
- const html = renderToStaticMarkup(createElement(KlineDetails, { period: "周K", candle: { time: START_DATE as import("lightweight-charts").UTCTimestamp, open: 0, high: 0, low: 0, close: 0, rawPrices: {open:"1001",high:"1010",low:"999",close:"1005"} }, previousRawClose: "1000", averages: [], onClose() {} }));
+test("详情优先精确Cents，聚合周期明确标注起始日，并展示换手率", { timeout: 10000 }, () => {
+ const html = renderToStaticMarkup(createElement(KlineDetails, { period: "周K", floatShares: 200000, candle: { time: START_DATE as import("lightweight-charts").UTCTimestamp, open: 0, high: 0, low: 0, close: 0, volume: 5000, rawPrices: {open:"1001",high:"1010",low:"999",close:"1005"} }, previousRawClose: "1000", averages: [], onClose() {} }));
  assert.match(html, /周K起始日/); assert.match(html, /10.05/); assert.match(html, /\+0.05/); assert.match(html, /\+0.50%/);
+ assert.match(html, /换手率<\/dt><dd>2\.50%/);
 });
 
 test("真实周K聚合保留高位精确OHLC与前收差额", { timeout: 10000 }, () => {

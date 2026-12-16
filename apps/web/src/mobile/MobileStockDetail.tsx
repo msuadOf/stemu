@@ -293,7 +293,7 @@ export function MobileStockDetail(props: Props) {
       <label>指标数据源<select aria-label="指标数据源" value={props.indicatorDataSource} onChange={(event) => props.onIndicatorDataSourceChange(event.currentTarget.value === "rust" ? "rust" : "frontend")}><option value="frontend">前端</option><option value="rust">Rust</option></select></label>
       <div id="mobile-chart-panel" role="tabpanel" aria-label={`${props.period}图表`}>
         <div hidden={props.period !== "分时"}><IntradayPanel {...props} /></div>
-        {minuteKlinePeriod(props.period) !== null ? props.minuteKlineContent : calendarCandlePeriod(props.period) !== null && <MarketKlinePanel code={props.code} key={props.code} dailyCandles={props.dailyCandles} period={props.period} indicatorCalculator={props.indicatorCalculator} indicatorDataSource={props.indicatorDataSource} indicatorCapabilities={props.indicatorCapabilities} />}
+        {minuteKlinePeriod(props.period) !== null ? props.minuteKlineContent : calendarCandlePeriod(props.period) !== null && <MarketKlinePanel code={props.code} key={props.code} dailyCandles={props.dailyCandles} period={props.period} floatShares={props.stock?.float_shares} indicatorCalculator={props.indicatorCalculator} indicatorDataSource={props.indicatorDataSource} indicatorCapabilities={props.indicatorCapabilities} />}
       </div>
       {props.confirmations !== undefined && <TradeConfirmationTable rows={props.confirmations} loading={props.confirmationLoading ?? false} error={props.confirmationError ?? null} hasQueried={props.confirmationQueried ?? false} onRefresh={props.onRefreshConfirmations ?? (() => { throw new Error("交割单刷新入口未接线"); })} onOlder={props.onOlderConfirmations ?? (() => { throw new Error("交割单翻页入口未接线"); })} />}
       {props.dateDailyHistoryContent}

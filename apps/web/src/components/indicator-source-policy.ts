@@ -20,9 +20,7 @@ export function resolveIndicatorRoute(
   capabilities: IndicatorCapabilities,
 ): IndicatorRoute {
   if (source === "frontend") {
-    return indicator === "intradayAverage"
-      ? { kind: "frontend" }
-      : { kind: "unsupported", requested: source, indicator };
+    return { kind: "frontend" };
   }
   return capabilities[indicator]
     ? { kind: "rust" }

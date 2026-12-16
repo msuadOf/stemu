@@ -10,8 +10,10 @@ import type { GridApi, ColDef, CellClassParams, GridReadyEvent, IRowNode, CellKe
 import { RowApiModule, ColumnApiModule, CellStyleModule, ClientSideRowModelApiModule, ClientSideRowModelModule, enableDevValidations, LocaleModule, ModuleRegistry, RowStyleModule } from "ag-grid-community";
 import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import type { Cents, MarketSnap } from "../types/engine";
-import type { PricePoint } from "./PriceChart";
-import { STOCK_LIST } from "../config/defaults";
+import type { KlinePoint, PricePoint } from "./PriceChart";
+import { DEFAULT_SETUP, STOCK_LIST } from "../config/defaults";
+import { formatDecimalCentsAsYuan, formatShareCount } from "../utils/format.ts";
+import { formatTurnoverRate } from "./stock-metrics.ts";
 import { marketCodesForView, sparklineGeometry } from "../mobile/market-model";
 import { MarketGridRowSynchronizer } from "./market-grid-row-synchronizer.ts";
 import { buildMarketRows, type MarketGridRow as RowData } from "./market-grid-rows.ts";
@@ -35,6 +37,7 @@ interface Props {
   onOpen?: (code: string) => void;
   heldCodes: ReadonlySet<string>;
   priceHistoryByCode: Readonly<Record<string, readonly PricePoint[]>>;
+  activeDailyCandles?: Readonly<Record<string, KlinePoint>>;
 }
 
 function yuan(cents: Cents): number {
@@ -45,7 +48,7 @@ function SecurityListEmptyOverlay({ message }: { readonly message: string }) {
   return <span className="security-list-empty">{message}</span>;
 }
 
-export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes, priceHistoryByCode, browser }: Props) {
+export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes, priceHistoryByCode, activeDailyCandles, browser }: Props) {
   const { sortRules, setSortRules } = browser;
   const builtRowsRef = useRef<RowData[]>([]);
   const gridApiRef = useRef<GridApi<RowData> | null>(null);
@@ -165,15 +168,71 @@ export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes,
         valueFormatter: (p) => p.value == null ? "—" : centsToYuanText(p.value as Cents),
       })),
     ];
-    return columns.map(column => {
-    const field = SECURITY_SORT_FIELDS.find(value => value === (column.colId ?? column.field));
-    if (field === undefined) throw new RangeError("行情表列缺少共用排序字段");
-    return { ...column, comparator: (_a: unknown, _b: unknown, left: IRowNode<RowData>, right: IRowNode<RowData>) => {
-      if (left.data === undefined || right.data === undefined) throw new RangeError("证券排序行缺少行情");
-      return compareSecurityRows(left.data, right.data, field);
-    } };
+    const sortableColumns = columns.map(column => {
+      const field = SECURITY_SORT_FIELDS.find(value => value === (column.colId ?? column.field));
+      if (field === undefined) throw new RangeError("行情表列缺少共用排序字段");
+      return { ...column, comparator: (_a: unknown, _b: unknown, left: IRowNode<RowData>, right: IRowNode<RowData>) => {
+        if (left.data === undefined || right.data === undefined) throw new RangeError("证券排序行缺少行情");
+        return compareSecurityRows(left.data, right.data, field);
+      } };
     });
-  }, [colorClass]);
+    const specsByCode = new Map(DEFAULT_SETUP.stocks.map((spec) => [spec.code, spec]));
+    const metricColumns: ColDef<RowData>[] = [
+      {
+        headerName: "换手率",
+        colId: "turnoverRate",
+        minWidth: 78,
+        sortable: false,
+        type: "numericColumn",
+        valueGetter: (p) => {
+          if (!p.data) return "--";
+          const spec = specsByCode.get(p.data.code);
+          const volume = activeDailyCandles?.[p.data.code]?.volume ?? 0;
+          return formatTurnoverRate(volume, spec?.float_shares);
+        },
+      },
+      {
+        headerName: "流通市值",
+        colId: "floatMarketCap",
+        minWidth: 96,
+        sortable: false,
+        type: "numericColumn",
+        valueGetter: (p) => {
+          if (!p.data) return "--";
+          const spec = specsByCode.get(p.data.code);
+          if (!spec) return "--";
+          return `${formatDecimalCentsAsYuan((BigInt(p.data._rawLastPrice) * BigInt(spec.float_shares)).toString())}元`;
+        },
+      },
+      {
+        headerName: "总市值",
+        colId: "totalMarketCap",
+        minWidth: 96,
+        sortable: false,
+        type: "numericColumn",
+        valueGetter: (p) => {
+          if (!p.data) return "--";
+          const spec = specsByCode.get(p.data.code);
+          if (!spec) return "--";
+          return `${formatDecimalCentsAsYuan((BigInt(p.data._rawLastPrice) * BigInt(spec.total_shares)).toString())}元`;
+        },
+      },
+      {
+        headerName: "流通股本",
+        colId: "floatShares",
+        minWidth: 90,
+        sortable: false,
+        type: "numericColumn",
+        valueGetter: (p) => {
+          if (!p.data) return "--";
+          const spec = specsByCode.get(p.data.code);
+          if (!spec) return "--";
+          return `${formatShareCount(BigInt(spec.float_shares))}股`;
+        },
+      },
+    ];
+    return [...sortableColumns, ...metricColumns];
+  }, [activeDailyCandles, colorClass]);
 
   const defaultColDef = useMemo<ColDef>(
     () => ({
