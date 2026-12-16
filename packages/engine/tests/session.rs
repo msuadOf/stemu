@@ -564,12 +564,15 @@ fn formal_session_setup_enforces_a_share_baseline_and_category_limits() {
     ));
 
     let mut setup = sample_setup();
+    setup.config.stamp_tax_rate = 0.0;
+    assert!(setup.validate().is_ok(), "新局允许将卖出印花税配置为 0%");
     setup.config.stamp_tax_rate = 0.001;
-    // 数值断言替代原文本断言 "0.0005"（fault1013：卖出印花税率必须为 0.0005）。
-    assert!(matches!(
-        setup.validate(),
-        Err(engine::SessionError::InvalidSetup(fault)) if fault.code == 1013
-    ));
+    assert!(setup.validate().is_ok(), "新局允许自定义非负卖出印花税率");
+    setup.config.stamp_tax_rate = -0.0001;
+    assert!(
+        setup.validate().is_err(),
+        "负卖出印花税率必须被 ConfigError 显式拒绝"
+    );
 
     let mut setup = sample_setup();
     setup.config.st_limit = 0.05;

@@ -1,6 +1,8 @@
 import { FloatAllocationInput } from "../components/FloatAllocationInput.tsx";
 import type { ReportFrequencyDraft } from "../components/report-frequency.ts";
 import { StartDateInput } from "../components/StartDateInput.tsx";
+import { TradingFeesInput } from "../components/TradingFeesInput.tsx";
+import { parseTradingFeesDraft, type TradingFeesDraft } from "../components/trading-fees.ts";
 import type { CompanyNewGameDraft } from "../config/company-default-preset.ts";
 import type { NewGameFeatureSupport } from "../host/new-game-features.ts";
 import type { FloatAllocation } from "../types/engine.ts";
@@ -12,6 +14,8 @@ export interface NewGameSetupFieldsProps {
   readonly onStartDateChange: (value: string) => void;
   readonly floatAllocation: FloatAllocation;
   readonly onFloatAllocationChange: (value: FloatAllocation) => void;
+  readonly tradingFees: TradingFeesDraft;
+  readonly onTradingFeesChange: (value: TradingFeesDraft) => void;
   readonly reportFrequency: ReportFrequencyDraft;
   readonly onReportFrequencyChange: (value: ReportFrequencyDraft) => void;
   readonly company: CompanyNewGameDraft;
@@ -29,18 +33,29 @@ export function NewGameSetupFields({
   onStartDateChange,
   floatAllocation,
   onFloatAllocationChange,
+  tradingFees,
+  onTradingFeesChange,
   reportFrequency,
   onReportFrequencyChange,
   company,
   onCompanyChange,
   features,
 }: NewGameSetupFieldsProps) {
+  const stampTaxLockedZero = company.enabled && company.taxMode === "Exempt";
+  const parsedFees = parseTradingFeesDraft(tradingFees, stampTaxLockedZero);
+  const feesError = parsedFees.kind === "invalid" ? parsedFees.message : null;
   return (
     <section className="startup-new-game-settings" aria-label="新游戏设置">
       <h3>新游戏设置</h3>
       <p className="startup-new-game-hint">以下选项在开局时写入新局设置并随存档固化，进入游戏后不可修改。</p>
       <StartDateInput value={startDate} error={startDateError} onChange={onStartDateChange} />
       <FloatAllocationInput value={floatAllocation} onChange={onFloatAllocationChange} />
+      <TradingFeesInput
+        value={tradingFees}
+        onChange={onTradingFeesChange}
+        stampTaxLockedZero={stampTaxLockedZero}
+        error={feesError}
+      />
       <NewGameAdvancedSettings
         reportFrequency={reportFrequency}
         onReportFrequencyChange={onReportFrequencyChange}

@@ -22,6 +22,7 @@ import { ProtocolCoordinator } from "./host/protocol-coordinator.ts";
 import { SpeedMetricsRequestGate, speedMetricsMatchesUiState } from "./host/speed";
 import { SessionControlCommands } from "./app/session-control-commands.ts";
 import { InitialAllocationSummary } from "./components/InitialAllocationSummary.tsx";
+import { formatTradingFeesSummary } from "./components/trading-fees.ts";
 import type { InitialAllocation } from "./host/initial-allocation.ts";
 import { FatalHostError, SpeedMetricsAlert, StartupStatus } from "./app/HostStatusViews.tsx";
 import type { DesktopView } from "./app/DesktopTerminal.tsx";
@@ -797,6 +798,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             onShowRenderFpsChange={(value) => store.dispatch(setShowRenderFps(value))}
             currentGame={<section className="new-game-panel" aria-label={startupTarget.kind === "remote" ? "共享市场管理" : "当前局开局配置"}>
               <p>模拟起始日期：{activeSetup.start_date} · 财报频率：{activeSetup.report_frequency === "Quarterly" ? "季度财报" : "月度财报"} · 公司系统：{activeSetup.company_system === undefined ? "关闭" : "已启用"}</p>
+              <p>交易税费：{formatTradingFeesSummary(activeSetup.config)}</p>
               <InitialAllocationSummary allocation={initialAllocation} />
             </section>}
             session={<><RuntimeDiagnostics /><ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} /></>}

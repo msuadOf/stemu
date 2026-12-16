@@ -50,3 +50,92 @@
 .new-game-company-preset th, .new-game-company-preset td { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--color-divider); text-align: right; }
 .new-game-company-preset th[scope="row"], .new-game-company-preset thead th:first-child { text-align: left; }
 .new-game-company-unavailable { padding: var(--space-2); border-left: 3px solid var(--color-warning); background: var(--color-warning-soft); }
+
+.new-game-fees {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  display: grid;
+  gap: var(--space-2);
+}
+.new-game-fees legend {
+  padding: 0 var(--space-1);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--color-text);
+}
+.new-game-fees-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.new-game-fees-preset-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.new-game-fees-preset-btn:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.new-game-fees-section {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-divider);
+}
+.new-game-fees-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+}
+.new-game-fees-field {
+  display: grid;
+  gap: 4px;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+.new-game-fees-field label {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+.new-game-fees-field input {
+  width: 100%;
+  max-width: 180px;
+  box-sizing: border-box;
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
+}
+.new-game-fees-field .ui-segmented {
+  width: fit-content;
+}
+.new-game-fees-field .ui-segmented button {
+  white-space: nowrap;
+}
+.new-game-fees-note {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+.new-game-fees-error {
+  margin: 0;
+  padding: var(--space-2);
+  border-left: 3px solid var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+}

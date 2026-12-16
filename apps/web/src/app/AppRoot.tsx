@@ -6,6 +6,7 @@ import { DEFAULT_SETUP } from "../config/defaults";
 import { companyDraftOf, type CompanyNewGameDraft } from "../config/company-default-preset.ts";
 import { parseStartDate, setupWithStartDate } from "../components/start-date.ts";
 import type { ReportFrequencyDraft } from "../components/report-frequency.ts";
+import { tradingFeesDraftOf, type TradingFeesDraft } from "../components/trading-fees.ts";
 import { DEFAULT_STARTUP_NEW_GAME_FEATURES } from "../host/new-game-features.ts";
 import type { AutoOrderManager } from "../components/auto-order-manager.ts";
 import type { EngineHost } from "../host/engine-host.ts";
@@ -68,6 +69,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
   const [startDateDraft, setStartDateDraft] = useState<string>(INITIAL_SESSION_SETUP.start_date);
   const [startDateError, setStartDateError] = useState<string | null>(null);
   const [floatAllocationDraft, setFloatAllocationDraft] = useState<FloatAllocation>(INITIAL_SESSION_SETUP.float_allocation);
+  const [tradingFeesDraft, setTradingFeesDraft] = useState<TradingFeesDraft>(() => tradingFeesDraftOf(INITIAL_SESSION_SETUP));
   const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(INITIAL_SESSION_SETUP));
   const [companyDraft, setCompanyDraft] = useState<CompanyNewGameDraft>(() => companyDraftOf(INITIAL_SESSION_SETUP));
   const returningToStartupRef = useRef(false);
@@ -107,6 +109,8 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
     onStartDateChange={(value) => { setStartDateDraft(value); setStartDateError(null); setStartupError(null); }}
     floatAllocation={floatAllocationDraft}
     onFloatAllocationChange={(value) => { setFloatAllocationDraft(value); setStartupError(null); }}
+    tradingFees={tradingFeesDraft}
+    onTradingFeesChange={(value) => { setTradingFeesDraft(value); setStartupError(null); }}
     reportFrequency={reportFrequencyDraft}
     onReportFrequencyChange={(value) => { setReportFrequencyDraft(value); setStartupError(null); }}
     company={companyDraft}
@@ -120,6 +124,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
       return {
         setup: applyNewGameDrafts(setupWithStartDate(INITIAL_SESSION_SETUP, parsedDate.value), {
           floatAllocation: floatAllocationDraft,
+          tradingFees: tradingFeesDraft,
           reportFrequency: reportFrequencyDraft,
           company: companyDraft,
           features: DEFAULT_STARTUP_NEW_GAME_FEATURES,
@@ -132,7 +137,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
         error: draftError instanceof Error ? draftError.message : String(draftError),
       };
     }
-  }, [startDateDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft, sessionSetup]);
+  }, [startDateDraft, floatAllocationDraft, tradingFeesDraft, reportFrequencyDraft, companyDraft, sessionSetup]);
   const remoteCreationSettings = <>
     {newGameSettingsNode}
     {remoteSetupState.error !== null && <p role="alert">新游戏设置不完整：{remoteSetupState.error}</p>}
@@ -160,6 +165,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
               }
               const nextSetup = applyNewGameDrafts(setupWithStartDate(INITIAL_SESSION_SETUP, parsedDate.value), {
                 floatAllocation: floatAllocationDraft,
+                tradingFees: tradingFeesDraft,
                 reportFrequency: reportFrequencyDraft,
                 company: companyDraft,
                 features: DEFAULT_STARTUP_NEW_GAME_FEATURES,
