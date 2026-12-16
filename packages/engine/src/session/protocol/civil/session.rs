@@ -692,6 +692,7 @@ impl ProtocolSession {
                                 cumulative_volume: point.cumulative_volume,
                                 bids: Vec::new(),
                                 asks: Vec::new(),
+                                iopv: point.iopv,
                             },
                         )
                     })
