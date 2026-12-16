@@ -1,5 +1,6 @@
 import type { StockSpec } from "../types/engine.ts";
 import { StockMetrics } from "../components/StockMetrics.tsx";
+import { latestAnnualNetIncomeYuan } from "../components/stock-metrics.ts";
 import type { SecurityBrowser } from "./useSecurityBrowser.ts";
 import { sortSecurityCodes, mobileSecuritySort } from "./security-sort-model.ts";
 import { filterSecurityCodes, adjacentSecurityCode, securityListEmptyMessage, securityListKeyboardTarget } from "./security-browser-model.ts";
@@ -103,9 +104,9 @@ export function ConnectedMarketPanel({ onSelect, onOpen, browser }: MarketPanelP
   const markets = useSelector((state: RootState) => state.snapshot.snapshot?.markets ?? {});
   const account = useSelector((state: RootState) => state.snapshot.snapshot?.accounts[PLAYER_ACCOUNT_KEY] ?? null);
   const chartCode = useMarketRuntimeSelection();
-  const { getPriceHistory } = useMarketRuntimeActions();
+  const { getPriceHistory, getActiveDailyCandles } = useMarketRuntimeActions();
   const heldCodes = useMemo(() => new Set(Object.entries(account?.positions ?? {}).filter(([, position]) => position.qty > 0).map(([code]) => code)), [account]);
-  return <MarketGrid browser={browser} markets={markets} selectedCode={chartCode} onSelect={onSelect} onOpen={onOpen} heldCodes={heldCodes} priceHistoryByCode={getPriceHistory()} />;
+  return <MarketGrid browser={browser} markets={markets} selectedCode={chartCode} onSelect={onSelect} onOpen={onOpen} heldCodes={heldCodes} priceHistoryByCode={getPriceHistory()} activeDailyCandles={getActiveDailyCandles()} />;
 }
 
 export function ConnectedTerminalStockList({ onSelect, browser }: MarketPanelProps) {
@@ -187,6 +188,17 @@ export function ConnectedChartPanel({ stock, chartPeriod, setChartPeriod, klineD
   const liveIntraday = useLiveIntradayMarket(intradayFeed, chartCode, timeline, getActiveDailyCandles, { minutePoints: chartData, auctionPoints: auctionChartData });
   const day = useSelector((state: RootState) => state.snapshot.snapshot?.day ?? 0);
   const tick = useSelector((state: RootState) => state.snapshot.snapshot?.tick ?? 0);
+  const annualNetIncomeYuan = useSelector((state: RootState) => {
+    const listed = actualPublicCompanies(state.company.companyCatalog, state.company.stockCatalog)
+      .find((company) => company.stockCode === chartCode);
+    if (listed === undefined) return null;
+    const cache = Object.hasOwn(state.company.companies, listed.id)
+      ? state.company.companies[listed.id]
+      : undefined;
+    if (cache === undefined) return null;
+    const reports = Object.values(cache.reports).sort((a, b) => b.published_date.localeCompare(a.published_date));
+    return latestAnnualNetIncomeYuan(reports);
+  });
   if (!market) return null;
   const diff = subtractMoney(market.last_price, market.last_close);
   const pct = priceChangePercent(market.last_price, market.last_close);
@@ -195,10 +207,10 @@ export function ConnectedChartPanel({ stock, chartPeriod, setChartPeriod, klineD
   const currentMinuteOfDay = timeline.currentMinuteOfDay(tick);
   return <>
     <div className="chart-toolbar"><ChartPeriodTabs period={chartPeriod} onChange={setChartPeriod} panelId={panelId} variant="terminal" /></div>
+    <div className="desktop-stock-metrics-bar"><StockMetrics capital={stock} price={market.last_price} volume={getActiveDailyCandles()[chartCode]?.volume ?? 0} annualNetIncomeYuan={annualNetIncomeYuan} /></div>
     <div className="stock-detail-header"><div className="detail-left"><div className="detail-name">{STOCK_NAMES[chartCode] ?? chartCode}</div><div className="detail-code">{chartCode}</div></div><div className="detail-prices"><span className={`detail-price ${cls}`}>{yuan(market.last_price)}</span><span className={`detail-change ${cls}`}>{compareMoney(diff, "0") >= 0 ? "+" : ""}{yuan(diff)} ({pct >= 0 ? "+" : ""}{pct.toFixed(2)}%)</span></div><label className="indicator-data-source">指标数据源<select aria-label="指标数据源" value={indicatorDataSource} onChange={(event) => store.dispatch(setIndicatorDataSource(event.currentTarget.value === "rust" ? "rust" : "frontend"))}><option value="frontend">前端</option><option value="rust">Rust</option></select></label>{onTrade && <div className="terminal-quote-actions"><WatchlistToggle browser={browser} code={chartCode} /><button type="button" className="terminal-buy" aria-label="买入此股票" onClick={() => onTrade("Buy")}>买入</button><button type="button" className="terminal-sell" aria-label="卖出此股票" onClick={() => onTrade("Sell")}>卖出</button></div>}</div>
-    <div className="market-chart-slot" id={panelId} role="tabpanel" aria-label={`${chartPeriod}图表`}>{chartPeriod === "分时" ? <div className="shared-intraday-host"><PriceChart dayRange={getActiveDailyCandles()[chartCode]} intraday={MobileIntradayProjection.fromInputs({ timeline, market, minutePoints: chartData, auctionPoints: auctionChartData, trades: [], elapsedMinutes: chartData.length, totalMinutes: TRADING_MINUTES_PER_DAY, gameDay: day, gameTick: tick })} data={chartData} dailyCandles={dailyChartData} lastClose={market.last_close} chartType="分时" klineDays={klineDays} indicatorCalculator={indicatorCalculator} indicatorDataSource={indicatorDataSource} indicatorCapabilities={indicatorCapabilities} calculateIntradayAverageCurve={calculateIntradayAverageCurve} liveIntraday={liveIntraday} /></div> : calendarPeriod !== null ? <div className="shared-kline-host"><MarketKlinePanel code={chartCode} key={`${chartCode}:${calendarPeriod}`} dailyCandles={dailyChartData} period={calendarPeriod} indicatorCalculator={indicatorCalculator} indicatorDataSource={indicatorDataSource} indicatorCapabilities={indicatorCapabilities} /></div> : minutePeriod !== null ? <MinuteKlinePanel key={`${tradeScope}:${chartCode}:${minutePeriod}`} scopeKey={tradeScope} code={chartCode} currentDate={currentTradeDate} queryCurrentMinuteHistory={queryCurrentMinuteHistory} tickRefreshKey={`${day}:${tick}`} currentMinuteOfDay={currentMinuteOfDay} period={minutePeriod} /> : null}</div>
+    <div className="market-chart-slot" id={panelId} role="tabpanel" aria-label={`${chartPeriod}图表`}>{chartPeriod === "分时" ? <div className="shared-intraday-host"><PriceChart dayRange={getActiveDailyCandles()[chartCode]} intraday={MobileIntradayProjection.fromInputs({ timeline, market, minutePoints: chartData, auctionPoints: auctionChartData, trades: [], elapsedMinutes: chartData.length, totalMinutes: TRADING_MINUTES_PER_DAY, gameDay: day, gameTick: tick })} data={chartData} dailyCandles={dailyChartData} lastClose={market.last_close} chartType="分时" klineDays={klineDays} indicatorCalculator={indicatorCalculator} indicatorDataSource={indicatorDataSource} indicatorCapabilities={indicatorCapabilities} calculateIntradayAverageCurve={calculateIntradayAverageCurve} liveIntraday={liveIntraday} /></div> : calendarPeriod !== null ? <div className="shared-kline-host"><MarketKlinePanel code={chartCode} key={`${chartCode}:${calendarPeriod}`} dailyCandles={dailyChartData} period={calendarPeriod} floatShares={stock?.float_shares} indicatorCalculator={indicatorCalculator} indicatorDataSource={indicatorDataSource} indicatorCapabilities={indicatorCapabilities} /></div> : minutePeriod !== null ? <MinuteKlinePanel key={`${tradeScope}:${chartCode}:${minutePeriod}`} scopeKey={tradeScope} code={chartCode} currentDate={currentTradeDate} queryCurrentMinuteHistory={queryCurrentMinuteHistory} tickRefreshKey={`${day}:${tick}`} currentMinuteOfDay={currentMinuteOfDay} period={minutePeriod} /> : null}</div>
     <div className="order-book">
-      <StockMetrics capital={stock} price={market.last_price} volume={getActiveDailyCandles()[chartCode]?.volume ?? 0} />
       <MarketQuotePanel code={chartCode} market={market} candle={getActiveDailyCandles()[chartCode]} trades={trades} /><details><summary>按日期查询历史日K</summary><RetainedHistoryPanel key={`${tradeScope}:${chartCode}:dates`} scopeKey={tradeScope} code={chartCode} currentDate={currentTradeDate} query={queryMarketHistory} /></details><TradeConfirmationTable rows={confirmations} loading={confirmationLoading} error={confirmationError} hasQueried={confirmationQueried} onRefresh={refreshConfirmations} onOlder={olderConfirmations} />{hasPlayerAccount ? <PersonalTradeHistoryPanel scopeKey={tradeScope} query={queryPersonalTradeHistory} initialDate={currentTradeDate} codes={tradeCodes} /> : <p className="empty">尚未加入市场，无法查询本人交割历史。</p>}</div>
   </>;
 }

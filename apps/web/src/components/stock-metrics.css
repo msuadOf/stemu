@@ -11,4 +11,20 @@
 .stock-metrics > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 4px; }
 .stock-metrics dt { color: var(--muted); }
 .stock-metrics dd { margin: 0; overflow-wrap: anywhere; }
-.desktop-terminal[data-view="stock"] .stock-metrics > div { flex-direction: column; }
+.desktop-stock-metrics-bar .stock-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 5px 10px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+.desktop-stock-metrics-bar .stock-metrics > div {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+.desktop-stock-metrics-bar .stock-metrics dd { font-weight: 500; color: var(--text); }

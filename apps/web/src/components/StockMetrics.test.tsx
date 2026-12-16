@@ -28,4 +28,16 @@ test("市值按现价和各自股本计算，成交股数只换算一次，换�
   expect(value("换手率")).toBe("--");
   expect(screen.getByTitle("9007199254740993股")).toBeTruthy();
   expect(value("流通市值")).toBe("0元");
+  expect(value("市盈率")).toBe("--");
+});
+
+test("市盈率按总市值与最新年度净利润计算，亏损显式标亏损，无财报显示占位", () => {
+  const capital = { total_shares: "100000000", float_shares: 20000000 };
+  // 总市值 = 10 元 * 1 亿股 = 10 亿元；年净利润 = 5000 万元 -> PE = 20.00
+  const view = render(<StockMetrics capital={capital} price="1000" volume={0} annualNetIncomeYuan="50000000.00" />);
+  expect(value("市盈率")).toBe("20.00");
+  view.rerender(<StockMetrics capital={capital} price="1000" volume={0} annualNetIncomeYuan="-1000000.00" />);
+  expect(value("市盈率")).toBe("亏损");
+  view.rerender(<StockMetrics capital={capital} price="1000" volume={0} annualNetIncomeYuan={null} />);
+  expect(value("市盈率")).toBe("--");
 });

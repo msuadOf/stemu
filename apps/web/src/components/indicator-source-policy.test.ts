@@ -9,11 +9,11 @@ const capabilities: IndicatorCapabilities = {
   candleKdj: true,
 };
 
-test("默认前端源使用支持的分时VWAP，未实现的前端指标明确不支持", () => {
+test("默认前端源支持分时均价、MACD 与 KDJ 本地计算", () => {
   assert.deepEqual(resolveIndicatorRoute("frontend", "intradayAverage", capabilities), { kind: "frontend" });
-  assert.deepEqual(resolveIndicatorRoute("frontend", "macd", capabilities), {
-    kind: "unsupported", requested: "frontend", indicator: "macd",
-  });
+  assert.deepEqual(resolveIndicatorRoute("frontend", "macd", capabilities), { kind: "frontend" });
+  assert.deepEqual(resolveIndicatorRoute("frontend", "priceKdj", capabilities), { kind: "frontend" });
+  assert.deepEqual(resolveIndicatorRoute("frontend", "candleKdj", capabilities), { kind: "frontend" });
 });
 
 test("显式Rust源仅消费相应能力，不支持时绝不回退前端", () => {

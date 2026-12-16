@@ -18,6 +18,7 @@ import type { IntradayAverageCurveInput, IntradayAverageResult } from "../host/e
 import { intradayAverageYuan } from "../mobile/market-model.ts";
 import type { IndicatorDataSource } from "../store/store.ts";
 import { resolveIndicatorRoute, type IndicatorName } from "./indicator-source-policy.ts";
+import { computeFrontendIndicatorState } from "./frontend-indicators.ts";
 import { useMovingAverageSettings } from "./useMovingAverageSettings.ts";
 import { MovingAverageSettings } from "./MovingAverageSettings.tsx";
 import { exactMovingAverage, MOVING_AVERAGE_COLORS } from "./moving-average.ts";
@@ -144,11 +145,17 @@ export function PriceChart({ data, intraday, dayRange, dailyCandles, lastClose, 
       ? frontendIntradayAverage(data)
       : rustAveragePoints, [indicator, chartType, route?.kind, data, rustAveragePoints]);
   const selectedCalculator = route?.kind === "rust" ? indicatorCalculator : null;
-  const indicatorResult = useIndicatorResults(
+  const wantsIndicator = indicator === "macd" || indicator === "kdj";
+  const rustIndicatorResult = useIndicatorResults(
     selectedCalculator,
     indicatorSource.input,
-    indicator === "macd" || indicator === "kdj",
+    wantsIndicator && route?.kind === "rust",
   );
+  const frontendIndicatorResult = useMemo(
+    () => computeFrontendIndicatorState(indicatorSource.input, wantsIndicator && route?.kind === "frontend"),
+    [indicatorSource.input, wantsIndicator, route?.kind],
+  );
+  const indicatorResult = route?.kind === "frontend" ? frontendIndicatorResult : rustIndicatorResult;
 
   // 实时分时：价格与均价（前端）读最新行情帧；MACD/KDJ 用与结果同长度的已提交分钟点。
   const averageRouteKind = route?.kind;
@@ -198,7 +205,7 @@ export function PriceChart({ data, intraday, dayRange, dailyCandles, lastClose, 
       <div hidden={chartType === "分时" || indicator === "none"} className="price-chart-indicator" ref={indicatorContainerRef} style={{ width: "100%", height: 60 }} />
       {(indicator === "macd" || indicator === "kdj") && indicatorResult.kind !== "ready" && (
         <div role={indicatorResult.kind === "error" || indicatorResult.kind === "unavailable" ? "alert" : "status"}>
-          {route?.kind === "unsupported" ? `所选${indicatorDataSource === "rust" ? "Rust" : "前端"}指标源不支持${indicator === "macd" ? " MACD" : " KDJ"}，未回退到另一数据源。` : indicatorResult.kind === "pending" ? "Rust 指标计算中…" : indicatorResult.kind === "error" ? `Rust 指标计算失败：${indicatorResult.message}` : indicatorResult.kind === "unavailable" ? "Rust 指标宿主尚未就绪" : ""}
+          {route?.kind === "unsupported" ? `所选${indicatorDataSource === "rust" ? "Rust" : "前端"}指标源不支持${indicator === "macd" ? " MACD" : " KDJ"}，未回退到另一数据源。` : indicatorResult.kind === "pending" ? "Rust 指标计算中…" : indicatorResult.kind === "error" ? `${indicatorDataSource === "rust" ? "Rust" : "前端"} 指标计算失败：${indicatorResult.message}` : indicatorResult.kind === "unavailable" ? "Rust 指标宿主尚未就绪" : ""}
         </div>
       )}
       {indicator === "intradayAverage" && route?.kind === "unsupported" && <div role="alert">所选{indicatorDataSource === "rust" ? "Rust" : "前端"}指标源不支持分时均价，未回退到另一数据源。</div>}

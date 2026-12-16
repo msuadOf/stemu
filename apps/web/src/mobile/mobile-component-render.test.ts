@@ -44,8 +44,8 @@ const trade: TradeEvent = { seq: 1, code: "600101", price: "1000", qty: 100, mak
 
 type DetailProps = Parameters<typeof DetailComponent>[0];
 
-test("移动KDJ严格遵守所选指标源，不支持时明确显示而不调用Rust", { timeout: 10000 }, () => {
-  assert.match(renderDetail("日K", "盘口"), /前端.*不支持.*KDJ/);
+test("移动KDJ严格遵守所选指标源，前端本地直接计算，Rust不支持时明确显示而不回退", { timeout: 10000 }, () => {
+  assert.match(renderDetail("日K", "盘口"), /KDJ\(9,3,3\)/);
   assert.match(renderDetail("日K", "盘口", { indicatorDataSource: "rust" }), /Rust.*不支持.*KDJ/);
   const dailyCandles = [2, 3, 4, 7, 8].map((day) => ({ ...candle, time: (Date.parse(`2030-01-${String(day).padStart(2, "0")}T00:00:00Z`) / 1000) as KlinePoint["time"] }));
   const rust = renderDetail("日K", "盘口", { indicatorDataSource: "rust", dailyCandles });
