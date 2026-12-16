@@ -33,7 +33,13 @@ pub(super) fn decide_hot(
             && sv.relative_volume >= strategy.volume_confirmation
             && sv.order_book_imbalance > -0.50
         {
+            // 卖盘已枯竭或价格已封死涨停时，游资停止继续叠加数万手封板买单。
             let base_ask = sv.best_ask.unwrap_or(sv.last_price).min(sv.max_buy_price);
+            if sv.best_ask.is_none()
+                && sv.last_price.cents() >= sv.daily_upper_limit.cents().saturating_sub(1)
+            {
+                continue;
+            }
             let strong_impulse = change >= strategy.trend_threshold * 1.5
                 && sv.relative_volume >= (strategy.volume_confirmation * 1.5).max(1.2)
                 && sv.order_book_imbalance > 0.15;
@@ -103,21 +109,28 @@ pub(super) fn decide_hot(
             if sellable == 0 {
                 continue;
             }
+            // 买盘已枯竭、严重卖压失衡或已逼近跌停时，游资停止继续往地板砸盘封死跌停。
+            if sv.best_bid.is_none() || sv.order_book_imbalance < -0.55 {
+                continue;
+            }
             let base_bid = sv.best_bid.unwrap_or(sv.last_price).max(sv.min_sell_price);
+            if base_bid.cents() <= sv.min_sell_price.cents().saturating_add(2) {
+                continue;
+            }
             let strong_dump = change <= -strategy.trend_threshold * 1.5
                 && sv.relative_volume >= (strategy.volume_confirmation * 1.5).max(1.2)
                 && sv.order_book_imbalance < -0.15;
-            // 大资金游资出货拆为连续小单（1/3 基准规模）贴买一温和出货，不再放大单量并暴力下砸 2 ticks，
-            // 避免把薄盘口一脚砸穿跌停。
+            // 大资金游资出货拆为连续小单（1/6 ~ 1/4 基准规模）贴买一温和出货，
+            // 避免高频观察叠加出数万手封单把股票按死在跌停板上。
             let dump_price = base_bid;
             let desired_primary = if strong_dump {
-                a_share_scaled_buy_qty(strategy.order_size, 1, 3, config.lot_size)
+                a_share_scaled_buy_qty(strategy.order_size, 1, 6, config.lot_size)
                     .unwrap_or(strategy.order_size)
             } else {
-                a_share_scaled_buy_qty(strategy.order_size, 1, 2, config.lot_size)
+                a_share_scaled_buy_qty(strategy.order_size, 1, 4, config.lot_size)
                     .unwrap_or(strategy.order_size)
             };
-            // 若可卖股数大于主单需求，主单按整手卖出，留出余量挂上方压单（遵守 A 股零股规则）。
+            // 若可卖股数大于主单需求，主单按整手卖出，留出余量挂上方小压单（遵守 A 股零股规则）。
             let primary_qty = if sellable > desired_primary {
                 let lots_only = desired_primary - desired_primary % config.lot_size;
                 (lots_only > 0).then_some(lots_only)
@@ -133,7 +146,7 @@ pub(super) fn decide_hot(
                 });
                 let remaining_sellable = sellable.saturating_sub(qty);
                 if strong_dump && remaining_sellable > 0 {
-                    // 强势砸盘后，在砸盘价上方挂压单/盖单，防止卖盘空虚导致股价快速反抽。
+                    // 仅在卖盘尚未严重失衡时在出货价上方挂一笔极小单（1/6 基准规模）控盘，避免叠成万手封单。
                     let target_cap =
                         base_bid.max(Money::from_cents(dump_price.cents().saturating_add(1)));
                     let ceiling = sv
@@ -143,7 +156,7 @@ pub(super) fn decide_hot(
                     let cap_price = target_cap.min(ceiling).max(sv.min_sell_price);
                     if cap_price > dump_price {
                         if let Some(cap_desired) =
-                            a_share_scaled_buy_qty(strategy.order_size, 1, 2, config.lot_size)
+                            a_share_scaled_buy_qty(strategy.order_size, 1, 6, config.lot_size)
                         {
                             if let Some(cap_qty) = a_share_sell_qty(cap_desired, remaining_sellable)
                             {
@@ -416,13 +429,13 @@ mod tests {
                 );
                 assert_eq!(
                     *dump_qty, 100,
-                    "游资出货应拆为连续小单（400/3 下取整手 = 100 股），避免单笔大单砸盘"
+                    "游资出货应拆为连续小单（400/6 保底 1 手 = 100 股），避免单笔大单砸盘"
                 );
                 assert!(
                     cap_price.cents() > dump_price.cents() && cap_price.cents() <= 1001,
                     "压单应挂在出货价上方压住盘口：{cap_price:?}"
                 );
-                assert_eq!(*cap_qty, 200, "压单应为整手小单盖盘");
+                assert_eq!(*cap_qty, 100, "压单应为整手极小单（400/6 保底 1 手 = 100 股）");
                 assert!(
                     *dump_qty + *cap_qty <= 1_000,
                     "两笔卖单总量不得超出可卖股数"

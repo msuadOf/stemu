@@ -83,8 +83,9 @@ export const DEFAULT_SETUP: SessionSetup = {
     retail_count: 20_000,
     inst_count: 25,
     hot_count: 6,
-    // 当前字段作为散户现金基准：50 万元（分），匹配整手盘口深度与日内换手。
-    retail_cash_median: "50000000",
+    // 散户现金基准 200 万元（分），使开局散户整体仓位处于 ~45%–50% 的健康半仓水平，
+    // 避免开局即 ~80% 重仓缺现金导致下跌时无力抄底、只能连锁止损。
+    retail_cash_median: "200000000",
   },
   config: {
     commission_rate: 0.00025,
