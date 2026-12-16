@@ -10,7 +10,7 @@
 use crate::money::Money;
 use crate::orderbook::Side;
 
-use super::{StabilizationFundConfig, ETF_WEIGHT_TOTAL_BP};
+use super::{StabilizationFundConfig, StabilizationInventoryPolicy, ETF_WEIGHT_TOTAL_BP};
 
 /// 平准基金当前运行态。
 #[derive(
@@ -18,13 +18,15 @@ use super::{StabilizationFundConfig, ETF_WEIGHT_TOTAL_BP};
 )]
 #[ts(export)]
 pub enum StabilizationMode {
-    /// 静默观望：正常波动区、高位横盘区或库存耗尽区，绝不追高回补。
+    /// 静默观望：正常波动区、或库存耗尽区。
     #[default]
     Idle,
     /// 托底买入：市场急跌或深度超跌时分批承接。
     Support,
     /// 过热降温：市场过快上涨且持有可卖底仓时分批减仓。
     CoolDown,
+    /// 温和回补底仓：仅在 `RebalanceToTarget` 策略下、市场企稳且持仓低于目标底仓时触发。
+    Rebalance,
 }
 
 /// 平准基金运行态（写入 `SaveSlot`，保证读档确定性）。
@@ -104,6 +106,8 @@ pub struct StabilizationObservation {
     pub best_ask: Option<Money>,
     /// 平准基金当前可用现金（分）。
     pub available_cash: Money,
+    /// 平准基金当前总持仓份数（含 T+1 锁定，用于回补目标仓位比较）。
+    pub total_shares: u32,
     /// 平准基金当前可卖份数（已扣 T+1 锁定与在途卖单）。
     pub sellable_shares: u32,
     /// 平准基金当前持仓均价（空仓为 None）。
@@ -172,10 +176,16 @@ pub fn evaluate_stabilization_step(
             .avg_cost
             .is_none_or(|cost| obs.observed_price.cents() >= cost.cents());
 
+    let wants_rebalance = config.inventory_policy
+        == StabilizationInventoryPolicy::RebalanceToTarget
+        && config.target_shares >= lot
+        && obs.total_shares.saturating_add(lot) <= config.target_shares
+        && obs.available_cash.cents() > 0;
+
     // 1. 状态迁移（带滞回防抖）
     let mut inventory_exhausted = false;
     state.mode = match state.mode {
-        StabilizationMode::Idle => {
+        StabilizationMode::Idle | StabilizationMode::Rebalance => {
             if trigger_support {
                 StabilizationMode::Support
             } else if trigger_cooldown {
@@ -187,20 +197,30 @@ pub fn evaluate_stabilization_step(
                     }
                     StabilizationMode::Idle
                 }
+            } else if wants_rebalance {
+                StabilizationMode::Rebalance
             } else {
                 StabilizationMode::Idle
             }
         }
         StabilizationMode::Support => {
             if exit_support {
-                StabilizationMode::Idle
+                if wants_rebalance {
+                    StabilizationMode::Rebalance
+                } else {
+                    StabilizationMode::Idle
+                }
             } else {
                 StabilizationMode::Support
             }
         }
         StabilizationMode::CoolDown => {
             if exit_cooldown {
-                StabilizationMode::Idle
+                if wants_rebalance {
+                    StabilizationMode::Rebalance
+                } else {
+                    StabilizationMode::Idle
+                }
             } else if !has_sellable {
                 inventory_exhausted = true;
                 StabilizationMode::Idle
@@ -303,6 +323,50 @@ pub fn evaluate_stabilization_step(
                 None
             }
         }
+        StabilizationMode::Rebalance => {
+            // 温和回补至目标底仓：挂在买一或观察价附近，单拍最多动用日预算 1/10，且不超过持仓缺口。
+            let deficit = config.target_shares.saturating_sub(obs.total_shares);
+            let daily_cap = (i128::from(state.day_start_cash.cents().max(0))
+                * i128::from(config.max_daily_budget_bp)
+                / i128::from(ETF_WEIGHT_TOTAL_BP)) as i64;
+            let remaining_daily = daily_cap.saturating_sub(state.daily_buy_spent.cents());
+            let slice_budget = (daily_cap / 10)
+                .max(1)
+                .min(remaining_daily)
+                .min(obs.available_cash.cents());
+            if deficit < lot || slice_budget <= 0 {
+                None
+            } else {
+                let raw_price = obs
+                    .best_bid
+                    .map(|bid| bid.cents().min(obs.observed_price.cents()))
+                    .unwrap_or(obs.observed_price.cents());
+                let price_cents = raw_price.clamp(
+                    obs.lower_limit.cents().max(1),
+                    obs.upper_limit.cents().max(1),
+                );
+                let unit_with_fee = i128::from(price_cents) * 1005 / 1000 + 1;
+                let affordable =
+                    (i128::from(slice_budget) / unit_with_fee).min(i128::from(u32::MAX)) as u32;
+                let qty = (affordable.min(deficit) / lot) * lot;
+                if qty >= lot {
+                    let est_spend = (i128::from(qty) * i128::from(price_cents))
+                        .min(i128::from(i64::MAX)) as i64;
+                    state.daily_buy_spent =
+                        Money::from_cents(state.daily_buy_spent.cents().saturating_add(est_spend));
+                    state.total_buy_amount =
+                        Money::from_cents(state.total_buy_amount.cents().saturating_add(est_spend));
+                    state.cooldown_ticks_remaining = obs.cooldown_ticks;
+                    Some(StabilizationAction {
+                        side: Side::Buy,
+                        price: Money::from_cents(price_cents),
+                        qty,
+                    })
+                } else {
+                    None
+                }
+            }
+        }
     };
 
     StabilizationDecision {
@@ -336,6 +400,7 @@ mod tests {
             best_bid: Some(Money::from_cents(price - 1)),
             best_ask: Some(Money::from_cents(price + 1)),
             available_cash: Money::from_cents(cash),
+            total_shares: sellable,
             sellable_shares: sellable,
             avg_cost: Some(Money::from_cents(400)),
             lot_size: 100,
@@ -420,5 +485,33 @@ mod tests {
         assert_eq!(state.anchor_price, Money::from_cents(402));
         assert_eq!(state.daily_buy_spent, Money::ZERO);
         assert_eq!(state.mode, StabilizationMode::Idle);
+    }
+
+    #[test]
+    fn rebalance_policy_gently_rebuys_to_target_at_high_plateau() {
+        let mut cfg = sample_cfg();
+        cfg.inventory_policy = StabilizationInventoryPolicy::RebalanceToTarget;
+        cfg.target_shares = 100_000;
+        let mut state =
+            StabilizationState::new(Money::from_cents(580), Money::from_cents(200_000_000), 0);
+
+        // 1. 高位企稳（600 -> 598，未触发暴跌也未触发过热）且当前持仓为 0 < 目标 100,000 -> 进入 Rebalance 温和回补
+        let d1 = evaluate_stabilization_step(&cfg, &mut state, base_obs(598, 600, 200_000_000, 0));
+        assert_eq!(d1.next_mode, StabilizationMode::Rebalance);
+        let action = d1.action.expect("选择高位回补策略时，企稳期应分批买回底仓");
+        assert_eq!(action.side, Side::Buy);
+        assert!(action.qty >= 100 && action.qty <= 100_000);
+
+        // 2. 持仓已回补至目标 100,000 后 -> 回到 Idle 停止买入
+        let d2 =
+            evaluate_stabilization_step(&cfg, &mut state, base_obs(598, 600, 150_000_000, 100_000));
+        assert_eq!(d2.next_mode, StabilizationMode::Idle);
+        assert!(d2.action.is_none());
+
+        // 3. 若仍在过热急涨（+4%），绝不在过热态一边回补一边砸盘
+        let d3 = evaluate_stabilization_step(&cfg, &mut state, base_obs(624, 600, 200_000_000, 0));
+        assert_eq!(d3.next_mode, StabilizationMode::Idle);
+        assert!(d3.inventory_exhausted);
+        assert!(d3.action.is_none());
     }
 }

@@ -169,8 +169,26 @@ function fact(value: unknown, path: string): WireEventFact {
 
 function continuous(value: unknown, path: string): ContinuousPoint {
   const source = record(value, path);
-  exact(source, ["tick", "phase", "last_price", "cumulative_volume", "bids", "asks"], path);
-  return { tick: safeInteger(field(source, "tick", path), `${path}.tick`), phase: enumValue(field(source, "phase", path), TRADING_PHASES, `${path}.phase`), last_price: parseMoney(field(source, "last_price", path), `${path}.last_price`), cumulative_volume: safeInteger(field(source, "cumulative_volume", path), `${path}.cumulative_volume`), bids: parseDepth(field(source, "bids", path), `${path}.bids`), asks: parseDepth(field(source, "asks", path), `${path}.asks`) };
+  const hasIopv = Object.hasOwn(source, "iopv");
+  exact(
+    source,
+    hasIopv
+      ? ["tick", "phase", "last_price", "cumulative_volume", "bids", "asks", "iopv"]
+      : ["tick", "phase", "last_price", "cumulative_volume", "bids", "asks"],
+    path,
+  );
+  const parsed: ContinuousPoint = {
+    tick: safeInteger(field(source, "tick", path), `${path}.tick`),
+    phase: enumValue(field(source, "phase", path), TRADING_PHASES, `${path}.phase`),
+    last_price: parseMoney(field(source, "last_price", path), `${path}.last_price`),
+    cumulative_volume: safeInteger(field(source, "cumulative_volume", path), `${path}.cumulative_volume`),
+    bids: parseDepth(field(source, "bids", path), `${path}.bids`),
+    asks: parseDepth(field(source, "asks", path), `${path}.asks`),
+  };
+  if (hasIopv && source.iopv !== undefined && source.iopv !== null) {
+    return { ...parsed, iopv: parseMoney(source.iopv, `${path}.iopv`) };
+  }
+  return parsed;
 }
 
 function auction(value: unknown, path: string): AuctionPoint {

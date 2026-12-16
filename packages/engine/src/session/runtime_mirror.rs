@@ -1258,7 +1258,14 @@ impl GameSession {
         };
         let runtime = GameSession::public_runtime_from_prepared(&snapshot, working_orders)
             .map_err(|error| error.to_string())?;
-        let projection = protocol::PreparedTickProjection { snapshot, runtime };
+        let etf_iopv = self
+            .current_etf_iopv_from_markets()
+            .map(|(id, iopv, _)| (id, iopv));
+        let projection = protocol::PreparedTickProjection {
+            snapshot,
+            runtime,
+            etf_iopv,
+        };
         let retail_decisions = if is_static {
             self.state.last_retail_decisions.clone()
         } else if manual_day_end {

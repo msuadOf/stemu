@@ -1950,6 +1950,11 @@ impl SessionSetup {
             let exit_bp = i32::try_from(stab.hysteresis_exit_bp).unwrap_or(i32::MAX);
             if stab.initial_cash.cents() <= 0
                 || stab.initial_shares % lot != 0
+                || stab.target_shares % lot != 0
+                || stab.target_shares > etf_spec.float_shares
+                || (stab.inventory_policy
+                    == crate::etf::StabilizationInventoryPolicy::RebalanceToTarget
+                    && stab.target_shares == 0)
                 || total_reserved_etf > u64::from(etf_spec.float_shares)
                 || stab.intraday_drop_trigger_bp >= 0
                 || stab.anchor_drop_trigger_bp >= 0

@@ -81,7 +81,7 @@ export const DesktopIntradayChart = memo(function DesktopIntradayChart(props: Pr
   const showSecondary = sceneIndicator !== "none" && sceneIndicator !== "intradayAverage";
   const subscribe = live?.subscribe;
   return <div className="desktop-intraday" ref={rootRef} data-signature={labelScene.signature}>
-    <div className="intraday-caption"><span>分时走势 · 元</span><span>昨收 {labelScene.lastCloseText}</span></div>
+    <div className="intraday-caption"><span>分时走势 · 元{labelScene.iopvLine.length > 0 ? <span style={{ color: "#8b5cf6", marginLeft: 8 }}>━ 参考净值(IOPV)</span> : null}</span><span>昨收 {labelScene.lastCloseText}</span></div>
     <div className="intraday-price-area">
       {labelScene.rows.map(({ y, value }, index) => <Fragment key={index}><span className={`intraday-price-label ${priceClass(value)}`} style={{ top: `${y}%` }}>{value.toFixed(2)}</span><span className={`intraday-percent-label ${priceClass(value)}`} style={{ top: `${y}%` }}>{((value / labelScene.close - 1) * 100).toFixed(2)}%</span></Fragment>)}
       <svg className="intraday-price-plot" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="全天分时走势，左侧价格，右侧相对昨收涨跌幅">

@@ -141,8 +141,8 @@ pub mod company;
 pub mod etf;
 pub use etf::{
     EtfConstituentWeight, EtfMarketConfig, EtfMarketMakerState, EtfMarketView,
-    StabilizationFundConfig, StabilizationFundView, StabilizationMode, StabilizationPreset,
-    StabilizationState,
+    StabilizationFundConfig, StabilizationFundView, StabilizationInventoryPolicy,
+    StabilizationMode, StabilizationPreset, StabilizationState,
 };
 
 /// 新局可选功能支持声明（宿主初始化时交给前端，用于禁用未支持的设置）。

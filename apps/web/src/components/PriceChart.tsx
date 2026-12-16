@@ -26,6 +26,8 @@ import { exactMovingAverage, MOVING_AVERAGE_COLORS } from "./moving-average.ts";
 export interface PricePoint {
   time: number;
   value: number; // 元（yuan）
+  /** 宽基 ETF 实时参考净值（IOPV，元），由后端逐 tick 计算下发；非 ETF 为 undefined。 */
+  iopv?: number;
   volume?: number;
   buy?: boolean;
   cumulativeTurnoverCents?: string;

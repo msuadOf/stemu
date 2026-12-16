@@ -1349,6 +1349,7 @@ fn every_runtime_integer_projection_uses_canonical_decimal_strings() {
                 cumulative_volume: u64::MAX,
                 bids: vec![(Money::from_cents(i64::MAX), u64::MAX)],
                 asks: vec![(Money::from_cents(i64::MIN), u64::MAX)],
+                iopv: None,
             },
         )]),
     };

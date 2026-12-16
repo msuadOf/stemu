@@ -9,4 +9,8 @@ export type ContinuousPoint = {
   cumulative_volume: number;
   bids: Array<[Money, number]>;
   asks: Array<[Money, number]>;
+  /**
+   * 宽基 ETF 后端实时计算的参考净值（IOPV，分）；非 ETF 证券缺席。
+   */
+  iopv?: Money;
 };

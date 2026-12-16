@@ -335,6 +335,7 @@ fn continuous_tick_frame_serde_json_matches_golden() {
             cumulative_volume: 1_200,
             bids: bids(),
             asks: asks(),
+            iopv: None,
         },
     );
     let frame = frame(7, 10, vec![event], timeseries_payload);

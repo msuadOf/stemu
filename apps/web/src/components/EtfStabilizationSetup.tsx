@@ -2,7 +2,7 @@ import type {
   EtfStabilizationDraft,
   SimulationTickGranularity,
 } from "./etf-stabilization-draft.ts";
-import type { StabilizationPreset } from "../types/engine.ts";
+import type { StabilizationInventoryPolicy, StabilizationPreset } from "../types/engine.ts";
 
 export interface EtfStabilizationSetupProps {
   readonly value: EtfStabilizationDraft;
@@ -93,26 +93,49 @@ export function EtfStabilizationSetup({ value, onChange }: EtfStabilizationSetup
       </div>
 
       {value.stabilizationEnabled && (
-        <div className="new-game-option-subrow">
-          <label>
-            干预强度：
-            <select
-              value={value.stabilizationPreset}
-              onChange={(event) =>
-                onChange({
-                  ...value,
-                  stabilizationPreset: event.target.value as Exclude<StabilizationPreset, "Custom">,
-                })
-              }
-            >
-              {STABILIZATION_PRESET_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
+        <>
+          <div className="new-game-option-subrow">
+            <label>
+              干预强度：
+              <select
+                value={value.stabilizationPreset}
+                onChange={(event) =>
+                  onChange({
+                    ...value,
+                    stabilizationPreset: event.target.value as Exclude<StabilizationPreset, "Custom">,
+                  })
+                }
+              >
+                {STABILIZATION_PRESET_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="new-game-option-subrow">
+            <label>
+              仓位策略：
+              <select
+                value={value.stabilizationInventoryPolicy}
+                onChange={(event) =>
+                  onChange({
+                    ...value,
+                    stabilizationInventoryPolicy: event.target.value as StabilizationInventoryPolicy,
+                  })
+                }
+              >
+                <option value="CounterCyclicalHoldCash">
+                  逆周期持现（默认：高位卖出后不回补，现金等暴跌）
                 </option>
-              ))}
-            </select>
-          </label>
-        </div>
+                <option value="RebalanceToTarget">
+                  高位回补底仓（市场企稳后温和买回至目标底仓）
+                </option>
+              </select>
+            </label>
+          </div>
+        </>
       )}
 
       <div className="new-game-option-row">

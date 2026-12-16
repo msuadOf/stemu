@@ -41,3 +41,29 @@ test("市盈率按总市值与最新年度净利润计算，亏损显式标亏�
   view.rerender(<StockMetrics capital={capital} price="1000" volume={0} annualNetIncomeYuan={null} />);
   expect(value("市盈率")).toBe("--");
 });
+
+test("ETF 顶部信息栏展示参考净值（IOPV）与折溢价率", () => {
+  const view = render(
+    <StockMetrics
+      capital={{ total_shares: "5000000000", float_shares: 2000000000 }}
+      price="406"
+      volume={100000}
+      etfMarket={{ iopv: "400", premium_bp: 150 }}
+    />,
+  );
+  const value = (label: string) =>
+    Array.from(view.container.querySelectorAll("dt")).find((item) => item.textContent === label)
+      ?.nextElementSibling?.textContent;
+  expect(value("参考净值")).toBe("4.00元");
+  expect(value("折溢价")).toBe("溢价 +1.50%");
+
+  view.rerender(
+    <StockMetrics
+      capital={{ total_shares: "5000000000", float_shares: 2000000000 }}
+      price="396"
+      volume={100000}
+      etfMarket={{ iopv: "400", premium_bp: -100 }}
+    />,
+  );
+  expect(value("折溢价")).toBe("折价 -1.00%");
+});

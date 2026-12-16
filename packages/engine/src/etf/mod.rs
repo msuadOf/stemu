@@ -74,10 +74,23 @@ pub enum StabilizationPreset {
     Custom,
 }
 
+/// 平准基金仓位策略（开局可选）。
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, ts_rs::TS,
+)]
+#[ts(export)]
+pub enum StabilizationInventoryPolicy {
+    /// 逆周期持现（默认）：高位卖出后现金沉淀为储备，绝不在高位回补，待下次暴跌再托底。
+    #[default]
+    CounterCyclicalHoldCash,
+    /// 高位回补底仓：市场企稳（非急跌、非过热）且持仓低于 `target_shares` 时，温和分批买回至目标底仓。
+    RebalanceToTarget,
+}
+
 /// 平准基金（国家队）配置（开局固化，随存档保存）。
 ///
 /// 绑定已启用的宽基 ETF，通过做市商成份股联动对冲将流动性传导至大盘；
-/// 严格执行非对称三态滞回状态机：暴跌托底、过热减仓、库存卖完即止、高位绝不回补。
+/// 支持在开局选择“逆周期持现（高位不回补）”或“高位回补底仓”策略。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct StabilizationFundConfig {
@@ -89,6 +102,12 @@ pub struct StabilizationFundConfig {
     pub initial_shares: u32,
     /// 预设档位标记（用于前端展示与默认参数组）。
     pub preset: StabilizationPreset,
+    /// 仓位策略（逆周期持现 vs 高位企稳回补至目标底仓）。
+    #[serde(default)]
+    pub inventory_policy: StabilizationInventoryPolicy,
+    /// 目标底仓份数（`RebalanceToTarget` 策略必填且须为 100 的正整数倍）。
+    #[serde(default)]
+    pub target_shares: u32,
     /// 日内急跌托底阈值（负基点，如 -250 = -2.50%）。
     pub intraday_drop_trigger_bp: i32,
     /// 相对中期均价锚超跌托底阈值（负基点，如 -600 = -6.00%）。
@@ -119,6 +138,8 @@ impl StabilizationFundConfig {
                 initial_cash,
                 initial_shares,
                 preset,
+                inventory_policy: StabilizationInventoryPolicy::CounterCyclicalHoldCash,
+                target_shares: initial_shares,
                 intraday_drop_trigger_bp: -350,
                 anchor_drop_trigger_bp: -800,
                 intraday_surge_trigger_bp: 400,
@@ -132,6 +153,8 @@ impl StabilizationFundConfig {
                 initial_cash,
                 initial_shares,
                 preset,
+                inventory_policy: StabilizationInventoryPolicy::CounterCyclicalHoldCash,
+                target_shares: initial_shares,
                 intraday_drop_trigger_bp: -250,
                 anchor_drop_trigger_bp: -600,
                 intraday_surge_trigger_bp: 300,
@@ -145,6 +168,8 @@ impl StabilizationFundConfig {
                 initial_cash,
                 initial_shares,
                 preset,
+                inventory_policy: StabilizationInventoryPolicy::CounterCyclicalHoldCash,
+                target_shares: initial_shares,
                 intraday_drop_trigger_bp: -150,
                 anchor_drop_trigger_bp: -400,
                 intraday_surge_trigger_bp: 220,

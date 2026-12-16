@@ -46,6 +46,8 @@ export interface IntradayScene {
   readonly auctionUpdates: readonly ScenePoint[];
   readonly sessionJoin: readonly ScenePoint[];
   readonly priceLine: readonly ScenePoint[];
+  /** 宽基 ETF 实时参考净值（IOPV）折线，以紫色线叠加在主分时图上。 */
+  readonly iopvLine: readonly ScenePoint[];
   readonly averageLine: readonly ScenePoint[];
   readonly secondary: IntradaySecondaryScene;
 }
@@ -76,6 +78,11 @@ export function buildIntradayScene({ projection: p, lastClose, dayRange, indicat
   const close = moneyToChartNumber(lastClose) / 100;
   const auction = auctionDisplayPoints(p.visibleAuctionPoints, close);
   const prices = [...auction, ...p.visiblePoints].map(point => point.value);
+  for (const point of p.visiblePoints) {
+    if (point.iopv !== undefined && Number.isFinite(point.iopv) && point.iopv > 0) {
+      prices.push(point.iopv);
+    }
+  }
   for (const point of averagePoints) {
     intradayChartX({ phase: "continuous", minute: point.time });
     if (!Number.isFinite(point.value) || point.value <= 0) throw new Error("分时均价绘图必须使用真实有限正价");
@@ -102,6 +109,9 @@ export function buildIntradayScene({ projection: p, lastClose, dayRange, indicat
     auctionUpdates: auction.filter(point => point.updated).map(point => ({ x: intradayChartX({ phase: "auction", minute: point.time }), y: priceY(point.value) })),
     sessionJoin: auctionContinuousJoin(auction, points).map(point => ({ x: point.x, y: priceY(point.value) })),
     priceLine: points.map(point => ({ x: continuousX(point.time), y: priceY(point.value) })),
+    iopvLine: points.flatMap(point => point.iopv !== undefined && Number.isFinite(point.iopv) && point.iopv > 0
+      ? [{ x: continuousX(point.time), y: priceY(point.iopv) }]
+      : []),
     averageLine: indicator === "intradayAverage" ? averagePoints.map(point => ({ x: continuousX(point.time), y: priceY(point.value) })) : [],
     secondary,
   };

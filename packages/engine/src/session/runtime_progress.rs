@@ -324,7 +324,13 @@ impl GameSession {
         Ok(PreparedRuntimeCommit::Progress(Box::new(
             PreparedRuntimeProgress {
                 source,
-                projection: protocol::PreparedTickProjection { snapshot, runtime },
+                projection: protocol::PreparedTickProjection {
+                    snapshot,
+                    runtime,
+                    etf_iopv: self
+                        .current_etf_iopv_from_markets()
+                        .map(|(id, iopv, _)| (id, iopv)),
+                },
                 events,
                 _plans: input.plans,
                 _calendar: input.calendar,

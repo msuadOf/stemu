@@ -11,6 +11,7 @@ const MODE_LABELS: Record<StabilizationMode, string> = {
   Idle: "观望",
   Support: "托底买入中",
   CoolDown: "过热降温中",
+  Rebalance: "温和回补中",
 };
 
 function formatBpPercent(bp: number): string {

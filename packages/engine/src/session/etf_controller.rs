@@ -360,6 +360,7 @@ impl GameSession {
             ) {
                 if let Some(stab_acc) = self.state.accounts.get(&stab_id) {
                     let pos = stab_acc.position(&etf_id);
+                    let total_shares = pos.map_or(0, |p| p.qty());
                     let sellable = pos.map_or(0, |p| p.sellable());
                     let avg_cost = pos.and_then(|p| p.cost_price());
                     // 下单冷却按交易日 tick 数缩放：1 秒/tick 冷却 20 tick，1 分钟/tick 冷却 1 tick
@@ -372,6 +373,7 @@ impl GameSession {
                         best_bid: etf_pub.best_bid.filter(|&p| p > 0).map(Money::from_cents),
                         best_ask: etf_pub.best_ask.filter(|&p| p > 0).map(Money::from_cents),
                         available_cash: stab_acc.cash(),
+                        total_shares,
                         sellable_shares: sellable,
                         avg_cost,
                         lot_size,

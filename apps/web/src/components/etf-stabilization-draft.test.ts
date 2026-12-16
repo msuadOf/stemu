@@ -22,6 +22,7 @@ describe("etf-stabilization-draft", () => {
       hedgingEnabled: true,
       stabilizationEnabled: true,
       stabilizationPreset: "Strong",
+      stabilizationInventoryPolicy: "RebalanceToTarget",
       tickGranularity: "1m",
     });
     expect(next.ticks_per_day).toBe(255);
@@ -34,6 +35,8 @@ describe("etf-stabilization-draft", () => {
     expect(next.stabilization_fund).toBeDefined();
     expect(next.stabilization_fund?.target_code).toBe(DEFAULT_BROAD_ETF_CODE);
     expect(next.stabilization_fund?.preset).toBe("Strong");
+    expect(next.stabilization_fund?.inventory_policy).toBe("RebalanceToTarget");
+    expect(next.stabilization_fund?.target_shares).toBe(100_000_000);
 
     const restored = etfStabilizationDraftOf(next);
     expect(restored).toEqual({
@@ -41,6 +44,7 @@ describe("etf-stabilization-draft", () => {
       hedgingEnabled: true,
       stabilizationEnabled: true,
       stabilizationPreset: "Strong",
+      stabilizationInventoryPolicy: "RebalanceToTarget",
       tickGranularity: "1m",
     });
   });

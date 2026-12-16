@@ -22,6 +22,7 @@ export type { EtfMarketView } from "./generated/EtfMarketView";
 export type { FloatAllocation } from "./generated/FloatAllocation";
 export type { StabilizationFundConfig } from "./generated/StabilizationFundConfig";
 export type { StabilizationFundView } from "./generated/StabilizationFundView";
+export type { StabilizationInventoryPolicy } from "./generated/StabilizationInventoryPolicy";
 export type { StabilizationMode } from "./generated/StabilizationMode";
 export type { StabilizationPreset } from "./generated/StabilizationPreset";
 export type { StabilizationState } from "./generated/StabilizationState";

@@ -24,7 +24,7 @@ function recorder() {
 }
 const palette = { line: "#111", rise: "#e00", fall: "#0a0", average: "#ad7900" };
 const size = { width: 200, height: 100, dpr: 2 };
-const emptyScene: IntradayScene = { signature: "0:empty", indicator: "none", lastCloseText: "10.00", close: 10, high: 11, low: 9, rows: [], empty: true, hasAuction: false, auctionLine: [], auctionUpdates: [], sessionJoin: [], priceLine: [], averageLine: [], secondary: { kind: "none" } };
+const emptyScene: IntradayScene = { signature: "0:empty", indicator: "none", lastCloseText: "10.00", close: 10, high: 11, low: 9, rows: [], empty: true, hasAuction: false, auctionLine: [], auctionUpdates: [], sessionJoin: [], priceLine: [], iopvLine: [], averageLine: [], secondary: { kind: "none" } };
 
 test("主图按设备像素比缩放并清屏，归一化坐标映射到 CSS 像素", { timeout: 10000 }, () => {
   const ctx = recorder();

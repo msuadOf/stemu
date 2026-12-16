@@ -3,4 +3,4 @@
 /**
  * 平准基金当前运行态。
  */
-export type StabilizationMode = "Idle" | "Support" | "CoolDown";
+export type StabilizationMode = "Idle" | "Support" | "CoolDown" | "Rebalance";

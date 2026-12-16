@@ -3,6 +3,7 @@ import type {
   EtfMarketConfig,
   SessionSetup,
   StabilizationFundConfig,
+  StabilizationInventoryPolicy,
   StabilizationPreset,
   StockSpec,
 } from "../types/engine.ts";
@@ -22,6 +23,8 @@ export interface EtfStabilizationDraft {
   readonly stabilizationEnabled: boolean;
   /** 平准基金干预强度预设。 */
   readonly stabilizationPreset: Exclude<StabilizationPreset, "Custom">;
+  /** 平准基金仓位策略（逆周期持现不回补 vs 高位企稳回补至目标底仓）。 */
+  readonly stabilizationInventoryPolicy: StabilizationInventoryPolicy;
   /** 仿真时间粒度（默认 1 秒/tick；1 分钟/tick 为快节奏模式）。 */
   readonly tickGranularity: SimulationTickGranularity;
 }
@@ -31,6 +34,7 @@ export const DEFAULT_ETF_STABILIZATION_DRAFT: EtfStabilizationDraft = {
   hedgingEnabled: true,
   stabilizationEnabled: false,
   stabilizationPreset: "Standard",
+  stabilizationInventoryPolicy: "CounterCyclicalHoldCash",
   tickGranularity: "1s",
 };
 
@@ -87,9 +91,11 @@ export function computeConstituentWeightsBp(stocks: readonly StockSpec[]): EtfCo
 function buildStabilizationConfig(
   etfCode: string,
   preset: Exclude<StabilizationPreset, "Custom">,
+  inventoryPolicy: StabilizationInventoryPolicy,
 ): StabilizationFundConfig {
   const initial_cash = "1000000000000"; // 100 亿元储备资金（分）
   const initial_shares = 100_000_000; // 1 亿份初始 ETF 底仓
+  const target_shares = initial_shares;
   switch (preset) {
     case "Mild":
       return {
@@ -97,6 +103,8 @@ function buildStabilizationConfig(
         initial_cash,
         initial_shares,
         preset,
+        inventory_policy: inventoryPolicy,
+        target_shares,
         intraday_drop_trigger_bp: -350,
         anchor_drop_trigger_bp: -800,
         intraday_surge_trigger_bp: 400,
@@ -111,6 +119,8 @@ function buildStabilizationConfig(
         initial_cash,
         initial_shares,
         preset,
+        inventory_policy: inventoryPolicy,
+        target_shares,
         intraday_drop_trigger_bp: -150,
         anchor_drop_trigger_bp: -400,
         intraday_surge_trigger_bp: 220,
@@ -126,6 +136,8 @@ function buildStabilizationConfig(
         initial_cash,
         initial_shares,
         preset: "Standard",
+        inventory_policy: inventoryPolicy,
+        target_shares,
         intraday_drop_trigger_bp: -250,
         anchor_drop_trigger_bp: -600,
         intraday_surge_trigger_bp: 300,
@@ -192,7 +204,11 @@ export function applyEtfStabilizationDraft(
     auction_ticks: timing.auction_ticks,
     closing_auction_ticks: timing.closing_auction_ticks,
     etf_market: etfMarket,
-    stabilization_fund: buildStabilizationConfig(DEFAULT_BROAD_ETF_CODE, draft.stabilizationPreset),
+    stabilization_fund: buildStabilizationConfig(
+      DEFAULT_BROAD_ETF_CODE,
+      draft.stabilizationPreset,
+      draft.stabilizationInventoryPolicy,
+    ),
   };
 }
 
@@ -206,11 +222,16 @@ export function etfStabilizationDraftOf(setup: SessionSetup): EtfStabilizationDr
   const rawPreset = setup.stabilization_fund?.preset;
   const stabilizationPreset: Exclude<StabilizationPreset, "Custom"> =
     rawPreset === "Mild" || rawPreset === "Strong" ? rawPreset : "Standard";
+  const stabilizationInventoryPolicy: StabilizationInventoryPolicy =
+    setup.stabilization_fund?.inventory_policy === "RebalanceToTarget"
+      ? "RebalanceToTarget"
+      : "CounterCyclicalHoldCash";
   return {
     etfEnabled,
     hedgingEnabled,
     stabilizationEnabled,
     stabilizationPreset,
+    stabilizationInventoryPolicy,
     tickGranularity,
   };
 }
