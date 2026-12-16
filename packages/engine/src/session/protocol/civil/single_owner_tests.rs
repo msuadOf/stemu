@@ -78,6 +78,8 @@ fn two_stock_setup() -> crate::SessionSetup {
         float_allocation: FloatAllocation::random(),
         start_date: CivilDate::from_iso("2030-01-02").unwrap(),
         simulation_policy_id: SIMULATION_POLICY_ID.into(),
+        etf_market: None,
+        stabilization_fund: None,
         runtime_sync_policy: Default::default(),
     }
 }
@@ -484,8 +486,11 @@ fn prepared_projection_shares_runtime_account_and_order_storage() {
     let snapshot = game.runtime_snapshot();
     let runtime =
         GameSession::public_runtime_from_prepared(&snapshot, game.player_working_orders()).unwrap();
-    let mut prepared =
-        crate::session::protocol::commit::PreparedTickProjection { snapshot, runtime };
+    let mut prepared = crate::session::protocol::commit::PreparedTickProjection {
+        snapshot,
+        runtime,
+        etf_iopv: None,
+    };
     let seq_from = prepared.snapshot.seq;
     let (_, projected) = crate::session::protocol::commit::TickCandidateProjection::from_prepared(
         &mut prepared,
@@ -532,8 +537,11 @@ fn prepared_projection_moves_maps_and_preserves_clone_path_parity() {
         snapshot.phase,
         snapshot.mirror_origin,
     );
-    let mut prepared =
-        crate::session::protocol::commit::PreparedTickProjection { snapshot, runtime };
+    let mut prepared = crate::session::protocol::commit::PreparedTickProjection {
+        snapshot,
+        runtime,
+        etf_iopv: None,
+    };
     let (actual, projected_runtime) =
         TickCandidateProjection::from_prepared(&mut prepared, frame.seq_from)
             .project_frame_and_runtime(frame.facts.clone())

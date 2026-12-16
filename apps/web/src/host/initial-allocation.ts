@@ -9,6 +9,7 @@ export type InitialAllocation = {
     readonly code: string;
     readonly float_shares: number;
     readonly unallocated_shares: number;
+    readonly special_account_shares?: number;
     readonly categories: ReadonlyArray<{ readonly kind: InitialAllocationCategory["kind"]; readonly shares: number; readonly account_count: number; readonly zero_holders: number }>;
   }>;
 };
@@ -20,7 +21,14 @@ export function parseInitialAllocation(value: unknown, expectedCodes: readonly s
   const stocks = values(field(source, "stocks", "初始分配响应"), "初始分配响应.stocks").map((raw, index) => {
     const path = `初始分配响应.stocks[${index}]`;
     const stock = record(raw, path);
-    exact(stock, ["code", "float_shares", "unallocated_shares", "categories"], path);
+    const hasSpecial = Object.hasOwn(stock, "special_account_shares");
+    exact(
+      stock,
+      hasSpecial
+        ? ["code", "float_shares", "unallocated_shares", "special_account_shares", "categories"]
+        : ["code", "float_shares", "unallocated_shares", "categories"],
+      path,
+    );
     // wire 的 code 为数值 StockId（ADR 0041）；摄入时译回代码串再与本次会话证券比对。
     const wireCode = field(stock, "code", path);
     if (typeof wireCode !== "number" || !Number.isSafeInteger(wireCode) || wireCode < 0) throw new Error(`${path}.code 必须是数值 StockId`);
@@ -29,6 +37,7 @@ export function parseInitialAllocation(value: unknown, expectedCodes: readonly s
     seen.add(code);
     const float_shares = safeU32(stock.float_shares, `${path}.float_shares`);
     const unallocated_shares = safeU32(stock.unallocated_shares, `${path}.unallocated_shares`);
+    const special_account_shares = hasSpecial ? safeU32(stock.special_account_shares, `${path}.special_account_shares`) : 0;
     const categories = values(field(stock, "categories", path), `${path}.categories`).map((item, categoryIndex) => {
       const categoryPath = `${path}.categories[${categoryIndex}]`;
       const category = record(item, categoryPath);
@@ -42,9 +51,9 @@ export function parseInitialAllocation(value: unknown, expectedCodes: readonly s
       return { kind: kind as InitialAllocationCategory["kind"], shares, account_count, zero_holders };
     });
     if (categories.length !== 3) throw new Error(`${path}.categories 必须完整包含三类 NPC`);
-    if (categories.reduce((sum, category) => sum + category.shares, unallocated_shares) !== float_shares) throw new Error(`${path} 实际分配与流通盘不守恒`);
+    if (categories.reduce((sum, category) => sum + category.shares, unallocated_shares + special_account_shares) !== float_shares) throw new Error(`${path} 实际分配与流通盘不守恒`);
     if (unallocated_shares > 0 && categories.some((category) => category.account_count > 0)) throw new Error(`${path} 存在 NPC 但流通盘未完整分配`);
-    return { code, float_shares, unallocated_shares, categories };
+    return { code, float_shares, unallocated_shares, ...(hasSpecial ? { special_account_shares } : {}), categories };
   });
   if (seen.size !== expectedCodes.length) throw new Error("初始分配响应遗漏本局证券");
   return { stocks };

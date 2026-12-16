@@ -467,6 +467,8 @@ mod whole_save {
                 float_allocation: FloatAllocation::random(),
                 start_date: date("2030-06-07"),
                 simulation_policy_id: SIMULATION_POLICY_ID.to_owned(),
+                etf_market: None,
+                stabilization_fund: None,
                 runtime_sync_policy: Default::default(),
                 company_system: Some(simple_company_fixture!(crate; ["600001"])),
                 dividend_tax_mode: Some(

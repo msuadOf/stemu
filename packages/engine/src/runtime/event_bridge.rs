@@ -119,6 +119,7 @@ pub fn project_continuous_point(
             .iter()
             .map(|(p, q)| (Money::from_cents(*p), *q))
             .collect(),
+        iopv: None,
     }
 }
 

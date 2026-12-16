@@ -75,14 +75,29 @@ const snapshotSlice = createSlice({
       readonly delta: CodedRuntimeDelta;
       readonly markets: CodedSnapshot["markets"];
       readonly activeDailyCandles: CodedSnapshot["active_daily_candles"];
+      readonly continuousPoints?: Readonly<Record<string, { readonly iopv?: string }>>;
     }>) {
       const snap = state.snapshot;
-      const { delta, generation, markets, activeDailyCandles } = action.payload;
+      const { delta, generation, markets, activeDailyCandles, continuousPoints } = action.payload;
       if (snap === null || generation !== state.generation || delta.seq_from !== state.lastSeq || snap.seq !== state.lastSeq) {
         throw new ProtocolError("PROTOCOL_CURSOR", "store.snapshot.runtime_delta", "增量与当前基线 generation 或 seq 游标不匹配");
       }
       const projection = applyRuntimeDelta({ snapshot: snap, playerWorkingOrders: state.playerWorkingOrders, playerOrdersReady: state.playerOrdersReady }, delta, markets, activeDailyCandles);
-      state.snapshot = projection.snapshot;
+      const etfMarket = projection.snapshot.etf_market;
+      const liveIopv = etfMarket !== undefined ? continuousPoints?.[etfMarket.code]?.iopv : undefined;
+      if (etfMarket !== undefined && liveIopv !== undefined) {
+        const iopvCents = Number(liveIopv);
+        const priceCents = Number(projection.snapshot.markets[etfMarket.code]?.last_price);
+        const premiumBp = iopvCents > 0 && priceCents > 0
+          ? Math.round(((priceCents - iopvCents) * 10_000) / iopvCents)
+          : etfMarket.premium_bp;
+        state.snapshot = {
+          ...projection.snapshot,
+          etf_market: { ...etfMarket, iopv: liveIopv, premium_bp: premiumBp },
+        };
+      } else {
+        state.snapshot = projection.snapshot;
+      }
       state.playerWorkingOrders = projection.playerWorkingOrders;
       state.playerOrdersReady = projection.playerOrdersReady;
       state.lastSeq = delta.seq_to;

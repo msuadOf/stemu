@@ -3,4 +3,8 @@
 /**
  * A 股证券类别；类别决定涨跌幅与差异化申报数量上限。
  */
-export type SecurityCategory = "MainBoard" | "StMainBoard" | "ChiNext";
+export type SecurityCategory =
+  | "MainBoard"
+  | "StMainBoard"
+  | "ChiNext"
+  | "BroadMarketEtf";

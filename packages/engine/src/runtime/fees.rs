@@ -25,21 +25,35 @@ pub struct FeeQuote {
 }
 
 impl FeeQuote {
-    /// 累计成交额的名义费用（0 额返回零费用，对齐 transition.rs nominal_total）。
+    /// 累计成交额的名义费用（默认按普通股票口径，0 额返回零费用，对齐 transition.rs nominal_total）。
     pub fn nominal(
         config: &GameConfig,
+        side: Side,
+        filled_value: Money,
+    ) -> Result<Self, MoneyError> {
+        Self::nominal_for_category(
+            config,
+            crate::SecurityCategory::MainBoard,
+            side,
+            filled_value,
+        )
+    }
+
+    /// 按证券类别计算累计成交额的名义费用（宽基股票型 ETF 按大 A 现行规则免征卖出印花税）。
+    pub fn nominal_for_category(
+        config: &GameConfig,
+        category: crate::SecurityCategory,
         side: Side,
         filled_value: Money,
     ) -> Result<Self, MoneyError> {
         if filled_value == Money::ZERO {
             return Ok(FeeQuote::default());
         }
-        let fee = |f: fn(&GameConfig, Money) -> Result<Money, MoneyError>| f(config, filled_value);
-        let _ = fee;
         let commission = config.commission(filled_value)?;
         let transfer_fee = config.transfer_fee(filled_value)?;
         let stamp_tax = match side {
             Side::Buy => Money::ZERO,
+            Side::Sell if category.is_stamp_tax_exempt() => Money::ZERO,
             Side::Sell => config.stamp_tax(filled_value)?,
         };
         Ok(FeeQuote {

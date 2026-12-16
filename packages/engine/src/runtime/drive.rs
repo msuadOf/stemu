@@ -446,14 +446,18 @@ impl RuntimeDriver {
             .map(|i| {
                 let id = ids.get(i).copied();
                 let account = id.and_then(|id| session.account(id));
-                let is_repurchase = account
-                    .is_some_and(|a| a.kind() == crate::account::AccountKind::IssuerRepurchase);
+                let special_non_npc_kind = account.and_then(|a| match a.kind() {
+                    crate::account::AccountKind::IssuerRepurchase
+                    | crate::account::AccountKind::EtfMarketMaker
+                    | crate::account::AccountKind::StabilizationFund => Some(a.kind()),
+                    _ => None,
+                });
                 let attention_entry = id.and_then(|id| attention.get(&id)).copied();
-                let strategy = if is_repurchase {
+                let strategy = if let Some(kind) = special_non_npc_kind {
                     // NpcProfile 的参数槽必填；专户 kind 保真使 decide_data 恒空，
                     // 零值仅承载该 kind 不读取的字段，不给专户分配零售基线策略。
                     StrategyData {
-                        kind: crate::account::AccountKind::IssuerRepurchase,
+                        kind,
                         ..StrategyData::retail(0.0, 0, 0.0)
                     }
                 } else {
@@ -469,6 +473,8 @@ impl RuntimeDriver {
                             a.kind(),
                             crate::account::AccountKind::Player
                                 | crate::account::AccountKind::IssuerRepurchase
+                                | crate::account::AccountKind::EtfMarketMaker
+                                | crate::account::AccountKind::StabilizationFund
                         )
                     }) {
                     u64::MAX
@@ -494,7 +500,11 @@ impl RuntimeDriver {
                     strategy,
                     seed,
                     // 账户语义优先于已存 attention，Some/None 均不能唤醒专户。
-                    next_due: if is_repurchase { u64::MAX } else { due },
+                    next_due: if special_non_npc_kind.is_some() {
+                        u64::MAX
+                    } else {
+                        due
+                    },
                     attention_base,
                     retail_style,
                 }

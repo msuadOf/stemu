@@ -102,6 +102,8 @@ pub fn setup() -> super::SessionSetup {
         float_allocation: FloatAllocation::random(),
         start_date: crate::CivilDate::from_iso("2030-01-02").unwrap(),
         simulation_policy_id: crate::SIMULATION_POLICY_ID.into(),
+        etf_market: None,
+        stabilization_fund: None,
         runtime_sync_policy: Default::default(),
     }
 }

@@ -86,6 +86,8 @@ pub(super) fn session_with_company(
             float_allocation: FloatAllocation::random(),
             start_date: date,
             simulation_policy_id: engine::SIMULATION_POLICY_ID.into(),
+            etf_market: None,
+            stabilization_fund: None,
             runtime_sync_policy: Default::default(),
         },
         1,

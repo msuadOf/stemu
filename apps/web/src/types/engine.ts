@@ -15,7 +15,17 @@ export type { CodedAccountSnap as AccountSnap } from "../host/protocol/stock-ide
 export type { AuctionOrderSnap } from "./generated/AuctionOrderSnap";
 export type { BetweenKindDistribution } from "./generated/BetweenKindDistribution";
 export type { DailyTradeStats } from "./generated/DailyTradeStats";
+export type { EtfConstituentWeight } from "./generated/EtfConstituentWeight";
+export type { EtfMarketConfig } from "./generated/EtfMarketConfig";
+export type { EtfMarketMakerState } from "./generated/EtfMarketMakerState";
+export type { EtfMarketView } from "./generated/EtfMarketView";
 export type { FloatAllocation } from "./generated/FloatAllocation";
+export type { StabilizationFundConfig } from "./generated/StabilizationFundConfig";
+export type { StabilizationFundView } from "./generated/StabilizationFundView";
+export type { StabilizationInventoryPolicy } from "./generated/StabilizationInventoryPolicy";
+export type { StabilizationMode } from "./generated/StabilizationMode";
+export type { StabilizationPreset } from "./generated/StabilizationPreset";
+export type { StabilizationState } from "./generated/StabilizationState";
 export type { GameConfig } from "./generated/GameConfig";
 export type { CodedIntent as Intent } from "../host/protocol/stock-identity.ts";
 export type { LimitPrice } from "./generated/LimitPrice";

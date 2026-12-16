@@ -1,7 +1,12 @@
 import type { IntradayScene, IntradaySecondaryScene, ScenePoint } from "./intraday-scene.ts";
 
 /** 主图动态层需要的场景字段（桌面与移动分时共用）。 */
-export type PriceLayerScene = Pick<IntradayScene, "auctionLine" | "auctionUpdates" | "sessionJoin" | "priceLine" | "averageLine">;
+export type PriceLayerScene = Pick<IntradayScene, "auctionLine" | "auctionUpdates" | "sessionJoin" | "priceLine" | "averageLine"> & {
+  readonly iopvLine?: readonly ScenePoint[];
+};
+
+/** 宽基 ETF 参考净值（IOPV）分时叠加线颜色（紫色）。 */
+export const IOPV_LINE_COLOR = "#8b5cf6";
 
 /** 绘制所需的最小 2D 上下文能力；单测可用记录器替身实现。 */
 export interface Canvas2D {
@@ -88,6 +93,9 @@ export function drawPriceLayer(ctx: Canvas2D, scene: PriceLayerScene, size: Canv
   }
   polyline(ctx, scene.sessionJoin, size, palette.line, widths.price);
   polyline(ctx, scene.priceLine, size, palette.line, widths.price);
+  if (scene.iopvLine !== undefined && scene.iopvLine.length > 0) {
+    polyline(ctx, scene.iopvLine, size, IOPV_LINE_COLOR, widths.price);
+  }
   polyline(ctx, scene.averageLine, size, palette.average, widths.average);
 }
 

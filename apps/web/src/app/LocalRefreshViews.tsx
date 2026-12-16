@@ -188,6 +188,7 @@ export function ConnectedChartPanel({ stock, chartPeriod, setChartPeriod, klineD
   const liveIntraday = useLiveIntradayMarket(intradayFeed, chartCode, timeline, getActiveDailyCandles, { minutePoints: chartData, auctionPoints: auctionChartData });
   const day = useSelector((state: RootState) => state.snapshot.snapshot?.day ?? 0);
   const tick = useSelector((state: RootState) => state.snapshot.snapshot?.tick ?? 0);
+  const etfMarketSnap = useSelector((state: RootState) => state.snapshot.snapshot?.etf_market);
   const annualNetIncomeYuan = useSelector((state: RootState) => {
     const listed = actualPublicCompanies(state.company.companyCatalog, state.company.stockCatalog)
       .find((company) => company.stockCode === chartCode);
@@ -200,6 +201,18 @@ export function ConnectedChartPanel({ stock, chartPeriod, setChartPeriod, klineD
     return latestAnnualNetIncomeYuan(reports);
   });
   if (!market) return null;
+  const activeEtfMetrics = (() => {
+    if (etfMarketSnap === undefined || etfMarketSnap.code !== chartCode) return undefined;
+    const latestPointIopv = chartData.at(-1)?.iopv;
+    const iopvCents =
+      latestPointIopv !== undefined && Number.isFinite(latestPointIopv) && latestPointIopv > 0
+        ? Math.round(latestPointIopv * 100)
+        : Number(etfMarketSnap.iopv);
+    const priceCents = Number(market.last_price);
+    const premiumBp =
+      iopvCents > 0 ? Math.round(((priceCents - iopvCents) * 10_000) / iopvCents) : etfMarketSnap.premium_bp;
+    return { iopv: String(iopvCents), premium_bp: premiumBp };
+  })();
   const diff = subtractMoney(market.last_price, market.last_close);
   const pct = priceChangePercent(market.last_price, market.last_close);
   const cls = colorClass(compareMoney(diff, "0"));
@@ -207,7 +220,7 @@ export function ConnectedChartPanel({ stock, chartPeriod, setChartPeriod, klineD
   const currentMinuteOfDay = timeline.currentMinuteOfDay(tick);
   return <>
     <div className="chart-toolbar"><ChartPeriodTabs period={chartPeriod} onChange={setChartPeriod} panelId={panelId} variant="terminal" /></div>
-    <div className="desktop-stock-metrics-bar"><StockMetrics capital={stock} price={market.last_price} volume={getActiveDailyCandles()[chartCode]?.volume ?? 0} annualNetIncomeYuan={annualNetIncomeYuan} /></div>
+    <div className="desktop-stock-metrics-bar"><StockMetrics capital={stock} price={market.last_price} volume={getActiveDailyCandles()[chartCode]?.volume ?? 0} annualNetIncomeYuan={annualNetIncomeYuan} etfMarket={activeEtfMetrics} /></div>
     <div className="stock-detail-header"><div className="detail-left"><div className="detail-name">{STOCK_NAMES[chartCode] ?? chartCode}</div><div className="detail-code">{chartCode}</div></div><div className="detail-prices"><span className={`detail-price ${cls}`}>{yuan(market.last_price)}</span><span className={`detail-change ${cls}`}>{compareMoney(diff, "0") >= 0 ? "+" : ""}{yuan(diff)} ({pct >= 0 ? "+" : ""}{pct.toFixed(2)}%)</span></div><label className="indicator-data-source">指标数据源<select aria-label="指标数据源" value={indicatorDataSource} onChange={(event) => store.dispatch(setIndicatorDataSource(event.currentTarget.value === "rust" ? "rust" : "frontend"))}><option value="frontend">前端</option><option value="rust">Rust</option></select></label>{onTrade && <div className="terminal-quote-actions"><WatchlistToggle browser={browser} code={chartCode} /><button type="button" className="terminal-buy" aria-label="买入此股票" onClick={() => onTrade("Buy")}>买入</button><button type="button" className="terminal-sell" aria-label="卖出此股票" onClick={() => onTrade("Sell")}>卖出</button></div>}</div>
     <div className="market-chart-slot" id={panelId} role="tabpanel" aria-label={`${chartPeriod}图表`}>{chartPeriod === "分时" ? <div className="shared-intraday-host"><PriceChart dayRange={getActiveDailyCandles()[chartCode]} intraday={MobileIntradayProjection.fromInputs({ timeline, market, minutePoints: chartData, auctionPoints: auctionChartData, trades: [], elapsedMinutes: chartData.length, totalMinutes: TRADING_MINUTES_PER_DAY, gameDay: day, gameTick: tick })} data={chartData} dailyCandles={dailyChartData} lastClose={market.last_close} chartType="分时" klineDays={klineDays} indicatorCalculator={indicatorCalculator} indicatorDataSource={indicatorDataSource} indicatorCapabilities={indicatorCapabilities} calculateIntradayAverageCurve={calculateIntradayAverageCurve} liveIntraday={liveIntraday} /></div> : calendarPeriod !== null ? <div className="shared-kline-host"><MarketKlinePanel code={chartCode} key={`${chartCode}:${calendarPeriod}`} dailyCandles={dailyChartData} period={calendarPeriod} floatShares={stock?.float_shares} indicatorCalculator={indicatorCalculator} indicatorDataSource={indicatorDataSource} indicatorCapabilities={indicatorCapabilities} /></div> : minutePeriod !== null ? <MinuteKlinePanel key={`${tradeScope}:${chartCode}:${minutePeriod}`} scopeKey={tradeScope} code={chartCode} currentDate={currentTradeDate} queryCurrentMinuteHistory={queryCurrentMinuteHistory} tickRefreshKey={`${day}:${tick}`} currentMinuteOfDay={currentMinuteOfDay} period={minutePeriod} /> : null}</div>
     <div className="order-book">

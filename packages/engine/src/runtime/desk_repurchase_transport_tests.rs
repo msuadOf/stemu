@@ -94,6 +94,7 @@ fn state_with_auction(auction_ticks: u64) -> DeskState {
             limit_bps: 1000,
             max_order_qty_limit: 1_000_000,
             max_order_qty_market: 150_000,
+            stamp_tax_exempt: false,
             ticks_per_day: 100,
             auction_ticks,
             closing_auction_ticks: 0,

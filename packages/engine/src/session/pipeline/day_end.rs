@@ -37,6 +37,7 @@ impl<'candidate> TradingDayEndTransition<'candidate> {
         if session.state.setup.t1_enabled {
             session.state.accounts.unlock_t1_for_stocks(&open_stocks);
         }
+        session.on_etf_and_stabilization_day_end();
         self.sweep_owned_plans()?;
         let session = &mut *self.candidate;
         // 母单镜像已随执行腿唯一所有权删除（owner8）；日终不再清镜像，只清生命周期簿。

@@ -161,11 +161,19 @@ impl MarketMembershipState {
             .into_iter()
             .chain((1..=npc_count).map(AccountId))
             .collect();
-        // B4b 恢复（基 18725d07）：启用回购的公司局在 NPC 序列后确定性开立
-        // 发行人回购专户（id = npc_count + 1，构造期 accounts_projection 之前
-        // 的 session 侧串行段）——期望账户集按 setup 开关如实追加。
+        // B4b 恢复（基 18725d07）：启用回购、宽基 ETF 做市商、平准基金专户的局在 NPC 序列后
+        // 确定性顺序开立专户（构造期 accounts_projection 之前的 session 侧串行段）——期望账户集按 setup 开关如实追加。
+        let mut next_special_id = npc_count.saturating_add(1);
         if save.setup.issuer_repurchase_enabled && save.setup.company_system.is_some() {
-            expected.insert(AccountId(npc_count.saturating_add(1)));
+            expected.insert(AccountId(next_special_id));
+            next_special_id = next_special_id.saturating_add(1);
+        }
+        if save.setup.etf_market.is_some() {
+            expected.insert(AccountId(next_special_id));
+            next_special_id = next_special_id.saturating_add(1);
+        }
+        if save.setup.stabilization_fund.is_some() {
+            expected.insert(AccountId(next_special_id));
         }
         if expected != save.snapshot.accounts.keys().copied().collect() {
             // fault2020：账户集合必须恰好为 NPC 与市场成员账户。

@@ -26,6 +26,7 @@ mod civil_rights_ex;
 #[cfg(all(test, libos_native))]
 mod civil_runtime_ceiling_tests;
 mod company_assembly;
+mod etf_controller;
 mod stock_identity_view;
 pub use stock_identity_view::StockIdentityEntry;
 mod company_catalog_fault;
@@ -160,8 +161,8 @@ pub mod baseline;
 pub mod checkpoint;
 pub(crate) mod information_anchor;
 mod initial_allocation;
-mod market_monitor;
 mod institutional_behavior;
+mod market_monitor;
 mod memberships;
 #[cfg(test)]
 mod memberships_tests;
@@ -201,13 +202,13 @@ pub use corporate_actions::{
 pub use initial_allocation::{
     InitialAllocation, InitialAllocationCategory, InitialAllocationKind, InitialStockAllocation,
 };
-pub use market_monitor::{
-    MarketMonitorAccountKind, MarketMonitorCategoryStats, MarketMonitorPhase,
-    MarketMonitorPositionBucket, MarketMonitorSnapshot, MarketMonitorStockStats,
-};
 pub use market_history_query::{
     CurrentMinuteHistoryPhase, CurrentMinuteHistoryRequest, CurrentMinuteHistoryResponse,
     MarketHistoryAvailability, MarketHistoryEntry, MarketHistoryPage, MarketHistoryRequest,
+};
+pub use market_monitor::{
+    MarketMonitorAccountKind, MarketMonitorCategoryStats, MarketMonitorPhase,
+    MarketMonitorPositionBucket, MarketMonitorSnapshot, MarketMonitorStockStats,
 };
 pub use memberships::{
     AdmissionFunding, MarketMembership, MarketMembershipState, MembershipError, OpaqueSubjectId,
@@ -291,10 +292,9 @@ pub(crate) use observation_clock::intraday_observation_second;
 // crate 内可见——runtime 组线程组装/直调）。
 pub(crate) use decision_chain::{
     buy_allocation_request, decide_plan_quote, exposed_stocks_shared,
-    next_routable_sell_qty_for_urgency,
-    open_position_action, DecisionChainObservation, InstitutionDecisionRoot,
-    OpenPositionAssessment, OpenPositionPolicy, PlanLifecycleAction, PlanPersonalState,
-    PlanQuoteInputs, RootReadContext,
+    next_routable_sell_qty_for_urgency, open_position_action, DecisionChainObservation,
+    InstitutionDecisionRoot, OpenPositionAssessment, OpenPositionPolicy, PlanLifecycleAction,
+    PlanPersonalState, PlanQuoteInputs, RootReadContext,
 };
 // D3b 件 4：组线程复审宿主的共享类型面（trait+行为结构——两宿主实现
 // 同一 trait，行为不得分叉）。
@@ -842,6 +842,14 @@ pub struct SaveSlot {
     pub watchlists: BTreeMap<AccountId, crate::experience::PersonalWatchlist>,
     pub price_memories: BTreeMap<AccountId, crate::experience::PersonalPriceMemory>,
     pub history_reads: BTreeMap<AccountId, crate::experience::PersonalHistoryReadLedger>,
+    /// 宽基 ETF 做市商运行态；未启用时缺席，保持旧档严格兼容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub etf_market_maker: Option<crate::etf::EtfMarketMakerState>,
+    /// 平准基金（国家队）三态滞回运行态；未启用时缺席，保持旧档严格兼容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stabilization_state: Option<crate::etf::StabilizationState>,
 }
 
 impl SaveSlot {
@@ -1284,6 +1292,9 @@ pub enum SecurityCategory {
     StMainBoard,
     /// 深交所创业板股票：20% 涨跌幅，且有差异化单笔申报上限。
     ChiNext,
+    /// 沪深宽基股票型 ETF：10% 涨跌幅、100 份一手、免征卖出印花税、普通账户 T+1。
+    /// 游戏简化：沿用 0.01 元（分）最小变动价位（现行真实规则为 0.001 元），见 docs/trading-rules.md。
+    BroadMarketEtf,
 }
 
 /// A 股上市交易所。交易所与证券类别正交，决定集合竞价等市场级规则。
@@ -1295,7 +1306,7 @@ pub enum StockExchange {
 }
 
 impl StockExchange {
-    /// 从当前模型支持的六位沪深 A 股代码识别交易所，用于配置一致性校验。
+    /// 从当前模型支持的六位沪深 A 股/宽基 ETF 代码识别交易所，用于配置一致性校验。
     pub fn from_a_share_code(code: &StockCode) -> Result<Self, String> {
         let value = code.0.as_str();
         if value.len() != 6 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -1305,9 +1316,12 @@ impl StockExchange {
             ));
         }
         let prefix = &value[..3];
-        if matches!(prefix, "600" | "601" | "603" | "605") {
+        if matches!(prefix, "600" | "601" | "603" | "605" | "510") {
             Ok(Self::Shanghai)
-        } else if matches!(prefix, "000" | "001" | "002" | "003" | "300" | "301") {
+        } else if matches!(
+            prefix,
+            "000" | "001" | "002" | "003" | "300" | "301" | "159"
+        ) {
             Ok(Self::Shenzhen)
         } else {
             Err(format!(
@@ -1315,6 +1329,14 @@ impl StockExchange {
                 code.0
             ))
         }
+    }
+
+    /// 判断六位代码是否为当前模型支持的沪深宽基 ETF 前缀（沪市 510xxx / 深市 159xxx）。
+    pub fn is_etf_code(code: &StockCode) -> bool {
+        let value = code.0.as_str();
+        value.len() == 6
+            && value.bytes().all(|byte| byte.is_ascii_digit())
+            && matches!(&value[..3], "510" | "159")
     }
 }
 
@@ -1324,7 +1346,18 @@ impl SecurityCategory {
             Self::MainBoard => 0.10,
             Self::StMainBoard => 0.10,
             Self::ChiNext => 0.20,
+            Self::BroadMarketEtf => 0.10,
         }
+    }
+
+    /// 是否为宽基 ETF 证券类别。
+    pub const fn is_etf(self) -> bool {
+        matches!(self, Self::BroadMarketEtf)
+    }
+
+    /// 是否免征卖出印花税（现行中国大陆 A 股二级市场买卖股票型 ETF 免征印花税）。
+    pub const fn is_stamp_tax_exempt(self) -> bool {
+        matches!(self, Self::BroadMarketEtf)
     }
 
     /// 单笔申报数量上限。
@@ -1548,6 +1581,14 @@ pub struct SessionSetup {
     /// 决策链参数族）的稳定版本标识。新档必填；与存档一起固化，恢复时不
     /// 与任何“最新默认”比对或迁移——身份不匹配的档由宿主层拒绝。
     pub simulation_policy_id: String,
+    /// 可选宽基 ETF 与做市商配置；缺席表示关闭，与既有局和旧档完全兼容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub etf_market: Option<crate::etf::EtfMarketConfig>,
+    /// 可选平准基金（国家队）配置；必须绑定已启用的宽基 ETF，缺席表示关闭。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stabilization_fund: Option<crate::etf::StabilizationFundConfig>,
 }
 
 /// 新局默认只适用于创建请求；当前档必须显式保存本局同步策略。
@@ -1775,9 +1816,12 @@ impl SessionSetup {
                 )));
             }
             let is_chinext_code = matches!(&stock.code.0[..3], "300" | "301");
-            if (stock.category == SecurityCategory::ChiNext) != is_chinext_code {
+            let is_etf_code = StockExchange::is_etf_code(&stock.code);
+            if (stock.category == SecurityCategory::ChiNext) != is_chinext_code
+                || (stock.category == SecurityCategory::BroadMarketEtf) != is_etf_code
+            {
                 // fault1022: 证券类别与代码板块冲突。槽0 待 C 批数值化（原文本为代码串 "{}"）；
-                // ctx[1] = SecurityCategory 判别值（0=MainBoard/1=StMainBoard/2=ChiNext）。
+                // ctx[1] = SecurityCategory 判别值（0=MainBoard/1=StMainBoard/2=ChiNext/3=BroadMarketEtf）。
                 return Err(SessionError::InvalidSetup(ValidationFault::new(
                     1022,
                     vec![0, stock.category as u64],
@@ -1825,6 +1869,105 @@ impl SessionSetup {
                     // fault1025: 存在 NPC 类别时类间比例之和必须为有限正数。
                     return Err(SessionError::InvalidSetup(ValidationFault::bare(1025)));
                 }
+            }
+        }
+        self.validate_etf_and_stabilization_fields()?;
+        Ok(())
+    }
+
+    /// 宽基 ETF 与平准基金配置校验（防御式编程：非法配置立即拒绝，绝不静默修正）。
+    fn validate_etf_and_stabilization_fields(&self) -> Result<(), SessionError> {
+        let lot = self.config.lot_size;
+        if let Some(etf) = &self.etf_market {
+            let Some(etf_spec) = self.stocks.iter().find(|s| s.code == etf.etf_code) else {
+                // fault1060: ETF 代码不在 stocks 列表中。
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1060)));
+            };
+            if etf_spec.category != SecurityCategory::BroadMarketEtf {
+                // fault1061: ETF 目标证券类别不是 BroadMarketEtf。
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1061)));
+            }
+            if etf.constituents.is_empty() {
+                // fault1062: ETF 成份股列表为空。
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1062)));
+            }
+            let mut seen = BTreeSet::new();
+            let mut weight_sum: u64 = 0;
+            for item in &etf.constituents {
+                if item.code == etf.etf_code || !seen.insert(item.code.clone()) {
+                    // fault1063: ETF 成份股包含自身或重复代码。
+                    return Err(SessionError::InvalidSetup(ValidationFault::bare(1063)));
+                }
+                let Some(comp_spec) = self.stocks.iter().find(|s| s.code == item.code) else {
+                    // fault1064: ETF 成份股不存在于 stocks 列表中。
+                    return Err(SessionError::InvalidSetup(ValidationFault::bare(1064)));
+                };
+                if comp_spec.category.is_etf() {
+                    // fault1065: ETF 成份股不得嵌套 ETF。
+                    return Err(SessionError::InvalidSetup(ValidationFault::bare(1065)));
+                }
+                weight_sum = weight_sum.saturating_add(u64::from(item.weight_bp));
+            }
+            if weight_sum != u64::from(crate::etf::ETF_WEIGHT_TOTAL_BP) {
+                // fault1066: ETF 成份股权重之和不等于 10000 bp。
+                return Err(SessionError::InvalidSetup(ValidationFault::new(
+                    1066,
+                    vec![weight_sum, u64::from(crate::etf::ETF_WEIGHT_TOTAL_BP)],
+                )));
+            }
+            if etf.half_spread_bp == 0
+                || etf.half_spread_bp > 500
+                || etf.inventory_skew_bp > 500
+                || etf.quote_order_qty == 0
+                || etf.quote_order_qty % lot != 0
+                || etf.market_maker_initial_cash.cents() <= 0
+                || etf.market_maker_initial_etf_shares == 0
+                || etf.market_maker_initial_etf_shares % lot != 0
+                || etf.market_maker_initial_etf_shares > etf_spec.float_shares
+            {
+                // fault1067: ETF 做市商参数非法或初始底仓超过 ETF 流通盘。
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1067)));
+            }
+        }
+
+        if let Some(stab) = &self.stabilization_fund {
+            // 按已拍板设计：平准基金必须绑定已启用的宽基 ETF。
+            let Some(etf) = &self.etf_market else {
+                // fault1068: 启用平准基金时必须同时启用宽基 ETF。
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1068)));
+            };
+            if stab.target_code != etf.etf_code {
+                // fault1069: 平准基金标的必须与宽基 ETF 代码一致。
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1069)));
+            }
+            let etf_spec = self
+                .stocks
+                .iter()
+                .find(|s| s.code == stab.target_code)
+                .ok_or_else(|| SessionError::InvalidSetup(ValidationFault::bare(1060)))?;
+            let total_reserved_etf =
+                u64::from(etf.market_maker_initial_etf_shares) + u64::from(stab.initial_shares);
+            let exit_bp = i32::try_from(stab.hysteresis_exit_bp).unwrap_or(i32::MAX);
+            if stab.initial_cash.cents() <= 0
+                || stab.initial_shares % lot != 0
+                || stab.target_shares % lot != 0
+                || stab.target_shares > etf_spec.float_shares
+                || (stab.inventory_policy
+                    == crate::etf::StabilizationInventoryPolicy::RebalanceToTarget
+                    && stab.target_shares == 0)
+                || total_reserved_etf > u64::from(etf_spec.float_shares)
+                || stab.intraday_drop_trigger_bp >= 0
+                || stab.anchor_drop_trigger_bp >= 0
+                || stab.intraday_surge_trigger_bp <= 0
+                || stab.anchor_surge_trigger_bp <= 0
+                || stab.hysteresis_exit_bp == 0
+                || exit_bp >= stab.intraday_drop_trigger_bp.abs()
+                || exit_bp >= stab.intraday_surge_trigger_bp
+                || stab.max_daily_budget_bp == 0
+                || stab.max_daily_budget_bp > crate::etf::ETF_WEIGHT_TOTAL_BP
+            {
+                // fault1070: 平准基金触发阈值、预算比例或初始仓位非法。
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1070)));
             }
         }
         Ok(())
@@ -2183,6 +2326,10 @@ struct CommittableSessionState {
     seq: u64,
     /// 冻结日历与双时钟 自然日经营时钟：与 tick/交易日计数分离的权威自然日推进。
     civil_clock: CivilClock,
+    /// 宽基 ETF 做市商运行态（与 `setup.etf_market` 同在场）。
+    etf_market_maker: Option<crate::etf::EtfMarketMakerState>,
+    /// 平准基金（国家队）三态滞回运行态（与 `setup.stabilization_fund` 同在场）。
+    stabilization_state: Option<crate::etf::StabilizationState>,
 }
 
 /// commit_from 逐字段移交的字段身份（Luna 修复1 + Astra 修复2升级 + 增量五复检收窄）。
@@ -2429,7 +2576,10 @@ fn sample_npc_cash(
         AccountKind::Inst => (25_000.0, 0.35),
         AccountKind::Hot => (5_000.0, 0.50),
         // 回购专户不走现金采样（构造期显式零现金开立）。
-        AccountKind::Player | AccountKind::IssuerRepurchase => (1.0, 0.0),
+        AccountKind::Player
+        | AccountKind::IssuerRepurchase
+        | AccountKind::EtfMarketMaker
+        | AccountKind::StabilizationFund => (1.0, 0.0),
     };
     let mut rng = SplitMix64::new(
         seed ^ account.0.wrapping_mul(0xD1B5_4A32_D192_ED03) ^ 0xC45A_5EED_5CA1_E001,
@@ -2842,6 +2992,8 @@ impl GameSession {
                 day: 0,
                 seq: 0,
                 civil_clock,
+                etf_market_maker: None,
+                stabilization_state: None,
             },
         };
         let mode = pipeline::phase::PhasePolicy::capture(&sess).matching_mode();
@@ -2853,19 +3005,90 @@ impl GameSession {
         sess.populate_npcs(AccountKind::Retail)?;
         sess.populate_npcs(AccountKind::Inst)?;
         sess.populate_npcs(AccountKind::Hot)?;
+        let mut next_special_account_id = {
+            let npc_count = u64::from(sess.state.setup.npcs.retail_count)
+                + u64::from(sess.state.setup.npcs.inst_count)
+                + u64::from(sess.state.setup.npcs.hot_count);
+            npc_count.saturating_add(1)
+        };
         if issuer_repurchase_enabled_at_creation {
             // 发行人回购专用账户（ADR-0038，B4b）：确定性创建于 NPC 序列之后
             // （id = npc_count + 1），零现金起步；获批回购计划按额度合成入账
             // （执行通道随 B4d 接线）。名册身份为 IssuerTreasury。在 seed_float
             // 之前开立——split_float 按三类 NPC 分桶，专户自然不参与分配。
-            let npc_count = u64::from(sess.state.setup.npcs.retail_count)
-                + u64::from(sess.state.setup.npcs.inst_count)
-                + u64::from(sess.state.setup.npcs.hot_count);
-            let repurchase_id = AccountId(npc_count.saturating_add(1));
+            let repurchase_id = AccountId(next_special_account_id);
+            next_special_account_id = next_special_account_id.saturating_add(1);
             sess.accounts_insert_with_history_reads(
                 repurchase_id,
                 Account::new(repurchase_id, AccountKind::IssuerRepurchase, Money::ZERO),
             );
+        }
+        if let Some(etf_cfg) = sess.state.setup.etf_market.clone() {
+            let etf_id = sess
+                .state
+                .stocks
+                .id(&etf_cfg.etf_code.0)
+                .expect("setup 校验已保证 ETF 代码入目录");
+            let etf_initial_price = sess
+                .state
+                .setup
+                .stocks
+                .iter()
+                .find(|s| s.code == etf_cfg.etf_code)
+                .expect("setup 校验已保证 ETF 规格存在")
+                .initial_price;
+            let mm_id = AccountId(next_special_account_id);
+            next_special_account_id = next_special_account_id.saturating_add(1);
+            let mut mm_acc = Account::new(
+                mm_id,
+                AccountKind::EtfMarketMaker,
+                etf_cfg.market_maker_initial_cash,
+            );
+            if etf_cfg.market_maker_initial_etf_shares > 0 {
+                mm_acc.grant_position(
+                    etf_id,
+                    etf_cfg.market_maker_initial_etf_shares,
+                    etf_initial_price,
+                )?;
+            }
+            sess.accounts_insert_with_history_reads(mm_id, mm_acc);
+            sess.state.etf_market_maker = Some(crate::etf::EtfMarketMakerState::new(
+                etf_cfg.market_maker_initial_etf_shares,
+            ));
+        }
+        if let Some(stab_cfg) = sess.state.setup.stabilization_fund.clone() {
+            let target_id = sess
+                .state
+                .stocks
+                .id(&stab_cfg.target_code.0)
+                .expect("setup 校验已保证平准基金标的入目录");
+            let target_initial_price = sess
+                .state
+                .setup
+                .stocks
+                .iter()
+                .find(|s| s.code == stab_cfg.target_code)
+                .expect("setup 校验已保证平准基金标的规格存在")
+                .initial_price;
+            let stab_id = AccountId(next_special_account_id);
+            let mut stab_acc = Account::new(
+                stab_id,
+                AccountKind::StabilizationFund,
+                stab_cfg.initial_cash,
+            );
+            if stab_cfg.initial_shares > 0 {
+                stab_acc.grant_position(
+                    target_id,
+                    stab_cfg.initial_shares,
+                    target_initial_price,
+                )?;
+            }
+            sess.accounts_insert_with_history_reads(stab_id, stab_acc);
+            sess.state.stabilization_state = Some(crate::etf::StabilizationState::new(
+                target_initial_price,
+                stab_cfg.initial_cash,
+                stab_cfg.initial_shares,
+            ));
         }
         sess.seed_float()?; // 分配流通盘给 NPC（筹码守恒、确定性、玩家不分配）
                             // 开局自动装配公司行为基础（N2a 决策，产品默认开启）：名册 + 注册资本
@@ -2931,6 +3154,10 @@ impl GameSession {
         // 先按股票建名册（同一容器事务内逐只推进；任一失败显式失败）。
         let specs = self.state.setup.stocks.clone();
         for spec in specs {
+            // 宽基 ETF 是基金份额而非上市公司股本，不装配公司名册与注册资本事实。
+            if spec.category.is_etf() {
+                continue;
+            }
             // 账户持仓按数值 StockId 键（ADR 0041）；公司域按字符串 StockCode 键
             //（B4a 域保持）——本函数内两域经目录互译。
             let stock_id = self
@@ -3413,8 +3640,26 @@ impl GameSession {
                 .stocks
                 .id(&spec.code.0)
                 .expect("流通盘分配的股票必须已入目录");
+            // 扣除已定向分配给 ETF 做市商和平准基金专户的初始底仓，保证流通盘严格守恒。
+            let reserved_special: u32 = self
+                .state
+                .accounts
+                .values()
+                .filter(|acc| {
+                    matches!(
+                        acc.kind(),
+                        AccountKind::EtfMarketMaker | AccountKind::StabilizationFund
+                    )
+                })
+                .filter_map(|acc| acc.position(&code))
+                .map(|pos| pos.qty())
+                .sum();
+            let remaining_float = spec.float_shares.saturating_sub(reserved_special);
+            if remaining_float == 0 {
+                continue;
+            }
             let allocation = self.state.setup.float_allocation.clone();
-            let alloc = self.split_float(spec.float_shares, &npc_ids, &allocation);
+            let alloc = self.split_float(remaining_float, &npc_ids, &allocation);
             let costs =
                 initial_allocation::OpeningCosts::new(&self.state.candle_book.histories()[&code]);
             // 独立抽样，不改变后续股票的分配或盘中决策序列。
@@ -3518,7 +3763,10 @@ impl GameSession {
                         AccountKind::Retail => 1.5,
                         AccountKind::Inst => 2.0,
                         AccountKind::Hot => 1.7,
-                        AccountKind::Player | AccountKind::IssuerRepurchase => 3.0,
+                        AccountKind::Player
+                        | AccountKind::IssuerRepurchase
+                        | AccountKind::EtfMarketMaker
+                        | AccountKind::StabilizationFund => 3.0,
                     };
                     self.split_random_with_tail(kind_float, &eligible_ids, tail_exponent)
                 }
@@ -3580,7 +3828,10 @@ impl GameSession {
             AccountKind::Inst => self.state.setup.npcs.inst_count,
             AccountKind::Hot => self.state.setup.npcs.hot_count,
             // 玩家与回购专户不批量生成（专户在 new_configured 显式开立）。
-            AccountKind::Player | AccountKind::IssuerRepurchase => 0,
+            AccountKind::Player
+            | AccountKind::IssuerRepurchase
+            | AccountKind::EtfMarketMaker
+            | AccountKind::StabilizationFund => 0,
         };
         let first_id = self
             .state
@@ -4624,7 +4875,10 @@ impl GameSession {
             AccountKind::Retail => 18_u64,
             AccountKind::Inst => 36_u64,
             AccountKind::Hot => 8_u64,
-            AccountKind::Player | AccountKind::IssuerRepurchase => {
+            AccountKind::Player
+            | AccountKind::IssuerRepurchase
+            | AccountKind::EtfMarketMaker
+            | AccountKind::StabilizationFund => {
                 panic!("non-strategy accounts must not receive NPC quote lifecycles",)
             }
         };
@@ -4987,6 +5241,8 @@ impl GameSession {
                 .map(|(id, participant)| (*id, participant.price_memory().clone()))
                 .collect(),
             history_reads: self.state.history_reads.to_map(),
+            etf_market_maker: self.state.etf_market_maker.clone(),
+            stabilization_state: self.state.stabilization_state.clone(),
         }
     }
 
@@ -5024,6 +5280,15 @@ impl GameSession {
         // （新局构造只带 local-owner 的账户 0 与 NPC 账户；多成员档的账户
         // 在快照精确覆盖之前补齐，见 validate 的账户集合恰好校验）。
         sess.state.memberships = save.market_memberships.clone();
+        // 校验并恢复 ETF 做市商与平准基金运行态（与 setup 在场严格一致，缺席或多余显式拒绝）。
+        if save.etf_market_maker.is_some() != save.setup.etf_market.is_some() {
+            return Err(SessionError::InvalidSave(ValidationFault::bare(3021)));
+        }
+        if save.stabilization_state.is_some() != save.setup.stabilization_fund.is_some() {
+            return Err(SessionError::InvalidSave(ValidationFault::bare(3022)));
+        }
+        sess.state.etf_market_maker = save.etf_market_maker.clone();
+        sess.state.stabilization_state = save.stabilization_state.clone();
         for member in save.market_memberships.members.values() {
             if !sess.state.accounts.contains_key(&member.account_id) {
                 sess.state.accounts.insert(
@@ -5676,6 +5941,8 @@ mod candle_open_tests {
             float_allocation: FloatAllocation::random(),
             start_date: default_civil_start_date(),
             simulation_policy_id: SIMULATION_POLICY_ID.to_string(),
+            etf_market: None,
+            stabilization_fund: None,
             runtime_sync_policy: Default::default(),
         }
     }
@@ -6699,10 +6966,17 @@ mod personal_receipt_tests {
         let mut next = npc[0].clone();
         next.civil_date = crate::CivilDate::from_iso("2030-01-03").unwrap();
         next.receipt_id += 2;
-        game.state.personal_trade_confirmations.get_mut(&AccountId(1)).unwrap().push(next.clone());
+        game.state
+            .personal_trade_confirmations
+            .get_mut(&AccountId(1))
+            .unwrap()
+            .push(next.clone());
         game.release_archived_npc_receipts(npc[0].civil_date);
         assert_eq!(game.personal_trade_confirmations(AccountId(0)), player);
-        assert_eq!(game.personal_trade_confirmations(AccountId(1)).unwrap(), vec![next.clone()]);
+        assert_eq!(
+            game.personal_trade_confirmations(AccountId(1)).unwrap(),
+            vec![next.clone()]
+        );
         assert_eq!(game.receipt_watermark(), watermark);
         game.release_archived_npc_receipts(next.civil_date);
         assert!(game.personal_trade_confirmations(AccountId(1)).is_none());
@@ -7251,6 +7525,8 @@ mod npc_working_quote_tests {
             // 本 helper 要求首拍即可交易，开局必须使用开市日。
             start_date: crate::CivilDate::from_iso("2030-01-02").unwrap(),
             simulation_policy_id: SIMULATION_POLICY_ID.to_string(),
+            etf_market: None,
+            stabilization_fund: None,
             runtime_sync_policy: Default::default(),
         }
     }
@@ -8077,6 +8353,8 @@ impl CommittableSessionState {
             seq,
             civil_clock,
             runtime_information_authority,
+            etf_market_maker,
+            stabilization_state,
         } = self;
         let accounts =
             accounts
@@ -8155,6 +8433,8 @@ impl CommittableSessionState {
             seq: *seq,
             civil_clock: civil_clock.clone(),
             runtime_information_authority: *runtime_information_authority,
+            etf_market_maker: etf_market_maker.clone(),
+            stabilization_state: stabilization_state.clone(),
         })
     }
 
@@ -8231,6 +8511,8 @@ impl CommittableSessionState {
             civil_clock,
             runtime_information_authority,
             urgency_policy,
+            etf_market_maker,
+            stabilization_state,
         } = shadow;
         // 专用析构线程（E7 复活路径）：旧权威值的析构整体移交池外线程，
         // actor 只做字段交接。四个分页容器原先走 rayon 池内 par drop，
@@ -8378,6 +8660,8 @@ impl CommittableSessionState {
         // Sol 六审段 1.3：运行时权威标志随 shadow 交接（Copy 直赋——
         // 与 seed/tick 先例同式，不扩 FieldId/COMMIT_FIELD_EXPECTED）。
         self.runtime_information_authority = runtime_information_authority;
+        self.etf_market_maker = etf_market_maker;
+        self.stabilization_state = stabilization_state;
     }
 }
 

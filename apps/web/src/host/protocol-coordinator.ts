@@ -191,7 +191,13 @@ export class ProtocolCoordinator {
     if (delta === null) return;
     const finalFrame = reduction.update.frames.at(-1);
     if (finalFrame === undefined) throw new ProtocolError("PROTOCOL_MALFORMED", "protocol-coordinator.runtime_delta", "TickBatch 不得为空");
-    this.snapshotDispatch(applyProtocolRuntimeDelta({ generation, delta, markets: finalFrame.markets, activeDailyCandles: finalFrame.activeDailyCandles }));
+    this.snapshotDispatch(applyProtocolRuntimeDelta({
+      generation,
+      delta,
+      markets: finalFrame.markets,
+      activeDailyCandles: finalFrame.activeDailyCandles,
+      continuousPoints: finalFrame.continuousPoints,
+    }));
   }
 }
 

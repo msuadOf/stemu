@@ -31,6 +31,7 @@ export const STOCK_NAMES: Record<string, string> = {
   "300260": "短线题材",
   "600610": "人气妖股",
   "000812": "ST低价股",
+  "510300": "全市场宽基ETF",
 };
 
 /** UI 用的代码顺序与元数据。 */

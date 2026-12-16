@@ -1009,7 +1009,10 @@ impl SessionManager {
 
     pub async fn has_startup_archive(&self) -> Result<bool, StoreError> {
         self.with_startup_archive(|database| {
-            Ok(matches!(database.selection()?, ArchiveSelection::Selected(_)))
+            Ok(matches!(
+                database.selection()?,
+                ArchiveSelection::Selected(_)
+            ))
         })
         .await
     }
@@ -2243,6 +2246,8 @@ mod tests {
             float_allocation: FloatAllocation::random(),
             start_date: engine::CivilDate::from_iso("2030-01-01").unwrap(),
             simulation_policy_id: engine::SIMULATION_POLICY_ID.to_owned(),
+            etf_market: None,
+            stabilization_fund: None,
             runtime_sync_policy: Default::default(),
         }
     }

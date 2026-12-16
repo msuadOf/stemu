@@ -47,6 +47,10 @@ pub enum AccountKind {
     /// 也不是 NPC 策略主体——委托由回购方案执行器产生（执行通道随 B4d 接线）；
     /// 其名册身份是 IssuerTreasury（专户股份失权，不参与分红/送转/配售）。
     IssuerRepurchase,
+    /// 宽基 ETF 做市商专户：真实交易账户，隔离普通 NPC 决策通道，由做市商控制器按 IOPV 驱动双边报价与成份股对冲。
+    EtfMarketMaker,
+    /// 平准基金（国家队）专户：真实交易账户，隔离普通 NPC 决策通道，由非对称三态滞回控制器逆周期驱动。
+    StabilizationFund,
 }
 
 /// 账户操作失败。绝不静默吞掉（铁律二），错误携带上下文。

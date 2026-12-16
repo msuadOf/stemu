@@ -202,7 +202,9 @@ pub(crate) fn taxpayer_identity_of_kind(kind: crate::account::AccountKind) -> Ta
         }
         crate::account::AccountKind::Inst
         | crate::account::AccountKind::Hot
-        | crate::account::AccountKind::IssuerRepurchase => TaxpayerIdentity::NonIndividualPending,
+        | crate::account::AccountKind::IssuerRepurchase
+        | crate::account::AccountKind::EtfMarketMaker
+        | crate::account::AccountKind::StabilizationFund => TaxpayerIdentity::NonIndividualPending,
     }
 }
 

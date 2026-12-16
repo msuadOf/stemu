@@ -7,6 +7,10 @@ import { companyDraftOf, type CompanyNewGameDraft } from "../config/company-defa
 import { parseStartDate, setupWithStartDate } from "../components/start-date.ts";
 import type { ReportFrequencyDraft } from "../components/report-frequency.ts";
 import { tradingFeesDraftOf, type TradingFeesDraft } from "../components/trading-fees.ts";
+import {
+  etfStabilizationDraftOf,
+  type EtfStabilizationDraft,
+} from "../components/etf-stabilization-draft.ts";
 import { DEFAULT_STARTUP_NEW_GAME_FEATURES } from "../host/new-game-features.ts";
 import type { AutoOrderManager } from "../components/auto-order-manager.ts";
 import type { EngineHost } from "../host/engine-host.ts";
@@ -72,6 +76,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
   const [tradingFeesDraft, setTradingFeesDraft] = useState<TradingFeesDraft>(() => tradingFeesDraftOf(INITIAL_SESSION_SETUP));
   const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(INITIAL_SESSION_SETUP));
   const [companyDraft, setCompanyDraft] = useState<CompanyNewGameDraft>(() => companyDraftOf(INITIAL_SESSION_SETUP));
+  const [etfStabilizationDraft, setEtfStabilizationDraft] = useState<EtfStabilizationDraft>(() => etfStabilizationDraftOf(INITIAL_SESSION_SETUP));
   const returningToStartupRef = useRef(false);
   const [returningToStartup, setReturningToStartup] = useState(false);
   const [startupReturnError, setStartupReturnError] = useState<string | null>(null);
@@ -115,6 +120,8 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
     onReportFrequencyChange={(value) => { setReportFrequencyDraft(value); setStartupError(null); }}
     company={companyDraft}
     onCompanyChange={(value) => { setCompanyDraft(value); setStartupError(null); }}
+    etfStabilization={etfStabilizationDraft}
+    onEtfStabilizationChange={(value) => { setEtfStabilizationDraft(value); setStartupError(null); }}
     features={DEFAULT_STARTUP_NEW_GAME_FEATURES}
   />;
   const remoteSetupState = useMemo(() => {
@@ -127,6 +134,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
           tradingFees: tradingFeesDraft,
           reportFrequency: reportFrequencyDraft,
           company: companyDraft,
+          etfStabilization: etfStabilizationDraft,
           features: DEFAULT_STARTUP_NEW_GAME_FEATURES,
         }),
         error: null as string | null,
@@ -137,7 +145,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
         error: draftError instanceof Error ? draftError.message : String(draftError),
       };
     }
-  }, [startDateDraft, floatAllocationDraft, tradingFeesDraft, reportFrequencyDraft, companyDraft, sessionSetup]);
+  }, [startDateDraft, floatAllocationDraft, tradingFeesDraft, reportFrequencyDraft, companyDraft, etfStabilizationDraft, sessionSetup]);
   const remoteCreationSettings = <>
     {newGameSettingsNode}
     {remoteSetupState.error !== null && <p role="alert">新游戏设置不完整：{remoteSetupState.error}</p>}
@@ -168,6 +176,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
                 tradingFees: tradingFeesDraft,
                 reportFrequency: reportFrequencyDraft,
                 company: companyDraft,
+                etfStabilization: etfStabilizationDraft,
                 features: DEFAULT_STARTUP_NEW_GAME_FEATURES,
               });
               initialSaveSourceRef.current.reset();

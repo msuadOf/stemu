@@ -3,6 +3,11 @@ import type { ReportFrequencyDraft } from "../components/report-frequency.ts";
 import { StartDateInput } from "../components/StartDateInput.tsx";
 import { TradingFeesInput } from "../components/TradingFeesInput.tsx";
 import { parseTradingFeesDraft, type TradingFeesDraft } from "../components/trading-fees.ts";
+import { EtfStabilizationSetup } from "../components/EtfStabilizationSetup.tsx";
+import {
+  DEFAULT_ETF_STABILIZATION_DRAFT,
+  type EtfStabilizationDraft,
+} from "../components/etf-stabilization-draft.ts";
 import type { CompanyNewGameDraft } from "../config/company-default-preset.ts";
 import type { NewGameFeatureSupport } from "../host/new-game-features.ts";
 import type { FloatAllocation } from "../types/engine.ts";
@@ -20,6 +25,8 @@ export interface NewGameSetupFieldsProps {
   readonly onReportFrequencyChange: (value: ReportFrequencyDraft) => void;
   readonly company: CompanyNewGameDraft;
   readonly onCompanyChange: (value: CompanyNewGameDraft) => void;
+  readonly etfStabilization?: EtfStabilizationDraft;
+  readonly onEtfStabilizationChange?: (value: EtfStabilizationDraft) => void;
   readonly features: NewGameFeatureSupport;
 }
 
@@ -39,6 +46,8 @@ export function NewGameSetupFields({
   onReportFrequencyChange,
   company,
   onCompanyChange,
+  etfStabilization = DEFAULT_ETF_STABILIZATION_DRAFT,
+  onEtfStabilizationChange,
   features,
 }: NewGameSetupFieldsProps) {
   const stampTaxLockedZero = company.enabled && company.taxMode === "Exempt";
@@ -56,6 +65,9 @@ export function NewGameSetupFields({
         stampTaxLockedZero={stampTaxLockedZero}
         error={feesError}
       />
+      {onEtfStabilizationChange !== undefined && (
+        <EtfStabilizationSetup value={etfStabilization} onChange={onEtfStabilizationChange} />
+      )}
       <NewGameAdvancedSettings
         reportFrequency={reportFrequency}
         onReportFrequencyChange={onReportFrequencyChange}

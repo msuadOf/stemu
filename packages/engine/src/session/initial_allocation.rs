@@ -22,6 +22,10 @@ pub struct InitialAllocationCategory {
     pub zero_holders: u32,
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -29,6 +33,10 @@ pub struct InitialStockAllocation {
     pub code: StockId,
     pub float_shares: u32,
     pub unallocated_shares: u32,
+    /// 定向分配给 ETF 做市商和平准基金专户的初始底仓份额（非 ETF 股为 0 省略）。
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[ts(as = "Option<u32>")]
+    pub special_account_shares: u32,
     pub categories: Vec<InitialAllocationCategory>,
 }
 
@@ -61,6 +69,7 @@ impl GameSession {
                 account_count: 0,
                 zero_holders: 0,
             });
+            let mut special_allocated: u32 = 0;
             for account in self.state.accounts.values() {
                 let position_code = self
                     .state
@@ -87,6 +96,14 @@ impl GameSession {
                         }
                         continue;
                     }
+                    // ETF 做市商与平准基金专户的初始底仓由独立配置分配，计入已分配流通盘守恒，不混入三类 NPC。
+                    AccountKind::EtfMarketMaker | AccountKind::StabilizationFund => {
+                        special_allocated =
+                            special_allocated.checked_add(quantity).ok_or_else(|| {
+                                SessionError::InvalidSave(ValidationFault::bare(1104))
+                            })?;
+                        continue;
+                    }
                 };
                 // fault1102: 初始分配账户人数（u32）溢出。
                 category.account_count = category
@@ -102,10 +119,12 @@ impl GameSession {
                     category.zero_holders += 1;
                 }
             }
-            // fault1104: 初始分配三类合计股数（u32）溢出。
+            // fault1104: 初始分配三类 NPC + 专户合计股数（u32）溢出。
             let allocated = categories
                 .iter()
-                .try_fold(0u32, |total, category| total.checked_add(category.shares))
+                .try_fold(special_allocated, |total, category| {
+                    total.checked_add(category.shares)
+                })
                 .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(1104)))?;
             let unallocated_shares = spec.float_shares.checked_sub(allocated).ok_or_else(|| {
                 // fault1105: 初始分配超过流通盘。槽0 待 C 批数值化（原文本为代码串 "{}"，spec.code.0）。
@@ -128,6 +147,7 @@ impl GameSession {
                     .expect("配置股票必须已入目录"),
                 float_shares: spec.float_shares,
                 unallocated_shares,
+                special_account_shares: special_allocated,
                 categories: categories.into(),
             });
         }

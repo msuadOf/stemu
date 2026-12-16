@@ -22,6 +22,7 @@ import { ProtocolCoordinator } from "./host/protocol-coordinator.ts";
 import { SpeedMetricsRequestGate, speedMetricsMatchesUiState } from "./host/speed";
 import { SessionControlCommands } from "./app/session-control-commands.ts";
 import { InitialAllocationSummary } from "./components/InitialAllocationSummary.tsx";
+import { EtfStabilizationStatus } from "./components/EtfStabilizationStatus.tsx";
 import { MarketMonitorPanel } from "./components/MarketMonitorPanel.tsx";
 import { formatTradingFeesSummary } from "./components/trading-fees.ts";
 import type { InitialAllocation } from "./host/initial-allocation.ts";
@@ -716,6 +717,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         {/* 行情表（AG Grid） */}
         <Card className="panel market-panel" id="section-market" tabIndex={-1} aria-label="行情列表">
           <h3 className="panel-title">行情</h3>
+          <ConnectedEtfStabilizationStatus />
           <ConnectedMarketPanel browser={securityBrowser} onSelect={selectStock} onOpen={(code) => { selectStock(code); setDesktopView("stock"); }} />
         </Card>
 
@@ -892,3 +894,24 @@ function App({ persistence, startup }: { persistence: PersistencePorts; startup:
 }
 
 export default App;
+
+function ConnectedEtfStabilizationStatus() {
+  const etfMarket = useSelector((state: RootState) => state.snapshot.snapshot?.etf_market);
+  const etfLastPrice = useSelector((state: RootState) =>
+    etfMarket !== undefined ? state.snapshot.snapshot?.markets[etfMarket.code]?.last_price : undefined,
+  );
+  const stabilizationFund = useSelector(
+    (state: RootState) => state.snapshot.snapshot?.stabilization_fund,
+  );
+  const liveEtfMarket = (() => {
+    if (etfMarket === undefined || etfLastPrice === undefined) return etfMarket;
+    const iopvCents = Number(etfMarket.iopv);
+    const priceCents = Number(etfLastPrice);
+    if (!(iopvCents > 0) || !(priceCents > 0)) return etfMarket;
+    return {
+      ...etfMarket,
+      premium_bp: Math.round(((priceCents - iopvCents) * 10_000) / iopvCents),
+    };
+  })();
+  return <EtfStabilizationStatus etfMarket={liveEtfMarket} stabilizationFund={stabilizationFund} />;
+}

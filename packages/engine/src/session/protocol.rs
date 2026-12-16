@@ -83,6 +83,10 @@ pub struct ContinuousPoint {
     #[serde(with = "super::js_safe_depth")]
     #[ts(type = "Array<[Money, number]>")]
     pub asks: Vec<(crate::Money, u64)>,
+    /// 宽基 ETF 后端实时计算的参考净值（IOPV，分）；非 ETF 证券缺席。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub iopv: Option<crate::Money>,
 }
 
 /// 一个已提交 tick 的发布帧。事件只随 `facts` 记录出现一次（架构项 #6）；

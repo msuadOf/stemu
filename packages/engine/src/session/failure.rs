@@ -651,17 +651,30 @@ impl GameSession {
         // 玩家意图路由（D2）：冻结取出→ExternalPlan 注入组 0；
         // 失败回灌（ready ingress 语义——外部队列不被失败 tick 消费）。
         let intents = self.take_runtime_player_intents();
-        if !intents.is_empty() {
+        // 宽基 ETF 做市商与平准基金专户控制器意图：同走 ExternalPlan 通道、真实撮合与守恒。
+        let special_intents = self.prepare_etf_and_stabilization_intents(driver);
+        if !intents.is_empty() || !special_intents.is_empty() {
             let uppers: Vec<i64> = {
                 let views = driver.world_public_views();
                 views.iter().map(|v| v.daily_upper_limit).collect()
             };
-            if let Err(route_err) = driver.inject_player_intents(&intents, &uppers) {
-                self.restore_runtime_player_intents(intents);
-                return Err(self.poison_runtime_step(StepFatal::InvariantViolation {
-                    location: "GameSession::step_via_runtime".to_owned(),
-                    description: route_err,
-                }));
+            if !intents.is_empty() {
+                if let Err(route_err) = driver.inject_player_intents(&intents, &uppers) {
+                    self.restore_runtime_player_intents(intents);
+                    return Err(self.poison_runtime_step(StepFatal::InvariantViolation {
+                        location: "GameSession::step_via_runtime".to_owned(),
+                        description: route_err,
+                    }));
+                }
+            }
+            if !special_intents.is_empty() {
+                if let Err(route_err) = driver.inject_player_intents(&special_intents, &uppers) {
+                    self.restore_runtime_player_intents(intents);
+                    return Err(self.poison_runtime_step(StepFatal::InvariantViolation {
+                        location: "GameSession::step_via_runtime::etf_stabilization".to_owned(),
+                        description: route_err,
+                    }));
+                }
             }
         }
         drop(route_scope);
@@ -2487,6 +2500,7 @@ impl GameSession {
 fn runtime_resting_envelope(
     account: crate::AccountId,
     config: &crate::config::GameConfig,
+    category: crate::SecurityCategory,
     stock_idx: usize,
     fact: &crate::runtime::RestingFact,
 ) -> Result<Option<crate::session::pipeline::Envelope>, String> {
@@ -2496,8 +2510,9 @@ fn runtime_resting_envelope(
         order: crate::OrderId(fact.order_serial),
         side: fact.side,
     };
-    let nominal = crate::runtime::fees::FeeQuote::nominal(
+    let nominal = crate::runtime::fees::FeeQuote::nominal_for_category(
         config,
+        category,
         fact.side,
         crate::money::Money::from_cents(fact.filled_value),
     )
@@ -2560,7 +2575,20 @@ impl GameSession {
                 let Some(&account) = snapshot.id_map.get(global) else {
                     continue;
                 };
-                match runtime_resting_envelope(account, &self.state.setup.config, stock_idx, fact) {
+                let stock_category = self
+                    .state
+                    .stocks
+                    .code(crate::StockId(u32::from(stock_idx as u16)))
+                    .and_then(|code| self.state.setup.stocks.iter().find(|s| s.code.0 == code))
+                    .map(|spec| spec.category)
+                    .unwrap_or(crate::SecurityCategory::MainBoard);
+                match runtime_resting_envelope(
+                    account,
+                    &self.state.setup.config,
+                    stock_category,
+                    stock_idx,
+                    fact,
+                ) {
                     Ok(Some(envelope)) => envelopes.push(envelope),
                     Ok(None) => {}
                     Err(description) => {

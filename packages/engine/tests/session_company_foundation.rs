@@ -62,6 +62,8 @@ fn plain_setup() -> SessionSetup {
         float_allocation: FloatAllocation::random(),
         start_date: engine::CivilDate::from_iso("2030-01-02").unwrap(),
         simulation_policy_id: engine::SIMULATION_POLICY_ID.to_owned(),
+        etf_market: None,
+        stabilization_fund: None,
         runtime_sync_policy: Default::default(),
         company_system: None,
         dividend_tax_mode: None,
@@ -255,9 +257,9 @@ mod tax_mode_stamp_tax_contract {
             CashDividendTaxMode::AShareIndividual,
         ] {
             for rate in [0.0, 0.0005, 0.001] {
-                setup(mode, rate)
-                    .validate()
-                    .unwrap_or_else(|e| panic!("税务模式 {mode:?} 应允许自定义印花税率 {rate}: {e:?}"));
+                setup(mode, rate).validate().unwrap_or_else(|e| {
+                    panic!("税务模式 {mode:?} 应允许自定义印花税率 {rate}: {e:?}")
+                });
             }
         }
     }

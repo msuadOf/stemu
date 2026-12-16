@@ -61,10 +61,12 @@ export class MarketChartProjection {
         const previousMinute = previous?.time === time ? history.at(-2) : previous;
         const previousPrice = previousMinute?.value ?? auctionPrice;
         const value = moneyToChartNumber(point.last_price) / 100;
+        const iopv = point.iopv !== undefined ? moneyToChartNumber(point.iopv) / 100 : undefined;
         const increment = Math.max(0, point.cumulative_volume - (this.continuousVolumes[code] ?? 0));
         const candle = frame.activeDailyCandles[code];
         const tradeStats = candle?.trade_stats;
         const projected = Object.freeze({ time, value,
+          ...(iopv === undefined ? {} : { iopv }),
           volume: increment + (previous?.time === time ? previous.volume ?? 0 : 0),
           buy: previousPrice === null || previousPrice === undefined || value >= previousPrice,
           ...(tradeStats === undefined || tradeStats === null ? {} : {
@@ -142,6 +144,7 @@ export class MarketChartProjection {
 
 function samePoint(previous: PricePoint | AuctionPoint | undefined, next: PricePoint | AuctionPoint): boolean {
   return previous !== undefined && previous.time === next.time && previous.value === next.value
+    && ("iopv" in previous ? previous.iopv : undefined) === ("iopv" in next ? next.iopv : undefined)
     && previous.volume === next.volume && previous.buy === next.buy
     && ("cumulativeTurnoverCents" in previous ? previous.cumulativeTurnoverCents : undefined)
       === ("cumulativeTurnoverCents" in next ? next.cumulativeTurnoverCents : undefined)

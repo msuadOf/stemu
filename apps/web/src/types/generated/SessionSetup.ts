@@ -2,12 +2,14 @@
 import type { CashDividendTaxMode } from "./CashDividendTaxMode";
 import type { CivilDate } from "./CivilDate";
 import type { CompanySystemConfig } from "./CompanySystemConfig";
+import type { EtfMarketConfig } from "./EtfMarketConfig";
 import type { FloatAllocation } from "./FloatAllocation";
 import type { GameConfig } from "./GameConfig";
 import type { Money } from "./Money";
 import type { NpcSetup } from "./NpcSetup";
 import type { ReportFrequency } from "./ReportFrequency";
 import type { RuntimeSyncPolicy } from "./RuntimeSyncPolicy";
+import type { StabilizationFundConfig } from "./StabilizationFundConfig";
 import type { StockSpec } from "./StockSpec";
 import type { StrategyParams } from "./StrategyParams";
 
@@ -102,4 +104,12 @@ export type SessionSetup = {
    * 与任何“最新默认”比对或迁移——身份不匹配的档由宿主层拒绝。
    */
   simulation_policy_id: string;
+  /**
+   * 可选宽基 ETF 与做市商配置；缺席表示关闭，与既有局和旧档完全兼容。
+   */
+  etf_market?: EtfMarketConfig;
+  /**
+   * 可选平准基金（国家队）配置；必须绑定已启用的宽基 ETF，缺席表示关闭。
+   */
+  stabilization_fund?: StabilizationFundConfig;
 };

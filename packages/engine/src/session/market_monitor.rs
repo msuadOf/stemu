@@ -94,8 +94,8 @@ pub struct MarketMonitorSnapshot {
 }
 
 fn checked_money_from_i128(cents: i128) -> Result<Money, SessionError> {
-    let value = i64::try_from(cents)
-        .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(1107)))?;
+    let value =
+        i64::try_from(cents).map_err(|_| SessionError::InvalidSave(ValidationFault::bare(1107)))?;
     Ok(Money::from_cents(value))
 }
 
@@ -156,7 +156,9 @@ impl GameSession {
                 AccountKind::Retail => Some(1usize),
                 AccountKind::Inst => Some(2usize),
                 AccountKind::Hot => Some(3usize),
-                AccountKind::IssuerRepurchase => None,
+                AccountKind::IssuerRepurchase
+                | AccountKind::EtfMarketMaker
+                | AccountKind::StabilizationFund => None,
             };
 
             for (idx, (stock_id, price)) in stock_prices.iter().enumerate() {
@@ -184,7 +186,9 @@ impl GameSession {
                     AccountKind::Hot => {
                         st.hot_shares = st.hot_shares.saturating_add(qty);
                     }
-                    AccountKind::IssuerRepurchase => {}
+                    AccountKind::IssuerRepurchase
+                    | AccountKind::EtfMarketMaker
+                    | AccountKind::StabilizationFund => {}
                 }
             }
 
@@ -337,6 +341,8 @@ mod tests {
             float_allocation: FloatAllocation::random(),
             start_date: CivilDate::from_ymd(2030, 1, 2).unwrap(),
             simulation_policy_id: "a-share-simulation".to_owned(),
+            etf_market: None,
+            stabilization_fund: None,
             runtime_sync_policy: RuntimeSyncPolicy::EveryTick,
             report_frequency: None,
             company_operations: None,
@@ -366,7 +372,11 @@ mod tests {
             monitor.empty_position_accounts + monitor.holding_accounts,
             monitor.total_accounts
         );
-        let bucket_sum: u32 = monitor.position_buckets.iter().map(|b| b.account_count).sum();
+        let bucket_sum: u32 = monitor
+            .position_buckets
+            .iter()
+            .map(|b| b.account_count)
+            .sum();
         assert_eq!(bucket_sum, monitor.total_accounts);
         assert_eq!(
             monitor.position_buckets[0].account_count,
@@ -389,6 +399,9 @@ mod tests {
             50_000
         );
         assert!(monitor.current_total_cash.cents() > 0);
-        assert_eq!(monitor.current_total_market_value, Money::from_cents(50_000 * 1000));
+        assert_eq!(
+            monitor.current_total_market_value,
+            Money::from_cents(50_000 * 1000)
+        );
     }
 }

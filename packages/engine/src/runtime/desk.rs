@@ -113,6 +113,8 @@ pub struct DeskSetup {
     pub max_order_qty_limit: u32,
     /// 市价单笔申报上限（主板 1_000_000 / 创业板 150_000）。
     pub max_order_qty_market: u32,
+    /// 是否免征卖出印花税（宽基股票型 ETF 为 true，普通股票为 false）。
+    pub stamp_tax_exempt: bool,
     /// 每交易日 tick 数。
     pub ticks_per_day: u64,
     /// 开盘集合竞价窗口 tick 数（前 2/3 申报、后 1/3 盘前；0=全天连续，测试形态）。
@@ -1835,8 +1837,13 @@ impl DeskState {
         };
         // 卖腿：名义费用 → 实收封顶分配（佣金→印花→过户费）；净得实体。
         let sell_filled_after = sell_filled_before + value;
-        let nominal_after = FeeQuote::nominal(
+        let nominal_after = FeeQuote::nominal_for_category(
             &self.config,
+            if self.setup.stamp_tax_exempt {
+                crate::SecurityCategory::BroadMarketEtf
+            } else {
+                crate::SecurityCategory::MainBoard
+            },
             Side::Sell,
             Money::from_cents(sell_filled_after),
         )
