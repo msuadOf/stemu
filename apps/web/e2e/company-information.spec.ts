@@ -175,16 +175,16 @@ test("新游戏默认 2030，拒绝无效日期并在有效日期重新创建真
   await page.getByRole("button", {name:"公司资料 F10", exact:true}).click();
   await expectPublicReportReady(page);
   await page.getByRole("button", {name:"游戏与存档"}).click();
+  await page.getByRole("button", { name: "返回启动选择", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "股票模拟游戏 · 启动选择" })).toBeVisible({ timeout: 30_000 });
   const startDate = page.getByLabel("模拟起始日期").first();
   await expect(startDate).toHaveValue("2030-01-01");
   await startDate.focus();
   await expect(startDate).toBeFocused();
-  await expect(page.locator("#section-company .company-panel")).toHaveAttribute("data-company-id", "C-600101");
   await startDate.fill("");
   await expect(startDate).toHaveValue("");
-  await page.getByRole("button", { name: "创建新游戏", exact: true }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "模拟起始日期不是有效公历日" })).toBeVisible();
-  await expect(page.locator("#section-company .company-panel")).toHaveAttribute("data-company-id", "C-600101");
+  await page.getByRole("button", { name: "启动游戏", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "模拟起始日期不是有效公历日" }).first()).toBeVisible();
   await startDate.evaluate((element) => {
     if (element.tagName !== "INPUT" || !("value" in element) || typeof element.value !== "string" || typeof element.dispatchEvent !== "function") {
       throw new Error("模拟起始日期控件不是可编辑 input");
@@ -193,12 +193,10 @@ test("新游戏默认 2030，拒绝无效日期并在有效日期重新创建真
     element.dispatchEvent(new Event("input", { bubbles: true }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  await page.getByRole("button", { name: "创建新游戏", exact: true }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "模拟起始日期不是有效公历日" })).toBeVisible();
-  await expect(page.locator("#section-company .company-panel")).toHaveAttribute("data-company-id", "C-600101");
+  await page.getByRole("button", { name: "启动游戏", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "模拟起始日期不是有效公历日" }).first()).toBeVisible();
   await startDate.fill("2031-01-01");
-  await page.getByRole("button", { name: "创建新游戏", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: "已按 2031-01-01 创建新模拟会话" })).toBeVisible();
+  await page.getByRole("button", { name: "启动游戏", exact: true }).click();
   await expectEngineReady(page);
   await page.getByRole("navigation", {name:"桌面主导航"}).getByRole("button", {name:"个股", exact:true}).click();
   await page.getByRole("button", {name:"公司资料 F10", exact:true}).click();

@@ -21,8 +21,8 @@ export interface SettingsCenterProps {
   readonly onIndicatorDataSourceChange: (source: IndicatorDataSource) => void;
   readonly showRenderFps: boolean;
   readonly onShowRenderFpsChange: (show: boolean) => void;
-  /** 新游戏 / 共享市场管理区域（由外壳按宿主类型提供）。 */
-  readonly newGame: ReactNode;
+  /** 当前局已固化的开局配置只读摘要（调整新局设置请返回启动选择界面）。 */
+  readonly currentGame: ReactNode;
   /** 运行日志、返回启动选择等会话级操作。 */
   readonly session: ReactNode;
 }
@@ -79,7 +79,7 @@ function yuanToYi(yuan: string): string {
  * 设置中心：按生效范围分组。
  * - 运行控制写入当前游戏宿主并立即生效；
  * - 显示偏好只影响本机界面；
- * - 新游戏设置只在创建新局时随 SessionSetup 固化。
+ * - 当前局配置为开局时固化的只读信息，调整新游戏设置请返回启动选择界面。
  */
 export function SettingsCenter(props: SettingsCenterProps) {
   const { user } = props;
@@ -98,8 +98,8 @@ export function SettingsCenter(props: SettingsCenterProps) {
     <SettingsGroup title="存档与数据">
       <DataManagement onSave={user.onSave} loadDisabled={user.loadDisabled} onLoad={user.onLoad} onSaveFile={user.onSaveFile} onLoadFile={user.onLoadFile} />
     </SettingsGroup>
-    <SettingsGroup title="新游戏设置" scope="new-game" description="以下选项只在点击“创建新游戏”时写入新局设置，并随存档固化；不改变当前局。" className="settings-new-game">
-      {props.newGame}
+    <SettingsGroup title="当前局配置" description="开局参数已随当前局存档固化，进入游戏后不可修改；如需调整新游戏设置并重开，请点击下方「返回启动选择」。" className="settings-current-game">
+      {props.currentGame}
     </SettingsGroup>
     <SettingsGroup title="会话与诊断" className="settings-session">
       {props.session}

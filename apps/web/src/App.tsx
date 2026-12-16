@@ -21,8 +21,6 @@ import { CompanyQueryCoordinator } from "./host/company-query-coordinator.ts";
 import { ProtocolCoordinator } from "./host/protocol-coordinator.ts";
 import { SpeedMetricsRequestGate, speedMetricsMatchesUiState } from "./host/speed";
 import { SessionControlCommands } from "./app/session-control-commands.ts";
-import { StartDateInput } from "./components/StartDateInput.tsx";
-import { FloatAllocationInput } from "./components/FloatAllocationInput.tsx";
 import { InitialAllocationSummary } from "./components/InitialAllocationSummary.tsx";
 import type { InitialAllocation } from "./host/initial-allocation.ts";
 import { FatalHostError, SpeedMetricsAlert, StartupStatus } from "./app/HostStatusViews.tsx";
@@ -96,7 +94,7 @@ import {
   TradesPanel,
   type UserPanelProps,
 } from "./app/LocalRefreshViews.tsx";
-import { NewGameAdvancedSettings, SettingsCenter } from "./app/SettingsCenter.tsx";
+import { SettingsCenter } from "./app/SettingsCenter.tsx";
 import { reportFrequencyDraftOf } from "./app/new-game-setup.ts";
 import { companyDraftOf, sanitizeCompanyDraft, type CompanyNewGameDraft } from "./config/company-default-preset.ts";
 import { undeclaredNewGameFeatures } from "./host/new-game-features.ts";
@@ -174,7 +172,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(sessionSetup));
   const [companyDraft, setCompanyDraft] = useState<CompanyNewGameDraft>(() => companyDraftOf(sessionSetup));
   const [initialAllocation, setInitialAllocation] = useState<InitialAllocation | null>(null);
-  const [startDateError, setStartDateError] = useState<string | null>(null);
+  const [, setStartDateError] = useState<string | null>(null);
   const [speedMetrics, setSpeedMetrics] = useState<SpeedMetrics | null>(null);
   const [speedMetricsError, setSpeedMetricsError] = useState<string | null>(null);
   const [speedMetricsPollingGeneration, setSpeedMetricsPollingGeneration] = useState(0);
@@ -797,18 +795,10 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             onIndicatorDataSourceChange={(value) => store.dispatch(setIndicatorDataSource(value))}
             showRenderFps={showRenderFps}
             onShowRenderFpsChange={(value) => store.dispatch(setShowRenderFps(value))}
-            newGame={startupTarget.kind === "remote" ? <section className="new-game-panel" aria-label="共享市场管理">
-            <h4>共享市场</h4>
-            <p>新建共享市场请返回启动选择，在 Server 上登录后显式创建。这里不会重开本地游戏。</p>
-            <InitialAllocationSummary allocation={initialAllocation} />
-          </section> : <section className="new-game-panel" aria-label="新游戏">
-            <h4>新游戏</h4>
-            <StartDateInput value={startDateDraft} error={startDateError} onChange={(value) => { setStartDateDraft(value); setStartDateError(null); }} />
-            <FloatAllocationInput value={floatAllocationDraft} onChange={setFloatAllocationDraft} />
-            <InitialAllocationSummary allocation={initialAllocation} />
-            <NewGameAdvancedSettings reportFrequency={reportFrequencyDraft} onReportFrequencyChange={setReportFrequencyDraft} company={companyDraft} onCompanyChange={setCompanyDraft} features={newGameFeatures} />
-            <Button onClick={handleNewGame}>创建新游戏</Button>
-          </section>}
+            currentGame={<section className="new-game-panel" aria-label={startupTarget.kind === "remote" ? "共享市场管理" : "当前局开局配置"}>
+              <p>模拟起始日期：{activeSetup.start_date} · 财报频率：{activeSetup.report_frequency === "Quarterly" ? "季度财报" : "月度财报"} · 公司系统：{activeSetup.company_system === undefined ? "关闭" : "已启用"}</p>
+              <InitialAllocationSummary allocation={initialAllocation} />
+            </section>}
             session={<><RuntimeDiagnostics /><ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} /></>}
           />
         </Card>
