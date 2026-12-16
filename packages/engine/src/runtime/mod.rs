@@ -114,7 +114,6 @@ mod drive_tests;
 mod equivalence_tests;
 pub mod fees;
 pub mod group;
-mod opening_motive;
 /// P0 预存缺陷红证：多组名册偏移（组端坐标 vs 全局投影坐标）。
 #[cfg(all(test, libos_native))]
 mod group_roster_offset_tests;
@@ -123,6 +122,7 @@ mod inline_account_tests;
 /// B2 件 2：desk 分钟K观察面语义测试（对照 18725d07 MinuteBar 基线）。
 #[cfg(all(test, libos_native))]
 mod minute_bars_tests;
+mod opening_motive;
 pub(crate) mod personal_full_validation;
 #[cfg(all(test, libos_native))]
 mod plan_identity_tests;

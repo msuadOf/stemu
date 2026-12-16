@@ -137,6 +137,14 @@ pub use accounting::{
 
 pub mod company;
 
+/// 宽基 ETF、做市商与平准基金（国家队）纯逻辑模块。
+pub mod etf;
+pub use etf::{
+    EtfConstituentWeight, EtfMarketConfig, EtfMarketMakerState, EtfMarketView,
+    StabilizationFundConfig, StabilizationFundView, StabilizationMode, StabilizationPreset,
+    StabilizationState,
+};
+
 /// 新局可选功能支持声明（宿主初始化时交给前端，用于禁用未支持的设置）。
 pub mod features;
 pub mod information;

@@ -87,6 +87,10 @@ impl GameSession {
                         }
                         continue;
                     }
+                    // ETF 做市商与平准基金专户的初始底仓由独立配置分配，不计入三类 NPC 分配统计。
+                    AccountKind::EtfMarketMaker | AccountKind::StabilizationFund => {
+                        continue;
+                    }
                 };
                 // fault1102: 初始分配账户人数（u32）溢出。
                 category.account_count = category

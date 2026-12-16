@@ -1596,10 +1596,7 @@ fn continuous_drawdown_increases_dip_buying_even_under_broad_stress() {
     let buy_count_for = |thirty_min_return: f64, five_day_return: f64| -> usize {
         // decline_fraction = 0.80 => broad_stress = true
         let scenario = BehaviorScenario::from_paths(
-            [(
-                code,
-                path(Some(thirty_min_return), Some(five_day_return)),
-            )],
+            [(code, path(Some(thirty_min_return), Some(five_day_return)))],
             0.80,
         );
         let mut buys = 0usize;
@@ -1614,7 +1611,10 @@ fn continuous_drawdown_increases_dip_buying_even_under_broad_stress() {
                 &risk,
                 &mut rng,
             );
-            if matches!(decision.action, PositionAction::TryBuy | PositionAction::Add) {
+            if matches!(
+                decision.action,
+                PositionAction::TryBuy | PositionAction::Add
+            ) {
                 buys += 1;
             }
         }

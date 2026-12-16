@@ -1,0 +1,205 @@
+//! 宽基 ETF、做市商与平准基金（国家队）纯逻辑模块。
+//!
+//! 严格遵守项目三条铁律与大 A 语义：
+//! - 金额与价格一律使用定点 `Money`（单位：分），IOPV 采用 `i128` 精确整数运算。
+//! - 所有外部配置输入经显式校验返回 `Result`，绝不静默修正或吞错。
+//! - 做市商与平准基金均作为真实现货账户走同一订单簿撮合，遵守资金与股份守恒（ADR-0024）。
+
+pub mod iopv;
+pub mod market_maker;
+pub mod stabilization;
+
+use crate::account::StockCode;
+use crate::money::Money;
+
+pub use iopv::{calculate_iopv, calculate_premium_bp, IopvConstituentInput, IopvError};
+pub use market_maker::{
+    compute_hedge_intents, compute_market_maker_quotes, EtfMarketMakerState, HedgeIntent,
+    MarketMakerQuotePlan,
+};
+pub use stabilization::{
+    evaluate_stabilization_step, StabilizationAction, StabilizationDecision, StabilizationMode,
+    StabilizationObservation, StabilizationState,
+};
+
+/// 权重基点总和：10000 bp = 100.00%。
+pub const ETF_WEIGHT_TOTAL_BP: u32 = 10_000;
+
+/// 宽基 ETF 单只成份股权重配置。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct EtfConstituentWeight {
+    /// 成份股代码（必须存在于本局股票池且不得为 ETF 自身）。
+    pub code: StockCode,
+    /// 权重（基点，10000 = 100%）。
+    pub weight_bp: u32,
+}
+
+/// 宽基 ETF 与做市商配置（开局固化，随存档保存）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct EtfMarketConfig {
+    /// 宽基 ETF 证券代码（如 `"510300"`，须在 `stocks` 中声明为 `BroadMarketEtf`）。
+    pub etf_code: StockCode,
+    /// 成份股权重表，权重之和必须严格等于 10000 bp。
+    pub constituents: Vec<EtfConstituentWeight>,
+    /// 做市商双边半点差（基点，例如 15 = 0.15%，合法域 1..=500）。
+    pub half_spread_bp: u32,
+    /// 做市商单边挂单份数（须为 100 的正整数倍）。
+    pub quote_order_qty: u32,
+    /// 库存偏离倾斜系数（基点，例如 50 = 满偏离时中价偏移 0.50%，合法域 0..=500）。
+    pub inventory_skew_bp: u32,
+    /// 是否开启成份股联动对冲（将 ETF 的净买压/卖压传导至一篮子成份股）。
+    pub hedging_enabled: bool,
+    /// 做市商专户初始现金（分，必须 > 0）。
+    pub market_maker_initial_cash: Money,
+    /// 做市商专户初始 ETF 底仓份数（须为 100 的正整数倍，且不超过 ETF 流通盘）。
+    pub market_maker_initial_etf_shares: u32,
+}
+
+/// 平准基金干预强度预设。
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, ts_rs::TS,
+)]
+#[ts(export)]
+pub enum StabilizationPreset {
+    /// 温和：较大偏离才出手，单日预算克制。
+    Mild,
+    /// 标准：均衡的逆周期托底与过热降温。
+    #[default]
+    Standard,
+    /// 强力：较早介入托底与抑涨，单日预算更充裕。
+    Strong,
+    /// 自定义参数。
+    Custom,
+}
+
+/// 平准基金（国家队）配置（开局固化，随存档保存）。
+///
+/// 绑定已启用的宽基 ETF，通过做市商成份股联动对冲将流动性传导至大盘；
+/// 严格执行非对称三态滞回状态机：暴跌托底、过热减仓、库存卖完即止、高位绝不回补。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct StabilizationFundConfig {
+    /// 操作标的（必须与已启用的 `etf_market.etf_code` 一致）。
+    pub target_code: StockCode,
+    /// 平准基金初始现金储备（分，必须 > 0）。
+    pub initial_cash: Money,
+    /// 平准基金初始 ETF 底仓份数（可为 0；非 0 时须为 100 的整数倍）。
+    pub initial_shares: u32,
+    /// 预设档位标记（用于前端展示与默认参数组）。
+    pub preset: StabilizationPreset,
+    /// 日内急跌托底阈值（负基点，如 -250 = -2.50%）。
+    pub intraday_drop_trigger_bp: i32,
+    /// 相对中期均价锚超跌托底阈值（负基点，如 -600 = -6.00%）。
+    pub anchor_drop_trigger_bp: i32,
+    /// 日内急涨降温阈值（正基点，如 +300 = +3.00%）。
+    pub intraday_surge_trigger_bp: i32,
+    /// 相对中期均价锚过热降温阈值（正基点，如 +800 = +8.00%）。
+    pub anchor_surge_trigger_bp: i32,
+    /// 滞回退出缓冲带（基点，必须 > 0 且小于触发阈值绝对值，防边界抖动）。
+    pub hysteresis_exit_bp: u32,
+    /// 单日最大干预预算占比（基点，1..=10000，相对当日可用现金/库存，防一拍打光子弹）。
+    pub max_daily_budget_bp: u32,
+    /// 降温卖出时是否启用成本保护（现价低于自身持仓均价时不砸盘卖出）。
+    pub protect_cost_on_sell: bool,
+}
+
+impl StabilizationFundConfig {
+    /// 按预设构造推荐的平准基金参数。
+    pub fn from_preset(
+        target_code: StockCode,
+        preset: StabilizationPreset,
+        initial_cash: Money,
+        initial_shares: u32,
+    ) -> Self {
+        match preset {
+            StabilizationPreset::Mild => Self {
+                target_code,
+                initial_cash,
+                initial_shares,
+                preset,
+                intraday_drop_trigger_bp: -350,
+                anchor_drop_trigger_bp: -800,
+                intraday_surge_trigger_bp: 400,
+                anchor_surge_trigger_bp: 1000,
+                hysteresis_exit_bp: 100,
+                max_daily_budget_bp: 1500,
+                protect_cost_on_sell: true,
+            },
+            StabilizationPreset::Standard | StabilizationPreset::Custom => Self {
+                target_code,
+                initial_cash,
+                initial_shares,
+                preset,
+                intraday_drop_trigger_bp: -250,
+                anchor_drop_trigger_bp: -600,
+                intraday_surge_trigger_bp: 300,
+                anchor_surge_trigger_bp: 800,
+                hysteresis_exit_bp: 80,
+                max_daily_budget_bp: 2500,
+                protect_cost_on_sell: true,
+            },
+            StabilizationPreset::Strong => Self {
+                target_code,
+                initial_cash,
+                initial_shares,
+                preset,
+                intraday_drop_trigger_bp: -150,
+                anchor_drop_trigger_bp: -400,
+                intraday_surge_trigger_bp: 220,
+                anchor_surge_trigger_bp: 600,
+                hysteresis_exit_bp: 60,
+                max_daily_budget_bp: 3500,
+                protect_cost_on_sell: true,
+            },
+        }
+    }
+}
+
+/// 快照中公开的 ETF 参考净值与做市视图。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct EtfMarketView {
+    /// ETF 证券代码。
+    pub code: StockCode,
+    /// 实时参考净值（IOPV，分）。
+    pub iopv: Money,
+    /// 当前折溢价率（基点，正=溢价，负=折价）。
+    pub premium_bp: i32,
+    /// 做市商当前 ETF 库存份数。
+    pub market_maker_inventory: u32,
+    /// 是否开启成份股联动对冲。
+    pub hedging_enabled: bool,
+}
+
+/// 快照中公开的平准基金（国家队）状态视图。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct StabilizationFundView {
+    /// 操作标的（宽基 ETF 代码）。
+    pub target_code: StockCode,
+    /// 当前运行态（观望 / 托底中 / 降温中）。
+    pub mode: StabilizationMode,
+    /// 是否处于“过热但可卖库存已空”的触顶提示状态。
+    pub inventory_exhausted: bool,
+    /// 中期锚定基准价（分）。
+    pub anchor_price: Money,
+    /// 剩余可用现金储备（分）。
+    pub cash: Money,
+    /// 当前持有总份额（份）。
+    pub shares: u32,
+    /// 当前可卖份额（已扣 T+1 锁定，份）。
+    pub sellable_shares: u32,
+    /// 持仓均价（分；空仓时为 None）。
+    #[ts(optional)]
+    pub avg_cost: Option<Money>,
+    /// 当日已执行买入额（分）。
+    pub daily_buy_amount: Money,
+    /// 当日已执行卖出额（分）。
+    pub daily_sell_amount: Money,
+    /// 累计买入额（分）。
+    pub total_buy_amount: Money,
+    /// 累计卖出额（分）。
+    pub total_sell_amount: Money,
+}

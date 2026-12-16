@@ -2,8 +2,10 @@
 import type { AccountId } from "./AccountId";
 import type { AccountSnap } from "./AccountSnap";
 import type { DailyCandle } from "./DailyCandle";
+import type { EtfMarketView } from "./EtfMarketView";
 import type { MarketSnap } from "./MarketSnap";
 import type { RuntimeMirrorOrigin } from "./RuntimeMirrorOrigin";
+import type { StabilizationFundView } from "./StabilizationFundView";
 import type { StockId } from "./StockId";
 import type { TradingPhase } from "./TradingPhase";
 
@@ -26,4 +28,12 @@ export type Snapshot = {
    * 当前交易日正在形成的日 K。
    */
   active_daily_candles: { [key in StockId]: DailyCandle };
+  /**
+   * 宽基 ETF 实时参考净值（IOPV）与做市视图（未启用时缺席）。
+   */
+  etf_market?: EtfMarketView;
+  /**
+   * 平准基金（国家队）实时运行态视图（未启用时缺席）。
+   */
+  stabilization_fund?: StabilizationFundView;
 };

@@ -1663,11 +1663,9 @@ pub async fn api_market_monitor(
             "ACTOR_GONE",
             "session actor gone",
         ),
-        Err(SendCommandError::Rejected(reason)) => api_error(
-            StatusCode::BAD_REQUEST,
-            "MARKET_MONITOR_REJECTED",
-            reason,
-        ),
+        Err(SendCommandError::Rejected(reason)) => {
+            api_error(StatusCode::BAD_REQUEST, "MARKET_MONITOR_REJECTED", reason)
+        }
         Err(SendCommandError::InvalidSpeed(_)) => {
             unreachable!("market monitor query cannot validate speed")
         }

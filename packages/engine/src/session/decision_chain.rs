@@ -489,14 +489,10 @@ pub(crate) fn decide_plan_quote(
         Side::Sell => per_share.map_or(legal_bound, |range| range.pessimistic.max(legal_bound)),
     };
     let desired_qty = match plan.direction() {
-        Side::Buy => next_routable_buy_qty_for_urgency(
-            remaining,
-            order_size,
-            urgency,
-            lot,
-            max_order_qty,
-        )
-        .unwrap_or_default(),
+        Side::Buy => {
+            next_routable_buy_qty_for_urgency(remaining, order_size, urgency, lot, max_order_qty)
+                .unwrap_or_default()
+        }
         Side::Sell => next_routable_sell_qty_for_urgency(
             remaining,
             sellable,
@@ -4688,14 +4684,7 @@ mod chain_restructure_tests {
             "拆小单后至少保留 1 手"
         );
         assert_eq!(
-            next_routable_sell_qty_for_urgency(
-                50,
-                50,
-                1_200,
-                Urgency::Patient,
-                100,
-                1_000_000
-            ),
+            next_routable_sell_qty_for_urgency(50, 50, 1_200, Urgency::Patient, 100, 1_000_000),
             Some(50),
             "清仓零股仍可一次性卖出"
         );
@@ -6265,6 +6254,8 @@ mod chain_restructure_tests {
             float_allocation: FloatAllocation::random(),
             start_date: crate::CivilDate::from_iso("2030-01-07").unwrap(),
             simulation_policy_id: SIMULATION_POLICY_ID.to_string(),
+            etf_market: None,
+            stabilization_fund: None,
             runtime_sync_policy: Default::default(),
         };
         GameSession::new(setup, 42).unwrap()

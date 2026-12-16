@@ -1242,6 +1242,7 @@ impl GameSession {
             entries: cache_entries,
         });
         let origin = self.origin_from_runtime_source(source, install_sequence, phase)?;
+        let (etf_market_view, stabilization_fund_view) = self.build_etf_and_stabilization_views();
         let snapshot = Snapshot {
             mirror_origin: origin,
             tick,
@@ -1252,6 +1253,8 @@ impl GameSession {
             accounts: account_snaps,
             daily_candles: BTreeMap::new(),
             active_daily_candles: candle_book.active().clone(),
+            etf_market: etf_market_view,
+            stabilization_fund: stabilization_fund_view,
         };
         let runtime = GameSession::public_runtime_from_prepared(&snapshot, working_orders)
             .map_err(|error| error.to_string())?;

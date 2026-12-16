@@ -2,6 +2,10 @@ import type { SessionSetup } from "../types/engine.ts";
 import type { FloatAllocation } from "../types/generated/FloatAllocation.ts";
 import type { ReportFrequencyDraft } from "../components/report-frequency.ts";
 import { applyTradingFeesDraft, type TradingFeesDraft } from "../components/trading-fees.ts";
+import {
+  applyEtfStabilizationDraft,
+  type EtfStabilizationDraft,
+} from "../components/etf-stabilization-draft.ts";
 import { applyCompanyDraft, type CompanyNewGameDraft } from "../config/company-default-preset.ts";
 import { unsupportedReason, type NewGameFeatureSupport } from "../host/new-game-features.ts";
 
@@ -10,6 +14,7 @@ export interface NewGameDrafts {
   readonly tradingFees?: TradingFeesDraft;
   readonly reportFrequency: ReportFrequencyDraft;
   readonly company: CompanyNewGameDraft;
+  readonly etfStabilization?: EtfStabilizationDraft;
   /** 宿主新局功能声明；不支持的选择在创建前显式拒绝。 */
   readonly features: NewGameFeatureSupport;
 }
@@ -32,7 +37,13 @@ export function applyNewGameDrafts(setup: SessionSetup, drafts: NewGameDrafts): 
   const withReports = drafts.reportFrequency === "Quarterly" ? next : { ...next, report_frequency: drafts.reportFrequency };
   const withCompany = applyCompanyDraft(withReports, drafts.company, drafts.features);
   const stampTaxLockedZero = drafts.company.enabled && drafts.company.taxMode === "Exempt";
-  return drafts.tradingFees === undefined ? withCompany : applyTradingFeesDraft(withCompany, drafts.tradingFees, stampTaxLockedZero);
+  const withFees =
+    drafts.tradingFees === undefined
+      ? withCompany
+      : applyTradingFeesDraft(withCompany, drafts.tradingFees, stampTaxLockedZero);
+  return drafts.etfStabilization === undefined
+    ? withFees
+    : applyEtfStabilizationDraft(withFees, drafts.etfStabilization);
 }
 
 /** 从现有局的设置读出财报频率草稿；缺席即季度默认。 */

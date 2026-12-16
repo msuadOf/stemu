@@ -115,6 +115,8 @@ pub struct DeskStockSpec {
     pub max_order_qty_limit: u32,
     /// 市价单笔上限（主板 1_000_000 / 创业板 150_000）。
     pub max_order_qty_market: u32,
+    /// 是否免征卖出印花税（宽基股票型 ETF 为 true）。
+    pub stamp_tax_exempt: bool,
     /// D3a-2：种子日 K（会话预置历史——desk 为链观察日 K 权威）。
     pub initial_daily_bars: Vec<super::type_aliases::DailyBarSeed>,
     /// D5 restore 等价：种子 tick 价格历史（restore/接管场景 desk 起步
@@ -138,6 +140,7 @@ impl DeskStockSpec {
             limit_bps: 1000,
             max_order_qty_limit: 1_000_000,
             max_order_qty_market: 1_000_000,
+            stamp_tax_exempt: false,
             initial_daily_bars: Vec::new(),
             initial_recent_prices: Vec::new(),
             initial_traded_days: 0,
@@ -1145,6 +1148,7 @@ impl World {
                 limit_bps: stock_spec.limit_bps,
                 max_order_qty_limit: stock_spec.max_order_qty_limit,
                 max_order_qty_market: stock_spec.max_order_qty_market,
+                stamp_tax_exempt: stock_spec.stamp_tax_exempt,
                 ticks_per_day,
                 auction_ticks,
                 closing_auction_ticks,
@@ -4815,6 +4819,7 @@ fn initial_start_uses_desk_history_in_chronological_order() {
             limit_bps: 1000,
             max_order_qty_limit: 1_000_000,
             max_order_qty_market: 1_000_000,
+            stamp_tax_exempt: false,
             ticks_per_day: 15_300,
             auction_ticks: 900,
             closing_auction_ticks: 180,

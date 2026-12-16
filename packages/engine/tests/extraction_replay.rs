@@ -173,6 +173,8 @@ fn replay_setup() -> SessionSetup {
         // （01-02/01-03/01-04），元旦休市与周末都不进入本场景。
         start_date: engine::CivilDate::from_iso("2030-01-02").unwrap(),
         simulation_policy_id: engine::SIMULATION_POLICY_ID.to_string(),
+        etf_market: None,
+        stabilization_fund: None,
         runtime_sync_policy: Default::default(),
     }
 }

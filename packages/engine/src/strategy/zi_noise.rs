@@ -340,7 +340,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             decision.reason,
             DecisionReason::Momentum | DecisionReason::RangeBreakout
         );
-        let limit = if let Some(estimate) = opening {
+    let limit = if let Some(estimate) = opening {
         estimate.quote(
             stock,
             decision.executable_delta_shares.signum(),
@@ -517,8 +517,8 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
         return intents;
     }
     if decision.executable_delta_shares < 0 {
-        let total_desired = u32::try_from(-i128::from(decision.executable_delta_shares))
-            .unwrap_or(u32::MAX);
+        let total_desired =
+            u32::try_from(-i128::from(decision.executable_delta_shares)).unwrap_or(u32::MAX);
         // 耐心派发拆成 1/4 小单慢慢出货；当存在盘口深度上下文时，大资金卖出严格受盘口买方深度约束，
         // 拆成连续小单温和出货，避免单笔大单猛砸造成股价大幅脉冲；开盘集合竞价沿用个人规模。
         let mut slice_cap = if opening.is_some() {

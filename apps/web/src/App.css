@@ -1181,3 +1181,66 @@
 .startup-menu .danger, .startup-menu [role="alert"] { color: var(--up-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .startup-menu summary { cursor: pointer; }
 .startup-menu .runtime-diagnostics { padding: 8px 0 0; }
+
+/* 宽基 ETF、平准基金与时间步长设置及状态栏 */
+.new-game-etf-stabilization {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.25));
+  border-radius: 6px;
+}
+.new-game-option-row {
+  margin-top: 8px;
+}
+.new-game-option-subrow {
+  margin: 6px 0 6px 20px;
+}
+.new-game-option-hint {
+  margin: 4px 0 0 20px;
+  font-size: 12px;
+  opacity: 0.78;
+}
+.etf-stabilization-banner {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.25));
+  font-size: 12px;
+}
+.etf-stabilization-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.stabilization-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+}
+.stabilization-mode-support {
+  color: #c62828;
+}
+.stabilization-mode-cooldown {
+  color: #2e7d32;
+}
+.stabilization-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px 12px;
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-subtle, rgba(128, 128, 128, 0.25));
+}
+.stabilization-details dt {
+  opacity: 0.72;
+  font-size: 11px;
+}
+.stabilization-details dd {
+  margin: 0;
+  font-weight: 600;
+}

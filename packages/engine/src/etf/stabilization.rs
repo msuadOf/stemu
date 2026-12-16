@@ -1,0 +1,424 @@
+//! 平准基金（国家队）非对称三态滞回控制器。
+//!
+//! 核心不变量（直接解决“连续涨停抽干筹码”与“高位回补接盘”悖论）：
+//! 1. **托底为主**：仅在宽基标的急跌或显著低于中期均价锚时进入 `Support` 分批买入。
+//! 2. **降温有界**：仅在宽基标的急涨或显著高于中期均价锚且存在可卖库存时进入 `CoolDown` 分批卖出；
+//!    **库存归零即自然停止卖出，绝不借券、绝不裸空**。
+//! 3. **高位绝不回补**：在 `Idle` 状态下没有任何“按目标仓位补仓”逻辑；高位卖出所得现金全部沉淀为
+//!    逆周期储备资金（Dry Powder），静待下次暴跌或深幅回调时再入场托底。
+
+use crate::money::Money;
+use crate::orderbook::Side;
+
+use super::{StabilizationFundConfig, ETF_WEIGHT_TOTAL_BP};
+
+/// 平准基金当前运行态。
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, ts_rs::TS,
+)]
+#[ts(export)]
+pub enum StabilizationMode {
+    /// 静默观望：正常波动区、高位横盘区或库存耗尽区，绝不追高回补。
+    #[default]
+    Idle,
+    /// 托底买入：市场急跌或深度超跌时分批承接。
+    Support,
+    /// 过热降温：市场过快上涨且持有可卖底仓时分批减仓。
+    CoolDown,
+}
+
+/// 平准基金运行态（写入 `SaveSlot`，保证读档确定性）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct StabilizationState {
+    /// 当前滞回状态。
+    pub mode: StabilizationMode,
+    /// 是否处于“过热但可卖库存已空”的提示标记（供 UI 显式反馈）。
+    pub inventory_exhausted: bool,
+    /// 中期滚动基准价（20 日 EMA，日终更新，单位：分）。
+    pub anchor_price: Money,
+    /// 当日开盘参考可用现金（用于计算当日最大预算上限，日初刷新）。
+    pub day_start_cash: Money,
+    /// 当日开盘参考可卖份数（用于计算当日最大卖出上限，日初刷新）。
+    pub day_start_sellable: u32,
+    /// 当日已提交/消耗买入预算（分）。
+    pub daily_buy_spent: Money,
+    /// 当日已提交卖出预估金额（分）。
+    pub daily_sell_amount: Money,
+    /// 累计已执行买入额（分，供视图展示）。
+    pub total_buy_amount: Money,
+    /// 累计已执行卖出额（分，供视图展示）。
+    pub total_sell_amount: Money,
+    /// 下单节拍冷却剩余 tick 数。
+    pub cooldown_ticks_remaining: u32,
+}
+
+impl StabilizationState {
+    /// 开局初始化平准基金状态。
+    pub fn new(initial_anchor: Money, initial_cash: Money, initial_shares: u32) -> Self {
+        Self {
+            mode: StabilizationMode::Idle,
+            inventory_exhausted: false,
+            anchor_price: initial_anchor,
+            day_start_cash: initial_cash,
+            day_start_sellable: initial_shares,
+            daily_buy_spent: Money::ZERO,
+            daily_sell_amount: Money::ZERO,
+            total_buy_amount: Money::ZERO,
+            total_sell_amount: Money::ZERO,
+            cooldown_ticks_remaining: 0,
+        }
+    }
+
+    /// 日终结算：按 20 日 EMA（α = 2 / 21 ≈ 9.52%）更新中期锚定均价，并重置当日预算计数器。
+    pub fn on_day_end(&mut self, day_close: Money, next_day_cash: Money, next_day_sellable: u32) {
+        if day_close.cents() > 0 {
+            let prev = i128::from(self.anchor_price.cents().max(1));
+            let close = i128::from(day_close.cents());
+            // EMA_new = round((prev * 19 + close * 2) / 21)
+            let next_anchor = ((prev * 19 + close * 2 + 10) / 21).max(1) as i64;
+            self.anchor_price = Money::from_cents(next_anchor);
+        }
+        self.day_start_cash = next_day_cash;
+        self.day_start_sellable = next_day_sellable;
+        self.daily_buy_spent = Money::ZERO;
+        self.daily_sell_amount = Money::ZERO;
+        self.cooldown_ticks_remaining = 0;
+        self.mode = StabilizationMode::Idle;
+        self.inventory_exhausted = false;
+    }
+}
+
+/// 平准基金单拍决策的只读观察输入。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StabilizationObservation {
+    /// 观察价（宽基 ETF 的 IOPV 或最新价，分）。
+    pub observed_price: Money,
+    /// 目标标的前收盘价（分）。
+    pub prev_close: Money,
+    /// 目标标的当日涨跌停价。
+    pub lower_limit: Money,
+    pub upper_limit: Money,
+    /// 盘口最优买一价 / 卖一价（可选）。
+    pub best_bid: Option<Money>,
+    pub best_ask: Option<Money>,
+    /// 平准基金当前可用现金（分）。
+    pub available_cash: Money,
+    /// 平准基金当前可卖份数（已扣 T+1 锁定与在途卖单）。
+    pub sellable_shares: u32,
+    /// 平准基金当前持仓均价（空仓为 None）。
+    pub avg_cost: Option<Money>,
+    /// 最小交易手数（100）。
+    pub lot_size: u32,
+    /// 下单后冷却 tick 数（根据 ticks_per_day 缩放）。
+    pub cooldown_ticks: u32,
+}
+
+/// 平准基金单拍建议动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StabilizationAction {
+    pub side: Side,
+    pub price: Money,
+    pub qty: u32,
+}
+
+/// 单拍评估结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StabilizationDecision {
+    pub next_mode: StabilizationMode,
+    pub inventory_exhausted: bool,
+    pub action: Option<StabilizationAction>,
+}
+
+fn signed_change_bp(current: Money, base: Money) -> i32 {
+    if base.cents() <= 0 {
+        return 0;
+    }
+    let diff = i128::from(current.cents()) - i128::from(base.cents());
+    let denom = i128::from(base.cents());
+    let scaled = diff * i128::from(ETF_WEIGHT_TOTAL_BP);
+    let rounded = if scaled >= 0 {
+        (scaled + denom / 2) / denom
+    } else {
+        (scaled - denom / 2) / denom
+    };
+    rounded.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+}
+
+/// 评估平准基金当前拍的状态迁移与下单动作，并推进状态机。
+pub fn evaluate_stabilization_step(
+    config: &StabilizationFundConfig,
+    state: &mut StabilizationState,
+    obs: StabilizationObservation,
+) -> StabilizationDecision {
+    let intraday_bp = signed_change_bp(obs.observed_price, obs.prev_close);
+    let anchor_bp = signed_change_bp(obs.observed_price, state.anchor_price);
+    let exit_bp = i32::try_from(config.hysteresis_exit_bp).unwrap_or(i32::MAX);
+
+    let trigger_support = intraday_bp <= config.intraday_drop_trigger_bp
+        || anchor_bp <= config.anchor_drop_trigger_bp;
+    let exit_support = intraday_bp >= config.intraday_drop_trigger_bp + exit_bp
+        && anchor_bp >= config.anchor_drop_trigger_bp + exit_bp;
+
+    let trigger_cooldown = intraday_bp >= config.intraday_surge_trigger_bp
+        || anchor_bp >= config.anchor_surge_trigger_bp;
+    let exit_cooldown = intraday_bp <= config.intraday_surge_trigger_bp - exit_bp
+        && anchor_bp <= config.anchor_surge_trigger_bp - exit_bp;
+
+    let lot = obs.lot_size.max(1);
+    let has_sellable = obs.sellable_shares >= lot;
+    let cost_ok_to_sell = !config.protect_cost_on_sell
+        || obs
+            .avg_cost
+            .is_none_or(|cost| obs.observed_price.cents() >= cost.cents());
+
+    // 1. 状态迁移（带滞回防抖）
+    let mut inventory_exhausted = false;
+    state.mode = match state.mode {
+        StabilizationMode::Idle => {
+            if trigger_support {
+                StabilizationMode::Support
+            } else if trigger_cooldown {
+                if has_sellable && cost_ok_to_sell {
+                    StabilizationMode::CoolDown
+                } else {
+                    if !has_sellable {
+                        inventory_exhausted = true;
+                    }
+                    StabilizationMode::Idle
+                }
+            } else {
+                StabilizationMode::Idle
+            }
+        }
+        StabilizationMode::Support => {
+            if exit_support {
+                StabilizationMode::Idle
+            } else {
+                StabilizationMode::Support
+            }
+        }
+        StabilizationMode::CoolDown => {
+            if exit_cooldown {
+                StabilizationMode::Idle
+            } else if !has_sellable {
+                inventory_exhausted = true;
+                StabilizationMode::Idle
+            } else if !cost_ok_to_sell {
+                StabilizationMode::Idle
+            } else {
+                StabilizationMode::CoolDown
+            }
+        }
+    };
+    state.inventory_exhausted = inventory_exhausted;
+
+    // 2. 冷却节拍检查
+    if state.cooldown_ticks_remaining > 0 {
+        state.cooldown_ticks_remaining -= 1;
+        return StabilizationDecision {
+            next_mode: state.mode,
+            inventory_exhausted: state.inventory_exhausted,
+            action: None,
+        };
+    }
+
+    // 3. 按当前状态生成限价动作（Idle 状态绝对不发买单，杜绝高位回补）
+    let action = match state.mode {
+        StabilizationMode::Idle => None,
+        StabilizationMode::Support => {
+            let daily_cap = (i128::from(state.day_start_cash.cents().max(0))
+                * i128::from(config.max_daily_budget_bp)
+                / i128::from(ETF_WEIGHT_TOTAL_BP)) as i64;
+            let remaining_daily = daily_cap.saturating_sub(state.daily_buy_spent.cents());
+            // 单拍最多动用日预算的 1/5，分批温和托底
+            let slice_budget = (daily_cap / 5)
+                .max(1)
+                .min(remaining_daily)
+                .min(obs.available_cash.cents());
+            if slice_budget <= 0 {
+                None
+            } else {
+                let raw_price = obs
+                    .best_ask
+                    .map(|ask| ask.cents().min(obs.observed_price.cents() + 2))
+                    .unwrap_or(obs.observed_price.cents());
+                let price_cents = raw_price.clamp(
+                    obs.lower_limit.cents().max(1),
+                    obs.upper_limit.cents().max(1),
+                );
+                let unit_with_fee = i128::from(price_cents) * 1005 / 1000 + 1;
+                let qty = (((i128::from(slice_budget) / unit_with_fee).min(i128::from(u32::MAX))
+                    as u32)
+                    / lot)
+                    * lot;
+                if qty >= lot {
+                    let est_spend = (i128::from(qty) * i128::from(price_cents))
+                        .min(i128::from(i64::MAX)) as i64;
+                    state.daily_buy_spent =
+                        Money::from_cents(state.daily_buy_spent.cents().saturating_add(est_spend));
+                    state.total_buy_amount =
+                        Money::from_cents(state.total_buy_amount.cents().saturating_add(est_spend));
+                    state.cooldown_ticks_remaining = obs.cooldown_ticks;
+                    Some(StabilizationAction {
+                        side: Side::Buy,
+                        price: Money::from_cents(price_cents),
+                        qty,
+                    })
+                } else {
+                    None
+                }
+            }
+        }
+        StabilizationMode::CoolDown => {
+            // 单日最多减仓当日可卖库存的 max_daily_budget_bp（防止一天砸穿盘口）
+            let daily_share_cap = ((u64::from(state.day_start_sellable.max(obs.sellable_shares))
+                * u64::from(config.max_daily_budget_bp)
+                / u64::from(ETF_WEIGHT_TOTAL_BP)) as u32)
+                .max(lot);
+            let slice_shares = (daily_share_cap / 5).max(lot).min(obs.sellable_shares);
+            let qty = (slice_shares / lot) * lot;
+            if qty >= lot {
+                let raw_price = obs
+                    .best_bid
+                    .map(|bid| bid.cents().max(obs.observed_price.cents() - 2))
+                    .unwrap_or(obs.observed_price.cents());
+                let price_cents = raw_price.clamp(
+                    obs.lower_limit.cents().max(1),
+                    obs.upper_limit.cents().max(1),
+                );
+                let est_proceeds =
+                    (i128::from(qty) * i128::from(price_cents)).min(i128::from(i64::MAX)) as i64;
+                state.daily_sell_amount =
+                    Money::from_cents(state.daily_sell_amount.cents().saturating_add(est_proceeds));
+                state.total_sell_amount =
+                    Money::from_cents(state.total_sell_amount.cents().saturating_add(est_proceeds));
+                state.cooldown_ticks_remaining = obs.cooldown_ticks;
+                Some(StabilizationAction {
+                    side: Side::Sell,
+                    price: Money::from_cents(price_cents),
+                    qty,
+                })
+            } else {
+                None
+            }
+        }
+    };
+
+    StabilizationDecision {
+        next_mode: state.mode,
+        inventory_exhausted: state.inventory_exhausted,
+        action,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::StockCode;
+    use crate::etf::StabilizationPreset;
+
+    fn sample_cfg() -> StabilizationFundConfig {
+        StabilizationFundConfig::from_preset(
+            StockCode("510300".to_string()),
+            StabilizationPreset::Standard,
+            Money::from_cents(100_000_000),
+            100_000,
+        )
+    }
+
+    fn base_obs(price: i64, prev_close: i64, cash: i64, sellable: u32) -> StabilizationObservation {
+        StabilizationObservation {
+            observed_price: Money::from_cents(price),
+            prev_close: Money::from_cents(prev_close),
+            lower_limit: Money::from_cents(prev_close * 9 / 10),
+            upper_limit: Money::from_cents(prev_close * 11 / 10),
+            best_bid: Some(Money::from_cents(price - 1)),
+            best_ask: Some(Money::from_cents(price + 1)),
+            available_cash: Money::from_cents(cash),
+            sellable_shares: sellable,
+            avg_cost: Some(Money::from_cents(400)),
+            lot_size: 100,
+            cooldown_ticks: 0,
+        }
+    }
+
+    #[test]
+    fn sharp_drop_triggers_support_buy() {
+        let cfg = sample_cfg();
+        let mut state =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, cfg.initial_shares);
+        // 日内跌 -3.0%（400 -> 388，超过 -2.5% 阈值）
+        let decision =
+            evaluate_stabilization_step(&cfg, &mut state, base_obs(388, 400, 100_000_000, 100_000));
+        assert_eq!(decision.next_mode, StabilizationMode::Support);
+        let action = decision.action.expect("急跌必须触发托底买单");
+        assert_eq!(action.side, Side::Buy);
+        assert!(action.qty >= 100 && action.qty % 100 == 0);
+    }
+
+    #[test]
+    fn sharp_surge_triggers_cooldown_sell_and_stops_cleanly_when_inventory_exhausted() {
+        let cfg = sample_cfg();
+        let mut state =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, cfg.initial_shares);
+        // 日内涨 +4.0%（400 -> 416，超过 +3.0% 阈值）且有库存 -> 降温卖出
+        let d1 =
+            evaluate_stabilization_step(&cfg, &mut state, base_obs(416, 400, 100_000_000, 100_000));
+        assert_eq!(d1.next_mode, StabilizationMode::CoolDown);
+        assert_eq!(d1.action.expect("有库存时应降温卖出").side, Side::Sell);
+
+        // 连续涨停后库存耗尽（sellable = 0） -> 必须自然停止卖出、标记 inventory_exhausted，绝不裸空
+        let d2 = evaluate_stabilization_step(&cfg, &mut state, base_obs(440, 400, 140_000_000, 0));
+        assert_eq!(d2.next_mode, StabilizationMode::Idle);
+        assert!(d2.inventory_exhausted);
+        assert!(d2.action.is_none());
+    }
+
+    #[test]
+    fn high_plateau_with_zero_inventory_never_rebuy_at_top() {
+        let cfg = sample_cfg();
+        let mut state =
+            StabilizationState::new(Money::from_cents(400), Money::from_cents(200_000_000), 0);
+        // 股价暴涨后在高位（600）横盘企稳（昨收 600、现价 598，未触发急跌）
+        state.anchor_price = Money::from_cents(580);
+        let decision =
+            evaluate_stabilization_step(&cfg, &mut state, base_obs(598, 600, 200_000_000, 0));
+        assert_eq!(decision.next_mode, StabilizationMode::Idle);
+        assert!(
+            decision.action.is_none(),
+            "高位横盘零持仓时绝不能为了恢复仓位而在高位接盘回补"
+        );
+    }
+
+    #[test]
+    fn protect_cost_prevents_selling_at_a_loss_during_rebound() {
+        let cfg = sample_cfg();
+        let mut state = StabilizationState::new(Money::from_cents(350), cfg.initial_cash, 100_000);
+        // 成本 400，跌到 350 后反弹 +4% 到 364（低于成本 400）-> 成本保护生效，不亏本砸盘
+        let decision =
+            evaluate_stabilization_step(&cfg, &mut state, base_obs(364, 350, 100_000_000, 100_000));
+        assert_eq!(decision.next_mode, StabilizationMode::Idle);
+        assert!(decision.action.is_none());
+    }
+
+    #[test]
+    fn day_end_updates_ema_anchor_and_resets_daily_counters() {
+        let mut state = StabilizationState::new(
+            Money::from_cents(400),
+            Money::from_cents(100_000_000),
+            100_000,
+        );
+        state.daily_buy_spent = Money::from_cents(5_000_000);
+        state.mode = StabilizationMode::Support;
+        state.on_day_end(
+            Money::from_cents(421),
+            Money::from_cents(95_000_000),
+            112_000,
+        );
+        // (400 * 19 + 421 * 2 + 10) / 21 = 402
+        assert_eq!(state.anchor_price, Money::from_cents(402));
+        assert_eq!(state.daily_buy_spent, Money::ZERO);
+        assert_eq!(state.mode, StabilizationMode::Idle);
+    }
+}

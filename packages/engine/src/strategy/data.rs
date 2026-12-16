@@ -135,6 +135,9 @@ pub fn decide_data(
         AccountKind::Inst => decide_inst(strategy, market, own, config),
         AccountKind::Hot => decide_hot(strategy, market, own, config),
         // 回购专户无策略侧写（不进决策装配），同玩家返回空意图。
-        AccountKind::Player | AccountKind::IssuerRepurchase => Vec::new(),
+        AccountKind::Player
+        | AccountKind::IssuerRepurchase
+        | AccountKind::EtfMarketMaker
+        | AccountKind::StabilizationFund => Vec::new(),
     }
 }

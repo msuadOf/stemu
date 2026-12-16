@@ -64,6 +64,14 @@ pub struct Snapshot {
     pub daily_candles: BTreeMap<StockId, Vec<DailyCandle>>,
     /// 当前交易日正在形成的日 K。
     pub active_daily_candles: BTreeMap<StockId, DailyCandle>,
+    /// 宽基 ETF 实时参考净值（IOPV）与做市视图（未启用时缺席）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub etf_market: Option<crate::etf::EtfMarketView>,
+    /// 平准基金（国家队）实时运行态视图（未启用时缺席）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stabilization_fund: Option<crate::etf::StabilizationFundView>,
 }
 
 /// 单次 Snapshot 构建中，由全部在簿订单派生的资源预留总额。
@@ -321,6 +329,8 @@ impl GameSession {
             // 当前交易日累计很小且是 UI 权威统计来源；成交/竞价完成等低频状态
             // 快照必须携带它，不能迫使客户端从可压缩逐笔流重算。
             active_daily_candles,
+            etf_market: self.build_etf_and_stabilization_views().0,
+            stabilization_fund: self.build_etf_and_stabilization_views().1,
         }
     }
 }

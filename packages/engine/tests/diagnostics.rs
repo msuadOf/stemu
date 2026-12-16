@@ -58,6 +58,8 @@ fn diagnostic_setup() -> SessionSetup {
         float_allocation: FloatAllocation::random(),
         start_date: engine::CivilDate::from_iso("2030-01-02").unwrap(),
         simulation_policy_id: engine::SIMULATION_POLICY_ID.to_string(),
+        etf_market: None,
+        stabilization_fund: None,
         runtime_sync_policy: Default::default(),
     }
 }

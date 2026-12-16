@@ -21,6 +21,7 @@ fn state_with_groups(
             limit_bps: 1000,
             max_order_qty_limit: 1_000_000,
             max_order_qty_market: 150_000,
+            stamp_tax_exempt: false,
             ticks_per_day,
             auction_ticks: auction,
             closing_auction_ticks: closing,

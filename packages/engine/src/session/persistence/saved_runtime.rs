@@ -562,8 +562,16 @@ impl SavedRuntimeState {
                 // nominal 自费用表重算（决定性——与 runtime_step 尾重建
                 // 同式；restore 尾的 verified_live 证明因此可建立，证明
                 // 空窗登记就此闭合）。
-                let nominal = crate::runtime::fees::FeeQuote::nominal(
+                let stock_category = session
+                    .state
+                    .stocks
+                    .code(key.stock)
+                    .and_then(|code| session.state.setup.stocks.iter().find(|s| s.code.0 == code))
+                    .map(|spec| spec.category)
+                    .unwrap_or(crate::SecurityCategory::MainBoard);
+                let nominal = crate::runtime::fees::FeeQuote::nominal_for_category(
                     &session.state.setup.config,
+                    stock_category,
                     key.side,
                     saved.filled_value,
                 )

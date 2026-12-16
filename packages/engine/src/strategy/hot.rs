@@ -1,7 +1,7 @@
 //! 游资 decide 内核（动量/反转）。
 
-use super::*;
 use super::sizing::{a_share_scaled_buy_qty, remaining_cash_after_buy};
+use super::*;
 
 /// 游资 decide 内核（动量策略）。趋势窗口以完整交易分钟计，不受宿主 tick 密度影响。
 ///
@@ -44,8 +44,8 @@ pub(super) fn decide_hot(
                 && sv.relative_volume >= (strategy.volume_confirmation * 1.5).max(1.2)
                 && sv.order_book_imbalance > 0.15;
             let (pulse_price, desired_primary) = if strong_impulse {
-                let lifted = Money::from_cents(base_ask.cents().saturating_add(2))
-                    .min(sv.max_buy_price);
+                let lifted =
+                    Money::from_cents(base_ask.cents().saturating_add(2)).min(sv.max_buy_price);
                 let qty = a_share_scaled_buy_qty(strategy.order_size, 3, 2, config.lot_size)
                     .unwrap_or(strategy.order_size);
                 (lifted, qty)
@@ -435,7 +435,10 @@ mod tests {
                     cap_price.cents() > dump_price.cents() && cap_price.cents() <= 1001,
                     "压单应挂在出货价上方压住盘口：{cap_price:?}"
                 );
-                assert_eq!(*cap_qty, 100, "压单应为整手极小单（400/6 保底 1 手 = 100 股）");
+                assert_eq!(
+                    *cap_qty, 100,
+                    "压单应为整手极小单（400/6 保底 1 手 = 100 股）"
+                );
                 assert!(
                     *dump_qty + *cap_qty <= 1_000,
                     "两笔卖单总量不得超出可卖股数"

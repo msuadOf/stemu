@@ -83,7 +83,10 @@ impl AccountBook {
                         // 接线）。除此之外的 NPC 账户必须有权威策略。
                         !matches!(
                             account.kind(),
-                            crate::AccountKind::Player | crate::AccountKind::IssuerRepurchase
+                            crate::AccountKind::Player
+                                | crate::AccountKind::IssuerRepurchase
+                                | crate::AccountKind::EtfMarketMaker
+                                | crate::AccountKind::StabilizationFund
                         ) && account.strategy().is_none()
                     })
                 })

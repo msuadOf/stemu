@@ -36,6 +36,8 @@ import type { RuntimeMirrorOrigin } from "../../types/generated/RuntimeMirrorOri
 import type { Side } from "../../types/generated/Side.ts";
 import type { StockSpec } from "../../types/generated/StockSpec.ts";
 import type { TradingPhase } from "../../types/generated/TradingPhase.ts";
+import type { EtfMarketView } from "../../types/generated/EtfMarketView.ts";
+import type { StabilizationFundView } from "../../types/generated/StabilizationFundView.ts";
 import type { PlayerWorkingOrder } from "../player-working-orders.ts";
 import { ProtocolError } from "./types.ts";
 
@@ -75,6 +77,8 @@ export type WireSnapshot = {
   readonly accounts: Readonly<Record<string, WireAccountSnap>>;
   readonly daily_candles: Readonly<Record<string, readonly DailyCandle[]>>;
   readonly active_daily_candles: Readonly<Record<string, DailyCandle>>;
+  readonly etf_market?: EtfMarketView;
+  readonly stabilization_fund?: StabilizationFundView;
 };
 
 /** wire 玩家活动委托（公共 DTO 字段，code 为数值 StockId）。 */
@@ -192,6 +196,8 @@ export type CodedSnapshot = {
   accounts: Record<string, CodedAccountSnap>;
   daily_candles: Record<string, DailyCandle[]>;
   active_daily_candles: Record<string, DailyCandle>;
+  etf_market?: EtfMarketView;
+  stabilization_fund?: StabilizationFundView;
 };
 
 /** 翻译后的玩家活动委托增量（公共 DTO 形态，code 为代码串）。 */
@@ -375,6 +381,8 @@ function translateSnapshot(snapshot: WireSnapshot, path: string): CodedSnapshot 
     // 元素数组复制为可变：CodedSnapshot.daily_candles 已为 Immer draft 放宽为可变数组。
     daily_candles: codedStockKeys(snapshot.daily_candles, `${path}.daily_candles`, (items) => [...items]),
     active_daily_candles: codedStockKeys(snapshot.active_daily_candles, `${path}.active_daily_candles`),
+    ...(snapshot.etf_market !== undefined ? { etf_market: snapshot.etf_market } : {}),
+    ...(snapshot.stabilization_fund !== undefined ? { stabilization_fund: snapshot.stabilization_fund } : {}),
   };
 }
 

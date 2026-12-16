@@ -283,6 +283,7 @@ fn order_cap_differs_by_board() {
             limit_bps: 2000,
             max_order_qty_limit: 300_000,
             max_order_qty_market: 150_000,
+            stamp_tax_exempt: false,
             initial_daily_bars: Vec::new(),
             initial_recent_prices: Vec::new(),
             initial_traded_days: 0,

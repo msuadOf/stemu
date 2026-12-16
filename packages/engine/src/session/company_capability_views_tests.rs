@@ -54,6 +54,8 @@ fn plain_setup() -> SessionSetup {
         float_allocation: FloatAllocation::random(),
         start_date: crate::CivilDate::from_iso("2030-06-03").unwrap(),
         simulation_policy_id: crate::SIMULATION_POLICY_ID.to_owned(),
+        etf_market: None,
+        stabilization_fund: None,
         runtime_sync_policy: Default::default(),
         company_system: None,
         dividend_tax_mode: None,

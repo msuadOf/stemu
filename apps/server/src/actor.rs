@@ -189,7 +189,9 @@ pub enum SessionCommand {
     },
     MarketMonitor {
         generation: u64,
-        reply: oneshot::Sender<Result<(u64, engine::session::MarketMonitorSnapshot), SendCommandError>>,
+        reply: oneshot::Sender<
+            Result<(u64, engine::session::MarketMonitorSnapshot), SendCommandError>,
+        >,
     },
     PublicBaseline {
         reply: oneshot::Sender<Result<PublicBaseline, engine::session::CompanyCatalogViewError>>,
@@ -2454,12 +2456,10 @@ impl SessionActor {
                         engine::calculate_intraday_average_from_input(&input)
                             .map_err(|e| SendCommandError::Rejected(e.to_string()))?,
                     ),
-                    HostQuery::IntradayAverageCurve(samples) => {
-                        serde_json::to_value(
-                            engine::calculate_intraday_average_curve(&samples)
-                                .map_err(|e| SendCommandError::Rejected(e.to_string()))?,
-                        )
-                    }
+                    HostQuery::IntradayAverageCurve(samples) => serde_json::to_value(
+                        engine::calculate_intraday_average_curve(&samples)
+                            .map_err(|e| SendCommandError::Rejected(e.to_string()))?,
+                    ),
                 }
                 .map_err(|e| SendCommandError::Rejected(e.to_string()))?;
                 Ok(MemberResponse::HostQuery(generation, value))
