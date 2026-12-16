@@ -76,5 +76,8 @@ test("生产 App 即使有旧编译环境变量，也先显示选择而不读取
   }));
   assert.match(html, /股票模拟游戏 · 启动选择/);
   assert.match(html, /尚未连接游戏引擎/);
+  assert.match(html, /新游戏设置/);
+  assert.match(html, /模拟起始日期/);
+  assert.match(html, /高级设置 · 季度财报（默认） · 公司系统关闭（默认）/);
   assert.doesNotMatch(html, /compiled\.example|正在加载行情引擎|开发环境变量/);
 });

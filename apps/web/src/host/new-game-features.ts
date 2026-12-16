@@ -43,6 +43,25 @@ export function undeclaredNewGameFeatures(reason: string): NewGameFeatureSupport
   return Object.fromEntries(NEW_GAME_FEATURE_KEYS.map(key => [key, { status: "unsupported", reason }])) as NewGameFeatureSupport;
 }
 
+/**
+ * 启动选择界面（尚未连接引擎宿主时）使用的当前引擎功能基线，
+ * 与 `packages/engine/src/features.rs::new_game_feature_support()` 逐字段对齐。
+ * 真正创建新局时，引擎仍会对所有选项做权威校验，不支持时显式报错。
+ */
+export const DEFAULT_STARTUP_NEW_GAME_FEATURES: NewGameFeatureSupport = {
+  company_system_simple: { status: "supported" },
+  company_system_simulation: { status: "unsupported", reason: "公司系统 Simulation 模式尚未实现" },
+  dividend_tax_flat_withholding: { status: "supported" },
+  dividend_tax_ashare_individual: { status: "supported" },
+  dividend_tax_exempt: { status: "supported" },
+  rights_offering: {
+    status: "unsupported",
+    reason: "runtime 宿主的配股结算尚未接通（需要真实账户静点），开启后首个日结会被拒绝",
+  },
+  issuer_repurchase: { status: "supported" },
+  monthly_reports: { status: "supported" },
+};
+
 /** 不支持时返回原因，支持时返回 null。 */
 export function unsupportedReason(features: NewGameFeatureSupport, key: NewGameFeatureKey): string | null {
   const feature = features[key];

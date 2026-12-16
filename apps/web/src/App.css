@@ -1152,7 +1152,7 @@
   color: var(--text);
 }
 .startup-menu > section {
-  width: min(100%, 520px);
+  width: min(100%, 600px);
   min-width: 0;
   padding: clamp(18px, 5vw, 36px);
   border: 1px solid var(--border);
@@ -1162,16 +1162,20 @@
 }
 .startup-menu h1 { margin: 0 0 24px; font-size: clamp(19px, 5vw, 25px); }
 .startup-menu h2 { margin: 0; font-size: 18px; }
+.startup-menu h3 { margin: 0 0 6px; font-size: 15px; }
 .startup-menu form { margin-bottom: 18px; }
 .startup-menu fieldset { border: 0; padding: 0; margin: 0 0 22px; }
 .startup-menu legend, .startup-menu p, .startup-menu details { color: var(--muted); line-height: 1.6; }
 .startup-menu label { display: inline-flex; align-items: center; gap: 6px; margin: 8px 18px 0 0; flex-wrap: wrap; }
 .startup-menu input[type="text"] { width: 100%; padding: 10px; margin-bottom: 14px; }
-.startup-menu .startup-slot { border-block: 1px solid var(--border); padding: 22px 0; }
+.startup-menu .startup-slot { border-block: 1px solid var(--border); padding: 22px 0; display: grid; gap: 12px; }
+.startup-menu .startup-new-game-settings { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface, var(--bg)); }
+.startup-menu .startup-new-game-hint { margin: 0; font-size: 13px; }
 .startup-menu .startup-actions { display: flex; gap: 10px; flex-wrap: wrap; }
-.startup-menu button { cursor: pointer; min-height: 42px; padding: 8px 16px; border-radius: 8px; color: var(--text); background: var(--card-bg); border: 1px solid var(--border); }
-.startup-menu button:hover { background: var(--surface-hover); }
-.startup-menu form button:first-of-type:not(.danger) { color: white; background: var(--accent); border-color: var(--accent); }
+.startup-menu button:not([role="switch"]) { cursor: pointer; min-height: 42px; padding: 8px 16px; border-radius: 8px; color: var(--text); background: var(--card-bg); border: 1px solid var(--border); }
+.startup-menu button:not([role="switch"]):hover { background: var(--surface-hover); }
+.startup-menu button.startup-primary { color: white; background: var(--accent); border-color: var(--accent); }
+.startup-menu button.startup-primary:hover { background: var(--accent); opacity: 0.92; }
 .startup-menu .danger, .startup-menu [role="alert"] { color: var(--up-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .startup-menu summary { cursor: pointer; }
 .startup-menu .runtime-diagnostics { padding: 8px 0 0; }

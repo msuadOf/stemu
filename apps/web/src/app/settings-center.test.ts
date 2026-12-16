@@ -34,7 +34,7 @@ function setup(overrides: Partial<SettingsCenterProps> = {}) {
     theme: "light", onThemeChange: (value) => calls.push(`theme:${value}`),
     indicatorDataSource: "frontend", onIndicatorDataSourceChange: (value) => calls.push(`source:${value}`),
     showRenderFps: true, onShowRenderFpsChange: (value) => calls.push(`fps:${value}`),
-    newGame: createElement("section", { "aria-label": "新游戏" }, createElement("button", { type: "button" }, "创建新游戏")),
+    currentGame: createElement("section", { "aria-label": "当前局开局配置" }, createElement("p", null, "模拟起始日期：2030-01-01")),
     session: createElement("p", null, "运行日志"),
     ...overrides,
   };
@@ -43,16 +43,17 @@ function setup(overrides: Partial<SettingsCenterProps> = {}) {
   return { view, calls };
 }
 
-test("按生效范围分组，并如实标注运行中、本机与仅新局", { timeout: 10000 }, () => {
+test("按生效范围分组，局内设置只展示当前局只读配置而不提供新游戏设置表单", { timeout: 10000 }, () => {
   const { view } = setup();
   const runtime = view.getByRole("region", { name: "运行控制" });
   assert.ok(within(runtime).getByText("运行中生效 · 写入游戏宿主"));
   assert.ok(within(runtime).getByRole("region", { name: "游戏状态" }));
   assert.ok(within(view.getByRole("region", { name: "显示偏好" })).getByText("本机显示偏好"));
-  const newGame = view.getByRole("region", { name: "新游戏设置" });
-  assert.ok(within(newGame).getByText("仅新游戏生效"));
-  assert.ok(within(newGame).getByRole("region", { name: "新游戏" }));
-  assert.ok(within(newGame).getByRole("button", { name: "创建新游戏" }));
+  const currentGame = view.getByRole("region", { name: "当前局配置" });
+  assert.ok(within(currentGame).getByText(/进入游戏后不可修改/));
+  assert.ok(within(currentGame).getByRole("region", { name: "当前局开局配置" }));
+  assert.equal(view.queryByRole("region", { name: "新游戏设置" }), null);
+  assert.equal(view.queryByRole("button", { name: "创建新游戏" }), null);
 });
 
 test("运行控制与显示偏好回调到对应入口", { timeout: 10000 }, () => {

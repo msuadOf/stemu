@@ -1,5 +1,5 @@
 import { RuntimeDiagnostics } from "./RuntimeDiagnostics.tsx";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { StartupMode } from "../host/startup-policy.ts";
 
 export interface StartupArchive {
@@ -16,9 +16,11 @@ interface StartupScreenProps {
   readonly onModeChange: (mode: StartupMode) => void;
   readonly onAddressChange: (address: string) => void;
   readonly onStart: (choice: "new" | "continue") => void;
+  /** 新游戏设置表单（本地无存档或明确选择开始新游戏时展示）。 */
+  readonly newGameSettings?: ReactNode;
 }
 
-export function StartupScreen({ archive, mode, remoteAddress, error, developmentHint, onModeChange, onAddressChange, onStart }: StartupScreenProps) {
+export function StartupScreen({ archive, mode, remoteAddress, error, developmentHint, onModeChange, onAddressChange, onStart, newGameSettings }: StartupScreenProps) {
   const [status, setStatus] = useState<"checking" | "saved" | "empty" | "deleting" | "failed">(archive ? "checking" : "empty");
   const [confirmation, setConfirmation] = useState<"new" | "delete" | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
@@ -74,20 +76,21 @@ export function StartupScreen({ archive, mode, remoteAddress, error, development
               value={remoteAddress} onChange={(event) => onAddressChange(event.currentTarget.value)}
               aria-describedby="startup-help" aria-invalid={error !== null} required />
           </label>
-          <button type="submit">启动游戏</button>
+          <button type="submit" className="startup-primary">启动游戏</button>
         </> : <div className="startup-slot">
           {status === "checking" && <p role="status">正在查找本地存档…</p>}
           {status === "deleting" && <p role="status">正在删除存档…</p>}
           {status === "empty" && <>
             <h2>开始新游戏</h2>
             <p>暂无日终存档。每个自然日结束后自动保存进度。</p>
-            <button type="submit">启动游戏</button>
+            {newGameSettings}
+            <button type="submit" className="startup-primary">启动游戏</button>
           </>}
           {(status === "saved" || status === "failed") && <>
             {confirmation === null && <>
               {status === "saved" && <><h2>本地日终存档</h2><p>从上次保存的日终继续，日内进度不保留。</p></>}
               <div className="startup-actions">
-                {status === "saved" && <button type="submit">继续游戏</button>}
+                {status === "saved" && <button type="submit" className="startup-primary">继续游戏</button>}
                 <button type="button" onClick={() => setConfirmation("new")}>开始新游戏</button>
                 {status === "saved" && <button type="button" className="danger" onClick={() => setConfirmation("delete")}>删除存档</button>}
               </div>
@@ -95,8 +98,9 @@ export function StartupScreen({ archive, mode, remoteAddress, error, development
             {confirmation !== null && <>
               <h2>{confirmation === "new" ? "开始新游戏？" : "删除本地存档？"}</h2>
               <p>{confirmation === "new" ? "新局首次日终保存成功后，将覆盖当前本地存档。此前可返回继续旧局。" : "当前本地日终存档和旧版快速存档将永久删除。已导出的文件会保留。"}</p>
+              {confirmation === "new" && newGameSettings}
               <div className="startup-actions">
-                {confirmation === "new" ? <button type="button" onClick={() => onStart("new")}>确认新开局</button>
+                {confirmation === "new" ? <button type="button" className="startup-primary" onClick={() => onStart("new")}>确认新开局</button>
                   : <button type="button" className="danger" onClick={() => void remove()}>确认删除</button>}
                 <button type="button" onClick={() => setConfirmation(null)}>取消</button>
               </div>
