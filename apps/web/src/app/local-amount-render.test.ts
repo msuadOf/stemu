@@ -41,11 +41,13 @@ const snapshot: Snapshot = {
   active_daily_candles: {},
 };
 
-function renderView(view: ReactElement, activeSnapshot = snapshot): string {
+function renderView(view: ReactElement, activeSnapshot = snapshot, trades: RootState["trades"]["items"] = [
+  { seq: 1, code: "600101", price: "1000", qty: 250, maker: "1", taker: "2" },
+]): string {
   const state: RootState = {
     ...store.getState(),
     snapshot: { snapshot: activeSnapshot, lastSeq: 1, generation: "1", playerWorkingOrders: {}, playerOrdersReady: false },
-    trades: { items: [{ seq: 1, code: "600101", price: "1000", qty: 250, maker: "1", taker: "2" }] },
+    trades: { items: trades },
   };
   const testStore = configureStore({ reducer: () => state });
   return renderToStaticMarkup(createElement(RequiredChildrenFixture<ComponentProps<typeof Provider>>, {
@@ -155,4 +157,21 @@ test("低价股票的手机列表仍显示精确两位元价格，不额外补�
   const html = renderView(createElement(views.ConnectedMarketPanel, { onSelect() {}, browser: browserFixture }), active);
   assert.match(html, /<small>8\.55<\/small>/);
   assert.doesNotMatch(html, /<small>8\.550<\/small>/);
+});
+
+test("个股逐笔只列当前股票，保留封板前成交和成交时间，全市场仍可查看其他股票", () => {
+  const trades = [
+    { seq: 3, tick: 1002, code: "600101", price: "2880", qty: 250, maker: "1", taker: "2" },
+    { seq: 2, tick: 1001, code: "600610", price: "1804", qty: 200, maker: "1", taker: "2" },
+    { seq: 1, tick: 1000, code: "600101", price: "2846", qty: 100, maker: "1", taker: "2" },
+  ];
+  const stock = renderView(createElement(views.TradesPanel, { code: "600101" }), snapshot, trades);
+  assert.match(stock, /28\.80/);
+  assert.match(stock, /28\.46/);
+  assert.match(stock, /成交时间/);
+  assert.match(stock, /09:31:42/);
+  assert.doesNotMatch(stock, /600610|18\.04/);
+  const all = renderView(createElement(views.TradesPanel), snapshot, trades);
+  assert.match(all, /600610/);
+  assert.match(all, /18\.04/);
 });

@@ -55,7 +55,7 @@ function fixture(overrides: Partial<FixturePorts> = {}) {
     connectProtocol: () => { calls.push("connect"); }, disconnectProtocol: () => { calls.push("disconnect"); },
     createHost: async () => { calls.push("create"); return host; }, checkWasmEnvironment: () => { calls.push("environment"); },
     isDocumentHidden: () => true, getQuickArchive: () => ({ load: async () => { calls.push("read"); return null; } }),
-    setActiveSetup: () => { calls.push("setup"); }, configureMarketTiming: () => { calls.push("timing"); }, setStartDateDraft: () => {}, setPriceCageEnabledDraft: () => {},
+    setActiveSetup: () => { calls.push("setup"); }, configureMarketTiming: () => { calls.push("timing"); }, setStartDateDraft: () => {},
     setFloatAllocationDraft: () => {}, setInitialAllocation: () => {},
     setDeliveryModes: () => {}, setDeliveryModeState: () => {}, setStartupProgress: () => {}, setNotice: (value) => calls.push(value), pendingSessionNoticeRef: { current: null }, setReady: () => { calls.push("ready"); },
     onSpawnFailure: () => { calls.push("spawn-failure"); },

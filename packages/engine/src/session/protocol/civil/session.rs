@@ -256,8 +256,11 @@ impl ProtocolSession {
     ) -> Result<Self, SessionError> {
         // 批 9 A5（with_compute 注入面退役）：wasm 与生产统一走
         // shared_default 内部构造。
+        // 兼容旧档的开关。复用日终快照所需的副本，让恢复后的盘口和存档使用同一规则。
+        let mut slot = slot.clone();
+        slot.setup.config.price_cage_enabled = false;
         let mut game =
-            GameSession::restore_with_compute(slot, crate::ComputeContext::shared_default()?)?;
+            GameSession::restore_with_compute(&slot, crate::ComputeContext::shared_default()?)?;
         let sessions_through_current_date =
             game.civil_clock().completed_trading_sessions_expected()?;
         let current_date_trades =
@@ -296,7 +299,7 @@ impl ProtocolSession {
         }
         // 读档继续使用当前宿主选择，不将执行拓扑写入存档。
         game.runtime_group_count = topology.group_count();
-        Ok(Self::from_game(game, Some(Arc::new(slot.clone()))))
+        Ok(Self::from_game(game, Some(Arc::new(slot))))
     }
 
     pub fn new(setup: SessionSetup, seed: u64) -> Result<Self, SessionError> {
@@ -304,10 +307,12 @@ impl ProtocolSession {
     }
 
     pub fn new_with_topology(
-        setup: SessionSetup,
+        mut setup: SessionSetup,
         seed: u64,
         topology: crate::session::HostRuntimeTopology,
     ) -> Result<Self, SessionError> {
+        // 各宿主统一取消连续竞价价格笼子，保留证券自身的涨跌停价。
+        setup.config.price_cage_enabled = false;
         let mut game =
             GameSession::new_with_compute(setup, seed, crate::ComputeContext::shared_default()?)?;
         game.runtime_group_count = topology.group_count();

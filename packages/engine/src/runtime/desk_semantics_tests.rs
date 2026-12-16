@@ -2601,3 +2601,82 @@ fn opening_self_exclusion_cannot_strand_a_crossed_third_party_ask() {
     assert!((1050..=1100).contains(&fills[0].price));
     world.shutdown().unwrap();
 }
+
+#[test]
+fn limit_bid_must_be_exhausted_before_a_lower_bid_can_trade() {
+    // 昨收 26.18 元，涨停 28.80 元。买二先到，也必须让位给涨停买一。
+    let script = |_group: GroupIdx| -> GroupScript {
+        Box::new(|tick, _| match tick {
+            1 => place_at(tick, vec![buy(0, 0, 2846, 300)]),
+            2 => place_at(tick, vec![buy(1, 0, 2880, 200), buy(2, 0, 2880, 300)]),
+            3 => place_at(tick, vec![sell(3, 0, 2600, 100), sell(4, 0, 2846, 200)]),
+            4 => place_at(tick, vec![sell(3, 0, 2600, 300)]),
+            _ => TickPlan::default(),
+        })
+    };
+    let mut spec = basic_spec(1, 1, 5, Box::new(script));
+    spec.stocks[0] = DeskStockSpec::main_board(2618);
+    spec.config = config_with_cage(false);
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .unwrap();
+    world.run_ticks(2).unwrap();
+    assert_eq!(
+        world.public_views()[0].depth_bids,
+        [(2880, 500), (2846, 300)]
+    );
+    world.run_ticks(1).unwrap();
+    let prices = |world: &World| {
+        world
+            .report_log
+            .last()
+            .unwrap()
+            .desk_trades
+            .iter()
+            .map(|fill| (fill.price, fill.qty))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(prices(&world), [(2880, 100), (2880, 100), (2880, 100)]);
+    let view = &world.public_views()[0];
+    assert_eq!(view.depth_bids, [(2880, 200), (2846, 300)]);
+    assert_eq!(view.last_price, 2880);
+    world.run_ticks(1).unwrap();
+    assert_eq!(prices(&world), [(2880, 200), (2846, 100)]);
+    assert_eq!(world.public_views()[0].depth_bids, [(2846, 200)]);
+    assert_eq!(world.public_views()[0].last_price, 2846);
+    world.shutdown().unwrap();
+}
+
+#[test]
+fn sweep_then_seal_only_allows_lower_fills_before_the_bid_rests() {
+    let script = |_group: GroupIdx| -> GroupScript {
+        Box::new(|tick, _| match tick {
+            1 => place_at(tick, vec![sell(0, 0, 2846, 100)]),
+            2 => place_at(tick, vec![buy(1, 0, 2880, 300), sell(2, 0, 2600, 100)]),
+            _ => TickPlan::default(),
+        })
+    };
+    let mut spec = basic_spec(1, 1, 3, Box::new(script));
+    spec.stocks[0] = DeskStockSpec::main_board(2618);
+    spec.config = config_with_cage(false);
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .unwrap();
+    world.run_ticks(2).unwrap();
+    let fills: Vec<_> = world
+        .report_log
+        .last()
+        .unwrap()
+        .desk_trades
+        .iter()
+        .map(|fill| (fill.price, fill.qty))
+        .collect();
+    assert_eq!(fills, [(2846, 100), (2880, 100)]);
+    assert_eq!(world.public_views()[0].depth_bids, [(2880, 100)]);
+    assert_eq!(world.public_views()[0].last_price, 2880);
+    world.shutdown().unwrap();
+}

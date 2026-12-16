@@ -5,7 +5,6 @@ import { applyCompanyDraft, type CompanyNewGameDraft } from "../config/company-d
 import { unsupportedReason, type NewGameFeatureSupport } from "../host/new-game-features.ts";
 
 export interface NewGameDrafts {
-  readonly priceCageEnabled: boolean;
   readonly floatAllocation: FloatAllocation;
   readonly reportFrequency: ReportFrequencyDraft;
   readonly company: CompanyNewGameDraft;
@@ -25,7 +24,7 @@ export function applyNewGameDrafts(setup: SessionSetup, drafts: NewGameDrafts): 
   const { report_frequency: _previous, ...rest } = setup;
   const next: SessionSetup = {
     ...rest,
-    config: { ...setup.config, price_cage_enabled: drafts.priceCageEnabled },
+    config: { ...setup.config, price_cage_enabled: false },
     float_allocation: drafts.floatAllocation,
   };
   const withReports = drafts.reportFrequency === "Quarterly" ? next : { ...next, report_frequency: drafts.reportFrequency };

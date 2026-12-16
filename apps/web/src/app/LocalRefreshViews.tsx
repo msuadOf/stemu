@@ -211,13 +211,29 @@ export function PositionsPanel({ onOpenMarket }: { onOpenMarket: () => void }) {
   </tbody></table></div></>;
 }
 
-export function TradesPanel() {
-  const trades = useSelector((state: RootState) => state.trades.items);
+export function TradesPanel({ code }: { code?: string | undefined }) {
+  const timeline = useTradingTimeline();
+  const allTrades = useSelector((state: RootState) => state.trades.items);
+  const trades = code === undefined ? allTrades : allTrades.filter(trade => trade.code === code);
   const lastCloses = useSelector(
     (state: RootState) => Object.fromEntries(Object.entries(state.snapshot.snapshot?.markets ?? {}).map(([code, market]) => [code, market.last_close])),
     (left, right) => Object.keys(left).length === Object.keys(right).length && Object.entries(left).every(([code, value]) => right[code] === value),
   );
-  return <div className="trade-feed"><table className="grid-table"><thead><tr><th>序号</th><th>代码</th><th className="num">成交价</th><th className="num">成交量（手）</th></tr></thead><tbody>{trades.length === 0 && <tr><td colSpan={4} className="empty">等待成交…</td></tr>}{trades.map((trade) => { const diff = subtractMoney(trade.price, lastCloses[trade.code] ?? trade.price); return <tr key={trade.seq}><td className="mono">{trade.seq}</td><td className="mono">{trade.code}</td><td className={`num ${colorClass(compareMoney(diff, "0"))}`}>{yuan(trade.price)}</td><td className="num">{formatSharesAsLots(trade.qty)}</td></tr>; })}</tbody></table></div>;
+  return <div className="trade-feed"><table className="grid-table">
+    <thead><tr><th>序号</th><th>成交时间</th><th>代码</th><th className="num">成交价</th><th className="num">成交量（手）</th></tr></thead>
+    <tbody>{trades.length === 0
+      ? <tr><td colSpan={5} className="empty">等待成交…</td></tr>
+      : trades.map(trade => {
+        const diff = subtractMoney(trade.price, lastCloses[trade.code] ?? trade.price);
+        return <tr key={trade.seq}>
+          <td className="mono">{trade.seq}</td>
+          <td className="mono">{timeline.tradeTime(trade.tick)}</td>
+          <td className="mono">{trade.code}</td>
+          <td className={`num ${colorClass(compareMoney(diff, "0"))}`}>{yuan(trade.price)}</td>
+          <td className="num">{formatSharesAsLots(trade.qty)}</td>
+        </tr>;
+      })}</tbody>
+  </table></div>;
 }
 
 export interface UserPanelProps { running: boolean; pauseAfterClose: boolean; pauseBeforeOpen: boolean; pausePreferencesPending: boolean; deliveryMode: DeliveryMode | null; deliveryModes: readonly DeliveryMode[]; deliveryLabels: Record<DeliveryMode, string>; onPauseAfterCloseChange: (value: boolean) => void; onPauseBeforeOpenChange: (value: boolean) => void; onDeliveryModeChange: (mode: DeliveryMode) => void; onSave: () => void; loadDisabled?: boolean; onLoad?: (() => void) | undefined; onSaveFile: () => void; onLoadFile: () => void }

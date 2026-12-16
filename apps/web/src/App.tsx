@@ -22,7 +22,6 @@ import { ProtocolCoordinator } from "./host/protocol-coordinator.ts";
 import { SpeedMetricsRequestGate, speedMetricsMatchesUiState } from "./host/speed";
 import { SessionControlCommands } from "./app/session-control-commands.ts";
 import { StartDateInput } from "./components/StartDateInput.tsx";
-import { PriceCageInput } from "./components/PriceCageInput.tsx";
 import { FloatAllocationInput } from "./components/FloatAllocationInput.tsx";
 import { InitialAllocationSummary } from "./components/InitialAllocationSummary.tsx";
 import type { InitialAllocation } from "./host/initial-allocation.ts";
@@ -171,7 +170,6 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const [error, setError] = useState<string | HostFailure | null>(null);
   const [activeSetup, setActiveSetup] = useState<SessionSetup>(sessionSetup);
   const [startDateDraft, setStartDateDraft] = useState(sessionSetup.start_date);
-  const [priceCageEnabledDraft, setPriceCageEnabledDraft] = useState(sessionSetup.config.price_cage_enabled);
   const [floatAllocationDraft, setFloatAllocationDraft] = useState(sessionSetup.float_allocation);
   const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(sessionSetup));
   const [companyDraft, setCompanyDraft] = useState<CompanyNewGameDraft>(() => companyDraftOf(sessionSetup));
@@ -460,7 +458,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     saveSelectionGenerationRef, playerOrderRefreshGateRef, hostUpdateRef, fatalHostErrorRef, stopStartupRef, returningToStartupRef,
     startupTarget, sessionSetup, speed, pauseAfterClose, pauseBeforeOpen, TRADING_E2E_MODE, pausePreferencesReady,
     malformedProtocolFixture,
-    setIndicatorCalculator, configureMarketTiming, setActiveSetup, setStartDateDraft, setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setDeliveryModes, setDeliveryModeState,
+    setIndicatorCalculator, configureMarketTiming, setActiveSetup, setStartDateDraft, setFloatAllocationDraft, setInitialAllocation, setDeliveryModes, setDeliveryModeState,
     setStartupProgress, setNotice, pendingSessionNoticeRef, setReady, setError, onSpawnFailure, setHostBaselineReady, refreshPlayerOrders, getQuickArchive, connectProtocol,
     disconnectProtocol() {
       companyCoordinatorRef.current?.dispose();
@@ -510,9 +508,9 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     isSharedMarket: startupTarget.kind === "remote", restorePolicy: startup.restorePolicy(startupTarget),
     sessionReplacementGateRef, saveSelectionGenerationRef, dayEndFileTargetRef, playerOrderRefreshGateRef,
     speedMetricsLoadInProgressRef, speedMetricsRequestGateRef, fatalHostErrorRef,
-    activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft, newGameFeatures, loadFromFile, selectDayEndFileTarget, getQuickArchive,
+    activeSetup, startDateDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft, newGameFeatures, loadFromFile, selectDayEndFileTarget, getQuickArchive,
     resetMarketHistory, configureMarketTiming, refreshPlayerOrders, clearPlayerOrders, setNotice, setError, setReady, pendingSessionNoticeRef, setSessionSetup,
-    setActiveSetup, setStartDateDraft, setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setStartDateError, setSpeedMetricsPollingGeneration,
+    setActiveSetup, setStartDateDraft, setFloatAllocationDraft, setInitialAllocation, setStartDateError, setSpeedMetricsPollingGeneration,
     setSpeedMetrics, setSpeedMetricsError });
   const { recoverFromFile, noticeSavePolicy: handleSave, load: handleLoad, selectFile: handleSaveFile,
     loadFile: handleLoadFile, newGame: handleNewGame } = saveCommands;
@@ -785,8 +783,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
 
         {/* 分时成交 */}
         <Card className="panel trades-panel" id="section-trades">
-          <h3 className="panel-title">分时成交</h3>
-          <TradesPanel />
+          <h3 className="panel-title">{desktopView === "stock" ? chartCode : "全市场"} 分时成交</h3>
+          <TradesPanel code={desktopView === "stock" ? chartCode : undefined} />
         </Card>
 
         <Card className="panel user-panel" id="section-user">
@@ -806,7 +804,6 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
           </section> : <section className="new-game-panel" aria-label="新游戏">
             <h4>新游戏</h4>
             <StartDateInput value={startDateDraft} error={startDateError} onChange={(value) => { setStartDateDraft(value); setStartDateError(null); }} />
-            <PriceCageInput enabled={priceCageEnabledDraft} onChange={setPriceCageEnabledDraft} />
             <FloatAllocationInput value={floatAllocationDraft} onChange={setFloatAllocationDraft} />
             <InitialAllocationSummary allocation={initialAllocation} />
             <NewGameAdvancedSettings reportFrequency={reportFrequencyDraft} onReportFrequencyChange={setReportFrequencyDraft} company={companyDraft} onCompanyChange={setCompanyDraft} features={newGameFeatures} />

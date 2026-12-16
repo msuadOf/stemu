@@ -92,7 +92,7 @@ export const DEFAULT_SETUP: SessionSetup = {
     stamp_tax_rate: 0.0005,
     default_limit: 0.10,
     st_limit: 0.10,
-    price_cage_enabled: true,
+    price_cage_enabled: false,
     lot_size: 100,
     starting_cash: "1000000000000",
   },
