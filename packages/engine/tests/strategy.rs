@@ -2582,12 +2582,12 @@ fn hot_pulse_cushion_and_dump_cap_prevent_empty_book_snapback_on_orderbook() {
             place(&mut down_book, 99, side, price.cents(), qty);
         }
     }
-    // 随后市场出现一笔 100 股买单：被压在 9.99 压单成交，不会直接反抽回 10.50。
+    // 随后市场出现一笔 100 股买单：被压在 10.00 上方挂单成交，不会直接反抽回 10.50。
     let follow_buy = place(&mut down_book, 20, Side::Buy, 1050, 100);
     assert_eq!(follow_buy.trades.len(), 1);
     assert_eq!(
         follow_buy.trades[0].price,
-        Money::from_cents(999),
-        "砸盘后的卖盘压单应压住后续反抽，防止直接拉回 10.50"
+        Money::from_cents(1000),
+        "温和连续小单出货后的上方卖单应压住后续反抽，防止直接拉回 10.50"
     );
 }

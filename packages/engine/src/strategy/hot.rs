@@ -107,15 +107,15 @@ pub(super) fn decide_hot(
             let strong_dump = change <= -strategy.trend_threshold * 1.5
                 && sv.relative_volume >= (strategy.volume_confirmation * 1.5).max(1.2)
                 && sv.order_book_imbalance < -0.15;
-            let (dump_price, desired_primary) = if strong_dump {
-                let pushed = Money::from_cents(base_bid.cents().saturating_sub(2))
-                    .max(sv.min_sell_price)
-                    .max(Money::from_cents(1));
-                let qty = a_share_scaled_buy_qty(strategy.order_size, 3, 2, config.lot_size)
-                    .unwrap_or(strategy.order_size);
-                (pushed, qty)
+            // 大资金游资出货拆为连续小单（1/3 基准规模）贴买一温和出货，不再放大单量并暴力下砸 2 ticks，
+            // 避免把薄盘口一脚砸穿跌停。
+            let dump_price = base_bid;
+            let desired_primary = if strong_dump {
+                a_share_scaled_buy_qty(strategy.order_size, 1, 3, config.lot_size)
+                    .unwrap_or(strategy.order_size)
             } else {
-                (base_bid, strategy.order_size)
+                a_share_scaled_buy_qty(strategy.order_size, 1, 2, config.lot_size)
+                    .unwrap_or(strategy.order_size)
             };
             // 若可卖股数大于主单需求，主单按整手卖出，留出余量挂上方压单（遵守 A 股零股规则）。
             let primary_qty = if sellable > desired_primary {
@@ -409,14 +409,18 @@ mod tests {
                     ..
                 },
             ) => {
-                assert!(
-                    dump_price.cents() < 999,
-                    "强势砸盘主单应下探吃掉下方买盘：{dump_price:?}"
+                assert_eq!(
+                    dump_price.cents(),
+                    999,
+                    "游资出货应贴买一温和卖出，不再暴力下砸 2 ticks：{dump_price:?}"
                 );
-                assert_eq!(*dump_qty, 600, "强势砸盘主单应放大至 1.5 倍（整手）");
+                assert_eq!(
+                    *dump_qty, 100,
+                    "游资出货应拆为连续小单（400/3 下取整手 = 100 股），避免单笔大单砸盘"
+                );
                 assert!(
                     cap_price.cents() > dump_price.cents() && cap_price.cents() <= 1001,
-                    "压单应挂在砸盘价上方压住盘口：{cap_price:?}"
+                    "压单应挂在出货价上方压住盘口：{cap_price:?}"
                 );
                 assert_eq!(*cap_qty, 200, "压单应为整手小单盖盘");
                 assert!(

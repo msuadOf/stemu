@@ -3341,13 +3341,22 @@ impl GroupState {
                     &mut opening_rng,
                 )
             });
-        let intents = crate::strategy::retail_position_decision_to_intents(
+        let quote_ctx = position.code.and_then(|code| {
+            let stock_pub = snapshot.stocks.get(code.0 as usize)?;
+            let bid_depth_shares = stock_pub.depth_bids.iter().map(|(_, qty)| *qty).sum();
+            Some(crate::strategy::RetailQuoteContext {
+                dispersion_seed: npc_seed ^ 0x9E37_79B9_7F4A_7C15,
+                bid_depth_shares,
+            })
+        });
+        let intents = crate::strategy::retail_position_decision_to_intents_with_context(
             &data,
             &position,
             market,
             &own,
             &self.config,
             opening,
+            quote_ctx,
         );
         let reviewed_stocks: std::collections::BTreeSet<crate::StockId> =
             position.code.iter().cloned().collect();
@@ -4488,6 +4497,26 @@ impl GroupState {
                 .get(code)
                 .copied()
                 .unwrap_or(0);
+            let is_continuous = phase_is_continuous(
+                snapshot.tick,
+                self.ticks_per_day,
+                projection.auction_ticks,
+                projection.closing_auction_ticks,
+            );
+            // 机构大资金出货时严格受盘口买方深度约束：单笔卖单不超过买方前五档总挂单量的 25%
+            // （买盘为空时收缩为 1/8 小单温和挂卖），避免单笔大单砸穿盘口产生脉冲。
+            let effective_order_size = if plan.direction() == Side::Sell && is_continuous {
+                let bid_depth: u64 = view.depth_bids.iter().map(|(_, qty)| *qty).sum();
+                let lot = self.config.lot_size;
+                let cap = if bid_depth > 0 {
+                    u32::try_from(bid_depth / 4).unwrap_or(u32::MAX).max(lot)
+                } else {
+                    (params.order_size / 8).max(lot)
+                };
+                params.order_size.min(cap)
+            } else {
+                params.order_size
+            };
             let decision = crate::session::decide_plan_quote(crate::session::PlanQuoteInputs {
                 account,
                 plan,
@@ -4508,12 +4537,7 @@ impl GroupState {
                 // 价格笼子：与 session 同判（连续相位 ∧ config 开启）——
                 // decide_quote 的笼子分支（chase 限制）需要信号（复核
                 // 发现收口：legal_bound 已含交集但信号不得丢）。
-                apply_price_cage: phase_is_continuous(
-                    snapshot.tick,
-                    self.ticks_per_day,
-                    projection.auction_ticks,
-                    projection.closing_auction_ticks,
-                ) && self.config.price_cage_enabled,
+                apply_price_cage: is_continuous && self.config.price_cage_enabled,
                 per_share: per_share.as_ref(),
                 urgency: plan.urgency(),
                 pause: crate::plans::PauseAssessment::Unavailable {
@@ -4522,7 +4546,7 @@ impl GroupState {
                         .to_owned(),
                 },
                 remaining,
-                order_size: params.order_size,
+                order_size: effective_order_size,
                 lot: self.config.lot_size,
                 max_order_qty,
                 sellable: group_account.sellable(stock_idx as StockIdx),
