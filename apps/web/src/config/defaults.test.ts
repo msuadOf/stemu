@@ -42,16 +42,17 @@ describe("game watchlist seed", () => {
     ];
 
     assert.ok(sizes.every((size) => size >= lotSize && size % lotSize === 0));
-    assert.equal(DEFAULT_SETUP.strategy_params.inst.order_size, 200_000);
-    assert.equal(DEFAULT_SETUP.strategy_params.hot.order_size, 100_000);
+    assert.equal(DEFAULT_SETUP.strategy_params.retail.order_size_mean, 2_000);
+    assert.equal(DEFAULT_SETUP.strategy_params.inst.order_size, 50_000);
+    assert.equal(DEFAULT_SETUP.strategy_params.hot.order_size, 30_000);
   });
 
-  it("uses independent retail accounts with only a handful of institutions and hot-money accounts", () => {
+  it("uses independent retail accounts with enough institutions and hot-money accounts to form healthy divergence", () => {
     assert.deepEqual(DEFAULT_SETUP.npcs, {
       retail_count: 20_000,
-      inst_count: 5,
-      hot_count: 2,
-      retail_cash_median: "20000000",
+      inst_count: 25,
+      hot_count: 6,
+      retail_cash_median: "50000000",
     });
   });
 

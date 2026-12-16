@@ -1535,3 +1535,97 @@ fn retailers_with_no_chase_do_not_ratchet_their_bid_after_each_trade() {
             if actual_code == &code && *price == engine::LimitPrice::Fixed(Money::from_cents(991))
     ));
 }
+
+#[test]
+fn continuous_rally_increases_selling_supply_monotonically_for_holders() {
+    use engine::SplitMix64;
+
+    let code = StockId(0);
+    let (own, risk) = own_and_risk(&code, 4_000, 4_000, 0.01, 0.40);
+    let mut strat = strategy();
+    strat.arrival_rate = 1.0;
+
+    let sell_count_for = |thirty_min_return: f64| -> usize {
+        let scenario =
+            BehaviorScenario::from_paths([(code, path(Some(thirty_min_return), Some(0.0)))], 0.2);
+        let mut sells = 0usize;
+        for seed in 1_u64..=400 {
+            let mut rng = SplitMix64::new(seed);
+            let decision = decide_retail_position(
+                &strat,
+                RetailStyle::Noise,
+                scenario.market(),
+                &own,
+                scenario.observations(),
+                &risk,
+                &mut rng,
+            );
+            if matches!(
+                decision.action,
+                PositionAction::Reduce | PositionAction::Exit
+            ) {
+                sells += 1;
+            }
+        }
+        sells
+    };
+
+    let flat_sells = sell_count_for(0.0);
+    let mild_rally_sells = sell_count_for(0.015);
+    let strong_rally_sells = sell_count_for(0.045);
+
+    assert!(
+        mild_rally_sells > flat_sells,
+        "温和拉升(+1.5%)应比横盘激发更多动态卖盘：flat={flat_sells}, mild={mild_rally_sells}"
+    );
+    assert!(
+        strong_rally_sells > mild_rally_sells,
+        "强势拉升(+4.5%)应比温和拉升激发更多动态卖盘：mild={mild_rally_sells}, strong={strong_rally_sells}"
+    );
+}
+
+#[test]
+fn continuous_drawdown_increases_dip_buying_even_under_broad_stress() {
+    use engine::SplitMix64;
+
+    let code = StockId(0);
+    let (own, risk) = no_position();
+    let mut strat = strategy();
+    strat.arrival_rate = 1.0;
+
+    let buy_count_for = |thirty_min_return: f64, five_day_return: f64| -> usize {
+        // decline_fraction = 0.80 => broad_stress = true
+        let scenario = BehaviorScenario::from_paths(
+            [(
+                code,
+                path(Some(thirty_min_return), Some(five_day_return)),
+            )],
+            0.80,
+        );
+        let mut buys = 0usize;
+        for seed in 1_u64..=400 {
+            let mut rng = SplitMix64::new(seed);
+            let decision = decide_retail_position(
+                &strat,
+                RetailStyle::DipBuyer,
+                scenario.market(),
+                &own,
+                scenario.observations(),
+                &risk,
+                &mut rng,
+            );
+            if matches!(decision.action, PositionAction::TryBuy | PositionAction::Add) {
+                buys += 1;
+            }
+        }
+        buys
+    };
+
+    let shallow_buys = buy_count_for(-0.01, -0.02);
+    let deep_buys = buy_count_for(-0.04, -0.22);
+
+    assert!(
+        deep_buys > shallow_buys + 30,
+        "即使大盘普跌，阶段深度回撤(-22%)仍应激发显著更高的抄底承接买盘：shallow={shallow_buys}, deep={deep_buys}"
+    );
+}

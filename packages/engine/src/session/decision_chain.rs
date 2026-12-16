@@ -462,6 +462,26 @@ pub(crate) fn decide_plan_quote(
         };
         book_top.best_bid = Some(reference);
         book_top.best_ask = Some(reference);
+    } else if phase == TradingPhase::Continuous
+        && (book_top.best_bid.is_none() != book_top.best_ask.is_none())
+    {
+        // 连续竞价单边盘口被扫空时，为缺失侧构造仅用于本计划的内部参考锚，
+        // 避免耐心/普通机构因 IncompleteBook 集体撤单观望导致买盘或卖盘长期真空。
+        let tick_cents = tick_size.cents().max(1);
+        if book_top.best_bid.is_none() {
+            let ask_anchor = book_top
+                .best_ask
+                .map(|ask| Money::from_cents(ask.cents().saturating_sub(tick_cents)))
+                .unwrap_or(price);
+            book_top.best_bid = Some(ask_anchor.min(price).clamp(band_down, band_up));
+        }
+        if book_top.best_ask.is_none() {
+            let bid_anchor = book_top
+                .best_bid
+                .map(|bid| Money::from_cents(bid.cents().saturating_add(tick_cents)))
+                .unwrap_or(price);
+            book_top.best_ask = Some(bid_anchor.max(price).clamp(band_down, band_up));
+        }
     }
     let cage_bound = apply_price_cage.then_some(legal_bound);
     let protection_limit = match plan.direction() {
@@ -6384,6 +6404,117 @@ mod chain_restructure_tests {
                 ))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn active_trader_intraday_plan_opens_normal_instead_of_urgent_limit_sweep() {
+        let code = StockId(0);
+        let profile = crate::strategy::StrategyProfile::Institution(
+            crate::strategy::InstitutionStyle::ActiveTrader,
+        );
+        let weights = crate::strategy::default_analysis_weights(&profile);
+        let analysis = crate::strategy::AnalysisProfile::new(weights, None).unwrap();
+        let mut rng = crate::session::SplitMix64::new(7);
+        let belief = BeliefBook::new(AccountId(10), profile, analysis, &mut rng);
+        let chain_params = crate::strategy::BeliefChainParams {
+            margin: 0.02,
+            order_size: 50_000,
+            position_step_bp: 1_000,
+            daily_plan_review: true,
+        };
+        let open = open_position_action(
+            OpenPositionAssessment {
+                account: AccountId(10),
+                code: &code,
+                price: Money::from_cents(1000),
+                held_qty: 0,
+                equity: Money::from_cents(100_000_000),
+                score: Some(crate::plans::SignalScore::new(5_000).unwrap()),
+                fundamental_ready: true,
+            },
+            OpenPositionPolicy {
+                belief: &belief,
+                reverse_revision_threshold_bp: 2_000,
+                chain_params: &chain_params,
+                style: Some(crate::strategy::InstitutionStyle::ActiveTrader),
+                phase_continuous: true,
+                trading_day: 0,
+                lot: 100,
+                max_holdable_shares: 1_000_000,
+            },
+            |_side, _conf, _horizon| Urgency::Urgent,
+        )
+        .expect("active trader opens intraday plan");
+
+        assert_eq!(
+            open.urgency,
+            Urgency::Normal,
+            "ActiveTrader 日内计划开仓应为 Normal 逐档报价，避免无估值直接挂涨跌停扫穿盘口"
+        );
+    }
+
+    #[test]
+    fn continuous_one_sided_empty_book_still_quotes_resting_liquidity() {
+        let code = StockId(0);
+        let config = GameConfig::proposed_defaults();
+        let mut buy_book = PlanBook::default();
+        let buy_id = buy_book
+            .create(PlanOpen {
+                account: AccountId(12),
+                code,
+                direction: Side::Buy,
+                target: PlanTarget::ShareCount(20_000),
+                opinion: PlanOpinion {
+                    signal_score_bp: 4_000,
+                    source: OpinionSource::Blended,
+                },
+                confidence_bp: 7_000,
+                urgency: Urgency::Patient,
+                horizon_trading_days: 10,
+                created_trading_day: 0,
+            })
+            .unwrap();
+        let buy_plan = buy_book.plan(buy_id).unwrap();
+
+        // 买盘全空但卖一仍在：耐心买方机构应挂出承接买单，而不是返回 IncompleteBook 罢工。
+        let decision = decide_plan_quote(PlanQuoteInputs {
+            account: AccountId(12),
+            plan: buy_plan,
+            price: Money::from_cents(1000),
+            best_bid: None,
+            best_ask: Some(Money::from_cents(1002)),
+            phase: TradingPhase::Continuous,
+            band_up: Money::from_cents(1100),
+            band_down: Money::from_cents(900),
+            legal_bound: Money::from_cents(1100),
+            apply_price_cage: false,
+            per_share: Some(&PerShareRange {
+                pessimistic: Money::from_cents(950),
+                optimistic: Money::from_cents(1080),
+            }),
+            urgency: Urgency::Patient,
+            pause: PauseAssessment::Clear,
+            remaining: 20_000,
+            order_size: 20_000,
+            lot: 100,
+            max_order_qty: 1_000_000,
+            sellable: 0,
+            active_child: None,
+            cancellable_now: true,
+            tick_size: Money::from_cents(1),
+            allocation_cash: Money::from_cents(100_000_000),
+            config: &config,
+        })
+        .expect("buy plan produces quote");
+
+        assert!(
+            matches!(
+                decision.action,
+                crate::plans::QuoteAction::Submit { price, qty }
+                    if price >= Money::from_cents(900) && price <= Money::from_cents(1001) && qty > 0
+            ),
+            "买盘单边为空时耐心买方机构应挂出承接买单，实际={decision:?}"
         );
     }
 }

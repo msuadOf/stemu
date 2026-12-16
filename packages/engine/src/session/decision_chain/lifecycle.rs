@@ -130,7 +130,13 @@ pub(crate) fn open_position_action(
         },
         created_trading_day: trading_day,
     };
-    open.urgency = initial_urgency(direction, open.confidence_bp, open.horizon_trading_days);
+    // 日内活跃机构（ActiveTrader）的 horizon=1 是其正常日内周期，不是跨日计划的到期强平；
+    // 开仓保持 Normal 逐档吃单，避免关闭价格笼子时无估值账户一开仓就以涨跌停价扫穿盘口。
+    open.urgency = if intraday {
+        Urgency::Normal
+    } else {
+        initial_urgency(direction, open.confidence_bp, open.horizon_trading_days)
+    };
     Some(open)
 }
 
