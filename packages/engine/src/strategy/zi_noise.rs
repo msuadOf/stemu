@@ -378,12 +378,20 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                     .clamp(stock.min_sell_price, stock.max_buy_price)
                     .max(Money::from_cents(1))
             }
-        } else if is_urgent_sell || tier < 0.30 {
-            stock
-                .best_bid
-                .unwrap_or_else(|| Money::from_cents(last.saturating_sub(1)))
-                .clamp(stock.min_sell_price, stock.daily_upper_limit)
-                .max(Money::from_cents(1))
+        } else if (is_urgent_sell && tier < 0.35) || (!is_urgent_sell && tier < 0.30) {
+            if ctx.bid_depth_shares == 0 {
+                // 买盘为空时不再往跌停价砸单，转为挂在现价上方 1~5 ticks 等待买盘恢复。
+                let ticks = 1 + (spread_u * 5.0).floor() as i64;
+                Money::from_cents(last.saturating_add(ticks))
+                    .clamp(stock.min_sell_price, stock.daily_upper_limit)
+                    .max(Money::from_cents(1))
+            } else {
+                stock
+                    .best_bid
+                    .unwrap_or_else(|| Money::from_cents(last.saturating_sub(1)))
+                    .clamp(stock.min_sell_price, stock.daily_upper_limit)
+                    .max(Money::from_cents(1))
+            }
         } else if tier < 0.74 {
             let anchor = stock.best_ask.map_or(last, |a| a.cents());
             let ticks = (spread_u * 11.0).floor() as i64;
@@ -528,11 +536,15 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             strategy.order_size_mean
         };
         if let Some(ctx) = quote_ctx {
-            if opening.is_none() && ctx.bid_depth_shares > 0 {
-                // 单笔出货不超过买方前五档总挂单量的 20%（至少 1 手），防止砸穿盘口。
-                let depth_cap = u32::try_from(ctx.bid_depth_shares / 5)
-                    .unwrap_or(u32::MAX)
-                    .max(config.lot_size);
+            if opening.is_none() {
+                // 单笔出货不超过买方前五档总挂单量的 12.5%（买盘为空时收缩为 1 手），拆成连续小单防止砸穿盘口。
+                let depth_cap = if ctx.bid_depth_shares > 0 {
+                    u32::try_from(ctx.bid_depth_shares / 8)
+                        .unwrap_or(u32::MAX)
+                        .max(config.lot_size)
+                } else {
+                    config.lot_size
+                };
                 slice_cap = slice_cap.min(depth_cap);
             }
         }
@@ -556,10 +568,12 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             price: LimitPrice::Fixed(limit),
             qty,
         }];
-        // 连续竞价急迫砸盘且仍有剩余目标和可卖余量时，在砸盘价上方挂一笔小卖单压盘，防止卖盘空虚快速反抽。
+        // 连续竞价（仅在无分层上下文的旧路径下）急迫砸盘时挂压单；真实盘口分层模式下不再额外叠加压单，
+        // 避免数百散户同时触发止损时在跌停+1分堆出万手封单铁墙。
         let remaining_target = total_desired.saturating_sub(qty);
         let remaining_sellable = sellable.saturating_sub(qty);
         if opening.is_none()
+            && quote_ctx.is_none()
             && is_urgent_sell
             && remaining_target > 0
             && remaining_sellable > 0

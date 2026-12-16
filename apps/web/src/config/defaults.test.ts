@@ -52,7 +52,7 @@ describe("game watchlist seed", () => {
       retail_count: 20_000,
       inst_count: 25,
       hot_count: 6,
-      retail_cash_median: "50000000",
+      retail_cash_median: "200000000",
     });
   });
 
