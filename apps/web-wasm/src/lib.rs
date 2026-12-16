@@ -793,6 +793,14 @@ pub fn initial_allocation(handle: u32) -> Result<JsValue, JsValue> {
 }
 
 #[wasm_bindgen]
+pub fn market_monitor(handle: u32) -> Result<JsValue, JsValue> {
+    with_session(handle, |session| {
+        let monitor = session.market_monitor().map_err(session_error_to_js)?;
+        public_dto_to_js(&monitor)
+    })
+}
+
+#[wasm_bindgen]
 pub fn calculate_indicators(prices: Vec<f64>, candles: JsValue) -> Result<JsValue, JsValue> {
     let candles: Vec<engine::indicators::OhlcBar> = serde_wasm_bindgen::from_value(candles)?;
     let indicators = engine::indicators::calculate_indicators(&prices, &candles, None)

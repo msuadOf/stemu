@@ -20,6 +20,10 @@ struct ProtocolState {
     committed_runtime: Option<super::super::PublicRuntimeState>,
     published_runtime: RefCell<Option<super::super::PublicRuntimeState>>,
     pending_save_candidates: RefCell<BTreeMap<u64, Arc<crate::SaveSlot>>>,
+    /// 本局开局时的全市场初始总现金（读档恢复为 None，绝不编造）。
+    initial_total_cash: Option<crate::Money>,
+    /// 每日更新一次的市场监控快照缓存（开局/恢复基线 + 每日日终刷新，盘中查询 O(1)）。
+    market_monitor: Arc<crate::session::MarketMonitorSnapshot>,
 }
 
 impl ProtocolState {
@@ -41,6 +45,8 @@ impl ProtocolState {
             committed_runtime: self.committed_runtime.clone(),
             published_runtime: RefCell::new(self.published_runtime.borrow().clone()),
             pending_save_candidates: RefCell::new(self.pending_save_candidates.borrow().clone()),
+            initial_total_cash: self.initial_total_cash,
+            market_monitor: Arc::clone(&self.market_monitor),
         })
     }
 }
@@ -372,6 +378,15 @@ impl ProtocolSession {
         if let Some(index) = game.current_session_event_index() {
             fact_cursor.restore_session_index(game.tick(), game.seq(), index);
         }
+        let is_fresh = day_end_save.is_none() && game.tick() == 0;
+        let baseline = game
+            .compute_market_monitor(None, crate::session::MarketMonitorPhase::InitialBaseline)
+            .expect("已验证会话的市场监控基线必须可计算");
+        let initial_total_cash = is_fresh.then_some(baseline.current_total_cash);
+        let market_monitor = Arc::new(crate::session::MarketMonitorSnapshot {
+            initial_total_cash,
+            ..baseline
+        });
         Self {
             state: ProtocolState {
                 game,
@@ -382,6 +397,8 @@ impl ProtocolSession {
                 committed_runtime: None,
                 published_runtime: RefCell::new(None),
                 pending_save_candidates: RefCell::new(BTreeMap::new()),
+                initial_total_cash,
+                market_monitor,
             },
             #[cfg(test)]
             malformed_frame: false,
@@ -420,6 +437,12 @@ impl ProtocolSession {
                 // fault3015: 尚未完成首次自然日日结，没有可用日终存档。
                 SessionError::InvalidSave(ValidationFault::bare(3015))
             })
+    }
+
+    /// 返回最近一次更新（开局/恢复基线或最近一次自然日日终）的市场监控快照。
+    pub fn market_monitor(&self) -> Result<crate::session::MarketMonitorSnapshot, SessionError> {
+        self.state.game.require_healthy()?;
+        Ok((*self.state.market_monitor).clone())
     }
 
     /// 显式同步后返回当前 Snapshot；不构造市场 TickFrame。
@@ -708,6 +731,15 @@ impl ProtocolSession {
         }
         self.state.archived_day_end = None;
         self.state.day_end_save = Some(save);
+        self.state.market_monitor = Arc::new(
+            self.state
+                .game
+                .compute_market_monitor(
+                    self.state.initial_total_cash,
+                    crate::session::MarketMonitorPhase::DayEnd,
+                )
+                .expect("已提交日终状态的市场监控快照必须可计算"),
+        );
         if self.state.game.archive_terminal_plans {
             self.state.game.state.plans.retire_archived_plans();
         }

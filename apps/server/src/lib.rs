@@ -105,6 +105,7 @@ fn app_router_with_state(state: AppState) -> Router {
             "/api/initial-allocation",
             get(routes::api_initial_allocation),
         )
+        .route("/api/market-monitor", get(routes::api_market_monitor))
         .route("/api/host-capabilities", get(routes::api_host_capabilities))
         .route("/api/indicators", post(routes::api_calculate_indicators))
         .route("/api/host-query", post(routes::api_host_query))

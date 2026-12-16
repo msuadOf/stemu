@@ -12,6 +12,7 @@ import type { PausePreferences } from "../types/generated/PausePreferences.ts";
 import type { PlayerWorkingOrder } from "./player-working-orders.ts";
 import type { IndicatorInput, IndicatorResults } from "../components/indicator-results.ts";
 import type { InitialAllocation } from "./initial-allocation.ts";
+import type { MarketMonitorSnapshot } from "./market-monitor.ts";
 import type { MarketHistoryRequest, MarketHistoryPage } from "./market-history.ts";
 import type { CurrentMinuteHistoryRequest, CurrentMinuteHistoryResponse } from "./current-minute-history.ts";
 import type { PersonalTradeHistoryRequest, PersonalTradeHistoryPage } from "./personal-trade-history.ts";
@@ -133,6 +134,8 @@ export interface EngineHost {
   playerWorkingOrders(): Promise<readonly PlayerWorkingOrder[]>;
   queryStockHistory(code: StockCode): Promise<HistoricalStockData>;
   initialAllocation(): Promise<InitialAllocation>;
+  /** 每日更新一次的市场内部状态监控快照（全市场资金、空仓人数、持仓分布与分股持仓）。 */
+  marketMonitor?(): Promise<MarketMonitorSnapshot>;
   calculateIndicators(input: IndicatorInput): Promise<IndicatorResults>;
   /** W3 查询面（本地 WASM 宿主实装；Tauri/远程宿主在对应通道批次前显式抛错，不静默回退）。 */
   queryMarketHistory(request: MarketHistoryRequest): Promise<MarketHistoryPage>;

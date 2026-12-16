@@ -38,6 +38,7 @@ type WasmTransportExtensions = Omit<typeof import("../../wasm-pkg/web_wasm.js"),
   readonly player_working_orders?: (handle: number) => unknown;
   readonly query_stock_history?: (handle: number, code: number) => unknown;
   readonly initial_allocation?: (handle: number) => unknown;
+  readonly market_monitor?: (handle: number) => unknown;
   readonly company_read_query?: (handle: number, query: unknown) => unknown;
   readonly propose_player_company_action?: (handle: number, proposal: unknown) => unknown;
   readonly enqueue_report_correction?: (handle: number, request: unknown) => unknown;
@@ -991,6 +992,14 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
           const queryAllocation = transportExtensions(wasm).initial_allocation;
           if (queryAllocation === undefined) throw new Error("当前 WASM bindings 不支持初始分配查询，请重建 bindings");
           ctx.postMessage({ type: "initialAllocation", requestId: message.requestId, generation: requestedGeneration, data: queryAllocation(session) });
+          return;
+        }
+        case "marketMonitor": {
+          const requestedGeneration = slot.requireGeneration(message.generation);
+          const [session, wasm] = slot.requireHandle();
+          const queryMonitor = transportExtensions(wasm).market_monitor;
+          if (queryMonitor === undefined) throw new Error("当前 WASM bindings 不支持市场监控查询，请重建 bindings");
+          ctx.postMessage({ type: "marketMonitor", requestId: message.requestId, generation: requestedGeneration, data: queryMonitor(session) });
           return;
         }
         case "npcDecisionTrace": {

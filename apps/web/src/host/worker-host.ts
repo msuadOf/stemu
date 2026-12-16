@@ -46,6 +46,7 @@ import { WorkerRequestScope } from "./worker-request.ts";
 import { createEngineControlClient, type EngineBusinessPort } from "./engine-control-client.ts";
 import { parseHistoricalStockData } from "./stock-history.ts";
 import { parseInitialAllocation } from "./initial-allocation.ts";
+import { parseMarketMonitor } from "./market-monitor.ts";
 import { WasmHostInitializationError } from "./wasm-host-initialization-error.ts";
 import type { WasmLifecycleObservation } from "./wasm-lifecycle-observation.ts";
 import { InitializationDeadline } from "./initialization-deadline.ts";
@@ -1085,6 +1086,14 @@ export async function createWorkerHost(
           const response = await requests.request({ type: "initialAllocation", requestId: requests.nextRequestId(), generation: queryGeneration }, "initialAllocation");
           if (disposed || closing || currentGeneration !== queryGeneration || baselineEpoch !== queryEpoch) throw new Error("Worker 初始分配响应属于已过期会话 generation");
           return parseInitialAllocation(response.data, cachedBaseline.stockCatalog.map(stock => stock.code), cachedBaseline.catalogResolver);
+        },
+        async marketMonitor() {
+          if (cachedBaseline === null) throw new Error("Worker 基线尚未就绪，不能查询市场监控");
+          const queryGeneration = currentGeneration;
+          const queryEpoch = baselineEpoch;
+          const response = await requests.request({ type: "marketMonitor", requestId: requests.nextRequestId(), generation: queryGeneration }, "marketMonitor");
+          if (disposed || closing || currentGeneration !== queryGeneration || baselineEpoch !== queryEpoch) throw new Error("Worker 市场监控响应属于已过期会话 generation");
+          return parseMarketMonitor(response.data, cachedBaseline.catalogResolver);
         },
         async npcDecisionTrace(account: number): Promise<readonly NpcDecisionTraceRecord[]> {
           if (!npcDecisionDiagnostics) throw new Error("当前 WASM 后端未协商启用 NPC 决策诊断");

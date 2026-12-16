@@ -22,8 +22,10 @@ import { ProtocolCoordinator } from "./host/protocol-coordinator.ts";
 import { SpeedMetricsRequestGate, speedMetricsMatchesUiState } from "./host/speed";
 import { SessionControlCommands } from "./app/session-control-commands.ts";
 import { InitialAllocationSummary } from "./components/InitialAllocationSummary.tsx";
+import { MarketMonitorPanel } from "./components/MarketMonitorPanel.tsx";
 import { formatTradingFeesSummary } from "./components/trading-fees.ts";
 import type { InitialAllocation } from "./host/initial-allocation.ts";
+import type { MarketMonitorSnapshot } from "./host/market-monitor.ts";
 import { FatalHostError, SpeedMetricsAlert, StartupStatus } from "./app/HostStatusViews.tsx";
 import type { DesktopView } from "./app/DesktopTerminal.tsx";
 import { WorkspaceGrid } from "./app/WorkspaceGrid.tsx";
@@ -142,6 +144,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const canControlMarket = startupTarget.kind !== "remote" || startupTarget.market?.context.can_control === true;
   const hasSnapshot = useSelector((s: RootState) => s.snapshot.snapshot !== null);
   const snapshotGeneration = useSelector((state: RootState) => state.snapshot.generation);
+  const currentTradingDay = useSelector((state: RootState) => state.snapshot.snapshot?.day ?? null);
   const readPlayerAccount = () => store.getState().snapshot.snapshot?.accounts[PLAYER_ACCOUNT_KEY] ?? null;
   const speed = useSelector((s: RootState) => s.settings.speed);
   const running = useSelector((s: RootState) => s.settings.running);
@@ -173,6 +176,32 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(sessionSetup));
   const [companyDraft, setCompanyDraft] = useState<CompanyNewGameDraft>(() => companyDraftOf(sessionSetup));
   const [initialAllocation, setInitialAllocation] = useState<InitialAllocation | null>(null);
+  const [marketMonitor, setMarketMonitor] = useState<MarketMonitorSnapshot | null>(null);
+  const [marketMonitorLoading, setMarketMonitorLoading] = useState(false);
+  const [marketMonitorError, setMarketMonitorError] = useState<string | null>(null);
+  const refreshMarketMonitor = useCallback(() => {
+    const query = hostRef.current?.marketMonitor;
+    if (query === undefined) {
+      setMarketMonitorError("当前宿主不支持市场监控查询");
+      return;
+    }
+    setMarketMonitorLoading(true);
+    setMarketMonitorError(null);
+    void query()
+      .then((snapshot) => {
+        setMarketMonitor(snapshot);
+      })
+      .catch((monitorFailure: unknown) => {
+        setMarketMonitorError(monitorFailure instanceof Error ? monitorFailure.message : String(monitorFailure));
+      })
+      .finally(() => {
+        setMarketMonitorLoading(false);
+      });
+  }, [hostRef]);
+  useEffect(() => {
+    if (!hostBaselineReady) return;
+    refreshMarketMonitor();
+  }, [hostBaselineReady, snapshotGeneration, currentTradingDay, refreshMarketMonitor]);
   const [, setStartDateError] = useState<string | null>(null);
   const [speedMetrics, setSpeedMetrics] = useState<SpeedMetrics | null>(null);
   const [speedMetricsError, setSpeedMetricsError] = useState<string | null>(null);
@@ -800,6 +829,12 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
               <p>模拟起始日期：{activeSetup.start_date} · 财报频率：{activeSetup.report_frequency === "Quarterly" ? "季度财报" : "月度财报"} · 公司系统：{activeSetup.company_system === undefined ? "关闭" : "已启用"}</p>
               <p>交易税费：{formatTradingFeesSummary(activeSetup.config)}</p>
               <InitialAllocationSummary allocation={initialAllocation} />
+              <MarketMonitorPanel
+                snapshot={marketMonitor}
+                loading={marketMonitorLoading}
+                error={marketMonitorError}
+                onRefresh={refreshMarketMonitor}
+              />
             </section>}
             session={<><RuntimeDiagnostics /><ReturnToStartupControl onSelectHost={onSelectHost} stopSession={stopStartupRef.current} error={startupReturnError} /></>}
           />

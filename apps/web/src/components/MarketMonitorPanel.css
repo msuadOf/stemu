@@ -1,0 +1,159 @@
+.market-monitor-panel {
+  margin-top: var(--space-3, 12px);
+  border: 1px solid var(--color-border, #d8dee6);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--color-surface, #ffffff);
+}
+.market-monitor-panel > summary {
+  min-height: var(--control-h-md, 36px);
+  padding: 10px var(--space-3, 12px);
+  font-weight: 600;
+  color: var(--color-text, #1c2128);
+  cursor: pointer;
+}
+.market-monitor-panel[open] > summary {
+  border-bottom: 1px solid var(--color-divider, #e6ebf1);
+}
+.market-monitor-body {
+  padding: var(--space-3, 12px);
+  display: grid;
+  gap: var(--space-3, 12px);
+}
+.market-monitor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+}
+.market-monitor-meta {
+  font-size: var(--font-size-xs, 12px);
+  color: var(--color-text-secondary, #57606a);
+  line-height: 1.5;
+}
+.market-monitor-refresh {
+  padding: 5px 12px;
+  border: 1px solid var(--color-border, #d8dee6);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--color-surface, #ffffff);
+  color: var(--color-text, #1c2128);
+  font-size: var(--font-size-xs, 12px);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.market-monitor-refresh:hover:not(:disabled) {
+  border-color: var(--color-primary, #1f6feb);
+  color: var(--color-primary, #1f6feb);
+}
+.market-monitor-refresh:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.market-monitor-error {
+  margin: 0;
+  padding: var(--space-2, 8px);
+  border-left: 3px solid var(--color-danger, #cf222e);
+  background: var(--color-danger-soft, #ffebe9);
+  color: var(--color-text, #1c2128);
+  font-size: var(--font-size-xs, 12px);
+}
+.market-monitor-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-2, 8px);
+}
+.market-monitor-card {
+  padding: 10px 12px;
+  border: 1px solid var(--color-divider, #e6ebf1);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--color-surface-sunken, #f6f8fa);
+  display: grid;
+  gap: 4px;
+}
+.market-monitor-card-label {
+  font-size: var(--font-size-xs, 12px);
+  color: var(--color-text-secondary, #57606a);
+}
+.market-monitor-card-value {
+  font-size: var(--font-size-md, 16px);
+  color: var(--color-text, #1c2128);
+  font-variant-numeric: tabular-nums;
+}
+.market-monitor-card-sub {
+  font-size: var(--font-size-xs, 12px);
+  color: var(--color-text-muted, #6e7781);
+  font-variant-numeric: tabular-nums;
+}
+.market-monitor-section {
+  display: grid;
+  gap: var(--space-2, 8px);
+}
+.market-monitor-section h5 {
+  margin: 0;
+  font-size: var(--font-size-sm, 13px);
+  color: var(--color-text, #1c2128);
+}
+.market-monitor-buckets {
+  display: grid;
+  gap: 8px;
+}
+.market-monitor-bucket-row {
+  display: grid;
+  grid-template-columns: 112px 1fr 128px;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  font-size: var(--font-size-xs, 12px);
+}
+.market-monitor-bucket-label {
+  color: var(--color-text-secondary, #57606a);
+  white-space: nowrap;
+}
+.market-monitor-bucket-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--color-surface-sunken, #eaeef2);
+  overflow: hidden;
+}
+.market-monitor-bucket-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--color-primary, #1f6feb);
+}
+.market-monitor-bucket-stat {
+  text-align: right;
+  color: var(--color-text, #1c2128);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.market-monitor-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--color-divider, #e6ebf1);
+  border-radius: var(--radius-sm, 6px);
+}
+.market-monitor-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-xs, 12px);
+  font-variant-numeric: tabular-nums;
+}
+.market-monitor-table th,
+.market-monitor-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--color-divider, #e6ebf1);
+  text-align: right;
+  white-space: nowrap;
+}
+.market-monitor-table tbody tr:last-child th,
+.market-monitor-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.market-monitor-table th:first-child,
+.market-monitor-table td:first-child {
+  text-align: left;
+}
+.market-monitor-table thead th {
+  color: var(--color-text-secondary, #57606a);
+  font-weight: 600;
+  background: var(--color-surface-sunken, #f6f8fa);
+}
