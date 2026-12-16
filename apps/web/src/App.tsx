@@ -785,8 +785,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
 
         {/* 分时成交 */}
         <Card className="panel trades-panel" id="section-trades">
-          <h3 className="panel-title">分时成交</h3>
-          <TradesPanel />
+          <h3 className="panel-title">{desktopView === "stock" ? chartCode : "全市场"} 分时成交</h3>
+          <TradesPanel code={desktopView === "stock" ? chartCode : undefined} />
         </Card>
 
         <Card className="panel user-panel" id="section-user">
