@@ -1164,7 +1164,7 @@
 .startup-menu h2 { margin: 0; font-size: 18px; }
 .startup-menu h3 { margin: 0 0 6px; font-size: 15px; }
 .startup-menu form { margin-bottom: 18px; }
-.startup-menu fieldset { border: 0; padding: 0; margin: 0 0 22px; }
+.startup-menu fieldset:not(.new-game-fees):not(.new-game-etf-stabilization) { border: 0; padding: 0; margin: 0 0 22px; }
 .startup-menu legend, .startup-menu p, .startup-menu details { color: var(--muted); line-height: 1.6; }
 .startup-menu > section > form > fieldset label { display: inline-flex; align-items: center; gap: 6px; margin: 8px 18px 0 0; flex-wrap: wrap; }
 .startup-menu input[type="text"] { width: 100%; padding: 10px; margin-bottom: 14px; }
@@ -1176,30 +1176,18 @@
 .startup-menu .startup-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .startup-menu button:not([role="switch"]) { cursor: pointer; min-height: 42px; padding: 8px 16px; border-radius: 8px; color: var(--text); background: var(--card-bg); border: 1px solid var(--border); }
 .startup-menu button:not([role="switch"]):hover { background: var(--surface-hover); }
+.startup-menu .ui-segmented button { min-height: var(--control-h-sm); padding: 0 var(--space-3); border: 0; border-left: 1px solid var(--color-border); border-radius: 0; background: transparent; color: var(--color-text-secondary); }
+.startup-menu .ui-segmented button:first-child { border-left: 0; }
+.startup-menu .ui-segmented button:hover { background: var(--surface-hover); }
+.startup-menu .ui-segmented button[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent); font-weight: var(--font-weight-bold); }
+.startup-menu .new-game-fees-preset-btn { min-height: var(--control-h-sm); padding: 4px 10px; border-radius: var(--radius-sm); }
 .startup-menu button.startup-primary { color: white; background: var(--accent); border-color: var(--accent); }
 .startup-menu button.startup-primary:hover { background: var(--accent); opacity: 0.92; }
 .startup-menu .danger, .startup-menu [role="alert"] { color: var(--up-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .startup-menu summary { cursor: pointer; }
 .startup-menu .runtime-diagnostics { padding: 8px 0 0; }
 
-/* 宽基 ETF、平准基金与时间步长设置及状态栏 */
-.new-game-etf-stabilization {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.25));
-  border-radius: 6px;
-}
-.new-game-option-row {
-  margin-top: 8px;
-}
-.new-game-option-subrow {
-  margin: 6px 0 6px 20px;
-}
-.new-game-option-hint {
-  margin: 4px 0 0 20px;
-  font-size: 12px;
-  opacity: 0.78;
-}
+/* 宽基 ETF 与平准基金行情状态栏 */
 .etf-stabilization-banner {
   margin-bottom: 8px;
   padding: 6px 10px;
