@@ -250,6 +250,12 @@ pub enum SessionCommand {
             Result<GenerationResponse<engine::session::InitialAllocation>, SessionError>,
         >,
     },
+    MarketMonitor {
+        generation: u64,
+        reply: oneshot::Sender<
+            Result<GenerationResponse<engine::session::MarketMonitorSnapshot>, SessionError>,
+        >,
+    },
     QueryBaseline {
         generation: u64,
         reply: oneshot::Sender<Result<RestoreResult, BaselineError>>,
@@ -594,6 +600,22 @@ impl SessionHandles {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(SessionCommand::InitialAllocation {
+                generation,
+                reply: tx,
+            })
+            .map_err(|_| SendCommandError::ActorGone)?;
+        rx.await
+            .map_err(|_| SendCommandError::ActorGone)?
+            .map_err(|error| SendCommandError::Rejected(error.to_string()))
+    }
+
+    pub async fn market_monitor(
+        &self,
+        generation: u64,
+    ) -> Result<GenerationResponse<engine::session::MarketMonitorSnapshot>, SendCommandError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::MarketMonitor {
                 generation,
                 reply: tx,
             })
@@ -1685,6 +1707,10 @@ impl<R: Runtime> SessionActor<R> {
             }
             SessionCommand::InitialAllocation { generation, reply } => {
                 let result = self.generation_response(generation, self.game.initial_allocation());
+                let _ = reply.send(result);
+            }
+            SessionCommand::MarketMonitor { generation, reply } => {
+                let result = self.generation_response(generation, self.game.market_monitor());
                 let _ = reply.send(result);
             }
             SessionCommand::QueryBaseline { generation, reply } => {

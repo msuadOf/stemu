@@ -187,6 +187,10 @@ pub enum SessionCommand {
         generation: u64,
         reply: oneshot::Sender<Result<(u64, engine::session::InitialAllocation), SendCommandError>>,
     },
+    MarketMonitor {
+        generation: u64,
+        reply: oneshot::Sender<Result<(u64, engine::session::MarketMonitorSnapshot), SendCommandError>>,
+    },
     PublicBaseline {
         reply: oneshot::Sender<Result<PublicBaseline, engine::session::CompanyCatalogViewError>>,
     },
@@ -1062,6 +1066,20 @@ impl SessionHandles {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(SessionCommand::InitialAllocation {
+                generation,
+                reply: tx,
+            })
+            .map_err(|_| SendCommandError::ActorGone)?;
+        rx.await.map_err(|_| SendCommandError::ActorGone)?
+    }
+
+    pub async fn market_monitor(
+        &self,
+        generation: u64,
+    ) -> Result<(u64, engine::session::MarketMonitorSnapshot), SendCommandError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::MarketMonitor {
                 generation,
                 reply: tx,
             })
@@ -2775,6 +2793,22 @@ impl SessionActor {
                 } else {
                     self.game
                         .initial_allocation()
+                        .map(|data| (self.timeline_generation, data))
+                        .map_err(|error| SendCommandError::Rejected(error.to_string()))
+                };
+                let _ = reply.send(result);
+            }
+            SessionCommand::MarketMonitor { generation, reply } => {
+                let result = if generation != self.timeline_generation {
+                    Err(SendCommandError::Rejected(format!(
+                        "STALE_SESSION_GENERATION: fault[1290] requested {generation}; current is {}",
+                        self.timeline_generation
+                    )))
+                } else if let Some(error) = self.fatal_rejection() {
+                    Err(SendCommandError::Rejected(error.to_string()))
+                } else {
+                    self.game
+                        .market_monitor()
                         .map(|data| (self.timeline_generation, data))
                         .map_err(|error| SendCommandError::Rejected(error.to_string()))
                 };

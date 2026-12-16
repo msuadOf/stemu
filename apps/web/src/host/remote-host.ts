@@ -39,6 +39,7 @@ import type { IndicatorInput, IndicatorResults } from "../components/indicator-r
 import { normalizeIndicatorInput, normalizeIndicatorResults } from "./indicator-transport.ts";
 import { parseHistoricalStockData } from "./stock-history.ts";
 import { parseInitialAllocation } from "./initial-allocation.ts";
+import { parseMarketMonitor } from "./market-monitor.ts";
 import { exact, record } from "./protocol/guards.ts";
 
 type RemoteHostOptions = {
@@ -887,6 +888,17 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
       if (disposed) throw new Error("远程初始分配响应属于已销毁会话");
       publisher.assertQueryCursor(cursor, response.generation, "远程初始分配响应属于已过期会话 generation");
       return parseInitialAllocation(response.data, requireCatalogResolver().stockCatalog.map(stock => stock.code), requireCatalogResolver());
+    },
+    async marketMonitor() {
+      if (disposed) throw new Error("远程会话已经销毁，不能查询市场监控");
+      if (publisher.baselineForRead() === null) await connectRestoredBaseline();
+      const cursor = publisher.captureQueryCursor("远程市场监控需要当前权威基线");
+      const params = new URLSearchParams({ session_id: sessionId, generation: cursor.generation });
+      const response = record(await requestJson(`${baseUrl}/api/market-monitor?${params}`, { method: "GET", headers: { authorization: `Bearer ${token}` } }), "远程市场监控响应");
+      exact(response, ["generation", "data"], "远程市场监控响应");
+      if (disposed) throw new Error("远程市场监控响应属于已销毁会话");
+      publisher.assertQueryCursor(cursor, response.generation, "远程市场监控响应属于已过期会话 generation");
+      return parseMarketMonitor(response.data, requireCatalogResolver());
     },
     async calculateIndicators(input: IndicatorInput): Promise<IndicatorResults> {
       const normalized = normalizeIndicatorInput(input);

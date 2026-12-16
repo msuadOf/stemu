@@ -160,6 +160,7 @@ pub mod baseline;
 pub mod checkpoint;
 pub(crate) mod information_anchor;
 mod initial_allocation;
+mod market_monitor;
 mod institutional_behavior;
 mod memberships;
 #[cfg(test)]
@@ -199,6 +200,10 @@ pub use corporate_actions::{
 };
 pub use initial_allocation::{
     InitialAllocation, InitialAllocationCategory, InitialAllocationKind, InitialStockAllocation,
+};
+pub use market_monitor::{
+    MarketMonitorAccountKind, MarketMonitorCategoryStats, MarketMonitorPhase,
+    MarketMonitorPositionBucket, MarketMonitorSnapshot, MarketMonitorStockStats,
 };
 pub use market_history_query::{
     CurrentMinuteHistoryPhase, CurrentMinuteHistoryRequest, CurrentMinuteHistoryResponse,

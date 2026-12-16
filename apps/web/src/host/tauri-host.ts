@@ -27,6 +27,7 @@ import type { IndicatorInput, IndicatorResults } from "../components/indicator-r
 import { normalizeIndicatorInput, normalizeIndicatorResults } from "./indicator-transport.ts";
 import { parseHistoricalStockData } from "./stock-history.ts";
 import { parseInitialAllocation } from "./initial-allocation.ts";
+import { parseMarketMonitor } from "./market-monitor.ts";
 import { exact } from "./protocol/guards.ts";
 import { wireIntentOf } from "./protocol/stock-identity.ts";
 
@@ -690,6 +691,16 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
       assertResponseCurrent(cursor.generation, "query");
       timeline.assertQueryCursor(cursor, generation(response.generation, "Tauri 初始分配响应.generation"), "Tauri 初始分配响应属于已过期会话 generation");
       return parseInitialAllocation(response.value, timeline.baselineForRead().stockCatalog.map(stock => stock.code), timeline.baselineForRead().catalogResolver);
+    },
+    async marketMonitor() {
+      timeline.baselineForRead("Tauri 基线尚未就绪，不能查询市场监控");
+      const cursor = timeline.captureQueryCursor();
+      const response = record(await invoke<unknown>("market_monitor", { sessionId: requireSession(), generation: cursor.generation }), "Tauri 市场监控响应");
+      exact(response, ["generation", "value"], "Tauri 市场监控响应");
+      if (disposed) throw new Error("Tauri 市场监控响应属于已销毁会话");
+      assertResponseCurrent(cursor.generation, "query");
+      timeline.assertQueryCursor(cursor, generation(response.generation, "Tauri 市场监控响应.generation"), "Tauri 市场监控响应属于已过期会话 generation");
+      return parseMarketMonitor(response.value, timeline.baselineForRead().catalogResolver);
     },
     async refreshBaseline() {
       if (publicationFloor !== null || observerResync?.generation === timeline.currentGeneration() || observationGap) return requestObserverResync();

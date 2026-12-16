@@ -1636,6 +1636,44 @@ pub async fn api_initial_allocation(
     }
 }
 
+pub async fn api_market_monitor(
+    State(state): State<AppState>,
+    Query(query): Query<InitialAllocationQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let (handles, _) =
+        match authorized_market(&state, &query.session_id, authorization_token(&headers)).await {
+            Ok(context) => context,
+            Err(response) => return *response,
+        };
+    match handles.market_monitor(query.generation).await {
+        Ok((generation, data)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "generation": generation.to_string(), "data": data })),
+        )
+            .into_response(),
+        Err(SendCommandError::Rejected(reason))
+            if reason.contains("fault[1290]")
+                || reason.starts_with("STALE_SESSION_GENERATION:") =>
+        {
+            api_error(StatusCode::CONFLICT, "STALE_SESSION_GENERATION", reason)
+        }
+        Err(SendCommandError::ActorGone) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ACTOR_GONE",
+            "session actor gone",
+        ),
+        Err(SendCommandError::Rejected(reason)) => api_error(
+            StatusCode::BAD_REQUEST,
+            "MARKET_MONITOR_REJECTED",
+            reason,
+        ),
+        Err(SendCommandError::InvalidSpeed(_)) => {
+            unreachable!("market monitor query cannot validate speed")
+        }
+    }
+}
+
 /// POST /api/save：在 actor 内生成一致存档。存档包含会话私有事实，须由持有会话 token 的客户端保存。
 /// 缺 token 返回 401；未知 session 或错误 token 返回 403。
 pub async fn api_save(

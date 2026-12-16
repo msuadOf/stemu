@@ -311,6 +311,19 @@ async fn initial_allocation(
         .map_err(map_send_error)
 }
 
+#[tauri::command]
+async fn market_monitor(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    generation: String,
+) -> Result<actor::GenerationResponse<engine::session::MarketMonitorSnapshot>, String> {
+    let handles = lookup_handles(&state, &session_id).await?;
+    handles
+        .market_monitor(parse_generation(generation)?)
+        .await
+        .map_err(map_send_error)
+}
+
 /// 取不含历史日 K 的轻量运行快照（跨日 UI 同步）。
 #[tauri::command]
 async fn runtime_snapshot(
@@ -799,6 +812,7 @@ fn command_builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> 
             query_stock_history,
             host_history_query,
             initial_allocation,
+            market_monitor,
             runtime_snapshot,
             civil_date,
             public_reports,
@@ -845,6 +859,7 @@ fn command_builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> 
             query_stock_history,
             host_history_query,
             initial_allocation,
+            market_monitor,
             runtime_snapshot,
             civil_date,
             public_reports,
