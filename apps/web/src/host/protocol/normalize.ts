@@ -1,7 +1,7 @@
 import type { CatalogResolver } from "../catalog-resolver.ts";
-import { parseEngineUpdate } from "./parse.ts";
+import { parseEngineUpdate, parseProtocolIntradayFramesRaw } from "./parse.ts";
 import { ProtocolError, type NormalizedEngineUpdate, type NormalizedTickFrame } from "./types.ts";
-import { codedFactIdentity, type CodedEngineUpdate, type CodedTickFrame, translateEngineUpdate } from "./stock-identity.ts";
+import { codedFactIdentity, type CodedEngineUpdate, type CodedTickFrame, translateEngineUpdate, translateTickFrames } from "./stock-identity.ts";
 import { validateEngineUpdate } from "./validate.ts";
 
 // 每条事实只生成一次排序键，避免在比较器中反复序列化。
@@ -12,7 +12,7 @@ function sortedFacts(facts: CodedTickFrame["facts"]) {
     .map(item => item.fact);
 }
 
-function normalizeFrame(frame: CodedTickFrame): NormalizedTickFrame {
+export function normalizeFrame(frame: CodedTickFrame): NormalizedTickFrame {
   return {
     tick: frame.tick,
     events: frame.facts.map((fact) => fact.event).sort((left, right) => eventSeq(left) - eventSeq(right)),
@@ -40,6 +40,11 @@ function eventSeq(event: CodedTickFrame["events"][number]): number {
   if ("OrderCanceled" in event) return event.OrderCanceled.seq;
   if ("OrderAccepted" in event) return event.OrderAccepted.seq;
   throw new ProtocolError("PROTOCOL_MALFORMED", "protocol.normalize", `未处理事件变体：${String(event)}`);
+}
+
+export function parseNormalizedBaselineIntraday(value: unknown, path: string, identity: CatalogResolver): readonly NormalizedTickFrame[] {
+  const raw = parseProtocolIntradayFramesRaw(value, path);
+  return translateTickFrames(raw, path, identity).map(normalizeFrame);
 }
 
 export function normalizeEngineUpdate(update: CodedEngineUpdate): NormalizedEngineUpdate {

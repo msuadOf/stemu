@@ -1,7 +1,7 @@
 //! 一次权威读取捕获公开基线；账户授权仍属于远端部署边界。
 use super::{
     authority::HostFailure,
-    protocol::{PlayerWorkingOrder, ProtocolSession, SaveCandidateKey},
+    protocol::{PlayerWorkingOrder, ProtocolSession, SaveCandidateKey, TickFrame},
     CompanyCatalogEntry, CompanyCatalogViewError, StockIdentityEntry,
 };
 use crate::{AccountId, CivilDate, Snapshot};
@@ -9,6 +9,8 @@ use crate::{AccountId, CivilDate, Snapshot};
 pub struct CapturedBaseline {
     pub snapshot: Snapshot,
     pub working_orders: Vec<PlayerWorkingOrder>,
+    /// 当日压缩分时帧（开盘集合竞价与连续竞价分钟），供观察者缺口重同步恢复分时图。
+    pub intraday: Vec<TickFrame>,
     pub stock_catalog: Vec<StockIdentityEntry>,
     pub company_catalog: Vec<CompanyCatalogEntry>,
     pub civil_date: CivilDate,
@@ -54,6 +56,7 @@ impl CapturedBaseline {
         Ok(Self {
             snapshot,
             working_orders,
+            intraday: session.observer_intraday_frames(),
             stock_catalog: session.stock_catalog_view(),
             company_catalog,
             civil_date: session.civil_date(),

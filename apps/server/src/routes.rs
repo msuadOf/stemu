@@ -3160,6 +3160,7 @@ mod baseline_failure_tests {
             stock_catalog: Vec::new(),
             company_catalog: Vec::new(),
             timeline_generation: 3,
+            intraday: Vec::new(),
             snapshot: PublicBaselineSnapshot {
                 seq: 4,
                 tick: 5,

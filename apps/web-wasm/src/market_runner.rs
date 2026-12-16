@@ -340,6 +340,8 @@ pub(super) fn drop_drive(handle: u32) {
 struct WorkerBaseline {
     snapshot: engine::Snapshot,
     working_orders: Vec<engine::session::protocol::PlayerWorkingOrder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    intraday: Vec<engine::session::protocol::TickFrame>,
     publication_ordinal: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_checkpoint: Option<engine::session::protocol::SaveCandidateKey>,
@@ -385,6 +387,7 @@ fn capture_worker_baseline(
     Ok(WorkerBaseline {
         snapshot: snapshot_override.unwrap_or(captured.snapshot),
         working_orders: captured.working_orders,
+        intraday: captured.intraday,
         publication_ordinal,
         latest_checkpoint: captured.latest_checkpoint,
         stock_catalog: captured.stock_catalog,

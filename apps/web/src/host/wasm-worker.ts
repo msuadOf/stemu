@@ -147,6 +147,7 @@ function marketBaselineEnvelope(value: unknown, snapshotOverride?: unknown) {
     publisherToken: handle, publicationOrdinal: baseline.publicationOrdinal, controlAddress,
     snapshot: snapshotOverride === undefined ? baseline.snapshot : snapshotOverride,
     workingOrders: baseline.workingOrders,
+    ...(Object.hasOwn(baseline, "intraday") ? { intraday: baseline.intraday } : {}),
     ...(Object.hasOwn(baseline, "failure") ? { failure: baseline.failure } : {}),
     ...(Object.hasOwn(baseline, "latestCheckpoint") ? { latestCheckpoint: baseline.latestCheckpoint } : {}),
     stockCatalog: baseline.stockCatalog,

@@ -114,7 +114,7 @@ function parseFailurePayload(value: unknown): EngineFailurePayload {
 function parseRestore(value: unknown): TauriBaselineResponse {
   const source = record(value, "Tauri restore_session");
   const required = ["snapshot", "timeline_id", "generation", "civil_date", "stock_catalog", "company_catalog"];
-  const optional = ["working_orders", "publication_ordinal", "observer_lease", "latest_checkpoint", "failure"];
+  const optional = ["working_orders", "intraday", "publication_ordinal", "observer_lease", "latest_checkpoint", "failure"];
   if (required.some(key => !Object.hasOwn(source, key)) || Object.keys(source).some(key => !required.includes(key) && !optional.includes(key))) {
     throw new Error("Tauri restore_session 响应字段无效");
   }
@@ -122,8 +122,9 @@ function parseRestore(value: unknown): TauriBaselineResponse {
   const hasOrdinal = Object.hasOwn(source, "publication_ordinal");
   if (hasOrders !== hasOrdinal) throw new Error("Tauri 基线必须同时携带委托与发布游标");
   const checkpoint = Object.hasOwn(source, "latest_checkpoint") ? { latest_checkpoint: source.latest_checkpoint } : {};
+  const intraday = Object.hasOwn(source, "intraday") ? { intraday: source.intraday } : {};
   const fence = hasOrdinal ? { observer_lease: generation(source.observer_lease, "Tauri baseline observer_lease"), working_orders: source.working_orders, publication_ordinal: generation(source.publication_ordinal, "Tauri baseline publication_ordinal") } : {};
-  return { snapshot: source.snapshot, stock_catalog: source.stock_catalog, company_catalog: source.company_catalog, civil_date: source.civil_date, timeline_id: text(source.timeline_id, "Tauri restore_session.timeline_id"), generation: generation(source.generation, "Tauri restore_session.generation"), ...fence, ...checkpoint, ...(source.failure === undefined ? {} : { failure: parseHostFailure(source.failure) }) };
+  return { snapshot: source.snapshot, stock_catalog: source.stock_catalog, company_catalog: source.company_catalog, civil_date: source.civil_date, timeline_id: text(source.timeline_id, "Tauri restore_session.timeline_id"), generation: generation(source.generation, "Tauri restore_session.generation"), ...fence, ...checkpoint, ...intraday, ...(source.failure === undefined ? {} : { failure: parseHostFailure(source.failure) }) };
 }
 
 /** 验证桥读取实际owner身份并操作真实监听生命周期，不能替换invoke或接纳策略。 */

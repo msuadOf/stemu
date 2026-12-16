@@ -11,6 +11,7 @@ export type TauriBaselineResponse = {
   readonly generation: string;
   readonly civil_date: unknown;
   readonly working_orders?: unknown;
+  readonly intraday?: unknown;
   readonly publication_ordinal?: string;
   readonly observer_lease?: string;
   readonly latest_checkpoint?: unknown;
@@ -102,7 +103,7 @@ export class TauriTimelineState {
   private installSnapshot(response: TauriBaselineResponse, where: string): Baseline {
     const candidate = prepareBaselineUpdate(response.generation, response.snapshot, response.stock_catalog, response.company_catalog, {
       civilDate: parseIsoDate(response.civil_date, `${where}.civil_date`), revision: null,
-    }, [], [], response.working_orders, response.latest_checkpoint);
+    }, [], [], response.working_orders, response.latest_checkpoint, response.intraday);
     this.generation = response.generation;
     this.timelineId = response.timeline_id;
     this.cachedBaseline = candidate;

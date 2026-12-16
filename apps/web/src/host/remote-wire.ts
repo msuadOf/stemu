@@ -48,7 +48,7 @@ function failure(value: unknown, where: string): HostFailure {
 }
 
 function baseline(source: Readonly<Record<string, unknown>>): Extract<RemoteMessage, { kind: "baseline" }> {
-  optionalExact(source, ["timeline_generation", "snapshot", "civil_date", "public_revision", "public_report_ids", "stock_catalog", "company_catalog"], ["observer_fencing", "observer_protocol", "observer_lease", "failure"], "远程 Baseline");
+  optionalExact(source, ["timeline_generation", "snapshot", "civil_date", "public_revision", "public_report_ids", "stock_catalog", "company_catalog"], ["observer_fencing", "observer_protocol", "observer_lease", "failure", "intraday"], "远程 Baseline");
   if (source.observer_fencing !== undefined && source.observer_fencing !== true) throw new Error("远程观察能力无效");
   if (!Array.isArray(source.public_report_ids) || source.public_report_ids.some((id) => typeof id !== "string" || !/^(0|[1-9]\d*)$/.test(id))) throw new Error("远程 Baseline.public_report_ids 无效");
   if (source.observer_protocol !== undefined && source.observer_protocol !== 2) throw new Error("远程观察协议版本无效");
@@ -58,7 +58,7 @@ function baseline(source: Readonly<Record<string, unknown>>): Extract<RemoteMess
     kind: "baseline", protocol: source.observer_protocol === 2 ? 2 : 1, lease,
     ...(source.failure == null ? {} : { failure: failure(source.failure, "远程基线故障") }),
     fencing: source.observer_fencing === true,
-    update: prepareBaselineUpdate(generation(source.timeline_generation, "远程 Baseline.timeline_generation"), source.snapshot, source.stock_catalog, source.company_catalog, metadata(source, "远程 Baseline"), [], source.public_report_ids),
+    update: prepareBaselineUpdate(generation(source.timeline_generation, "远程 Baseline.timeline_generation"), source.snapshot, source.stock_catalog, source.company_catalog, metadata(source, "远程 Baseline"), [], source.public_report_ids, undefined, undefined, source.intraday),
   };
 }
 

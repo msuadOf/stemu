@@ -451,11 +451,16 @@ function translateEngineUpdate(update: WireEngineUpdate, path = "EngineUpdate"):
   };
 }
 
-return { translateSnapshot, translateRuntimeDelta, translateEngineUpdate };
+return { translateSnapshot, translateRuntimeDelta, translateEngineUpdate, codedFrame };
 }
 
 export function translateSnapshot(snapshot: WireSnapshot, path: string, identity: Pick<CatalogResolver, "stockCode">): CodedSnapshot {
   return stockTranslator(identity).translateSnapshot(snapshot, path);
+}
+
+export function translateTickFrames(frames: readonly WireTickFrame[], path: string, identity: Pick<CatalogResolver, "stockCode">): readonly CodedTickFrame[] {
+  const translator = stockTranslator(identity);
+  return frames.map((entry, index) => translator.codedFrame(entry, `${path}[${index}]`));
 }
 
 export function translateRuntimeDelta(delta: WireRuntimeDelta, path: string, identity: Pick<CatalogResolver, "stockCode">): CodedRuntimeDelta {
