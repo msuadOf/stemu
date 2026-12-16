@@ -1083,10 +1083,6 @@
 }
 
 .new-game-control { display: flex; align-items: end; gap: 5px; }
-.price-cage-input { display: grid; gap: 2px; color: var(--muted); font-size: 12px; }
-.price-cage-input span { display: flex; align-items: center; gap: 3px; min-height: 28px; white-space: nowrap; }
-.price-cage-input input { margin: 0; }
-.price-cage-input small { color: var(--notice-text); }
 .start-date-input { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
 .start-date-input input { min-height: 32px; border: 1px solid var(--border); border-radius: 3px; background: var(--card-bg); color: var(--text); font: inherit; font-variant-numeric: tabular-nums; }
 .start-date-input small { max-width: 310px; line-height: 1.4; }

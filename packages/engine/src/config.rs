@@ -155,7 +155,7 @@ pub struct GameConfig {
     pub default_limit: f64,
     /// 主板风险警示股票涨跌幅；2026-07-06 起为 0.10。
     pub st_limit: f64,
-    /// 连续竞价限价申报是否检查价格笼子；默认开启，关闭属于游戏简化。
+    /// 兼容旧存档与独立模拟的价格笼子配置。游戏宿主在新局和读档时统一关闭。
     pub price_cage_enabled: bool,
     /// 一手股数（ref 提议: 100）。
     pub lot_size: u32,

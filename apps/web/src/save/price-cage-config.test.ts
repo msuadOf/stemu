@@ -3,8 +3,8 @@ import { test } from "vitest";
 import { DEFAULT_SETUP } from "../config/defaults.ts"
 import { parseSetup } from "./schema/market.ts"
 
-test("new games enable the price cage by default", () => {
-  assert.equal(DEFAULT_SETUP.config.price_cage_enabled, true)
+test("新局取消连续竞价价格笼子", () => {
+  assert.equal(DEFAULT_SETUP.config.price_cage_enabled, false)
 })
 
 test("save setup preserves an explicitly enabled or disabled price cage", () => {

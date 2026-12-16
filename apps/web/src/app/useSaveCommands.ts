@@ -37,7 +37,6 @@ export interface SaveCommandPorts {
   fatalHostErrorRef: MutableRefObject<(failure: string | HostFailure) => void>;
   activeSetup: SessionSetup;
   startDateDraft: string;
-  priceCageEnabledDraft: boolean;
   floatAllocationDraft: FloatAllocation;
   reportFrequencyDraft: ReportFrequencyDraft;
   companyDraft: CompanyNewGameDraft;
@@ -56,7 +55,6 @@ export interface SaveCommandPorts {
   setSessionSetup: Dispatch<SetStateAction<SessionSetup>>;
   setActiveSetup(setup: SessionSetup): void;
   setStartDateDraft(date: string): void;
-  setPriceCageEnabledDraft(enabled: boolean): void;
   setFloatAllocationDraft(allocation: FloatAllocation): void;
   setInitialAllocation(allocation: InitialAllocation | null): void;
   setStartDateError(error: string | null): void;
@@ -70,10 +68,10 @@ export function createSaveCommands(ports: SaveCommandPorts) {
   const {
     hostRef, initialSaveSourceRef, dayEndPersistenceRef, autoOrderMgrRef, sessionReplacementGateRef, restorePolicy,
     saveSelectionGenerationRef, dayEndFileTargetRef, playerOrderRefreshGateRef, speedMetricsLoadInProgressRef,
-    speedMetricsRequestGateRef, fatalHostErrorRef, activeSetup, startDateDraft, priceCageEnabledDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft, newGameFeatures,
+    speedMetricsRequestGateRef, fatalHostErrorRef, activeSetup, startDateDraft, floatAllocationDraft, reportFrequencyDraft, companyDraft, newGameFeatures,
     loadFromFile, selectDayEndFileTarget, getQuickArchive, resetMarketHistory, configureMarketTiming, refreshPlayerOrders,
     clearPlayerOrders, setNotice, setError, setReady, pendingSessionNoticeRef, setSessionSetup, setActiveSetup, setStartDateDraft,
-    setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setStartDateError, setSpeedMetricsPollingGeneration, setSpeedMetrics,
+    setFloatAllocationDraft, setInitialAllocation, setStartDateError, setSpeedMetricsPollingGeneration, setSpeedMetrics,
     setSpeedMetricsError,
   } = ports;
   const requestSessionReplacement = (slot: StrictSaveEnvelope) => {
@@ -157,7 +155,6 @@ export function createSaveCommands(ports: SaveCommandPorts) {
         configureMarketTiming(slot.setup);
         setActiveSetup(slot.setup);
         setStartDateDraft(slot.setup.start_date);
-        setPriceCageEnabledDraft(slot.setup.config.price_cage_enabled);
         setFloatAllocationDraft(slot.setup.float_allocation);
         setInitialAllocation(null);
         restored = true;
@@ -238,7 +235,6 @@ export function createSaveCommands(ports: SaveCommandPorts) {
         configureMarketTiming(slot.setup);
         setActiveSetup(slot.setup);
         setStartDateDraft(slot.setup.start_date);
-        setPriceCageEnabledDraft(slot.setup.config.price_cage_enabled);
         setFloatAllocationDraft(slot.setup.float_allocation);
         setInitialAllocation(null);
         restored = true;
@@ -284,7 +280,7 @@ export function createSaveCommands(ports: SaveCommandPorts) {
     setStartDateError(null);
     let nextSetup: SessionSetup;
     try {
-      nextSetup = applyNewGameDrafts(setupWithStartDate(activeSetup, result.value), { priceCageEnabled: priceCageEnabledDraft, floatAllocation: floatAllocationDraft, reportFrequency: reportFrequencyDraft, company: companyDraft, features: newGameFeatures });
+      nextSetup = applyNewGameDrafts(setupWithStartDate(activeSetup, result.value), { floatAllocation: floatAllocationDraft, reportFrequency: reportFrequencyDraft, company: companyDraft, features: newGameFeatures });
     } catch (draftError) {
       setNotice(`新游戏设置不完整：${draftError instanceof Error ? draftError.message : String(draftError)}`);
       return;

@@ -59,7 +59,7 @@ test("真实WorkerHost关闭时处理在途 TickBatch 且不重拉 baseline，UI
       malformedProtocolFixture: () => false, setIndicatorCalculator: () => no, connectProtocol: no, disconnectProtocol: no,
       onSpawnFailure: no, createSeed: () => 42n, isDocumentHidden: () => false,
       getQuickArchive: () => ({ load: async () => null }), setActiveSetup: no, configureMarketTiming: no, setStartDateDraft: no,
-      setPriceCageEnabledDraft: no, setFloatAllocationDraft: no, setInitialAllocation: no, setDeliveryModes: no, setDeliveryModeState: no,
+      setFloatAllocationDraft: no, setInitialAllocation: no, setDeliveryModes: no, setDeliveryModeState: no,
       setStartupProgress: no, setNotice: no, pendingSessionNoticeRef: { current: null }, setReady: no, setError: no, onRunning: no, onAutoTriggered: no,
     };
     lifecycle = createSessionHostLifecycle(ports); await lifecycle.start();

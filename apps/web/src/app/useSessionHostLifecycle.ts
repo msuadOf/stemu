@@ -48,7 +48,6 @@ export interface SessionHostLifecyclePorts {
   setActiveSetup(setup: SessionSetup): void;
   configureMarketTiming(setup: SessionSetup): void;
   setStartDateDraft(date: string): void;
-  setPriceCageEnabledDraft(enabled: boolean): void;
   setFloatAllocationDraft(allocation: SessionSetup["float_allocation"]): void;
   setInitialAllocation(allocation: InitialAllocation | null): void;
   setDeliveryModes(modes: readonly DeliveryMode[]): void;
@@ -71,7 +70,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
     hostRef, initialSaveSourceRef, dayEndPersistenceRef, autoOrderMgrRef, sessionReplacementGateRef,
     saveSelectionGenerationRef, playerOrderRefreshGateRef, startupTarget, sessionSetup, speed, pauseAfterClose,
     pauseBeforeOpen, TRADING_E2E_MODE, setIndicatorCalculator, setActiveSetup, configureMarketTiming, setStartDateDraft,
-    setPriceCageEnabledDraft, setFloatAllocationDraft, setInitialAllocation, setDeliveryModes, setDeliveryModeState, setNotice, pendingSessionNoticeRef, setReady, setError,
+    setFloatAllocationDraft, setInitialAllocation, setDeliveryModes, setDeliveryModeState, setNotice, pendingSessionNoticeRef, setReady, setError,
     hostUpdateRef, fatalHostErrorRef, connectProtocol, disconnectProtocol, hostSession,
     isDocumentHidden, getQuickArchive, onRunning, onAutoTriggered, malformedProtocolFixture,
     createSeed = createNewSessionSeed,
@@ -236,7 +235,6 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
       setActiveSetup(setup);
       configureMarketTiming(setup);
       setStartDateDraft(setup.start_date);
-      setPriceCageEnabledDraft(setup.config.price_cage_enabled);
       setFloatAllocationDraft(setup.float_allocation);
       hostRef.current = host;
       unsetIndicatorCalculator = setIndicatorCalculator(host.calculateIndicators);

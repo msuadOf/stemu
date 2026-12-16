@@ -33,7 +33,7 @@ export type GameConfig = {
    */
   st_limit: number;
   /**
-   * 连续竞价限价申报是否检查价格笼子；默认开启，关闭属于游戏简化。
+   * 兼容旧存档与独立模拟的价格笼子配置。游戏宿主在新局和读档时统一关闭。
    */
   price_cage_enabled: boolean;
   /**

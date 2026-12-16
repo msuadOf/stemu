@@ -207,3 +207,53 @@ fn civil_replay_is_ordered_atomic_and_detects_coherent_payload_changes() {
         Err(ProtocolError::ReplayMismatch)
     );
 }
+
+#[test]
+fn host_orders_ignore_legacy_cage_but_respect_daily_limits() {
+    use engine::{AccountId, Event, Intent, LimitPrice, Money, RejectionReason, Side};
+
+    let mut setup = fixture::civil_setup(CivilDate::from_iso("2030-01-02").unwrap());
+    setup.config.price_cage_enabled = true;
+    setup.npcs.retail_count = 0;
+    setup.npcs.inst_count = 0;
+    setup.npcs.hot_count = 0;
+    setup.stocks[0].float_shares = 0;
+    let fresh = ProtocolSession::new(setup.clone(), 41).unwrap();
+    let mut previous = ProtocolSession::new(setup, 42).unwrap();
+    for _ in 0..fixture::TICKS_PER_DAY {
+        previous.step_frame().unwrap();
+    }
+    previous.end_civil_day_update().unwrap();
+    let mut legacy = previous.save().unwrap();
+    legacy.setup.config.price_cage_enabled = true;
+    let restored = ProtocolSession::restore(&legacy).unwrap();
+
+    for mut session in [fresh, restored] {
+        let code = session.game().stock_id("600101").unwrap();
+        for cents in [1100, 1101] {
+            session
+                .enqueue_player_intent(
+                    AccountId(0),
+                    Intent::PlaceLimit {
+                        code,
+                        side: Side::Buy,
+                        price: LimitPrice::Fixed(Money::from_cents(cents)),
+                        qty: 100,
+                    },
+                )
+                .unwrap();
+            let frame = session.step_frame().unwrap();
+            if cents == 1100 {
+                assert!(frame.events().any(|event| matches!(event, Event::OrderAccepted { price, .. } if price.cents() == 1100)), "{:?}", frame.facts);
+            } else {
+                assert!(frame.events().any(|event| matches!(
+                    event,
+                    Event::IntentRejected {
+                        reason: RejectionReason::LimitExceeded,
+                        ..
+                    }
+                )));
+            }
+        }
+    }
+}

@@ -26,7 +26,7 @@ function fixture(archive = commandDayEndArchiveFixture()) {
     dayEndFileTargetRef: { current: null }, playerOrderRefreshGateRef: { current: new PlayerOrderRefreshGate() },
     speedMetricsLoadInProgressRef: { current: false }, speedMetricsRequestGateRef: { current: new SpeedMetricsRequestGate() },
     fatalHostErrorRef: { current: (value) => { calls.push(`fatal:${String(value)}`); } },
-    activeSetup: DEFAULT_SETUP, startDateDraft: "2031-02-03", priceCageEnabledDraft: false, floatAllocationDraft: DEFAULT_SETUP.float_allocation, reportFrequencyDraft: "Quarterly", companyDraft: DEFAULT_COMPANY_DRAFT,
+    activeSetup: DEFAULT_SETUP, startDateDraft: "2031-02-03", floatAllocationDraft: DEFAULT_SETUP.float_allocation, reportFrequencyDraft: "Quarterly", companyDraft: DEFAULT_COMPANY_DRAFT,
     newGameFeatures: parseNewGameFeatureSupport({
       company_system_simple: { status: "supported" },
       company_system_simulation: { status: "supported" },
@@ -46,7 +46,6 @@ function fixture(archive = commandDayEndArchiveFixture()) {
     setSessionSetup: (value) => { assert.equal(typeof value, "object"); setup = typeof value === "function" ? value(DEFAULT_SETUP) : value; calls.push("session-setup"); },
     setActiveSetup: setup => { assert.deepEqual(setup, archive.setup); calls.push("active-setup"); },
     setStartDateDraft: date => { assert.equal(date, archive.setup.start_date); calls.push("date-draft"); },
-    setPriceCageEnabledDraft: enabled => { assert.equal(enabled, archive.setup.config.price_cage_enabled); calls.push("cage-draft"); },
     setFloatAllocationDraft: allocation => { assert.deepEqual(allocation, archive.setup.float_allocation); calls.push("allocation-draft"); },
     setInitialAllocation: () => {},
     setStartDateError: (value) => { calls.push(`date-error:${String(value)}`); }, setSpeedMetricsPollingGeneration: (value) => { calls.push(`poll:${value}`); },
@@ -58,7 +57,7 @@ function fixture(archive = commandDayEndArchiveFixture()) {
 // 同步各编辑字段的顺序互不影响，读档确认、旧请求失效和订单刷新之间有明确的先后关系。
 function assertRestored(calls: string[], load: "load" | "load-retried", poll: number) {
   const before = [`poll:${poll}`, "metrics:null", "metrics-error:null"];
-  const after = [`poll:${poll + 1}`, "timing", "active-setup", "date-draft", "cage-draft", "allocation-draft", "history", "orders-clear", "orders-refresh"];
+  const after = [`poll:${poll + 1}`, "timing", "active-setup", "date-draft", "allocation-draft", "history", "orders-clear", "orders-refresh"];
   const boundary = calls.indexOf(load);
   assert.notEqual(boundary, -1);
   assert.deepEqual(calls.slice(0, boundary).sort(), before.sort());
@@ -229,7 +228,7 @@ test("文件读档与错误恢复传入提交屏障，读取前不取消当前�
     assert.equal(f.calls.some(call => call === (kind === "loadFile" ? "load" : "session-setup")), true);
   }
 });
-test("新局日期错误不进入替换；合法新局只请求重建并保留价格笼子草稿", async () => {
+test("新局日期错误不进入替换；合法新局只请求重建并关闭价格笼子", async () => {
   const f = fixture(); f.ports.startDateDraft = "不存在日期"; await createSaveCommands(f.ports).newGame();
   assert.match(f.calls[0], /date-error:/); assert.equal(f.setup(), null); assert.equal(f.ports.saveSelectionGenerationRef.current, 0);
   f.calls.length = 0; f.ports.startDateDraft = "2031-02-03"; await createSaveCommands(f.ports).newGame();
