@@ -131,12 +131,10 @@ WASM 宿主在会话登记或 facade arena 初始化前要求 runtime；未启�
   同一 tick 先扫低价卖单再封板时，保留封板前的实际成交价。
   已于 2026-12-16 复核[上交所](https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/exchange/c/c_20260424_10816482.shtml)
   和[深交所](https://docs.static.szse.cn/www/lawrules/rule/trade/current/W020260424690713155663.pdf)交易规则。
-- 买卖双方收取交易过户费 0.01‰；卖出方另收 0.5‰ 印花税；券商佣金率和最低佣金可配置。
-- **可选游戏简化（[ADR-0040](decisions/0040-new-game-default-taxation-modes.md)，2026-10-08 批准）：**
-  公司局新局税务模式 `Exempt` 同时免除卖出印花税，要求 `stamp_tax_rate` 精确为 `0`，
-  佣金与过户费照付；这是游戏模式，不是真实 A 股普遍免税规则。
-  `FlatWithholding`／`AShareIndividual` 以及无公司系统的局均要求现行基线
-  `stamp_tax_rate == 0.0005`。模式与税率不匹配时显式拒绝创建或恢复，不补默认值。
+- 买卖双方收取交易过户费 0.01‰；卖出方默认收 0.5‰ 印花税；券商佣金率、最低佣金与卖出印花税率均可在初始化新游戏界面按需配置（支持设为 0% 免收或自定义百分比，开局随存档固化）。
+- **可选游戏简化（[ADR-0040](decisions/0040-new-game-default-taxation-modes.md)，2026-10-08 批准；2026-12-16 开放新局税费配置）：**
+  公司局新局税务模式 `Exempt` 同时免除卖出印花税，要求 `stamp_tax_rate` 精确为 `0`（不匹配时显式拒绝创建或恢复，不补默认值）。
+  `FlatWithholding`／`AShareIndividual` 以及无公司系统的局默认使用现行基线 `stamp_tax_rate == 0.0005`，并允许玩家在开局设置中显式配置为 `0` 或其他非负有限税率。
 - **游戏简化：** 统一市价意图按涨跌停价作保护并逐档立即成交，未成交余量不进入订单簿
   （余量显式撤销回执——玩家逐请求可见结果；零成交/部分成交同）。**市价保护价=日涨跌停
   带（不含连续竞价价格笼子）**——笼子只作用于限价申报；真实制度的市价申报自带客户

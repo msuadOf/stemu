@@ -1687,18 +1687,8 @@ impl SessionSetup {
             // fault1012: 正式 A 股局必须启用 T+1 结算。
             return Err(SessionError::InvalidSetup(ValidationFault::bare(1012)));
         }
-        // 公司局已由 validate_company_fields 按 ADR-0040 校验税率配对；
-        // 无公司系统时仍强制现行 A 股印花税率，不能隐式启用 Exempt 游戏模式。
-        if self.company_system.is_none()
-            && (self.config.stamp_tax_rate - 0.0005).abs() > f64::EPSILON
-        {
-            // fault1013: 无公司系统时卖出印花税率必须为 0.0005。ctx[0] = 实际税率 f64 的 IEEE-754 位模式
-            // （C 批可改定点点表示）。
-            return Err(SessionError::InvalidSetup(ValidationFault::new(
-                1013,
-                vec![self.config.stamp_tax_rate.to_bits()],
-            )));
-        }
+        // 2026-12-16：允许新局自定义交易佣金与卖出印花税率（含 0% 免税）；
+        // 仅公司局 Exempt（不扣税）模式在 validate_company_fields 中强制印花税精确为 0。
         if (self.config.default_limit - 0.10).abs() > f64::EPSILON
             || (self.config.st_limit - 0.10).abs() > f64::EPSILON
         {
@@ -1944,28 +1934,13 @@ impl SessionSetup {
             }
             _ => {}
         }
-        // 印花税按税务模式门禁（2026-10-08 决策）：不扣税模式连印花税也免，
-        // 佣金与过户费照付。该配对在 setup 校验的单一入口强制。
-        let expected_stamp_rate = if tax_mode == CashDividendTaxMode::Exempt {
-            0.0
-        } else {
-            0.0005
-        };
-        let stamp_rate_mismatch = if tax_mode == CashDividendTaxMode::Exempt {
-            // 免税必须精确为零；极小正税率仍可能在合法大额成交上产生费用。
-            self.config.stamp_tax_rate != 0.0
-        } else {
-            (self.config.stamp_tax_rate - expected_stamp_rate).abs() > f64::EPSILON
-        };
-        if stamp_rate_mismatch {
-            // fault1055: 印花税率与税务模式配对失败。ctx = [期望位模式, 实际位模式]
-            // （f64 IEEE-754；C 批可改定点点表示）。
+        // 印花税按税务模式门禁（ADR-0040 + 2026-12-16 修订）：不扣税模式（Exempt）连印花税也免，
+        // 必须精确为零；简税与大 A 模式允许新局自定义非负卖出印花税率（默认 0.0005）。
+        if tax_mode == CashDividendTaxMode::Exempt && self.config.stamp_tax_rate != 0.0 {
+            // fault1055: Exempt 税务模式要求卖出印花税精确为 0。ctx = [期望位模式, 实际位模式]。
             return Err(SessionError::InvalidSetup(ValidationFault::new(
                 1055,
-                vec![
-                    expected_stamp_rate.to_bits(),
-                    self.config.stamp_tax_rate.to_bits(),
-                ],
+                vec![0.0_f64.to_bits(), self.config.stamp_tax_rate.to_bits()],
             )));
         }
         // 面值参数域（N2a 决策）：公司局必填且为正；开局自动装配按

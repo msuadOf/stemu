@@ -240,33 +240,36 @@ mod tax_mode_stamp_tax_contract {
     }
 
     #[test]
-    fn company_modes_reject_mismatched_stamp_tax_with_expected_and_actual_context() {
-        for (mode, expected, actual) in [
-            (CashDividendTaxMode::FlatWithholding, 0.0005_f64, 0.0_f64),
-            (CashDividendTaxMode::AShareIndividual, 0.0005, 0.0),
-            (CashDividendTaxMode::Exempt, 0.0, 0.0005),
-            (CashDividendTaxMode::Exempt, 0.0, 0.001),
-        ] {
-            match setup(mode, actual).validate() {
+    fn company_modes_enforce_exempt_zero_and_allow_custom_stamp_tax_for_taxable_modes() {
+        for actual in [0.0005_f64, 0.001] {
+            match setup(CashDividendTaxMode::Exempt, actual).validate() {
                 Err(engine::SessionError::InvalidSetup(fault)) => {
-                    assert_eq!(fault.code, 1055, "税务模式 {mode:?}");
-                    assert_eq!(fault.context, vec![expected.to_bits(), actual.to_bits()]);
+                    assert_eq!(fault.code, 1055, "Exempt 必须拒绝非零印花税");
+                    assert_eq!(fault.context, vec![0.0_f64.to_bits(), actual.to_bits()]);
                 }
-                result => panic!("税务模式 {mode:?} 必须显式拒绝错误税率：{result:?}"),
+                result => panic!("Exempt 模式必须显式拒绝正印花税率：{result:?}"),
+            }
+        }
+        for mode in [
+            CashDividendTaxMode::FlatWithholding,
+            CashDividendTaxMode::AShareIndividual,
+        ] {
+            for rate in [0.0, 0.0005, 0.001] {
+                setup(mode, rate)
+                    .validate()
+                    .unwrap_or_else(|e| panic!("税务模式 {mode:?} 应允许自定义印花税率 {rate}: {e:?}"));
             }
         }
     }
 
     #[test]
-    fn plain_game_still_rejects_zero_stamp_tax_with_actual_context() {
+    fn plain_game_accepts_zero_and_custom_stamp_tax() {
         let mut setup = plain_setup();
-        setup.config.stamp_tax_rate = 0.0;
-        match setup.validate() {
-            Err(engine::SessionError::InvalidSetup(fault)) => {
-                assert_eq!(fault.code, 1013);
-                assert_eq!(fault.context, vec![0.0_f64.to_bits()]);
-            }
-            result => panic!("无公司税务模式时必须保留 A 股税率要求：{result:?}"),
+        for rate in [0.0, 0.0005, 0.002] {
+            setup.config.stamp_tax_rate = rate;
+            setup
+                .validate()
+                .unwrap_or_else(|e| panic!("非公司局应允许自定义卖出印花税率 {rate}: {e:?}"));
         }
     }
 }
