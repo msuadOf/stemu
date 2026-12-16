@@ -559,10 +559,12 @@ pub(super) fn decide_retail_position_inner(
             }
         }
         RetailStyle::Noise => {
-            // 连续动态对手盘：横盘维持 50/50 买卖平衡；拉升时持仓者卖出意愿随涨幅连续上升
-            // （恐高/做T兑现形成放量卖盘），下跌时买入意愿随跌幅连续上升（低吸承接）。
-            let rally_bias = (short_return / 0.06).clamp(-0.38, 0.38);
-            let buy_prob = (0.50 - rally_bias).clamp(0.12, 0.88);
+            // 连续动态对手盘：综合 30 分钟变动与当日涨跌幅（防止深跌后横盘忘记抄底）。
+            // 横盘维持 50/50 买卖平衡；拉升时持仓者卖出意愿连续上升（放量卖盘），下跌时买入意愿连续上升（抄底承接）。
+            let intraday_ret = path.intraday.return_ratio.unwrap_or(short_return);
+            let combined_ret = short_return * 0.5 + intraday_ret * 0.5;
+            let rally_bias = (combined_ret / 0.05).clamp(-0.40, 0.40);
+            let buy_prob = (0.50 - rally_bias).clamp(0.10, 0.90);
             if rng.next_f64() < buy_prob {
                 (
                     if position.is_some() {
@@ -570,7 +572,7 @@ pub(super) fn decide_retail_position_inner(
                     } else {
                         PositionAction::TryBuy
                     },
-                    if short_return <= -0.005 {
+                    if combined_ret <= -0.005 {
                         DecisionReason::Pullback
                     } else {
                         DecisionReason::BaselinePositioning
@@ -579,7 +581,7 @@ pub(super) fn decide_retail_position_inner(
             } else if position.is_some() {
                 (
                     PositionAction::Reduce,
-                    if short_return >= 0.005 {
+                    if combined_ret >= 0.005 {
                         DecisionReason::TakeProfit
                     } else {
                         DecisionReason::BaselinePositioning
