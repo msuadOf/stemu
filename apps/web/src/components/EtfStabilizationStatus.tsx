@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { EtfMarketView, StabilizationFundView, StabilizationMode } from "../types/engine.ts";
+import { formatDecimalCentsAsYuan } from "../utils/format.ts";
 import { centsToYuanText } from "../utils/money.ts";
 
 export interface EtfStabilizationStatusProps {
@@ -72,7 +73,7 @@ export function EtfStabilizationStatus({
           </div>
           <div>
             <dt>可用现金储备</dt>
-            <dd>{centsToYuanText(stabilizationFund.cash)} 元</dd>
+            <dd>{formatDecimalCentsAsYuan(stabilizationFund.cash)}元</dd>
           </div>
           <div>
             <dt>当前持仓 / 可卖</dt>
@@ -92,15 +93,15 @@ export function EtfStabilizationStatus({
           <div>
             <dt>当日买入 / 卖出</dt>
             <dd>
-              {centsToYuanText(stabilizationFund.daily_buy_amount)} /{" "}
-              {centsToYuanText(stabilizationFund.daily_sell_amount)} 元
+              {formatDecimalCentsAsYuan(stabilizationFund.daily_buy_amount)} /{" "}
+              {formatDecimalCentsAsYuan(stabilizationFund.daily_sell_amount)}元
             </dd>
           </div>
           <div>
             <dt>累计买入 / 卖出</dt>
             <dd>
-              {centsToYuanText(stabilizationFund.total_buy_amount)} /{" "}
-              {centsToYuanText(stabilizationFund.total_sell_amount)} 元
+              {formatDecimalCentsAsYuan(stabilizationFund.total_buy_amount)} /{" "}
+              {formatDecimalCentsAsYuan(stabilizationFund.total_sell_amount)}元
             </dd>
           </div>
         </dl>

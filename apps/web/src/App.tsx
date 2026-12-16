@@ -897,8 +897,21 @@ export default App;
 
 function ConnectedEtfStabilizationStatus() {
   const etfMarket = useSelector((state: RootState) => state.snapshot.snapshot?.etf_market);
+  const etfLastPrice = useSelector((state: RootState) =>
+    etfMarket !== undefined ? state.snapshot.snapshot?.markets[etfMarket.code]?.last_price : undefined,
+  );
   const stabilizationFund = useSelector(
     (state: RootState) => state.snapshot.snapshot?.stabilization_fund,
   );
-  return <EtfStabilizationStatus etfMarket={etfMarket} stabilizationFund={stabilizationFund} />;
+  const liveEtfMarket = (() => {
+    if (etfMarket === undefined || etfLastPrice === undefined) return etfMarket;
+    const iopvCents = Number(etfMarket.iopv);
+    const priceCents = Number(etfLastPrice);
+    if (!(iopvCents > 0) || !(priceCents > 0)) return etfMarket;
+    return {
+      ...etfMarket,
+      premium_bp: Math.round(((priceCents - iopvCents) * 10_000) / iopvCents),
+    };
+  })();
+  return <EtfStabilizationStatus etfMarket={liveEtfMarket} stabilizationFund={stabilizationFund} />;
 }

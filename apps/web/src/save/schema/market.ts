@@ -1,7 +1,13 @@
 import { SETUP_COMPANY_OPTION_KEYS, parseSetupCompanyOptions } from "./setup-company-options.ts"
 import { money as parseCanonicalMoney } from "./primitives.ts"
 import { candleDate } from "../../utils/candle-date.ts"
-import type { FloatAllocation, SessionSetup } from "../../types/engine"
+import type {
+  EtfConstituentWeight,
+  EtfMarketConfig,
+  FloatAllocation,
+  SessionSetup,
+  StabilizationFundConfig,
+} from "../../types/engine"
 import type { DailyCandle } from "../../types/generated/DailyCandle"
 import type { MarketSnap } from "../../types/generated/MarketSnap"
 import { parseCompanyOperationsConfig } from "./company/operations.ts"
@@ -11,7 +17,7 @@ import { array, boolean, civilDate, decimal, exact, finite, integer, map, nullab
 const RUNTIME_SYNC_POLICIES = ["every_tick", "day_end", "on_demand"] as const
 
 const exchange = ["Shanghai", "Shenzhen"] as const
-const category = ["MainBoard", "StMainBoard", "ChiNext"] as const
+const category = ["MainBoard", "StMainBoard", "ChiNext", "BroadMarketEtf"] as const
 const phase = ["CallAuction", "PreOpen", "ClosingAuction", "Continuous"] as const
 
 /** 存档 wire 的股票 map 键：数值 StockId 的 JSON 字符串形态（ADR 0041）。 */
@@ -66,9 +72,55 @@ function floatAllocation(value: unknown, path: string): FloatAllocation {
   return { between_kinds: betweenKinds, within_kind: withinKind }
 }
 
+const STABILIZATION_PRESETS = ["Mild", "Standard", "Strong", "Custom"] as const
+const STABILIZATION_INVENTORY_POLICIES = ["CounterCyclicalHoldCash", "RebalanceToTarget"] as const
+
+function parseEtfMarketConfig(value: unknown, path: string): EtfMarketConfig {
+  const parsed = record(value, path)
+  exact(parsed, ["etf_code", "constituents", "half_spread_bp", "quote_order_qty", "inventory_skew_bp", "hedging_enabled", "market_maker_initial_cash", "market_maker_initial_etf_shares"], path)
+  const constituents: EtfConstituentWeight[] = array(parsed.constituents, `${path}.constituents`).map((item, index) => {
+    const entry = record(item, `${path}.constituents[${index}]`)
+    exact(entry, ["code", "weight_bp"], `${path}.constituents[${index}]`)
+    return {
+      code: string(entry.code, `${path}.constituents[${index}].code`),
+      weight_bp: integer(entry.weight_bp, `${path}.constituents[${index}].weight_bp`, 0),
+    }
+  })
+  return {
+    etf_code: string(parsed.etf_code, `${path}.etf_code`),
+    constituents,
+    half_spread_bp: integer(parsed.half_spread_bp, `${path}.half_spread_bp`, 1),
+    quote_order_qty: integer(parsed.quote_order_qty, `${path}.quote_order_qty`, 1),
+    inventory_skew_bp: integer(parsed.inventory_skew_bp, `${path}.inventory_skew_bp`, 0),
+    hedging_enabled: boolean(parsed.hedging_enabled, `${path}.hedging_enabled`),
+    market_maker_initial_cash: money(parsed.market_maker_initial_cash, `${path}.market_maker_initial_cash`),
+    market_maker_initial_etf_shares: integer(parsed.market_maker_initial_etf_shares, `${path}.market_maker_initial_etf_shares`, 1),
+  }
+}
+
+function parseStabilizationFundConfig(value: unknown, path: string): StabilizationFundConfig {
+  const parsed = record(value, path)
+  exact(parsed, ["target_code", "initial_cash", "initial_shares", "preset", "inventory_policy", "target_shares", "intraday_drop_trigger_bp", "anchor_drop_trigger_bp", "intraday_surge_trigger_bp", "anchor_surge_trigger_bp", "hysteresis_exit_bp", "max_daily_budget_bp", "protect_cost_on_sell"], path)
+  return {
+    target_code: string(parsed.target_code, `${path}.target_code`),
+    initial_cash: money(parsed.initial_cash, `${path}.initial_cash`),
+    initial_shares: integer(parsed.initial_shares, `${path}.initial_shares`, 0),
+    preset: oneOf(parsed.preset, `${path}.preset`, STABILIZATION_PRESETS),
+    inventory_policy: oneOf(parsed.inventory_policy, `${path}.inventory_policy`, STABILIZATION_INVENTORY_POLICIES),
+    target_shares: integer(parsed.target_shares, `${path}.target_shares`, 0),
+    intraday_drop_trigger_bp: integer(parsed.intraday_drop_trigger_bp, `${path}.intraday_drop_trigger_bp`),
+    anchor_drop_trigger_bp: integer(parsed.anchor_drop_trigger_bp, `${path}.anchor_drop_trigger_bp`),
+    intraday_surge_trigger_bp: integer(parsed.intraday_surge_trigger_bp, `${path}.intraday_surge_trigger_bp`),
+    anchor_surge_trigger_bp: integer(parsed.anchor_surge_trigger_bp, `${path}.anchor_surge_trigger_bp`),
+    hysteresis_exit_bp: integer(parsed.hysteresis_exit_bp, `${path}.hysteresis_exit_bp`, 1),
+    max_daily_budget_bp: integer(parsed.max_daily_budget_bp, `${path}.max_daily_budget_bp`, 1),
+    protect_cost_on_sell: boolean(parsed.protect_cost_on_sell, `${path}.protect_cost_on_sell`),
+  }
+}
+
 export function parseSetup(value: unknown, path: string): SessionSetup {
   const parsed = record(value, path)
-  exact(parsed, ["stocks", "npcs", "config", "strategy_params", "ticks_per_day", "auction_ticks", "closing_auction_ticks", "history_len", "t1_enabled", "float_allocation", "start_date", "simulation_policy_id", "runtime_sync_policy", ...("company_operations" in parsed ? ["company_operations"] : []), ...("groups" in parsed ? ["groups"] : []), ...SETUP_COMPANY_OPTION_KEYS.filter((key) => key in parsed)], path)
+  exact(parsed, ["stocks", "npcs", "config", "strategy_params", "ticks_per_day", "auction_ticks", "closing_auction_ticks", "history_len", "t1_enabled", "float_allocation", "start_date", "simulation_policy_id", "runtime_sync_policy", ...("company_operations" in parsed ? ["company_operations"] : []), ...("groups" in parsed ? ["groups"] : []), ...("etf_market" in parsed ? ["etf_market"] : []), ...("stabilization_fund" in parsed ? ["stabilization_fund"] : []), ...SETUP_COMPANY_OPTION_KEYS.filter((key) => key in parsed)], path)
   const npcs = record(parsed.npcs, `${path}.npcs`)
   exact(npcs, ["retail_count", "inst_count", "hot_count", "retail_cash_median"], `${path}.npcs`)
   const config = record(parsed.config, `${path}.config`)
@@ -90,6 +142,8 @@ export function parseSetup(value: unknown, path: string): SessionSetup {
     config: { commission_rate: finite(config.commission_rate, `${path}.config.commission_rate`), commission_min: money(config.commission_min, `${path}.config.commission_min`), stamp_tax_rate: finite(config.stamp_tax_rate, `${path}.config.stamp_tax_rate`), default_limit: finite(config.default_limit, `${path}.config.default_limit`), st_limit: finite(config.st_limit, `${path}.config.st_limit`), price_cage_enabled: boolean(config.price_cage_enabled, `${path}.config.price_cage_enabled`), lot_size: integer(config.lot_size, `${path}.config.lot_size`, 1), starting_cash: money(config.starting_cash, `${path}.config.starting_cash`) },
     strategy_params: { retail: { arrival_rate: finite(retail.arrival_rate, `${path}.strategy_params.retail.arrival_rate`), order_size_mean: integer(retail.order_size_mean, `${path}.strategy_params.retail.order_size_mean`, 0), chase_prob: finite(retail.chase_prob, `${path}.strategy_params.retail.chase_prob`) }, inst: { margin: finite(inst.margin, `${path}.strategy_params.inst.margin`), order_size: integer(inst.order_size, `${path}.strategy_params.inst.order_size`, 1) }, hot: { lookback: integer(hot.lookback, `${path}.strategy_params.hot.lookback`, 2), trend_threshold: finite(hot.trend_threshold, `${path}.strategy_params.hot.trend_threshold`), order_size: integer(hot.order_size, `${path}.strategy_params.hot.order_size`, 1) } },
     ticks_per_day: integer(parsed.ticks_per_day, `${path}.ticks_per_day`, 1), auction_ticks: integer(parsed.auction_ticks, `${path}.auction_ticks`, 0), closing_auction_ticks: integer(parsed.closing_auction_ticks, `${path}.closing_auction_ticks`, 0), history_len: integer(parsed.history_len, `${path}.history_len`, 0), t1_enabled: boolean(parsed.t1_enabled, `${path}.t1_enabled`), float_allocation: floatAllocation(parsed.float_allocation, `${path}.float_allocation`), start_date: civilDate(parsed.start_date, `${path}.start_date`), simulation_policy_id: string(parsed.simulation_policy_id, `${path}.simulation_policy_id`), runtime_sync_policy: oneOf(parsed.runtime_sync_policy, `${path}.runtime_sync_policy`, RUNTIME_SYNC_POLICIES),
+    ...("etf_market" in parsed && parsed.etf_market !== undefined ? { etf_market: parseEtfMarketConfig(parsed.etf_market, `${path}.etf_market`) } : {}),
+    ...("stabilization_fund" in parsed && parsed.stabilization_fund !== undefined ? { stabilization_fund: parseStabilizationFundConfig(parsed.stabilization_fund, `${path}.stabilization_fund`) } : {}),
   }
 }
 

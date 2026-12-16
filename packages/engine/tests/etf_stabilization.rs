@@ -190,6 +190,10 @@ fn etf_float_allocation_is_conserved_across_special_accounts_and_npcs() {
         total_etf_shares, 20_000_000,
         "ETF 做市商 + 平准基金 + 普通 NPC 的初始份额必须严格守恒等于 float_shares"
     );
+    let init_alloc = session
+        .initial_allocation()
+        .expect("含 ETF 专户的新局 initial_allocation 守恒校验必须通过");
+    assert!(init_alloc.stocks.iter().all(|s| s.unallocated_shares == 0));
 
     let etf_view = snap.etf_market.expect("快照必须暴露 ETF IOPV 视图");
     assert_eq!(etf_view.code, StockCode("510300".to_string()));

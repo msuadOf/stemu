@@ -88,7 +88,7 @@ export function EtfStabilizationSetup({ value, onChange }: EtfStabilizationSetup
           启用平准基金（国家队，绑定宽基 ETF）
         </label>
         <p className="new-game-option-hint">
-          非对称逆周期控制：大跌时分批托底、过热时分批减仓；库存卖完即止（绝不裸空），高位横盘绝不回补接盘。
+          非对称逆周期控制：大跌时分批托底、过热时分批减仓、库存卖完即止（绝不裸空）；下方可选高位持现不回补或企稳温和回补底仓。
         </p>
       </div>
 

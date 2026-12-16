@@ -2,8 +2,10 @@ import type { CatalogResolver } from "../catalog-resolver.ts";
 import type { AuctionPoint } from "../../types/generated/AuctionPoint.ts";
 import type { ContinuousPoint } from "../../types/generated/ContinuousPoint.ts";
 import type { EntityTag } from "../../types/generated/EntityTag.ts";
+import type { EtfMarketView } from "../../types/generated/EtfMarketView.ts";
 import type { EventStableKey } from "../../types/generated/EventStableKey.ts";
-import { exact, enumValue, field, mapEntries, normalizeSerdeValue, nullable, record, safeInteger, safeU8, safeU32, text, values } from "./guards.ts";
+import type { StabilizationFundView } from "../../types/generated/StabilizationFundView.ts";
+import { boolean, exact, enumValue, field, mapEntries, normalizeSerdeValue, nullable, record, safeInteger, safeU8, safeU32, text, values } from "./guards.ts";
 import { ProtocolError } from "./types.ts";
 import {
   type CodedSnapshot,
@@ -209,10 +211,93 @@ function payload(value: unknown, path: string): WireTickTimeseriesPayload {
   };
 }
 
+const STABILIZATION_MODES = ["Idle", "Support", "CoolDown", "Rebalance"] as const;
+
+function parseEtfMarketView(value: unknown, path: string): EtfMarketView {
+  const source = record(value, path);
+  exact(source, ["code", "iopv", "premium_bp", "market_maker_inventory", "hedging_enabled"], path);
+  return {
+    code: text(field(source, "code", path), `${path}.code`),
+    iopv: parseMoney(field(source, "iopv", path), `${path}.iopv`),
+    premium_bp: safeInteger(field(source, "premium_bp", path), `${path}.premium_bp`),
+    market_maker_inventory: safeU32(field(source, "market_maker_inventory", path), `${path}.market_maker_inventory`),
+    hedging_enabled: boolean(field(source, "hedging_enabled", path), `${path}.hedging_enabled`),
+  };
+}
+
+function parseStabilizationFundView(value: unknown, path: string): StabilizationFundView {
+  const source = record(value, path);
+  const hasAvgCost = Object.hasOwn(source, "avg_cost");
+  exact(
+    source,
+    hasAvgCost
+      ? [
+          "target_code",
+          "mode",
+          "inventory_exhausted",
+          "anchor_price",
+          "cash",
+          "shares",
+          "sellable_shares",
+          "avg_cost",
+          "daily_buy_amount",
+          "daily_sell_amount",
+          "total_buy_amount",
+          "total_sell_amount",
+        ]
+      : [
+          "target_code",
+          "mode",
+          "inventory_exhausted",
+          "anchor_price",
+          "cash",
+          "shares",
+          "sellable_shares",
+          "daily_buy_amount",
+          "daily_sell_amount",
+          "total_buy_amount",
+          "total_sell_amount",
+        ],
+    path,
+  );
+  const avgCostRaw = hasAvgCost ? source.avg_cost : undefined;
+  return {
+    target_code: text(field(source, "target_code", path), `${path}.target_code`),
+    mode: enumValue(field(source, "mode", path), STABILIZATION_MODES, `${path}.mode`),
+    inventory_exhausted: boolean(field(source, "inventory_exhausted", path), `${path}.inventory_exhausted`),
+    anchor_price: parseMoney(field(source, "anchor_price", path), `${path}.anchor_price`),
+    cash: parseMoney(field(source, "cash", path), `${path}.cash`),
+    shares: safeU32(field(source, "shares", path), `${path}.shares`),
+    sellable_shares: safeU32(field(source, "sellable_shares", path), `${path}.sellable_shares`),
+    ...(avgCostRaw !== undefined && avgCostRaw !== null
+      ? { avg_cost: parseMoney(avgCostRaw, `${path}.avg_cost`) }
+      : {}),
+    daily_buy_amount: parseMoney(field(source, "daily_buy_amount", path), `${path}.daily_buy_amount`),
+    daily_sell_amount: parseMoney(field(source, "daily_sell_amount", path), `${path}.daily_sell_amount`),
+    total_buy_amount: parseMoney(field(source, "total_buy_amount", path), `${path}.total_buy_amount`),
+    total_sell_amount: parseMoney(field(source, "total_sell_amount", path), `${path}.total_sell_amount`),
+  };
+}
+
 /** 原始（数值 StockId 键）快照解析：仅供 parseEngineUpdate 组装原始 EngineUpdate 使用。 */
 export function parseSnapshotRaw(value: unknown, path = "Snapshot"): WireSnapshot {
   const source = record(normalizeSerdeValue(value, path), path);
-  exact(source, ["seq", "tick", "day", "phase", "mirror_origin", "markets", "accounts", "daily_candles", "active_daily_candles"], path);
+  const allowedKeys = [
+    "seq",
+    "tick",
+    "day",
+    "phase",
+    "mirror_origin",
+    "markets",
+    "accounts",
+    "daily_candles",
+    "active_daily_candles",
+    ...(Object.hasOwn(source, "etf_market") ? ["etf_market"] : []),
+    ...(Object.hasOwn(source, "stabilization_fund") ? ["stabilization_fund"] : []),
+  ];
+  exact(source, allowedKeys, path);
+  const etfRaw = Object.hasOwn(source, "etf_market") ? source.etf_market : undefined;
+  const stabRaw = Object.hasOwn(source, "stabilization_fund") ? source.stabilization_fund : undefined;
   const snapshot: WireSnapshot = {
     seq: safeInteger(field(source, "seq", path), `${path}.seq`),
     tick: safeInteger(field(source, "tick", path), `${path}.tick`),
@@ -223,6 +308,8 @@ export function parseSnapshotRaw(value: unknown, path = "Snapshot"): WireSnapsho
     accounts: mapEntries(field(source, "accounts", path), `${path}.accounts`, account),
     daily_candles: mapEntries(field(source, "daily_candles", path), `${path}.daily_candles`, (candles, candlePath) => values(candles, candlePath).map((candle, index) => parseDailyCandle(candle, `${candlePath}[${index}]`))),
     active_daily_candles: mapEntries(field(source, "active_daily_candles", path), `${path}.active_daily_candles`, parseDailyCandle),
+    ...(etfRaw !== undefined && etfRaw !== null ? { etf_market: parseEtfMarketView(etfRaw, `${path}.etf_market`) } : {}),
+    ...(stabRaw !== undefined && stabRaw !== null ? { stabilization_fund: parseStabilizationFundView(stabRaw, `${path}.stabilization_fund`) } : {}),
   };
   if (snapshot.mirror_origin.source_tick > snapshot.tick) malformed(`${path}.mirror_origin.source_tick`, "来源 tick 不得晚于运行 tick");
   return snapshot;

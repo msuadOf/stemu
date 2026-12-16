@@ -6,5 +6,9 @@ export type InitialStockAllocation = {
   code: StockId;
   float_shares: number;
   unallocated_shares: number;
+  /**
+   * 定向分配给 ETF 做市商和平准基金专户的初始底仓份额（非 ETF 股为 0 省略）。
+   */
+  special_account_shares?: number | null;
   categories: Array<InitialAllocationCategory>;
 };

@@ -26,7 +26,7 @@ export const HOLIDAY_KINDS = [
   "NewYearDay", "LabourDay", "NationalDay", "SpringFestival", "Qingming", "DragonBoat", "MidAutumn",
 ] as const;
 export const STOCK_EXCHANGES = ["Shanghai", "Shenzhen"] as const;
-export const SECURITY_CATEGORIES = ["MainBoard", "StMainBoard", "ChiNext"] as const;
+export const SECURITY_CATEGORIES = ["MainBoard", "StMainBoard", "ChiNext", "BroadMarketEtf"] as const;
 const U64_MAX = 18_446_744_073_709_551_615n;
 
 function malformed(path: string, message: string): never {
