@@ -56,6 +56,8 @@ const UI_PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
 pub struct RestoreResult {
     pub snapshot: Snapshot,
     pub working_orders: Vec<PlayerWorkingOrder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intraday: Vec<engine::session::protocol::TickFrame>,
     pub publication_ordinal: String,
     pub observer_lease: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2032,6 +2034,7 @@ impl<R: Runtime> SessionActor<R> {
         Ok(RestoreResult {
             snapshot: captured.snapshot,
             working_orders: captured.working_orders,
+            intraday: captured.intraday,
             publication_ordinal,
             observer_lease: self.delivery.observer_lease().to_string(),
             latest_checkpoint: captured.latest_checkpoint,

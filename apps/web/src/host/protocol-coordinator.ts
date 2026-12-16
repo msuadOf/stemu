@@ -122,7 +122,11 @@ export class ProtocolCoordinator {
       ...state,
       ...orderProjection,
       playerOrdersReady: playerWorkingOrders !== undefined,
-      ...(update.continuation === true && previous !== null ? { intraday: previous.intraday, accepted: previous.accepted } : {}),
+      ...(update.continuation === true && previous !== null
+        ? { intraday: previous.intraday, accepted: previous.accepted }
+        : update.intraday !== undefined && update.intraday.length > 0
+          ? { intraday: update.intraday }
+          : {}),
       securities: update.continuation === true && previous !== null ? previous.securities : update.securities,
       publicPublicationIds: update.continuation === true && previous !== null ? previous.publicPublicationIds : update.publicPublicationIds,
     };

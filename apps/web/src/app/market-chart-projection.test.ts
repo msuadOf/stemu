@@ -192,3 +192,127 @@ test("未变证券的只读分时、竞价和日 K 数组保持引用", { timeou
   owner.upsertFrames([quote(902, 100)]);
   assert.equal(owner.pricePointsFor("000812"), prices);
 });
+
+test("缺口重同步基线携带当日压缩分时帧时，恢复开盘集合竞价曲线且连续竞价首分钟不重复计入竞价成交量", { timeout: 10000 }, async () => {
+  const { prepareBaselineUpdate } = await import("../host/host-update.ts");
+  const { ProtocolCoordinator } = await import("../host/protocol-coordinator.ts");
+  const base = baseState();
+  const rawMarkets = Object.fromEntries(
+    base.catalogResolver.stockCatalog.map((entry) => [String(entry.id), base.snapshot.markets[entry.code] ?? base.snapshot.markets["000812"]]),
+  );
+  const stockId = String(base.catalogResolver.stockCatalog.find((entry) => entry.code === "000812")!.id);
+  const rawSnapshot = {
+    seq: 50,
+    tick: 16201,
+    day: 1,
+    phase: "Continuous",
+    mirror_origin: base.snapshot.mirror_origin,
+    markets: rawMarkets,
+    accounts: {},
+    daily_candles: {},
+    active_daily_candles: {},
+  };
+  const rawIntraday = [
+    {
+      tick: 15301,
+      facts: [],
+      timeseries_payload: {
+        markets: {},
+        active_daily_candles: {},
+        closed_daily_candles: {},
+        auction_points: {
+          [stockId]: [{
+            key: { phase_rank: 4, entity: { Stock: Number(stockId) }, source: "PriceTick", local_event_index: 0 },
+            tick: 15301,
+            kind: "Indication",
+            phase: "CallAuction",
+            indicative_price: "801",
+            matched_volume: 120000,
+            imbalance: 0,
+          }],
+        },
+        continuous_points: {},
+      },
+      seq_from: 10,
+      seq_to: 11,
+    },
+    {
+      tick: 15900,
+      facts: [],
+      timeseries_payload: {
+        markets: {},
+        active_daily_candles: {},
+        closed_daily_candles: {},
+        auction_points: {
+          [stockId]: [{
+            key: { phase_rank: 4, entity: { Stock: Number(stockId) }, source: "PriceTick", local_event_index: 0 },
+            tick: 15900,
+            kind: "Completion",
+            phase: "CallAuction",
+            indicative_price: "799",
+            matched_volume: 470000,
+            imbalance: null,
+          }],
+        },
+        continuous_points: {},
+      },
+      seq_from: 20,
+      seq_to: 21,
+    },
+    {
+      tick: 16201,
+      facts: [],
+      timeseries_payload: {
+        markets: {},
+        active_daily_candles: {},
+        closed_daily_candles: {},
+        auction_points: {},
+        continuous_points: {
+          [stockId]: {
+            tick: 16201,
+            phase: "Continuous",
+            last_price: "800",
+            cumulative_volume: 475500,
+            bids: [],
+            asks: [],
+          },
+        },
+      },
+      seq_from: 49,
+      seq_to: 50,
+    },
+  ];
+  const baseline = prepareBaselineUpdate(
+    "1",
+    rawSnapshot,
+    base.catalogResolver.stockCatalog,
+    base.catalogResolver.companyCatalog,
+    { civilDate: "2030-01-02", revision: null },
+    [],
+    [],
+    [],
+    undefined,
+    rawIntraday,
+  );
+  const owner = new MarketChartProjection();
+  let installedIntradayCount = 0;
+  const coordinator = new ProtocolCoordinator({
+    onBaseline(state) {
+      installedIntradayCount = state.intraday.length;
+      owner.installBaseline(state);
+    },
+    onApplied() {},
+    onFailure(failure) { throw new Error(failure.message); },
+  }, () => undefined);
+  coordinator.accept(baseline);
+  assert.equal(installedIntradayCount, 3);
+  const auctions = owner.auctionPointsFor("000812");
+  assert.equal(auctions.length, 2, "开盘竞价指示点与完成点必须全部恢复");
+  assert.equal(auctions.at(-1)?.volume, 470000);
+  const prices = owner.pricePointsFor("000812");
+  assert.equal(prices.length, 1);
+  assert.equal(prices[0]?.volume, 5500, "09:30 首分钟只应计入连续竞价增量 5500 股，而非把 470000 股竞价量混入");
+  // 紧接着到达的实时连续竞价帧应无缝衔接累计量
+  owner.upsertFrames([{ ...quote(16202, 476000) }]);
+  assert.equal(owner.pricePointsFor("000812")[0]?.volume, 6000);
+});

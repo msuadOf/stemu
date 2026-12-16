@@ -105,6 +105,8 @@ pub struct PublicBaseline {
     pub civil_date: String,
     pub public_revision: u64,
     pub public_report_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intraday: Vec<engine::session::protocol::TickFrame>,
     #[serde(skip)]
     pub failure: Option<HostFailure>,
 }
@@ -2574,6 +2576,7 @@ impl SessionActor {
                 civil_date: captured.civil_date.to_iso(),
                 public_revision: self.public_revision,
                 public_report_ids: captured.public_report_ids,
+                intraday: captured.intraday,
                 failure: self.pacing.latest_failure().cloned(),
             },
             captured.working_orders,

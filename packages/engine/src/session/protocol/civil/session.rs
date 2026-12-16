@@ -577,6 +577,147 @@ impl ProtocolSession {
         (self.snapshot(), self.player_working_orders())
     }
 
+    /// 为观察者基线重同步提取当日轻量分时帧（覆盖开盘集合竞价与已发生连续竞价分钟）。
+    ///
+    /// 每个开盘竞价显示槽位（最多 100 槽）与每个连续竞价分钟最多保留最后 1 帧，
+    /// 并单独保留 `AuctionCompleted` 帧；剥离 `facts`、`markets` 与盘口五档以控制基线体积，
+    /// 保留 `active_daily_candles` 以支持分时均价与累计量准确重建。
+    pub fn observer_intraday_frames(&self) -> Vec<TickFrame> {
+        if self.state.intraday.is_empty() {
+            return Vec::new();
+        }
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum IntradaySlot {
+            Auction(u64),
+            AuctionCompletion,
+            Continuous(u64),
+        }
+        let setup = &self.state.game.state.setup;
+        let ticks_per_day = setup.ticks_per_day.max(1);
+        let opening_ticks = setup.auction_ticks;
+        let closing_ticks = setup.closing_auction_ticks;
+        let auction_entry_ticks = opening_ticks.saturating_sub(opening_ticks / 3);
+        let continuous_ticks = ticks_per_day
+            .saturating_sub(opening_ticks)
+            .saturating_sub(closing_ticks);
+        let continuous_seconds: u128 = if closing_ticks > 0 {
+            237 * 60
+        } else {
+            240 * 60
+        };
+        let mut by_slot: std::collections::BTreeMap<IntradaySlot, TickFrame> =
+            std::collections::BTreeMap::new();
+
+        for frame in self.state.intraday.iter() {
+            let offset = frame.tick.saturating_sub(1) % ticks_per_day;
+            if !frame.timeseries_payload.auction_points.is_empty() {
+                let mut filtered_auction = std::collections::BTreeMap::new();
+                let mut has_completion = false;
+                for (&stock, points) in &frame.timeseries_payload.auction_points {
+                    let opening_points: Vec<_> = points
+                        .iter()
+                        .filter(|point| point.phase == crate::TradingPhase::CallAuction)
+                        .cloned()
+                        .collect();
+                    if !opening_points.is_empty() {
+                        if opening_points.iter().any(|point| {
+                            point.kind == super::super::AuctionPointKind::Completion
+                        }) {
+                            has_completion = true;
+                        }
+                        filtered_auction.insert(stock, opening_points);
+                    }
+                }
+                if !filtered_auction.is_empty() {
+                    let slot = if has_completion {
+                        IntradaySlot::AuctionCompletion
+                    } else if auction_entry_ticks > 0 {
+                        IntradaySlot::Auction(
+                            (u128::from(offset) * 100 / u128::from(auction_entry_ticks)) as u64,
+                        )
+                    } else {
+                        IntradaySlot::Auction(0)
+                    };
+                    by_slot.insert(
+                        slot,
+                        TickFrame {
+                            tick: frame.tick,
+                            facts: Vec::new(),
+                            timeseries_payload: super::super::TickTimeseriesPayload {
+                                markets: std::collections::BTreeMap::new(),
+                                active_daily_candles: std::collections::BTreeMap::new(),
+                                closed_daily_candles: std::collections::BTreeMap::new(),
+                                auction_points: filtered_auction,
+                                continuous_points: std::collections::BTreeMap::new(),
+                            },
+                            seq_from: frame.seq_from,
+                            seq_to: frame.seq_to,
+                        },
+                    );
+                }
+            }
+            if !frame.timeseries_payload.continuous_points.is_empty() {
+                let trading_second =
+                    if closing_ticks == 0 || offset < ticks_per_day.saturating_sub(closing_ticks) {
+                        if continuous_ticks > 0 {
+                            (u128::from(offset.saturating_sub(opening_ticks)) * continuous_seconds
+                                / u128::from(continuous_ticks)) as u64
+                        } else {
+                            0
+                        }
+                    } else {
+                        let tail_offset =
+                            offset.saturating_sub(ticks_per_day.saturating_sub(closing_ticks));
+                        let tail_second = if closing_ticks > 0 {
+                            (u128::from(tail_offset) * 180 / u128::from(closing_ticks)) as u64
+                        } else {
+                            0
+                        };
+                        (continuous_seconds as u64).saturating_add(tail_second)
+                    };
+                let minute = trading_second / 60;
+                let stripped_continuous = frame
+                    .timeseries_payload
+                    .continuous_points
+                    .iter()
+                    .map(|(&stock, point)| {
+                        (
+                            stock,
+                            super::super::ContinuousPoint {
+                                tick: point.tick,
+                                phase: point.phase,
+                                last_price: point.last_price,
+                                cumulative_volume: point.cumulative_volume,
+                                bids: Vec::new(),
+                                asks: Vec::new(),
+                            },
+                        )
+                    })
+                    .collect();
+                by_slot.insert(
+                    IntradaySlot::Continuous(minute),
+                    TickFrame {
+                        tick: frame.tick,
+                        facts: Vec::new(),
+                        timeseries_payload: super::super::TickTimeseriesPayload {
+                            markets: std::collections::BTreeMap::new(),
+                            active_daily_candles: frame
+                                .timeseries_payload
+                                .active_daily_candles
+                                .clone(),
+                            closed_daily_candles: std::collections::BTreeMap::new(),
+                            auction_points: std::collections::BTreeMap::new(),
+                            continuous_points: stripped_continuous,
+                        },
+                        seq_from: frame.seq_from,
+                        seq_to: frame.seq_to,
+                    },
+                );
+            }
+        }
+        by_slot.into_values().collect()
+    }
+
     pub fn prepare_public_baseline(&self) {
         self.discard_pending_save_candidates();
         *self.state.published_runtime.borrow_mut() = None;

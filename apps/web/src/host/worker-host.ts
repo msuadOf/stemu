@@ -211,7 +211,7 @@ export async function restoreWorkerSlot(
     throw new Error(`Worker restore generation 必须大于当前 generation ${currentGeneration}，实际收到 ${nextGeneration}`);
   }
   return {
-    ...prepareBaselineUpdate(String(nextGeneration), response.snapshot, response.stockCatalog, response.companyCatalog, { civilDate: parseIsoDate(response.civilDate, "Worker restored.civilDate"), revision: null }, [], [], response.workingOrders, response.latestCheckpoint),
+    ...prepareBaselineUpdate(String(nextGeneration), response.snapshot, response.stockCatalog, response.companyCatalog, { civilDate: parseIsoDate(response.civilDate, "Worker restored.civilDate"), revision: null }, [], [], response.workingOrders, response.latestCheckpoint, response.intraday),
     nextGeneration,
     ...(response.failure === undefined ? {} : { failure: parseWorkerFailure(response.failure) }),
     ...(response.publisherToken === undefined ? {} : { publisherToken: publisherToken(response.publisherToken) }),
@@ -222,7 +222,7 @@ export async function restoreWorkerSlot(
 
 export async function refreshWorkerBaseline(requests: WorkerRequestScope, requestId: number, currentGeneration: number): Promise<Extract<HostUpdate, { type: "baseline" }>> {
   const response = await requests.request({ type: "refreshBaseline", requestId, generation: currentGeneration }, "refreshed");
-  return prepareBaselineUpdate(String(currentGeneration), response.snapshot, response.stockCatalog, response.companyCatalog, { civilDate: parseIsoDate(response.civilDate, "Worker refreshed.civilDate"), revision: null }, [], [], response.workingOrders, response.latestCheckpoint);
+  return prepareBaselineUpdate(String(currentGeneration), response.snapshot, response.stockCatalog, response.companyCatalog, { civilDate: parseIsoDate(response.civilDate, "Worker refreshed.civilDate"), revision: null }, [], [], response.workingOrders, response.latestCheckpoint, response.intraday);
 }
 
 export function workerPausePreferenceRequest(
@@ -623,7 +623,7 @@ export async function createWorkerHost(
             if (response.workingOrders === undefined) throw new Error("Browser publisher 刷新基线缺少同一游标的委托状态");
             const value = prepareBaselineUpdate(String(nextGeneration), response.snapshot, response.stockCatalog, response.companyCatalog,
               { civilDate: parseIsoDate(response.civilDate, `Worker ${expected}.civilDate`), revision: null },
-              [], [], response.workingOrders, response.latestCheckpoint);
+              [], [], response.workingOrders, response.latestCheckpoint, response.intraday);
             return { ordinal, value };
           },
           async fence({ ordinal }) {
@@ -796,7 +796,7 @@ export async function createWorkerHost(
             if (incoming.workingOrders === undefined) throw new Error("Worker 基线缺少同一游标的委托状态");
             const next = prepareBaselineUpdate(String(nextGeneration), incoming.snapshot, incoming.stockCatalog, incoming.companyCatalog, {
               civilDate: parseIsoDate(incoming.civilDate, "Worker baseline.civilDate"), revision: null,
-            }, [], [], incoming.workingOrders, incoming.latestCheckpoint);
+            }, [], [], incoming.workingOrders, incoming.latestCheckpoint, incoming.intraday);
             const nextPublisherToken = publisherToken(incoming.publisherToken);
             const nextControlAddress = publisherControlAddress(incoming.controlAddress);
             const nextPublicationOrdinal = publicationOrdinal(incoming.publicationOrdinal);

@@ -1,11 +1,13 @@
 import { prepareCatalogResolver } from "./catalog-resolver.ts";
 import { normalizeSerdeValue } from "./protocol/guards.ts";
 import { parseProtocolSnapshot } from "./protocol/parse.ts";
+import { parseNormalizedBaselineIntraday } from "./protocol/normalize.ts";
 import type { CatalogResolver } from "./catalog-resolver.ts";
 import { normalizePlayerWorkingOrders } from "./player-working-orders.ts";
 import type { DayEndSaveReference } from "../save/day-end-candidate.ts";
 import type { StockSpec } from "../types/engine.ts";
 import type { CodedSnapshot } from "./protocol/stock-identity.ts";
+import type { NormalizedTickFrame } from "./protocol/types.ts";
 
 export const UI_UPDATE_INTERVAL_MS = 16;
 export const UI_TARGET_HZ = 1_000 / UI_UPDATE_INTERVAL_MS;
@@ -29,6 +31,8 @@ export type HostUpdate =
       /** 来自与 snapshot 同一权威游标的完整委托集合。 */
       readonly workingOrders?: unknown;
       readonly latestCheckpoint?: DayEndSaveReference;
+      /** 当日压缩分时帧（开盘集合竞价与连续竞价分钟），用于缺口重同步恢复分时图。 */
+      readonly intraday?: readonly NormalizedTickFrame[];
     } & PublicMetadata)
   | ({
       readonly type: "protocol";
@@ -47,6 +51,7 @@ export function createBaselineUpdate(
   publicPublicationIds: readonly string[] = [],
   workingOrders?: unknown,
   latestCheckpoint?: DayEndSaveReference,
+  intraday?: readonly NormalizedTickFrame[],
 ): Extract<HostUpdate, { type: "baseline" }> {
   if (!/^(0|[1-9]\d*)$/.test(generation)) {
     throw new Error("宿主基线 generation 必须是规范非负十进制整数");
@@ -58,7 +63,7 @@ export function createBaselineUpdate(
   if (codes.size !== Object.keys(snapshot.markets).length || Object.keys(snapshot.markets).some(code => !codes.has(code))) {
     throw new Error("宿主基线 snapshot 市场必须与实际 StockCatalog 精确对应");
   }
-  return { type: "baseline", generation, snapshot, catalogResolver, stockCatalog: catalogResolver.stockCatalog, companyCatalog: catalogResolver.companyCatalog, ...metadata, securities, publicPublicationIds, ...(workingOrders === undefined ? {} : { workingOrders }), ...(latestCheckpoint === undefined ? {} : { latestCheckpoint }) };
+  return { type: "baseline", generation, snapshot, catalogResolver, stockCatalog: catalogResolver.stockCatalog, companyCatalog: catalogResolver.companyCatalog, ...metadata, securities, publicPublicationIds, ...(workingOrders === undefined ? {} : { workingOrders }), ...(latestCheckpoint === undefined ? {} : { latestCheckpoint }), ...(intraday === undefined || intraday.length === 0 ? {} : { intraday }) };
 }
 
 export function createProtocolUpdate(
@@ -78,11 +83,14 @@ export function prepareBaselineUpdate(
   metadata: PublicMetadata, securities: readonly StockSpec[] = [], publicPublicationIds: readonly string[] = [],
   workingOrders?: unknown,
   latestCheckpoint?: unknown,
+  intraday?: unknown,
 ): Extract<HostUpdate, { type: "baseline" }> {
   const resolver = prepareCatalogResolver(normalizeSerdeValue(stockCatalog, "stockCatalog"), normalizeSerdeValue(companyCatalog, "companyCatalog"));
   const parsed = parseProtocolSnapshot(snapshot, "baseline.snapshot", resolver);
   const orders = workingOrders === undefined ? undefined
     : normalizePlayerWorkingOrders(normalizeSerdeValue(workingOrders, "baseline.workingOrders"), resolver);
+  const parsedIntraday = intraday === undefined || intraday === null ? undefined
+    : parseNormalizedBaselineIntraday(intraday, "baseline.intraday", resolver);
   let checkpoint: DayEndSaveReference | undefined;
   if (latestCheckpoint !== undefined && latestCheckpoint !== null) {
     const raw = normalizeSerdeValue(latestCheckpoint, "baseline.latestCheckpoint");
@@ -94,5 +102,5 @@ export function prepareBaselineUpdate(
     }
     checkpoint = { seq, settledDate };
   }
-  return createBaselineUpdate(generation, parsed, resolver, metadata, securities, publicPublicationIds, orders, checkpoint);
+  return createBaselineUpdate(generation, parsed, resolver, metadata, securities, publicPublicationIds, orders, checkpoint, parsedIntraday);
 }

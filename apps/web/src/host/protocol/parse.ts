@@ -244,6 +244,11 @@ function frame(value: unknown, path: string): WireTickFrame {
   return { tick: safeInteger(field(source, "tick", path), `${path}.tick`), facts: values(field(source, "facts", path), `${path}.facts`).map((entry, index) => fact(entry, `${path}.facts[${index}]`)), timeseries_payload: payload(field(source, "timeseries_payload", path), `${path}.timeseries_payload`), seq_from: safeInteger(field(source, "seq_from", path), `${path}.seq_from`), seq_to: safeInteger(field(source, "seq_to", path), `${path}.seq_to`) };
 }
 
+/** 原始（数值 StockId 键）基线分时帧数组解析：供缺口重同步恢复当日竞价与分钟分时。 */
+export function parseProtocolIntradayFramesRaw(value: unknown, path: string): readonly WireTickFrame[] {
+  return values(normalizeSerdeValue(value, path), path).map((entry, index) => frame(entry, `${path}[${index}]`));
+}
+
 function refresh(value: unknown, path: string): WireCivilRefresh {
   const source = record(value, path);
   exact(source, ["ticks_per_day", "snapshot", "securities", "intraday", "public_publication_ids"], path);
