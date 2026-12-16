@@ -469,11 +469,23 @@ pub(crate) fn decide_plan_quote(
         Side::Sell => per_share.map_or(legal_bound, |range| range.pessimistic.max(legal_bound)),
     };
     let desired_qty = match plan.direction() {
-        Side::Buy => {
-            next_routable_buy_qty(remaining, order_size, lot, max_order_qty).unwrap_or_default()
-        }
-        Side::Sell => next_routable_sell_qty(remaining, sellable, order_size, lot, max_order_qty)
-            .unwrap_or_default(),
+        Side::Buy => next_routable_buy_qty_for_urgency(
+            remaining,
+            order_size,
+            urgency,
+            lot,
+            max_order_qty,
+        )
+        .unwrap_or_default(),
+        Side::Sell => next_routable_sell_qty_for_urgency(
+            remaining,
+            sellable,
+            order_size,
+            urgency,
+            lot,
+            max_order_qty,
+        )
+        .unwrap_or_default(),
     };
     if desired_qty == 0 {
         return None;
@@ -1495,6 +1507,7 @@ impl GameSession {
                             reservation_price,
                             remaining,
                             chain_params.order_size,
+                            plan.urgency(),
                             self.state.setup.config.lot_size,
                             stock.category.max_order_qty(false),
                         )
@@ -1515,10 +1528,11 @@ impl GameSession {
                             .unwrap_or_else(|| {
                                 panic!("plan stock {:?} must have a spec", plan_code)
                             });
-                        let qty = next_routable_sell_qty(
+                        let qty = next_routable_sell_qty_for_urgency(
                             remaining,
                             sellable,
                             chain_params.order_size,
+                            plan.urgency(),
                             self.state.setup.config.lot_size,
                             stock.category.max_order_qty(false),
                         )?;
@@ -1795,10 +1809,12 @@ pub(crate) fn buy_allocation_request(
     reservation_price: Money,
     remaining: u32,
     order_size: u32,
+    urgency: Urgency,
     lot_size: u32,
     max_order_qty: u32,
 ) -> Option<AllocationRequest> {
-    let qty = next_routable_buy_qty(remaining, order_size, lot_size, max_order_qty)?;
+    let qty =
+        next_routable_buy_qty_for_urgency(remaining, order_size, urgency, lot_size, max_order_qty)?;
     let requested_cash = reservation_price
         .mul_shares(qty)
         .unwrap_or_else(|error| panic!("plan child cash failed: {error}"));
@@ -1821,6 +1837,34 @@ pub(crate) fn buy_allocation_request(
     })
 }
 
+/// 按紧迫度计算机构买入计划的下一笔合法子单数量（`order_size` 为单笔子单上限）：
+/// - `Urgency::Patient`（收集筹码）：拆成 1/4 小单（至少 1 手）慢慢买，减少对股价的冲击；
+/// - `Urgency::Normal`（常规建仓）：拆成 1/2 中单（至少 1 手）分批推进；
+/// - `Urgency::Urgent`（急迫拉升）：使用完整 `order_size` 上限大单形成脉冲（为吸筹小单的 4 倍）。
+///
+/// 显式不足一手的策略规模始终返回 `None`，绝不静默放大。
+pub(crate) fn next_routable_buy_qty_for_urgency(
+    remaining: u32,
+    order_size: u32,
+    urgency: Urgency,
+    lot_size: u32,
+    max_order_qty: u32,
+) -> Option<u32> {
+    assert!(
+        lot_size > 0,
+        "session configuration requires a positive lot size"
+    );
+    if order_size < lot_size {
+        return None;
+    }
+    let effective_size = match urgency {
+        Urgency::Patient => (order_size / 4).max(lot_size),
+        Urgency::Normal => (order_size / 2).max(lot_size),
+        Urgency::Urgent => order_size,
+    };
+    next_routable_buy_qty(remaining, effective_size, lot_size, max_order_qty)
+}
+
 pub(crate) fn next_routable_buy_qty(
     remaining: u32,
     order_size: u32,
@@ -1836,6 +1880,44 @@ pub(crate) fn next_routable_buy_qty(
     let capped = remaining.min(order_size).min(max_order_qty);
     let qty = capped - capped % lot_size;
     (qty > 0).then_some(qty)
+}
+
+/// 按紧迫度计算机构卖出计划的下一笔合法子单数量（`order_size` 为单笔子单上限）：
+/// - `Urgency::Patient`（慢慢派发）：拆成 1/4 小单（至少 1 手）减少砸盘冲击；
+/// - `Urgency::Normal`（常规减仓）：拆成 1/2 中单（至少 1 手）分批派发；
+/// - `Urgency::Urgent`（急迫出逃/砸盘）：使用完整 `order_size` 上限大单形成脉冲。
+///
+/// 仍严格遵守可卖股数、T+1 与 A 股清仓零股规则。
+pub(crate) fn next_routable_sell_qty_for_urgency(
+    remaining: u32,
+    sellable: u32,
+    order_size: u32,
+    urgency: Urgency,
+    lot_size: u32,
+    max_order_qty: u32,
+) -> Option<u32> {
+    assert!(
+        lot_size > 0,
+        "session configuration requires a positive lot size"
+    );
+    let effective_size = match urgency {
+        Urgency::Patient => {
+            if order_size < lot_size {
+                order_size
+            } else {
+                (order_size / 4).max(lot_size)
+            }
+        }
+        Urgency::Normal => {
+            if order_size < lot_size {
+                order_size
+            } else {
+                (order_size / 2).max(lot_size)
+            }
+        }
+        Urgency::Urgent => order_size,
+    };
+    next_routable_sell_qty(remaining, sellable, effective_size, lot_size, max_order_qty)
 }
 
 /// Returns the next legal A-share sell child.  A partial reduction cannot split or carry an
@@ -4472,16 +4554,24 @@ mod chain_restructure_tests {
 
     #[test]
     fn institution_sell_child_respects_personal_order_size() {
-        let personal_size = probe_session()
-            .chain_strategy_params(AccountId(1))
-            .order_size;
+        let session = probe_session();
+        let personal_size = session.chain_strategy_params(AccountId(1)).order_size;
+        let expected_patient_qty = next_routable_sell_qty_for_urgency(
+            60_000,
+            80_000,
+            personal_size,
+            Urgency::Patient,
+            session.state.setup.config.lot_size,
+            1_000_000,
+        )
+        .expect("DeepValue 机构耐心派发应有合法小单");
         let events = route_sell_plan(80_000, 60_000, 1_000);
         assert!(
             events.iter().any(|event| matches!(event,
                 Event::OrderAccepted { account: AccountId(1), remaining_qty, .. }
-                    if *remaining_qty == personal_size
+                    if *remaining_qty == expected_patient_qty
             )),
-            "个人规模 {personal_size}，实际事件 {events:?}"
+            "DeepValue 个人规模 {personal_size}（耐心派发小单 {expected_patient_qty}），实际事件 {events:?}"
         );
     }
 
@@ -4519,6 +4609,99 @@ mod chain_restructure_tests {
             next_routable_buy_qty(1_000, 99, 100, 1_000_000),
             None,
             "an explicit sub-lot strategy size must not be silently enlarged to one board lot"
+        );
+    }
+
+    #[test]
+    fn plan_buy_child_scales_down_for_patient_accumulation_and_up_for_urgent_markup() {
+        assert_eq!(
+            next_routable_buy_qty_for_urgency(10_000, 1_200, Urgency::Patient, 100, 1_000_000),
+            Some(300),
+            "耐心吸筹应拆成 1/4 小单，避免引起大幅波动"
+        );
+        assert_eq!(
+            next_routable_buy_qty_for_urgency(10_000, 200, Urgency::Patient, 100, 1_000_000),
+            Some(100),
+            "拆小单后至少保留 1 手"
+        );
+        assert_eq!(
+            next_routable_buy_qty_for_urgency(10_000, 99, Urgency::Patient, 100, 1_000_000),
+            None,
+            "显式不足一手的策略规模不得静默放大"
+        );
+        assert_eq!(
+            next_routable_buy_qty_for_urgency(10_000, 1_200, Urgency::Normal, 100, 1_000_000),
+            Some(600),
+            "常规建仓按 1/2 中单分批推进"
+        );
+        assert_eq!(
+            next_routable_buy_qty_for_urgency(10_000, 1_200, Urgency::Urgent, 100, 1_000_000),
+            Some(1_200),
+            "急迫拉升使用完整子单上限形成脉冲（4 倍于吸筹小单）"
+        );
+    }
+
+    #[test]
+    fn plan_sell_child_scales_down_for_patient_distribution_and_up_for_urgent_dump() {
+        assert_eq!(
+            next_routable_sell_qty_for_urgency(
+                10_000,
+                10_000,
+                1_200,
+                Urgency::Patient,
+                100,
+                1_000_000
+            ),
+            Some(300),
+            "耐心派发应拆成 1/4 小单，避免砸崩股价"
+        );
+        assert_eq!(
+            next_routable_sell_qty_for_urgency(
+                10_000,
+                10_000,
+                200,
+                Urgency::Patient,
+                100,
+                1_000_000
+            ),
+            Some(100),
+            "拆小单后至少保留 1 手"
+        );
+        assert_eq!(
+            next_routable_sell_qty_for_urgency(
+                50,
+                50,
+                1_200,
+                Urgency::Patient,
+                100,
+                1_000_000
+            ),
+            Some(50),
+            "清仓零股仍可一次性卖出"
+        );
+        assert_eq!(
+            next_routable_sell_qty_for_urgency(
+                10_000,
+                10_000,
+                1_200,
+                Urgency::Normal,
+                100,
+                1_000_000
+            ),
+            Some(600),
+            "常规减仓按 1/2 中单分批派发"
+        );
+        assert_eq!(
+            next_routable_sell_qty_for_urgency(
+                10_000,
+                10_000,
+                1_200,
+                Urgency::Urgent,
+                100,
+                1_000_000
+            ),
+            Some(1_200),
+            "急迫出逃/砸盘使用完整子单上限形成脉冲"
         );
     }
 
@@ -4607,6 +4790,7 @@ mod chain_restructure_tests {
             Money::from_cents(2_000),
             1_000_000,
             1_000,
+            Urgency::Urgent,
             100,
             1_000_000,
         )
@@ -4730,9 +4914,11 @@ mod chain_restructure_tests {
             .iter()
             .find(|stock| stock.code.0 == *code_str)
             .expect("fixture stock must exist");
-        let child_qty = next_routable_buy_qty(
+        // AccountId(1) 为 DeepValue 机构，评估紧迫度为 Patient，收集筹码拆为 1/4 小单。
+        let child_qty = next_routable_buy_qty_for_urgency(
             parent_qty,
             session.chain_strategy_params(owner).order_size,
+            Urgency::Patient,
             session.state.setup.config.lot_size,
             stock.category.max_order_qty(false),
         )

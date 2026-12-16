@@ -303,14 +303,7 @@ pub(crate) fn retail_position_decision_to_intents(
             | DecisionReason::BreakEvenRelief
             | DecisionReason::Pullback
     );
-    let limit = if let Some(estimate) = opening {
-        estimate.quote(
-            stock,
-            decision.executable_delta_shares.signum(),
-            patient,
-            strategy.chase_prob,
-        )
-    } else if decision.executable_delta_shares < 0
+    let is_urgent_sell = decision.executable_delta_shares < 0
         && matches!(
             decision.reason,
             DecisionReason::PositionRisk
@@ -319,18 +312,25 @@ pub(crate) fn retail_position_decision_to_intents(
                 | DecisionReason::Momentum
                 | DecisionReason::RangeBreakdown
                 | DecisionReason::ProfitGiveback
+        );
+    let is_momentum_buy = decision.executable_delta_shares > 0
+        && matches!(
+            decision.reason,
+            DecisionReason::Momentum | DecisionReason::RangeBreakout
+        );
+    let limit = if let Some(estimate) = opening {
+        estimate.quote(
+            stock,
+            decision.executable_delta_shares.signum(),
+            patient,
+            strategy.chase_prob,
         )
-    {
+    } else if is_urgent_sell {
         stock
             .best_bid
             .unwrap_or_else(|| Money::from_cents(stock.last_price.cents() - 1))
             .max(stock.min_sell_price)
-    } else if decision.executable_delta_shares > 0
-        && matches!(
-            decision.reason,
-            DecisionReason::Momentum | DecisionReason::RangeBreakout
-        )
-    {
+    } else if is_momentum_buy {
         stock
             .best_ask
             .unwrap_or_else(|| Money::from_cents(stock.last_price.cents().saturating_add(1)))
@@ -351,40 +351,157 @@ pub(crate) fn retail_position_decision_to_intents(
         };
         let concession = i64::from(!patient);
         if decision.executable_delta_shares > 0 {
-            Money::from_cents(reference + concession).min(stock.max_buy_price)
+            let candidate = Money::from_cents(reference + concession);
+            // 耐心收集筹码时优先贴买一或个人参考价的较低者排队等待，避免主动推高股价。
+            if patient {
+                stock
+                    .best_bid
+                    .map_or(candidate, |bid| candidate.min(bid))
+                    .max(Money::from_cents(1))
+                    .min(stock.max_buy_price)
+            } else {
+                candidate.min(stock.max_buy_price)
+            }
         } else {
-            Money::from_cents(reference - concession).max(stock.min_sell_price)
+            let candidate = Money::from_cents(reference - concession);
+            // 耐心派发/止盈时优先贴卖一或个人参考价的较高者排队出货，避免主动砸低股价。
+            if patient {
+                stock
+                    .best_ask
+                    .map_or(candidate, |ask| candidate.max(ask))
+                    .min(stock.daily_upper_limit)
+                    .max(stock.min_sell_price)
+            } else {
+                candidate.max(stock.min_sell_price)
+            }
         }
     };
     if decision.executable_delta_shares > 0 {
-        let desired = u32::try_from(decision.executable_delta_shares)
-            .unwrap_or(u32::MAX)
-            .min(strategy.order_size_mean);
-        return affordable_buy_qty(desired, limit, own.cash, config).map_or_else(Vec::new, |qty| {
-            vec![Intent::PlaceLimit {
-                code: *code,
-                side: Side::Buy,
-                price: LimitPrice::Fixed(limit),
-                qty,
-            }]
-        });
+        let total_desired = u32::try_from(decision.executable_delta_shares).unwrap_or(u32::MAX);
+        // 收集筹码拆成 1/4 小单慢慢买；追涨突破脉冲放宽至 2 倍基准规模；开盘集合竞价沿用个人规模。
+        let slice_cap = if opening.is_some() {
+            strategy.order_size_mean
+        } else if patient {
+            super::sizing::a_share_scaled_buy_qty(strategy.order_size_mean, 1, 4, config.lot_size)
+                .unwrap_or(strategy.order_size_mean)
+        } else if is_momentum_buy {
+            super::sizing::a_share_scaled_buy_qty(strategy.order_size_mean, 2, 1, config.lot_size)
+                .unwrap_or(strategy.order_size_mean)
+        } else {
+            strategy.order_size_mean
+        };
+        let desired = total_desired.min(slice_cap);
+        let Some(qty) = affordable_buy_qty(desired, limit, own.cash, config) else {
+            return Vec::new();
+        };
+        let mut intents = vec![Intent::PlaceLimit {
+            code: *code,
+            side: Side::Buy,
+            price: LimitPrice::Fixed(limit),
+            qty,
+        }];
+        // 连续竞价追涨突破且仍有剩余目标仓位时，在脉冲价下方垫一笔小买单托盘，防止空簿快速回落。
+        let remaining_target = total_desired.saturating_sub(qty);
+        if opening.is_none() && is_momentum_buy && remaining_target >= config.lot_size {
+            let remaining_cash =
+                super::sizing::remaining_cash_after_buy(own.cash, limit, qty, config);
+            let cushion_price = Money::from_cents(limit.cents().saturating_sub(2))
+                .max(stock.best_bid.unwrap_or(Money::from_cents(1)))
+                .max(stock.min_sell_price)
+                .max(Money::from_cents(1))
+                .min(Money::from_cents(limit.cents().saturating_sub(1)))
+                .min(stock.max_buy_price);
+            if cushion_price < limit {
+                if let Some(cushion_cap) = super::sizing::a_share_scaled_buy_qty(
+                    strategy.order_size_mean,
+                    1,
+                    2,
+                    config.lot_size,
+                ) {
+                    let cushion_desired = remaining_target.min(cushion_cap);
+                    if let Some(cushion_qty) =
+                        affordable_buy_qty(cushion_desired, cushion_price, remaining_cash, config)
+                    {
+                        intents.push(Intent::PlaceLimit {
+                            code: *code,
+                            side: Side::Buy,
+                            price: LimitPrice::Fixed(cushion_price),
+                            qty: cushion_qty,
+                        });
+                    }
+                }
+            }
+        }
+        return intents;
     }
     if decision.executable_delta_shares < 0 {
-        let desired = u32::try_from(-i128::from(decision.executable_delta_shares))
-            .unwrap_or(u32::MAX)
-            .min(strategy.order_size_mean);
+        let total_desired = u32::try_from(-i128::from(decision.executable_delta_shares))
+            .unwrap_or(u32::MAX);
+        // 耐心派发拆成 1/4 小单慢慢出货；急迫风险/破位杀跌放宽至 2 倍基准规模；开盘集合竞价沿用个人规模。
+        let slice_cap = if opening.is_some() {
+            strategy.order_size_mean
+        } else if patient {
+            super::sizing::a_share_scaled_buy_qty(strategy.order_size_mean, 1, 4, config.lot_size)
+                .unwrap_or(strategy.order_size_mean)
+        } else if is_urgent_sell {
+            super::sizing::a_share_scaled_buy_qty(strategy.order_size_mean, 2, 1, config.lot_size)
+                .unwrap_or(strategy.order_size_mean)
+        } else {
+            strategy.order_size_mean
+        };
+        let desired = total_desired.min(slice_cap);
         let sellable = own
             .positions
             .get(code)
             .map_or(0, |value| value.sellable_qty);
-        return a_share_sell_qty(desired, sellable).map_or_else(Vec::new, |qty| {
-            vec![Intent::PlaceLimit {
-                code: *code,
-                side: Side::Sell,
-                price: LimitPrice::Fixed(limit),
-                qty,
-            }]
-        });
+        let primary_qty = if sellable > desired && desired >= config.lot_size {
+            let lots_only = desired - desired % config.lot_size;
+            (lots_only > 0).then_some(lots_only)
+        } else {
+            a_share_sell_qty(desired, sellable)
+        };
+        let Some(qty) = primary_qty else {
+            return Vec::new();
+        };
+        let mut intents = vec![Intent::PlaceLimit {
+            code: *code,
+            side: Side::Sell,
+            price: LimitPrice::Fixed(limit),
+            qty,
+        }];
+        // 连续竞价急迫砸盘且仍有剩余目标和可卖余量时，在砸盘价上方挂一笔小卖单压盘，防止卖盘空虚快速反抽。
+        let remaining_target = total_desired.saturating_sub(qty);
+        let remaining_sellable = sellable.saturating_sub(qty);
+        if opening.is_none()
+            && is_urgent_sell
+            && remaining_target > 0
+            && remaining_sellable > 0
+        {
+            let cap_price = Money::from_cents(limit.cents().saturating_add(2))
+                .min(stock.best_ask.unwrap_or(stock.daily_upper_limit))
+                .min(stock.daily_upper_limit)
+                .max(Money::from_cents(limit.cents().saturating_add(1)))
+                .max(stock.min_sell_price);
+            if cap_price > limit && cap_price <= stock.daily_upper_limit {
+                if let Some(cap_limit) = super::sizing::a_share_scaled_buy_qty(
+                    strategy.order_size_mean,
+                    1,
+                    2,
+                    config.lot_size,
+                ) {
+                    let cap_desired = remaining_target.min(cap_limit);
+                    if let Some(cap_qty) = a_share_sell_qty(cap_desired, remaining_sellable) {
+                        intents.push(Intent::PlaceLimit {
+                            code: *code,
+                            side: Side::Sell,
+                            price: LimitPrice::Fixed(cap_price),
+                            qty: cap_qty,
+                        });
+                    }
+                }
+            }
+        }
+        return intents;
     }
     Vec::new()
 }
@@ -546,5 +663,281 @@ fn retail_orders_distinguish_waiting_from_urgent_sales_with_and_without_quotes()
             matches!(orders.as_slice(), [Intent::PlaceLimit { price: LimitPrice::Fixed(price), .. }] if price.cents() == expected),
             "{reason:?} {orders:?}"
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn retail_patient_accumulation_uses_small_slices_and_joins_bid() {
+    use crate::behavior::{DecisionReason, PositionAction};
+    let code = StockId(0);
+    let market = MarketView {
+        tick: 5,
+        market_minute: 2,
+        stocks: [(
+            code,
+            StockView {
+                last_price: Money::from_cents(1000),
+                best_bid: Some(Money::from_cents(995)),
+                best_ask: Some(Money::from_cents(1005)),
+                min_sell_price: Money::from_cents(900),
+                max_buy_price: Money::from_cents(1100),
+                daily_upper_limit: Money::from_cents(1100),
+                recent_prices: vec![Money::from_cents(1000)],
+                recent_market_minute_prices: vec![Money::from_cents(1000)],
+                relative_volume: 1.0,
+                order_book_imbalance: 0.0,
+            },
+        )]
+        .into(),
+    };
+    let own = SelfView {
+        cash: Money::from_cents(5_000_000),
+        positions: BTreeMap::new(),
+    };
+    let config = GameConfig::proposed_defaults();
+    let data = StrategyData::retail(1.0, 800, 0.4);
+    for reason in [DecisionReason::PersonalAnalysis, DecisionReason::Pullback] {
+        let decision = PositionDecision {
+            code: Some(code),
+            action: PositionAction::Add,
+            reason,
+            target_position_fraction: 0.4,
+            desired_delta_shares: 1_200,
+            executable_delta_shares: 1_200,
+        };
+        let orders =
+            retail_position_decision_to_intents(&data, &decision, &market, &own, &config, None);
+        assert!(
+            matches!(
+                orders.as_slice(),
+                [Intent::PlaceLimit {
+                    side: Side::Buy,
+                    price: LimitPrice::Fixed(price),
+                    qty: 200,
+                    ..
+                }] if price.cents() == 995
+            ),
+            "散户耐心收集筹码（{reason:?}）应拆小单（800/4=200）并贴买一（995）等待：{orders:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn retail_momentum_breakout_pulses_larger_and_pads_cushion_bid() {
+    use crate::behavior::{DecisionReason, PositionAction};
+    let code = StockId(0);
+    let market = MarketView {
+        tick: 5,
+        market_minute: 2,
+        stocks: [(
+            code,
+            StockView {
+                last_price: Money::from_cents(1000),
+                best_bid: Some(Money::from_cents(998)),
+                best_ask: Some(Money::from_cents(1005)),
+                min_sell_price: Money::from_cents(900),
+                max_buy_price: Money::from_cents(1100),
+                daily_upper_limit: Money::from_cents(1100),
+                recent_prices: vec![Money::from_cents(1000)],
+                recent_market_minute_prices: vec![Money::from_cents(1000)],
+                relative_volume: 1.5,
+                order_book_imbalance: 0.2,
+            },
+        )]
+        .into(),
+    };
+    let own = SelfView {
+        cash: Money::from_cents(5_000_000),
+        positions: BTreeMap::new(),
+    };
+    let config = GameConfig::proposed_defaults();
+    let data = StrategyData::retail(1.0, 400, 0.8);
+    let decision = PositionDecision {
+        code: Some(code),
+        action: PositionAction::Add,
+        reason: DecisionReason::RangeBreakout,
+        target_position_fraction: 0.5,
+        desired_delta_shares: 2_000,
+        executable_delta_shares: 2_000,
+    };
+    let orders =
+        retail_position_decision_to_intents(&data, &decision, &market, &own, &config, None);
+    assert_eq!(
+        orders.len(),
+        2,
+        "散户大目标追势突破应发主脉冲买单 + 下方垫单：{orders:?}"
+    );
+    match (&orders[0], &orders[1]) {
+        (
+            Intent::PlaceLimit {
+                side: Side::Buy,
+                price: LimitPrice::Fixed(pulse_price),
+                qty: pulse_qty,
+                ..
+            },
+            Intent::PlaceLimit {
+                side: Side::Buy,
+                price: LimitPrice::Fixed(cushion_price),
+                qty: cushion_qty,
+                ..
+            },
+        ) => {
+            assert_eq!(pulse_price.cents(), 1005, "主单吃卖一");
+            assert_eq!(*pulse_qty, 800, "追势脉冲主单应放大至 2 倍基准规模");
+            assert!(
+                cushion_price.cents() < pulse_price.cents() && cushion_price.cents() >= 998,
+                "垫单应挂在脉冲价下方且不低于原买一：{cushion_price:?}"
+            );
+            assert_eq!(*cushion_qty, 200, "垫单应为整手小单托底");
+        }
+        _ => panic!("预期主脉冲限价买单 + 下方垫单：{orders:?}"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn retail_patient_distribution_uses_small_slices_and_joins_ask() {
+    use crate::behavior::{DecisionReason, PositionAction};
+    let code = StockId(0);
+    let market = MarketView {
+        tick: 5,
+        market_minute: 2,
+        stocks: [(
+            code,
+            StockView {
+                last_price: Money::from_cents(1000),
+                best_bid: Some(Money::from_cents(995)),
+                best_ask: Some(Money::from_cents(1005)),
+                min_sell_price: Money::from_cents(900),
+                max_buy_price: Money::from_cents(1100),
+                daily_upper_limit: Money::from_cents(1100),
+                recent_prices: vec![Money::from_cents(1000)],
+                recent_market_minute_prices: vec![Money::from_cents(1000)],
+                relative_volume: 1.0,
+                order_book_imbalance: 0.0,
+            },
+        )]
+        .into(),
+    };
+    let own = SelfView {
+        cash: Money::from_cents(1_000_000),
+        positions: [(
+            code,
+            PositionView {
+                qty: 2_000,
+                sellable_qty: 2_000,
+                cost_price: Some(Money::from_cents(900)),
+            },
+        )]
+        .into(),
+    };
+    let config = GameConfig::proposed_defaults();
+    let data = StrategyData::retail(1.0, 800, 0.4);
+    for reason in [DecisionReason::TakeProfit, DecisionReason::PersonalAnalysis] {
+        let decision = PositionDecision {
+            code: Some(code),
+            action: PositionAction::Reduce,
+            reason,
+            target_position_fraction: 0.1,
+            desired_delta_shares: -1_200,
+            executable_delta_shares: -1_200,
+        };
+        let orders =
+            retail_position_decision_to_intents(&data, &decision, &market, &own, &config, None);
+        assert!(
+            matches!(
+                orders.as_slice(),
+                [Intent::PlaceLimit {
+                    side: Side::Sell,
+                    price: LimitPrice::Fixed(price),
+                    qty: 200,
+                    ..
+                }] if price.cents() == 1005
+            ),
+            "散户耐心派发（{reason:?}）应拆小单（800/4=200）并贴卖一（1005）出货：{orders:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn retail_urgent_dump_pulses_larger_and_places_overhead_cap_ask() {
+    use crate::behavior::{DecisionReason, PositionAction};
+    let code = StockId(0);
+    let market = MarketView {
+        tick: 5,
+        market_minute: 2,
+        stocks: [(
+            code,
+            StockView {
+                last_price: Money::from_cents(1000),
+                best_bid: Some(Money::from_cents(995)),
+                best_ask: Some(Money::from_cents(1002)),
+                min_sell_price: Money::from_cents(900),
+                max_buy_price: Money::from_cents(1100),
+                daily_upper_limit: Money::from_cents(1100),
+                recent_prices: vec![Money::from_cents(1000)],
+                recent_market_minute_prices: vec![Money::from_cents(1000)],
+                relative_volume: 1.5,
+                order_book_imbalance: -0.2,
+            },
+        )]
+        .into(),
+    };
+    let own = SelfView {
+        cash: Money::from_cents(1_000_000),
+        positions: [(
+            code,
+            PositionView {
+                qty: 2_000,
+                sellable_qty: 2_000,
+                cost_price: Some(Money::from_cents(1100)),
+            },
+        )]
+        .into(),
+    };
+    let config = GameConfig::proposed_defaults();
+    let data = StrategyData::retail(1.0, 400, 0.8);
+    let decision = PositionDecision {
+        code: Some(code),
+        action: PositionAction::Exit,
+        reason: DecisionReason::PositionRisk,
+        target_position_fraction: 0.0,
+        desired_delta_shares: -2_000,
+        executable_delta_shares: -2_000,
+    };
+    let orders =
+        retail_position_decision_to_intents(&data, &decision, &market, &own, &config, None);
+    assert_eq!(
+        orders.len(),
+        2,
+        "散户大目标急迫砸盘应发主砸盘卖单 + 上方压单：{orders:?}"
+    );
+    match (&orders[0], &orders[1]) {
+        (
+            Intent::PlaceLimit {
+                side: Side::Sell,
+                price: LimitPrice::Fixed(dump_price),
+                qty: dump_qty,
+                ..
+            },
+            Intent::PlaceLimit {
+                side: Side::Sell,
+                price: LimitPrice::Fixed(cap_price),
+                qty: cap_qty,
+                ..
+            },
+        ) => {
+            assert_eq!(dump_price.cents(), 995, "主单砸买一");
+            assert_eq!(*dump_qty, 800, "急迫砸盘主单应放大至 2 倍基准规模");
+            assert!(
+                cap_price.cents() > dump_price.cents() && cap_price.cents() <= 1002,
+                "压单应挂在砸盘价上方且不高于原卖一：{cap_price:?}"
+            );
+            assert_eq!(*cap_qty, 200, "压单应为整手小单盖盘");
+        }
+        _ => panic!("预期主砸盘限价卖单 + 上方压单：{orders:?}"),
     }
 }
