@@ -1088,11 +1088,21 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
         try {
           const archived = checkpoint.close();
           const closed = archived === undefined ? { value: dropSessionAndReclaimer(), archiveFailure: undefined } : await closeCheckpointAndCleanup(() => archived, dropSessionAndReclaimer);
-          if (closed.archiveFailure !== undefined) failureError = new AggregateError([error, new Error(closed.archiveFailure.message)], "初始化失败且归档未耐久，清理已完成", { cause: error });
+          if (closed.archiveFailure !== undefined) {
+            failureError = new AggregateError(
+              [error, new Error(closed.archiveFailure.message)],
+              `初始化失败（${describeWasmFailure(error)}）且归档未耐久（${closed.archiveFailure.message}），清理已完成`,
+              { cause: error },
+            );
+          }
           engineInitializer.dispose();
           initializationClosed = true;
         } catch (cleanupError) {
-          failureError = new AggregateError([error, cleanupError], "初始会话失败且清理失败，quiescence 未证明", { cause: { primary: error, cleanup: cleanupError } });
+          failureError = new AggregateError(
+            [error, cleanupError],
+            `初始会话失败（${describeWasmFailure(error)}）且清理失败（${describeWasmFailure(cleanupError)}），quiescence 未证明`,
+            { cause: { primary: error, cleanup: cleanupError } },
+          );
         }
       }
       const attempt = restoreAttempt;
