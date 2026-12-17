@@ -30,10 +30,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 debug = 0
 
 [profile.release]
-# Keep release builds parallelizable. Fat LTO with one codegen unit turns the
-# final engine compile into a minutes-long single-core job, which violates the
-# repository's bounded multi-core validation policy.
-lto = "thin"
+# Keep release builds parallelizable and well within the 300s bounded WASM CI budget;
+# web-wasm runs Binaryen `wasm-opt -O3` over the linked module after cargo build.
+lto = false
 codegen-units = 16
 
 # 真窗口和真实 Server 的默认市场需要在冒烟测试时限内推进。
