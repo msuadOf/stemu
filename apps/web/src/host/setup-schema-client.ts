@@ -2,7 +2,7 @@ import type { SessionSetup } from "../types/engine.ts";
 import type { SetupFieldValue } from "../types/generated/SetupFieldValue.ts";
 import type { SetupSchema } from "../types/generated/SetupSchema.ts";
 import type { SetupValidationError } from "../types/generated/SetupValidationError.ts";
-import { pagesEngine } from "./pages-engine.ts";
+import { pagesEngine, retryPagesEngine } from "./pages-engine.ts";
 import { credentialServerKey } from "./remote-auth.ts";
 
 /** 后端拒绝初始化表单值时抛出的结构化错误（携带字段级报错）。 */
@@ -23,6 +23,8 @@ export interface SetupSchemaClient {
     baseSetup: SessionSetup,
     values: Readonly<Record<string, SetupFieldValue>>,
   ): Promise<SessionSetup>;
+  /** 可选：用户主动点击重新加载时，重置底层缓存/预热句柄。 */
+  reset?(): void;
 }
 
 /** 严格校验后端返回的 SetupSchema 结构；格式异常时显式抛错，不静默回退。 */
@@ -92,6 +94,10 @@ async function ensureWasmSetupBindings(): Promise<WasmSetupBindings> {
 /** 浏览器本地 WASM 后端的初始化 Schema 客户端。 */
 export function createWasmSetupSchemaClient(): SetupSchemaClient {
   return {
+    reset() {
+      wasmReadyPromise = null;
+      retryPagesEngine();
+    },
     async fetchSchema() {
       const bindings = await ensureWasmSetupBindings();
       return parseSetupSchema(bindings.new_game_setup_schema!());
