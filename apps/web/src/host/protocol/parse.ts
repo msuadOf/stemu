@@ -5,7 +5,7 @@ import type { EntityTag } from "../../types/generated/EntityTag.ts";
 import type { EtfMarketView } from "../../types/generated/EtfMarketView.ts";
 import type { EventStableKey } from "../../types/generated/EventStableKey.ts";
 import type { StabilizationFundView } from "../../types/generated/StabilizationFundView.ts";
-import { boolean, exact, enumValue, field, mapEntries, normalizeSerdeValue, nullable, record, safeInteger, safeU8, safeU32, text, values } from "./guards.ts";
+import { boolean, exact, enumValue, field, mapEntries, normalizeSerdeValue, nullable, record, safeInteger, safeU8, safeU32, signedSafeInteger, text, values } from "./guards.ts";
 import { ProtocolError } from "./types.ts";
 import {
   type CodedSnapshot,
@@ -238,7 +238,7 @@ function parseEtfMarketView(value: unknown, path: string): EtfMarketView {
       exact(entry, ["code", "shares_per_basket"], `${path}.pcf[${idx}]`);
       return {
         code: text(field(entry, "code", `${path}.pcf[${idx}]`), `${path}.pcf[${idx}].code`),
-        shares_per_basket: safeU32(
+        shares_per_basket: safeInteger(
           field(entry, "shares_per_basket", `${path}.pcf[${idx}]`),
           `${path}.pcf[${idx}].shares_per_basket`,
         ),
@@ -248,14 +248,14 @@ function parseEtfMarketView(value: unknown, path: string): EtfMarketView {
   return {
     code: text(field(source, "code", path), `${path}.code`),
     iopv: parseMoney(field(source, "iopv", path), `${path}.iopv`),
-    premium_bp: safeInteger(field(source, "premium_bp", path), `${path}.premium_bp`),
-    market_maker_inventory: safeU32(field(source, "market_maker_inventory", path), `${path}.market_maker_inventory`),
+    premium_bp: signedSafeInteger(field(source, "premium_bp", path), `${path}.premium_bp`),
+    market_maker_inventory: safeInteger(field(source, "market_maker_inventory", path), `${path}.market_maker_inventory`),
     hedging_enabled: boolean(field(source, "hedging_enabled", path), `${path}.hedging_enabled`),
     ...(Object.hasOwn(source, "issued_shares") && source.issued_shares !== undefined && source.issued_shares !== null
-      ? { issued_shares: safeU32(source.issued_shares, `${path}.issued_shares`) }
+      ? { issued_shares: safeInteger(source.issued_shares, `${path}.issued_shares`) }
       : {}),
     ...(Object.hasOwn(source, "basket_unit_shares") && source.basket_unit_shares !== undefined && source.basket_unit_shares !== null
-      ? { basket_unit_shares: safeU32(source.basket_unit_shares, `${path}.basket_unit_shares`) }
+      ? { basket_unit_shares: safeInteger(source.basket_unit_shares, `${path}.basket_unit_shares`) }
       : {}),
     ...(Object.hasOwn(source, "total_created_baskets") && source.total_created_baskets !== undefined && source.total_created_baskets !== null
       ? { total_created_baskets: safeInteger(source.total_created_baskets, `${path}.total_created_baskets`) }
@@ -309,8 +309,8 @@ function parseStabilizationFundView(value: unknown, path: string): Stabilization
     inventory_exhausted: boolean(field(source, "inventory_exhausted", path), `${path}.inventory_exhausted`),
     anchor_price: parseMoney(field(source, "anchor_price", path), `${path}.anchor_price`),
     cash: parseMoney(field(source, "cash", path), `${path}.cash`),
-    shares: safeU32(field(source, "shares", path), `${path}.shares`),
-    sellable_shares: safeU32(field(source, "sellable_shares", path), `${path}.sellable_shares`),
+    shares: safeInteger(field(source, "shares", path), `${path}.shares`),
+    sellable_shares: safeInteger(field(source, "sellable_shares", path), `${path}.sellable_shares`),
     ...(avgCostRaw !== undefined && avgCostRaw !== null
       ? { avg_cost: parseMoney(avgCostRaw, `${path}.avg_cost`) }
       : {}),
