@@ -14,6 +14,8 @@ interface RemoteLoginScreenProps {
   readonly baseUrl: string;
   readonly createCredentialStore: () => CredentialStore;
   readonly setup: SessionSetup;
+  /** 可选异步解析器：创建共享市场前向远程后端校验并生成权威 SessionSetup。 */
+  readonly resolveSetup?: () => Promise<SessionSetup>;
   readonly seed: string;
   /** B4b 恢复点：公司配置 draft（18725d07 传给 parseCompanySystemConfig）。 */
   readonly companySystemDraft?: string;
@@ -22,7 +24,7 @@ interface RemoteLoginScreenProps {
   readonly onBack: () => void;
 }
 
-export function RemoteLoginScreen({ baseUrl, setup, seed, creationSettings, onConnected, onBack, createCredentialStore }: RemoteLoginScreenProps) {
+export function RemoteLoginScreen({ baseUrl, setup, resolveSetup, seed, creationSettings, onConnected, onBack, createCredentialStore }: RemoteLoginScreenProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(false);
@@ -129,7 +131,9 @@ export function RemoteLoginScreen({ baseUrl, setup, seed, creationSettings, onCo
   function create() {
     if (login === null || !confirmCreate) return;
     void run(async (client, isCurrent) => {
-      const created = await client.create(login.token, setup, seed);
+      const resolvedSetup = resolveSetup !== undefined ? await resolveSetup() : setup;
+      if (!isCurrent()) return;
+      const created = await client.create(login.token, resolvedSetup, seed);
       if (!isCurrent()) return;
       if (created.member === null || created.needs_rejoin || !created.can_control) throw new Error("Server 未返回创建者的资金账户与市场控制能力，请刷新市场列表并反馈 remote-login");
       onConnected(login.token, created, true);

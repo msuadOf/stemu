@@ -80,6 +80,8 @@ fn app_router_with_state(state: AppState) -> Router {
             post(routes::api_cancel_report_correction),
         )
         .route("/healthz", get(healthz))
+        .route("/api/setup-schema", get(routes::api_setup_schema))
+        .route("/api/setup-resolve", post(routes::api_setup_resolve))
         .merge(routes::archive_router())
         .route("/api/new", post(routes::api_new))
         .route("/api/markets", get(routes::api_markets))

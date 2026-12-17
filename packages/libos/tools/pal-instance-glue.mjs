@@ -5,7 +5,7 @@ export function instanceFactory(source) {
   const body = source.replace(/^import \* as (\w+) from "([^"]+)"\s*$/gm, (_, variable, module) => {
     imports.add(module);
     return `const ${variable} = bindings[${JSON.stringify(module)}];`;
-  }).replace(/^export (?=(function|class) )/gm, "");
+  }).replace(/^export (?=(function|class) )/gm, "").replace(/^export \{ wasm as __wasm \};?\s*$/gm, "");
   const footer = "export { initSync, __wbg_init as default };";
   if (!imports.size || !body.includes(footer) || !body.includes("function initSync(")) {
     throw new Error("锁定的 wasm-bindgen initSync 胶水结构已改变");

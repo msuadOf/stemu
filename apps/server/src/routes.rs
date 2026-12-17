@@ -1321,6 +1321,38 @@ pub async fn api_npc_decision_diagnostics(
     }
 }
 
+pub async fn api_setup_schema() -> Response {
+    (
+        StatusCode::OK,
+        Json(engine::setup_schema::new_game_setup_schema()),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupResolveBody {
+    pub base_setup: engine::SessionSetup,
+    pub values: std::collections::BTreeMap<String, engine::setup_schema::SetupFieldValue>,
+}
+
+pub async fn api_setup_resolve(payload: Result<Json<SetupResolveBody>, JsonRejection>) -> Response {
+    let Json(body) = match payload {
+        Ok(json) => json,
+        Err(rejection) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_SETUP_RESOLVE_BODY",
+                format!("解析初始化选项请求体失败：{rejection}"),
+            );
+        }
+    };
+    match engine::setup_schema::resolve_new_game_setup(body.base_setup, &body.values) {
+        Ok(setup) => (StatusCode::OK, Json(serde_json::json!({ "setup": setup }))).into_response(),
+        Err(validation_error) => (StatusCode::BAD_REQUEST, Json(validation_error)).into_response(),
+    }
+}
+
 pub async fn api_host_capabilities(
     State(state): State<AppState>,
     headers: HeaderMap,
