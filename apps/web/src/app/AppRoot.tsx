@@ -1,13 +1,18 @@
 import type { CredentialStore } from "../auth/credential-store.ts";
 import { createNewSessionSeed } from "../config/session-seed.ts";
 import { RemoteLoginScreen } from "./RemoteLoginScreen.tsx";
-import { useCallback, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactElement, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactElement, type SetStateAction } from "react";
 import { DEFAULT_SETUP } from "../config/defaults";
 import type { AutoOrderManager } from "../components/auto-order-manager.ts";
 import { SetupSchemaForm } from "../components/SetupSchemaForm.tsx";
 import { useSetupSchemaForm, type UseSetupSchemaFormResult } from "../components/useSetupSchemaForm.ts";
 import type { EngineHost } from "../host/engine-host.ts";
 import type { HostFailure } from "../host/host-update.ts";
+import {
+  getPagesEngineProgress,
+  subscribePagesEngineProgress,
+  type PagesEngineProgress,
+} from "../host/pages-engine.ts";
 import {
   createRemoteSetupSchemaClient,
   createTauriSetupSchemaClient,
@@ -68,12 +73,27 @@ function SetupSchemaPanel({
   readonly form: UseSetupSchemaFormResult;
   readonly onInteraction?: () => void;
 }) {
+  const [engineProgress, setEngineProgress] = useState<PagesEngineProgress>(() =>
+    getPagesEngineProgress(),
+  );
+  useEffect(() => {
+    if (!form.loading) return;
+    return subscribePagesEngineProgress(setEngineProgress);
+  }, [form.loading]);
+
   if (form.loading) {
+    const statusText =
+      engineProgress.phase === "downloading" || engineProgress.phase === "compiling"
+        ? engineProgress.message
+        : "正在从后端加载初始化设置选项…";
     return (
       <section className="startup-new-game-settings" aria-label="新游戏设置">
         <p className="setup-schema-status" role="status">
-          正在从后端加载初始化设置选项…
+          {statusText}
         </p>
+        <button type="button" className="startup-secondary-button" onClick={form.reload}>
+          重新加载
+        </button>
       </section>
     );
   }

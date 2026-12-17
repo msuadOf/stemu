@@ -96,8 +96,9 @@ export function useSetupSchemaForm(
   );
 
   const reload = useCallback(() => {
+    client?.reset?.();
     setReloadNonce((n) => n + 1);
-  }, []);
+  }, [client]);
 
   const resolve = useCallback(
     async (baseSetup: SessionSetup): Promise<SessionSetup> => {
