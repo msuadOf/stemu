@@ -100,7 +100,7 @@ function parseEtfMarketConfig(value: unknown, path: string): EtfMarketConfig {
 
 function parseStabilizationFundConfig(value: unknown, path: string): StabilizationFundConfig {
   const parsed = record(value, path)
-  exact(parsed, ["target_code", "initial_cash", "initial_shares", "preset", "inventory_policy", "target_shares", "intraday_drop_trigger_bp", "anchor_drop_trigger_bp", "intraday_surge_trigger_bp", "anchor_surge_trigger_bp", "hysteresis_exit_bp", "max_daily_budget_bp", "protect_cost_on_sell"], path)
+  exact(parsed, ["target_code", "initial_cash", "initial_shares", "preset", "inventory_policy", "target_shares", "intraday_drop_trigger_bp", "anchor_drop_trigger_bp", "intraday_surge_trigger_bp", "anchor_surge_trigger_bp", "hysteresis_exit_bp", "max_daily_budget_bp", "protect_cost_on_sell", ...("unlimited_cash" in parsed ? ["unlimited_cash"] : [])], path)
   return {
     target_code: string(parsed.target_code, `${path}.target_code`),
     initial_cash: money(parsed.initial_cash, `${path}.initial_cash`),
@@ -115,6 +115,7 @@ function parseStabilizationFundConfig(value: unknown, path: string): Stabilizati
     hysteresis_exit_bp: integer(parsed.hysteresis_exit_bp, `${path}.hysteresis_exit_bp`, 1),
     max_daily_budget_bp: integer(parsed.max_daily_budget_bp, `${path}.max_daily_budget_bp`, 1),
     protect_cost_on_sell: boolean(parsed.protect_cost_on_sell, `${path}.protect_cost_on_sell`),
+    ...("unlimited_cash" in parsed && parsed.unlimited_cash !== undefined ? { unlimited_cash: boolean(parsed.unlimited_cash, `${path}.unlimited_cash`) } : {}),
   }
 }
 

@@ -63,4 +63,8 @@ export type StabilizationFundConfig = {
    * 降温卖出时是否启用成本保护（现价低于自身持仓均价时不砸盘卖出）。
    */
   protect_cost_on_sell: boolean;
+  /**
+   * 是否启用无限资金模式（不设单日买入总额上限，初始划拨 50 万亿元流动性池；缺席默认 false）。
+   */
+  unlimited_cash?: boolean;
 };

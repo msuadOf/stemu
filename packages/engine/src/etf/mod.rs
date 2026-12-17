@@ -93,6 +93,22 @@ pub enum StabilizationInventoryPolicy {
     RebalanceToTarget,
 }
 
+/// 无限资金模式下平准基金初始流动性专户规模（50 万亿元 = 5e15 分）。
+///
+/// 兼顾三项约束：
+/// 1. 严格小于 JavaScript `Number.MAX_SAFE_INTEGER`（9.007e15）与 Rust `i64::MAX`，避免跨 WASM/JSON 精度丢失；
+/// 2. 仍记入平准基金独立账户并计入 `initial_total_cash`，全市场现金守恒审计 100% 精确；
+/// 3. 配合 `unlimited_cash = true` 解除单日买入上限，即使连续千日托底也不会耗尽资金。
+pub const STABILIZATION_UNLIMITED_INITIAL_CASH_CENTS: i64 = 5_000_000_000_000_000;
+
+/// 无限资金模式下计算单拍比例切片的参考资金基准（100 亿元 = 1e12 分），
+/// 避免直接按 50 万亿元基数导致单拍下单量畸大。
+pub const STABILIZATION_UNLIMITED_REFERENCE_CASH_CENTS: i64 = 1_000_000_000_000;
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// 平准基金（国家队）配置（开局固化，随存档保存）。
 ///
 /// 绑定已启用的宽基 ETF，通过做市商成份股联动对冲将流动性传导至大盘；
@@ -128,6 +144,10 @@ pub struct StabilizationFundConfig {
     pub max_daily_budget_bp: u32,
     /// 降温卖出时是否启用成本保护（现价低于自身持仓均价时不砸盘卖出）。
     pub protect_cost_on_sell: bool,
+    /// 是否启用无限资金模式（不设单日买入总额上限，初始划拨 50 万亿元流动性池；缺席默认 false）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub unlimited_cash: bool,
 }
 
 impl StabilizationFundConfig {
@@ -153,6 +173,7 @@ impl StabilizationFundConfig {
                 hysteresis_exit_bp: 100,
                 max_daily_budget_bp: 1500,
                 protect_cost_on_sell: true,
+                unlimited_cash: false,
             },
             StabilizationPreset::Standard | StabilizationPreset::Custom => Self {
                 target_code,
@@ -168,6 +189,7 @@ impl StabilizationFundConfig {
                 hysteresis_exit_bp: 80,
                 max_daily_budget_bp: 2500,
                 protect_cost_on_sell: true,
+                unlimited_cash: false,
             },
             StabilizationPreset::Strong => Self {
                 target_code,
@@ -183,6 +205,7 @@ impl StabilizationFundConfig {
                 hysteresis_exit_bp: 60,
                 max_daily_budget_bp: 3500,
                 protect_cost_on_sell: true,
+                unlimited_cash: false,
             },
         }
     }
