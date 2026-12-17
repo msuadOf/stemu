@@ -207,8 +207,14 @@
 .terminal-quote-actions .terminal-sell { color: var(--color-fall-text); }
 .terminal-quote-actions button:hover { background: var(--surface-hover); }
 .desktop-terminal .stock-detail-header { flex-wrap: wrap; row-gap: 8px; }
-.desktop-terminal[data-trading-open="true"][data-view="stock"] .terminal-body { grid-template-rows: minmax(280px, 1fr) 36px; }
+.desktop-terminal[data-trading-open="true"][data-view="stock"] .terminal-body { grid-template-rows: minmax(180px, 1fr) 36px; }
 .desktop-terminal[data-trading-open="true"][data-view="stock"] .chart-panel { grid-template-rows: auto auto auto minmax(0, 1fr); }
+.desktop-terminal[data-trading-open="true"] .desktop-intraday { min-height: 0; overflow: hidden; }
+.desktop-terminal[data-trading-open="true"] .intraday-caption { padding: 4px 10px 2px; }
+.desktop-terminal[data-trading-open="true"] .intraday-price-area { min-height: 84px; }
+.desktop-terminal[data-trading-open="true"] .intraday-time-axis { height: 20px; }
+.desktop-terminal[data-trading-open="true"] .intraday-secondary { height: 64px; flex: 0 1 64px; overflow: hidden; }
+.desktop-terminal[data-trading-open="true"] .intraday-secondary-area { height: 40px; }
 .desktop-terminal[data-trading-open="true"] .shared-kline-host > .msd-kline { min-height: 0; padding: 4px 6px; }
 .desktop-terminal[data-trading-open="true"] .market-chart-slot .kline-price-plot { min-height: 0; }
 .desktop-terminal[data-trading-open="true"] .market-chart-slot .msd-kline-meta { min-height: 28px; }
