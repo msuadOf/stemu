@@ -2319,21 +2319,25 @@ impl RuntimeDriver {
         Ok(())
     }
 
-    /// 同步一级市场 ETF 实物申购/赎回导致的专户持仓变更到组内权威账户（零现金变化）。
+    /// 同步一级市场 ETF 实物申购/赎回（含涨停股现金替代）导致的专户持仓与现金变更到组内权威账户。
     pub fn apply_etf_in_kind_transfer(
         &mut self,
         account_id: crate::AccountId,
         transfers: &[(crate::StockId, i64, i64)],
+        cash_delta_cents: i64,
     ) -> Result<(), String> {
-        if transfers.is_empty() {
+        if transfers.is_empty() && cash_delta_cents == 0 {
             return Ok(());
         }
         let (group, local) = self.owner_slot(account_id)?;
         let mapped: Vec<(super::StockIdx, i64, i64)> = transfers
             .iter()
-            .map(|&(stock_id, qty_delta, cost_delta)| (stock_id.0 as super::StockIdx, qty_delta, cost_delta))
+            .map(|&(stock_id, qty_delta, cost_delta)| {
+                (stock_id.0 as super::StockIdx, qty_delta, cost_delta)
+            })
             .collect();
-        self.world.send_etf_in_kind_transfer(group, local, mapped);
+        self.world
+            .send_etf_in_kind_transfer(group, local, mapped, cash_delta_cents);
         self.force_full_accounts = true;
         Ok(())
     }

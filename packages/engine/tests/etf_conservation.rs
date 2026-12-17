@@ -166,13 +166,15 @@ fn assert_full_market_conservation(
         }
     }
 
-    // 公理 1：现金只因交易所税费单调非增，绝不凭空增发
+    // 公理 1：全市场总现金（交易账户 + 托管专户涨停股现金替代池）只因交易所税费单调非增，绝不凭空增发
+    let total_cash_with_vault = total_cash + i128::from(vault.cash_substitute.cents());
     assert!(
-        total_cash <= initial_total_cash,
-        "[{context}] 现金守恒被破坏：当前总现金 {total_cash} > 初始总现金 {initial_total_cash}"
+        total_cash_with_vault <= initial_total_cash,
+        "[{context}] 现金守恒被破坏：当前总现金（含专户现金替代池）{total_cash_with_vault} > 初始总现金 {initial_total_cash}"
     );
 
-    // 公理 2：每只成份股的「全市场交易账户持股 + 托管专户锁仓 == 初始总流通股本」
+    // 公理 2：每只成份股的「全市场交易账户持股 + 托管专户锁仓 == 初始总流通股本」，
+    // 且「托管锁仓 + 涨停股现金替代缺口 == 已发行篮子数 * PCF」
     assert_eq!(
         vault.issued_shares % vault.basket_unit_shares,
         0,
@@ -187,10 +189,17 @@ fn assert_full_market_conservation(
                 .copied()
                 .unwrap_or(0),
         );
+        let substituted = u64::from(
+            vault
+                .substituted_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0),
+        );
         assert_eq!(
-            locked,
+            locked + substituted,
             baskets * u64::from(comp.shares_per_basket),
-            "[{context}] 成份股 {:?} 托管锁仓与已发行篮子数不匹配",
+            "[{context}] 成份股 {:?} 托管锁仓({locked}) + 现金替代({substituted}) 与已发行篮子数不匹配",
             comp.code
         );
         let float_shares = setup

@@ -11,8 +11,8 @@ interface Props {
   mobileTurnoverCents?: string | null;
   /** 最新已披露年度（或近 4 季滚动）净利润（元字符串），缺财报时为 null/undefined。 */
   annualNetIncomeYuan?: string | null;
-  /** 当前证券为宽基 ETF 时提供后端计算的实时参考净值（IOPV）与折溢价率。 */
-  etfMarket?: Pick<EtfMarketView, "iopv" | "premium_bp">;
+  /** 当前证券为宽基 ETF 时提供后端计算的实时参考净值（IOPV）、折溢价率与动态托管发行份额。 */
+  etfMarket?: Pick<EtfMarketView, "iopv" | "premium_bp" | "issued_shares">;
 }
 
 function formatEtfPremium(bp: number): string {
@@ -23,15 +23,19 @@ function formatEtfPremium(bp: number): string {
 }
 
 export function StockMetrics({ capital, price, volume, mobileTurnoverCents, annualNetIncomeYuan, etfMarket }: Props) {
-  const total = capital && BigInt(capital.total_shares);
-  const circulating = capital && BigInt(capital.float_shares);
+  const isEtf = etfMarket !== undefined;
+  const liveEtfShares = isEtf && etfMarket.issued_shares !== undefined ? BigInt(etfMarket.issued_shares) : undefined;
+  // 开放式宽基 ETF 的总份额与流通份额随一级市场实物申购/赎回实时增减，优先展示后端托管库实时份额。
+  const total = liveEtfShares ?? (capital && BigInt(capital.total_shares));
+  const circulating = liveEtfShares ?? (capital && BigInt(capital.float_shares));
   const marketValue = (shares: bigint | undefined) => shares === undefined
     ? "--" : `${formatDecimalCentsAsYuan((BigInt(price) * shares).toString())}元`;
-  const isEtf = etfMarket !== undefined;
   const shareUnit = isEtf ? "份" : "股";
   const quantity = (shares: bigint | undefined) => shares === undefined
     ? "--" : <span title={`${shares}${shareUnit}`}>{formatShareCount(shares)}{shareUnit}</span>;
-  const rate = formatTurnoverRate(volume, capital?.float_shares);
+  const effectiveFloatShares =
+    isEtf && etfMarket.issued_shares !== undefined ? etfMarket.issued_shares : capital?.float_shares;
+  const rate = formatTurnoverRate(volume, effectiveFloatShares);
   const pe = computePeRatio(capital?.total_shares, price, annualNetIncomeYuan);
   const peTitle = annualNetIncomeYuan
     ? "市盈率按总市值除以最新已披露年度/TTM净利润计算"

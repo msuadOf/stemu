@@ -149,7 +149,38 @@ fn signed_change_bp(current: Money, base: Money) -> i32 {
     rounded.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
 }
 
-/// 评估平准基金当前拍的状态迁移与下单动作，并推进状态机。
+/// 正常微幅波动死区下限（50 bp = 0.50%），避免在平盘附近无意义刷单。
+const PROPORTIONAL_DEADBAND_BP: i32 = 50;
+
+/// 满强度参考涨跌幅（1000 bp = 10.00%，对应宽基 ETF 涨跌停幅度）。
+const FULL_INTENSITY_RANGE_BP: i32 = 1000;
+
+/// 计算连续比例式干预强度（返回值范围 `0..=10000` bp）：
+/// - 偏离不超过 `deadband_bp` 时返回 `0`（静默观望）；
+/// - 超过 `deadband_bp` 后随偏离幅度线性连续放大，至 `full_scale_bp` 达到 100%（`10000` bp）。
+/// - 不同预设（Mild / Standard / Strong）通过 `trigger_ref_bp` 调节灵敏度：
+///   温和档满强度区间更宽（更克制），强力档满强度区间更窄（更积极）。
+fn proportional_intensity_bp(deviation_bp: i32, trigger_ref_bp: i32) -> u32 {
+    let ref_abs = trigger_ref_bp.abs().max(100);
+    let deadband = (ref_abs / 5).clamp(PROPORTIONAL_DEADBAND_BP, 120);
+    if deviation_bp <= deadband {
+        return 0;
+    }
+    // 标准档（trigger=250bp）对应满强度 1000bp（跌停）；温和档（350bp）更平缓，强力档（150bp）更灵敏。
+    let full_scale = (i64::from(FULL_INTENSITY_RANGE_BP) * i64::from(ref_abs) / 250)
+        .clamp(600, 1400) as i32;
+    let span = (full_scale - deadband).max(1);
+    let excess = (deviation_bp - deadband).min(span);
+    let raw = (i64::from(excess) * i64::from(ETF_WEIGHT_TOTAL_BP) / i64::from(span)) as u32;
+    raw.clamp(300, ETF_WEIGHT_TOTAL_BP)
+}
+
+/// 评估平准基金当前拍的连续比例式逆周期平抑动作，并推进状态机。
+///
+/// 连续比例式原则（无断档阶跃）：
+/// - 跌得少买得少、跌得多买得多（直至跌停全速平抑，包括开盘跌停平抑）；
+/// - 涨得少卖得少、涨得多卖得多（平滑斜率、不排斥涨停、不裸空、库存卖光自然停止）；
+/// - 严格遵守 `CounterCyclicalHoldCash`（高位绝不回补）与 `RebalanceToTarget`（企稳温和回补）策略。
 pub fn evaluate_stabilization_step(
     config: &StabilizationFundConfig,
     state: &mut StabilizationState,
@@ -157,17 +188,31 @@ pub fn evaluate_stabilization_step(
 ) -> StabilizationDecision {
     let intraday_bp = signed_change_bp(obs.observed_price, obs.prev_close);
     let anchor_bp = signed_change_bp(obs.observed_price, state.anchor_price);
-    let exit_bp = i32::try_from(config.hysteresis_exit_bp).unwrap_or(i32::MAX);
 
-    let trigger_support = intraday_bp <= config.intraday_drop_trigger_bp
-        || anchor_bp <= config.anchor_drop_trigger_bp;
-    let exit_support = intraday_bp >= config.intraday_drop_trigger_bp + exit_bp
-        && anchor_bp >= config.anchor_drop_trigger_bp + exit_bp;
+    // 计算下跌托底与上涨降温的连续比例强度（兼顾日内涨跌幅与中期均价锚偏离）
+    let intraday_drop_intensity =
+        proportional_intensity_bp((-intraday_bp).max(0), config.intraday_drop_trigger_bp);
+    let anchor_drop_intensity = if anchor_bp <= config.anchor_drop_trigger_bp / 2 {
+        proportional_intensity_bp(
+            ((-anchor_bp) * 45 / 100).max(0),
+            config.intraday_drop_trigger_bp,
+        )
+    } else {
+        0
+    };
+    let buy_intensity_bp = intraday_drop_intensity.max(anchor_drop_intensity);
 
-    let trigger_cooldown = intraday_bp >= config.intraday_surge_trigger_bp
-        || anchor_bp >= config.anchor_surge_trigger_bp;
-    let exit_cooldown = intraday_bp <= config.intraday_surge_trigger_bp - exit_bp
-        && anchor_bp <= config.anchor_surge_trigger_bp - exit_bp;
+    let intraday_surge_intensity =
+        proportional_intensity_bp(intraday_bp.max(0), config.intraday_surge_trigger_bp);
+    let anchor_surge_intensity = if anchor_bp >= config.anchor_surge_trigger_bp / 2 {
+        proportional_intensity_bp(
+            (anchor_bp * 45 / 100).max(0),
+            config.intraday_surge_trigger_bp,
+        )
+    } else {
+        0
+    };
+    let sell_intensity_bp = intraday_surge_intensity.max(anchor_surge_intensity);
 
     let lot = obs.lot_size.max(1);
     let has_sellable = obs.sellable_shares >= lot;
@@ -182,54 +227,23 @@ pub fn evaluate_stabilization_step(
         && obs.total_shares.saturating_add(lot) <= config.target_shares
         && obs.available_cash.cents() > 0;
 
-    // 1. 状态迁移（带滞回防抖）
+    // 1. 状态迁移（连续比例驱动：不再死等 2.5%/3.0% 断档才介入）
     let mut inventory_exhausted = false;
-    state.mode = match state.mode {
-        StabilizationMode::Idle | StabilizationMode::Rebalance => {
-            if trigger_support {
-                StabilizationMode::Support
-            } else if trigger_cooldown {
-                if has_sellable && cost_ok_to_sell {
-                    StabilizationMode::CoolDown
-                } else {
-                    if !has_sellable {
-                        inventory_exhausted = true;
-                    }
-                    StabilizationMode::Idle
-                }
-            } else if wants_rebalance {
-                StabilizationMode::Rebalance
-            } else {
-                StabilizationMode::Idle
-            }
-        }
-        StabilizationMode::Support => {
-            if exit_support {
-                if wants_rebalance {
-                    StabilizationMode::Rebalance
-                } else {
-                    StabilizationMode::Idle
-                }
-            } else {
-                StabilizationMode::Support
-            }
-        }
-        StabilizationMode::CoolDown => {
-            if exit_cooldown {
-                if wants_rebalance {
-                    StabilizationMode::Rebalance
-                } else {
-                    StabilizationMode::Idle
-                }
-            } else if !has_sellable {
+    state.mode = if buy_intensity_bp > 0 && intraday_bp <= 0 {
+        StabilizationMode::Support
+    } else if sell_intensity_bp > 0 && intraday_bp >= 0 {
+        if has_sellable && cost_ok_to_sell {
+            StabilizationMode::CoolDown
+        } else {
+            if !has_sellable {
                 inventory_exhausted = true;
-                StabilizationMode::Idle
-            } else if !cost_ok_to_sell {
-                StabilizationMode::Idle
-            } else {
-                StabilizationMode::CoolDown
             }
+            StabilizationMode::Idle
         }
+    } else if wants_rebalance {
+        StabilizationMode::Rebalance
+    } else {
+        StabilizationMode::Idle
     };
     state.inventory_exhausted = inventory_exhausted;
 
@@ -243,7 +257,7 @@ pub fn evaluate_stabilization_step(
         };
     }
 
-    // 3. 按当前状态生成限价动作（Idle 状态绝对不发买单，杜绝高位回补）
+    // 3. 按连续比例强度生成限价动作（Idle 状态绝对不发买单，杜绝高位回补）
     let action = match state.mode {
         StabilizationMode::Idle => None,
         StabilizationMode::Support => {
@@ -251,18 +265,28 @@ pub fn evaluate_stabilization_step(
                 * i128::from(config.max_daily_budget_bp)
                 / i128::from(ETF_WEIGHT_TOTAL_BP)) as i64;
             let remaining_daily = daily_cap.saturating_sub(state.daily_buy_spent.cents());
-            // 单拍最多动用日预算的 1/5，分批温和托底
-            let slice_budget = (daily_cap / 5)
-                .max(1)
+            // 连续比例式单拍预算：跌得少买得少、跌得多买得多（满强度单拍最多动用日预算 1/4）
+            let max_slice = (daily_cap / 4).max(1);
+            let proportional_slice = ((i128::from(max_slice) * i128::from(buy_intensity_bp))
+                / i128::from(ETF_WEIGHT_TOTAL_BP))
+            .max(1) as i64;
+            let slice_budget = proportional_slice
                 .min(remaining_daily)
                 .min(obs.available_cash.cents());
             if slice_budget <= 0 {
                 None
             } else {
+                // 跌幅越大，买入出价越积极（跌停或深跌时允许向上提价最多 +2.5% 主动平抑拉起）
+                let lift_bp = i128::from(buy_intensity_bp) * 250 / i128::from(ETF_WEIGHT_TOTAL_BP);
+                let target_buy = (i128::from(obs.observed_price.cents().max(1))
+                    * (10_000 + lift_bp)
+                    + 5_000)
+                    / 10_000;
                 let raw_price = obs
                     .best_ask
-                    .map(|ask| ask.cents().min(obs.observed_price.cents() + 2))
-                    .unwrap_or(obs.observed_price.cents());
+                    .map(|ask| ask.cents().min(target_buy as i64))
+                    .unwrap_or(target_buy as i64)
+                    .max(obs.observed_price.cents());
                 let price_cents = raw_price.clamp(
                     obs.lower_limit.cents().max(1),
                     obs.upper_limit.cents().max(1),
@@ -291,12 +315,15 @@ pub fn evaluate_stabilization_step(
             }
         }
         StabilizationMode::CoolDown => {
-            // 单日最多减仓当日可卖库存的 max_daily_budget_bp（防止一天砸穿盘口）
+            // 连续比例式单拍减仓：涨得少卖得少、涨得多卖得多，且受单日上限与可卖库存有界约束（不排斥涨停、不裸空）
             let daily_share_cap = ((u64::from(state.day_start_sellable.max(obs.sellable_shares))
                 * u64::from(config.max_daily_budget_bp)
                 / u64::from(ETF_WEIGHT_TOTAL_BP)) as u32)
                 .max(lot);
-            let slice_shares = (daily_share_cap / 5).max(lot).min(obs.sellable_shares);
+            let max_slice = (daily_share_cap / 4).max(lot);
+            let proportional_shares = ((u64::from(max_slice) * u64::from(sell_intensity_bp))
+                / u64::from(ETF_WEIGHT_TOTAL_BP)) as u32;
+            let slice_shares = proportional_shares.max(lot).min(obs.sellable_shares);
             let qty = (slice_shares / lot) * lot;
             if qty >= lot {
                 let raw_price = obs
@@ -513,5 +540,76 @@ mod tests {
         assert_eq!(d3.next_mode, StabilizationMode::Idle);
         assert!(d3.inventory_exhausted);
         assert!(d3.action.is_none());
+    }
+
+    #[test]
+    fn proportional_scaling_buys_and_sells_more_on_larger_moves_without_step_cliffs() {
+        let cfg = sample_cfg();
+
+        // 1. 跌得少买得少、跌得多买得多：-1.5% < -4.0% < -9.5%（跌停附近全速平抑）
+        let mut s1 =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, cfg.initial_shares);
+        let a_mild_drop =
+            evaluate_stabilization_step(&cfg, &mut s1, base_obs(394, 400, 100_000_000, 100_000))
+                .action
+                .expect("-1.5% 应轻度比例买入");
+
+        let mut s2 =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, cfg.initial_shares);
+        let a_mid_drop =
+            evaluate_stabilization_step(&cfg, &mut s2, base_obs(384, 400, 100_000_000, 100_000))
+                .action
+                .expect("-4.0% 应中度比例买入");
+
+        let mut s3 =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, cfg.initial_shares);
+        let a_crash =
+            evaluate_stabilization_step(&cfg, &mut s3, base_obs(362, 400, 100_000_000, 100_000))
+                .action
+                .expect("-9.5% 跌停附近应大力度比例平抑");
+
+        assert_eq!(a_mild_drop.side, Side::Buy);
+        assert_eq!(a_mid_drop.side, Side::Buy);
+        assert_eq!(a_crash.side, Side::Buy);
+        assert!(
+            a_mild_drop.qty < a_mid_drop.qty && a_mid_drop.qty < a_crash.qty,
+            "买入量必须随跌幅单调递增：mild={}, mid={}, crash={}",
+            a_mild_drop.qty,
+            a_mid_drop.qty,
+            a_crash.qty
+        );
+
+        // 2. 涨得少卖得少、涨得多卖得多：+1.5% < +5.0% < +10.0%
+        let mut u1 =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, cfg.initial_shares);
+        let a_mild_rise =
+            evaluate_stabilization_step(&cfg, &mut u1, base_obs(406, 400, 100_000_000, 100_000))
+                .action
+                .expect("+1.5% 应轻度比例减仓");
+
+        let mut u2 =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, cfg.initial_shares);
+        let a_mid_rise =
+            evaluate_stabilization_step(&cfg, &mut u2, base_obs(420, 400, 100_000_000, 100_000))
+                .action
+                .expect("+5.0% 应中度比例减仓");
+
+        let mut u3 =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, cfg.initial_shares);
+        let a_limit_up =
+            evaluate_stabilization_step(&cfg, &mut u3, base_obs(440, 400, 100_000_000, 100_000))
+                .action
+                .expect("+10.0% 涨停应大力度比例平抑卖出");
+
+        assert_eq!(a_mild_rise.side, Side::Sell);
+        assert_eq!(a_mid_rise.side, Side::Sell);
+        assert_eq!(a_limit_up.side, Side::Sell);
+        assert!(
+            a_mild_rise.qty < a_mid_rise.qty && a_mid_rise.qty < a_limit_up.qty,
+            "卖出量必须随涨幅单调递增：mild={}, mid={}, limit_up={}",
+            a_mild_rise.qty,
+            a_mid_rise.qty,
+            a_limit_up.qty
+        );
     }
 }

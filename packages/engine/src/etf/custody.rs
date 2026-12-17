@@ -40,8 +40,15 @@ pub struct EtfCustodyVault {
     pub pcf: Vec<PcfComponent>,
     /// 当前已发行并流通在外的 ETF 总份数（恒等于 `issued_baskets * basket_unit_shares`）。
     pub issued_shares: u32,
-    /// 托管专户当前真实锁仓的各成份股股数（恒等于 `issued_baskets * pcf[i].shares_per_basket`）。
+    /// 托管专户当前真实锁仓的各成份股股数（恒等于 `issued_baskets * pcf[i].shares_per_basket - substituted[i]`）。
     pub locked_constituents: BTreeMap<StockCode, u32>,
+    /// 托管专户当前锁定的涨停股现金替代池（分）；仅当成份股封死涨停无卖盘时实缴入池，
+    /// 与交易账户现金之和严格守恒。
+    #[serde(default)]
+    pub cash_substitute: Money,
+    /// 各成份股当前因封涨停而以等额现金替代锁定的缺口股数（恒满足 `locked + substituted == issued_baskets * pcf`）。
+    #[serde(default)]
+    pub substituted_constituents: BTreeMap<StockCode, u32>,
     /// 累计一级市场申购篮子数（不含开局初始创设）。
     pub total_created_baskets: u64,
     /// 累计一级市场赎回篮子数。
@@ -287,6 +294,8 @@ impl EtfCustodyVault {
             pcf,
             issued_shares,
             locked_constituents,
+            cash_substitute: Money::ZERO,
+            substituted_constituents: BTreeMap::new(),
             total_created_baskets: 0,
             total_redeemed_baskets: 0,
         })
@@ -332,6 +341,207 @@ impl EtfCustodyVault {
         } else {
             max_baskets
         }
+    }
+
+    /// 在允许“封死涨停无卖盘成份股”按涨停价等额现金替代（大 A ETF 现金替代细则）的前提下，
+    /// 查询账户扣除在途卖单后最多可申购的完整篮子数。
+    ///
+    /// 严格约束：
+    /// - 至少有 1 只成份股未涨停（若全市场全部成份股均涨停买不到，则返回 0，不允许纯现金空转）；
+    /// - 所有未涨停成份股必须 100% 实物足额交付；
+    /// - 涨停成份股仅对实物缺口部分按涨停价实缴现金替代，且不超过 `free_cash`。
+    pub fn max_creatable_baskets_with_cash_sub(
+        &self,
+        account: &Account,
+        stock_ids: &BTreeMap<StockCode, StockId>,
+        reserved_sell: &BTreeMap<StockId, u32>,
+        limit_up_blocked: &BTreeMap<StockCode, Money>,
+        free_cash: Money,
+    ) -> u32 {
+        if self.pcf.is_empty() {
+            return 0;
+        }
+        // 1. 先按全部未涨停成份股的实物库存确定上界
+        let mut max_physical = u32::MAX;
+        let mut unblocked_count = 0usize;
+        for comp in &self.pcf {
+            let Some(&sid) = stock_ids.get(&comp.code) else {
+                return 0;
+            };
+            if limit_up_blocked.contains_key(&comp.code) {
+                continue;
+            }
+            unblocked_count += 1;
+            let held = account.position(&sid).map(|p| p.qty()).unwrap_or(0);
+            let reserved = reserved_sell.get(&sid).copied().unwrap_or(0);
+            let free = held.saturating_sub(reserved);
+            max_physical = max_physical.min(free / comp.shares_per_basket);
+        }
+        if unblocked_count == 0 || max_physical == 0 || max_physical == u32::MAX {
+            return 0;
+        }
+        // 2. 在 1..=max_physical 中找到现金替代余额可覆盖的最大篮子数
+        let available_cents = i128::from(free_cash.cents().max(0));
+        let mut baskets = max_physical;
+        while baskets > 0 {
+            let mut need_cash: i128 = 0;
+            for comp in &self.pcf {
+                let Some(&limit_px) = limit_up_blocked.get(&comp.code) else {
+                    continue;
+                };
+                let Some(&sid) = stock_ids.get(&comp.code) else {
+                    return 0;
+                };
+                let held = account.position(&sid).map(|p| p.qty()).unwrap_or(0);
+                let reserved = reserved_sell.get(&sid).copied().unwrap_or(0);
+                let free = held.saturating_sub(reserved);
+                let required = baskets.saturating_mul(comp.shares_per_basket);
+                let gap = required.saturating_sub(free);
+                need_cash = need_cash
+                    .saturating_add(i128::from(gap) * i128::from(limit_px.cents().max(1)));
+            }
+            if need_cash <= available_cents {
+                return baskets;
+            }
+            baskets -= 1;
+        }
+        0
+    }
+
+    /// 一级市场实物申购（支持封死涨停成份股按涨停价等额现金替代），原子扣减实物与现金并铸造 ETF。
+    ///
+    /// 返回 `(minted_etf_shares, cash_debited_cents, stock_transfers)`。
+    pub fn create_baskets_with_cash_substitution(
+        &mut self,
+        account: &mut Account,
+        num_baskets: u32,
+        stock_ids: &BTreeMap<StockCode, StockId>,
+        reserved_sell: &BTreeMap<StockId, u32>,
+        limit_up_blocked: &BTreeMap<StockCode, Money>,
+    ) -> Result<(u32, i64, Vec<(StockId, i64, i64)>), CustodyError> {
+        if num_baskets == 0 {
+            return Err(CustodyError::ZeroBaskets);
+        }
+        let etf_sid = *stock_ids
+            .get(&self.etf_code)
+            .ok_or_else(|| CustodyError::MissingConstituent(self.etf_code.clone()))?;
+        let mint_qty = num_baskets
+            .checked_mul(self.basket_unit_shares)
+            .ok_or(CustodyError::Overflow)?;
+        let next_issued = self
+            .issued_shares
+            .checked_add(mint_qty)
+            .ok_or(CustodyError::Overflow)?;
+
+        // 1. 全量预检：未涨停成份股实物足额、涨停成份股缺口现金足额、全部算术无溢出
+        struct CompPlan {
+            code: StockCode,
+            sid: StockId,
+            phys_deduct: u32,
+            next_locked: u32,
+            sub_shares: u32,
+            next_sub: u32,
+        }
+        let mut plan = Vec::with_capacity(self.pcf.len());
+        let mut total_sub_cash: i64 = 0;
+        for comp in &self.pcf {
+            let sid = *stock_ids
+                .get(&comp.code)
+                .ok_or_else(|| CustodyError::MissingConstituent(comp.code.clone()))?;
+            let need = num_baskets
+                .checked_mul(comp.shares_per_basket)
+                .ok_or(CustodyError::Overflow)?;
+            let held = account.position(&sid).map(|p| p.qty()).unwrap_or(0);
+            let reserved = reserved_sell.get(&sid).copied().unwrap_or(0);
+            let free = held.saturating_sub(reserved);
+            let (phys_deduct, sub_shares, sub_cash_cents) =
+                if let Some(&limit_px) = limit_up_blocked.get(&comp.code) {
+                    let phys = free.min(need);
+                    let gap = need - phys;
+                    let cash = i64::try_from(
+                        i128::from(gap)
+                            .checked_mul(i128::from(limit_px.cents().max(1)))
+                            .ok_or(CustodyError::Overflow)?,
+                    )
+                    .map_err(|_| CustodyError::Overflow)?;
+                    (phys, gap, cash)
+                } else {
+                    if free < need {
+                        return Err(CustodyError::Account(format!(
+                            "未涨停成份股 {:?} 持仓不足：需要 {}，仅有 {}",
+                            comp.code, need, free
+                        )));
+                    }
+                    (need, 0, 0)
+                };
+            total_sub_cash = total_sub_cash
+                .checked_add(sub_cash_cents)
+                .ok_or(CustodyError::Overflow)?;
+            let cur_locked = self
+                .locked_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0);
+            let next_locked = cur_locked
+                .checked_add(phys_deduct)
+                .ok_or(CustodyError::Overflow)?;
+            let cur_sub = self
+                .substituted_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0);
+            let next_sub = cur_sub
+                .checked_add(sub_shares)
+                .ok_or(CustodyError::Overflow)?;
+            plan.push(CompPlan {
+                code: comp.code.clone(),
+                sid,
+                phys_deduct,
+                next_locked,
+                sub_shares,
+                next_sub,
+            });
+        }
+        if total_sub_cash > account.cash().cents() {
+            return Err(CustodyError::Account(format!(
+                "现金替代余额不足：需要 {} 分，仅有 {} 分",
+                total_sub_cash,
+                account.cash().cents()
+            )));
+        }
+        let next_vault_cash = self
+            .cash_substitute
+            .cents()
+            .checked_add(total_sub_cash)
+            .ok_or(CustodyError::Overflow)?;
+
+        // 2. 原子提交：扣实物 + 扣现金替代 -> 入专户锁仓与现金替代池 -> 铸造 T+0 可卖 ETF
+        if total_sub_cash > 0 {
+            account.in_kind_cash_debit(total_sub_cash)?;
+            self.cash_substitute = Money::from_cents(next_vault_cash);
+        }
+        let mut total_cost_cents: i64 = total_sub_cash;
+        let mut transfers = Vec::with_capacity(plan.len() + 1);
+        for item in plan {
+            if item.phys_deduct > 0 {
+                let cost = account.in_kind_deduct(item.sid, item.phys_deduct)?;
+                total_cost_cents = total_cost_cents.saturating_add(cost);
+                transfers.push((item.sid, -i64::from(item.phys_deduct), -cost));
+            }
+            self.locked_constituents
+                .insert(item.code.clone(), item.next_locked);
+            if item.sub_shares > 0 {
+                self.substituted_constituents
+                    .insert(item.code, item.next_sub);
+            }
+        }
+        account.in_kind_credit(etf_sid, mint_qty, total_cost_cents)?;
+        transfers.push((etf_sid, i64::from(mint_qty), total_cost_cents));
+        self.issued_shares = next_issued;
+        self.total_created_baskets = self
+            .total_created_baskets
+            .saturating_add(num_baskets as u64);
+        Ok((mint_qty, total_sub_cash, transfers))
     }
 
     /// 一级市场原子实物申购（Creation）：扣减账户成份股 → 划入托管专户锁仓 → 铸造并交付 ETF 份额。
@@ -423,18 +633,18 @@ impl EtfCustodyVault {
         current_prices: &BTreeMap<StockCode, Money>,
     ) -> Result<u32, CustodyError> {
         self.redeem_baskets_with_transfers(account, num_baskets, stock_ids, current_prices)
-            .map(|(burned, _)| burned)
+            .map(|(burned, _, _)| burned)
     }
 
-    /// 与 `redeem_baskets` 相同，同时返回精确的 `(StockId, qty_delta, cost_delta_cents)` 划转明细，
-    /// 供运行时驱动器同步至组内权威账户。
+    /// 与 `redeem_baskets` 相同，同时返回 `(burned_etf_shares, cash_refund_cents, stock_transfers)`，
+    /// 若专户存在涨停股现金替代池，按比例优先退还现金替代并释放对应实物成份股。
     pub fn redeem_baskets_with_transfers(
         &mut self,
         account: &mut Account,
         num_baskets: u32,
         stock_ids: &BTreeMap<StockCode, StockId>,
         current_prices: &BTreeMap<StockCode, Money>,
-    ) -> Result<(u32, Vec<(StockId, i64, i64)>), CustodyError> {
+    ) -> Result<(u32, i64, Vec<(StockId, i64, i64)>), CustodyError> {
         if num_baskets == 0 {
             return Err(CustodyError::ZeroBaskets);
         }
@@ -459,10 +669,19 @@ impl EtfCustodyVault {
             )));
         }
 
-        // 1. 预检专户锁仓与市值权重（用于把 ETF 净投入成本按当前成份股市值比例分摊到换回的成份股）
-        let mut release_plan: Vec<(StockCode, StockId, u32, u32, i128)> =
-            Vec::with_capacity(self.pcf.len());
-        let mut total_basket_value: i128 = 0;
+        // 1. 预检专户锁仓与现金替代池（优先释放现金替代缺口，剩余部分释放实物成份股）
+        struct ReleaseItem {
+            code: StockCode,
+            sid: StockId,
+            phys_release: u32,
+            next_locked: u32,
+            next_sub: u32,
+            phys_val: i128,
+        }
+        let mut release_plan = Vec::with_capacity(self.pcf.len());
+        let mut total_phys_value: i128 = 0;
+        let mut total_sub_before: u64 = 0;
+        let mut total_sub_released: u64 = 0;
         for comp in &self.pcf {
             let sid = *stock_ids
                 .get(&comp.code)
@@ -470,6 +689,13 @@ impl EtfCustodyVault {
             let release = num_baskets
                 .checked_mul(comp.shares_per_basket)
                 .ok_or(CustodyError::Overflow)?;
+            let cur_sub = self
+                .substituted_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0);
+            let sub_release = cur_sub.min(release);
+            let phys_release = release - sub_release;
             let cur_locked = self
                 .locked_constituents
                 .get(&comp.code)
@@ -477,7 +703,7 @@ impl EtfCustodyVault {
                 .unwrap_or(0);
             let next_locked =
                 cur_locked
-                    .checked_sub(release)
+                    .checked_sub(phys_release)
                     .ok_or(CustodyError::InsufficientIssuedBaskets {
                         requested: num_baskets,
                         issued: issued_baskets,
@@ -486,34 +712,75 @@ impl EtfCustodyVault {
                 .get(&comp.code)
                 .map(|m| m.cents().max(1) as i128)
                 .unwrap_or(100);
-            let val = (release as i128).saturating_mul(px);
-            total_basket_value = total_basket_value.saturating_add(val);
-            release_plan.push((comp.code.clone(), sid, release, next_locked, val));
+            let phys_val = (phys_release as i128).saturating_mul(px);
+            total_phys_value = total_phys_value.saturating_add(phys_val);
+            total_sub_before = total_sub_before.saturating_add(u64::from(cur_sub));
+            total_sub_released = total_sub_released.saturating_add(u64::from(sub_release));
+            release_plan.push(ReleaseItem {
+                code: comp.code.clone(),
+                sid,
+                phys_release,
+                next_locked,
+                next_sub: cur_sub - sub_release,
+                phys_val,
+            });
         }
 
-        // 2. 原子划转：注销 ETF -> 释放成份股
+        // 计算应从托管专户现金替代池退还的现金（全部替代股释放完时全额清零退还，零残渣）
+        let cash_refund_cents: i64 = if total_sub_released == 0 || self.cash_substitute.cents() <= 0
+        {
+            0
+        } else if total_sub_released >= total_sub_before {
+            self.cash_substitute.cents()
+        } else {
+            ((i128::from(self.cash_substitute.cents()) * i128::from(total_sub_released))
+                / i128::from(total_sub_before)) as i64
+        };
+
+        // 2. 原子划转：注销 ETF -> 退还现金替代 -> 释放实物成份股
         let etf_cost = account.in_kind_deduct(etf_sid, burn_qty)?;
         self.issued_shares -= burn_qty;
+        if cash_refund_cents > 0 {
+            account.in_kind_cash_credit(cash_refund_cents)?;
+            self.cash_substitute = Money::from_cents(
+                self.cash_substitute
+                    .cents()
+                    .saturating_sub(cash_refund_cents),
+            );
+        }
         let mut transfers = Vec::with_capacity(release_plan.len() + 1);
         transfers.push((etf_sid, -i64::from(burn_qty), -etf_cost));
-        let mut remaining_cost = etf_cost;
-        let last_idx = release_plan.len().saturating_sub(1);
-        for (idx, (code, sid, release, next_locked, val)) in release_plan.into_iter().enumerate() {
-            let alloc_cost = if idx == last_idx || total_basket_value <= 0 {
-                remaining_cost
+        let mut remaining_cost = etf_cost.saturating_sub(cash_refund_cents).max(0);
+        let phys_items_count = release_plan.iter().filter(|r| r.phys_release > 0).count();
+        let mut phys_seen = 0usize;
+        for item in release_plan {
+            self.locked_constituents
+                .insert(item.code.clone(), item.next_locked);
+            if item.next_sub == 0 {
+                self.substituted_constituents.remove(&item.code);
             } else {
-                let share = ((etf_cost as i128) * val / total_basket_value) as i64;
-                remaining_cost = remaining_cost.saturating_sub(share);
-                share
-            };
-            self.locked_constituents.insert(code, next_locked);
-            account.in_kind_credit(sid, release, alloc_cost)?;
-            transfers.push((sid, i64::from(release), alloc_cost));
+                self.substituted_constituents.insert(item.code, item.next_sub);
+            }
+            if item.phys_release > 0 {
+                phys_seen += 1;
+                let alloc_cost = if phys_seen == phys_items_count || total_phys_value <= 0 {
+                    remaining_cost
+                } else {
+                    let share =
+                        ((i128::from(etf_cost.saturating_sub(cash_refund_cents).max(0))
+                            * item.phys_val)
+                            / total_phys_value) as i64;
+                    remaining_cost = remaining_cost.saturating_sub(share);
+                    share
+                };
+                account.in_kind_credit(item.sid, item.phys_release, alloc_cost)?;
+                transfers.push((item.sid, i64::from(item.phys_release), alloc_cost));
+            }
         }
         self.total_redeemed_baskets = self
             .total_redeemed_baskets
             .saturating_add(num_baskets as u64);
-        Ok((burn_qty, transfers))
+        Ok((burn_qty, cash_refund_cents, transfers))
     }
 }
 
@@ -660,6 +927,60 @@ mod tests {
         assert_eq!(ap.position(&StockId(0)).unwrap().qty(), 200_000);
         assert_eq!(ap.position(&StockId(1)).unwrap().qty(), 99_900);
         assert_eq!(vault.issued_shares, 1_000_000);
+    }
+
+    #[test]
+    fn cash_substitution_for_limit_up_stock_creates_and_redeems_with_strict_conservation() {
+        let (ids, prices, weights) = sample_setup();
+        let pcf =
+            derive_pcf_from_weights(&weights, &prices, Money::from_cents(400), 1_000_000).unwrap();
+        let mut vault =
+            EtfCustodyVault::from_initial_baskets(StockCode("510300".into()), 1_000_000, pcf, 2)
+                .unwrap();
+
+        let mut ap = Account::new(
+            AccountId(101),
+            AccountKind::EtfMarketMaker,
+            Money::from_cents(500_000_000), // 500 万元现金
+        );
+        // 600101 未涨停且已买齐 1 篮子（200,000 股）；002156 封死涨停（22.00 元）1 股买不到
+        ap.grant_position(StockId(0), 200_000, Money::from_cents(1000))
+            .unwrap();
+        let mut blocked = BTreeMap::new();
+        blocked.insert(StockCode("002156".into()), Money::from_cents(2200));
+
+        let initial_cash = ap.cash().cents();
+        let creatable = vault.max_creatable_baskets_with_cash_sub(
+            &ap,
+            &ids,
+            &BTreeMap::new(),
+            &blocked,
+            ap.cash(),
+        );
+        assert_eq!(creatable, 1);
+
+        let (minted, cash_debited, _transfers) = vault
+            .create_baskets_with_cash_substitution(&mut ap, 1, &ids, &BTreeMap::new(), &blocked)
+            .unwrap();
+        assert_eq!(minted, 1_000_000);
+        assert_eq!(cash_debited, 100_000 * 2200); // 10 万股 * 22.00 元 = 220 万元
+        // 现金守恒：账户现金 + 托管专户现金替代池 == 初始现金
+        assert_eq!(ap.cash().cents() + vault.cash_substitute.cents(), initial_cash);
+        // 抵押守恒：locked + substituted == 3 * pcf
+        assert_eq!(vault.locked_constituents[&StockCode("600101".into())], 600_000);
+        assert_eq!(vault.locked_constituents[&StockCode("002156".into())], 200_000);
+        assert_eq!(vault.substituted_constituents[&StockCode("002156".into())], 100_000);
+
+        // 赎回 1 篮子：优先退还 220 万元现金替代池，同时释放 20 万股 600101，零现金残渣
+        let (burned, cash_refund, _) = vault
+            .redeem_baskets_with_transfers(&mut ap, 1, &ids, &prices)
+            .unwrap();
+        assert_eq!(burned, 1_000_000);
+        assert_eq!(cash_refund, cash_debited);
+        assert_eq!(vault.cash_substitute.cents(), 0);
+        assert!(vault.substituted_constituents.is_empty());
+        assert_eq!(ap.cash().cents(), initial_cash);
+        assert_eq!(ap.position(&StockId(0)).unwrap().qty(), 200_000);
     }
 }
 

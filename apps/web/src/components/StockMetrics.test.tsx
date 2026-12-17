@@ -62,8 +62,10 @@ test("ETF 顶部信息栏展示参考净值（IOPV）与折溢价率", () => {
       capital={{ total_shares: "5000000000", float_shares: 2000000000 }}
       price="396"
       volume={100000}
-      etfMarket={{ iopv: "400", premium_bp: -100 }}
+      etfMarket={{ iopv: "400", premium_bp: -100, issued_shares: 2500000000 }}
     />,
   );
   expect(value("折溢价")).toBe("折价 -1.00%");
+  expect(value("流通份额")).toBe("25亿份");
+  expect(value("总份额")).toBe("25亿份");
 });
