@@ -2319,6 +2319,25 @@ impl RuntimeDriver {
         Ok(())
     }
 
+    /// 同步一级市场 ETF 实物申购/赎回导致的专户持仓变更到组内权威账户（零现金变化）。
+    pub fn apply_etf_in_kind_transfer(
+        &mut self,
+        account_id: crate::AccountId,
+        transfers: &[(crate::StockId, i64, i64)],
+    ) -> Result<(), String> {
+        if transfers.is_empty() {
+            return Ok(());
+        }
+        let (group, local) = self.owner_slot(account_id)?;
+        let mapped: Vec<(super::StockIdx, i64, i64)> = transfers
+            .iter()
+            .map(|&(stock_id, qty_delta, cost_delta)| (stock_id.0 as super::StockIdx, qty_delta, cost_delta))
+            .collect();
+        self.world.send_etf_in_kind_transfer(group, local, mapped);
+        self.force_full_accounts = true;
+        Ok(())
+    }
+
     /// 测试面：切断协调者通道（构造失败路径——poison 等价验证）。
     pub fn sever_world_for_test(&mut self) {
         self.world.sever();

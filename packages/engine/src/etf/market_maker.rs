@@ -65,7 +65,13 @@ pub struct HedgeIntent {
     pub qty: u32,
 }
 
-/// 计算做市商在当前 IOPV、库存与涨跌停约束下的双边报价计划。
+/// 盘口相对 IOPV 的套利触发阈值（基点，30 bp = 0.30%）。
+pub const ARB_TRIGGER_BP: i32 = 30;
+
+/// 极端折溢价套利时，做市商单拍相对常规 `quote_order_qty` 的最大放量倍数。
+pub const ARB_MAX_QUOTE_MULTIPLIER: u32 = 500;
+
+/// 计算做市商在当前 IOPV、库存与涨跌停约束下的双边报价计划（无盘口上下文兼容入口）。
 ///
 /// - `current_inventory`：做市商当前持有的 ETF 总份额。
 /// - `sellable_inventory`：做市商当前可卖出的 ETF 份额。
@@ -80,6 +86,43 @@ pub fn compute_market_maker_quotes(
     available_cash: Money,
     lower_limit: Money,
     upper_limit: Money,
+    lot_size: u32,
+) -> MarketMakerQuotePlan {
+    compute_market_maker_quotes_with_book(
+        config,
+        target_inventory,
+        iopv,
+        current_inventory,
+        sellable_inventory,
+        available_cash,
+        lower_limit,
+        upper_limit,
+        None,
+        None,
+        0,
+        0,
+        lot_size,
+    )
+}
+
+/// 计算做市商在当前 IOPV、库存、涨跌停及实时盘口买一/卖一约束下的双边报价与套利放量计划。
+///
+/// 当 ETF 盘口买一价显著高于 IOPV（溢价 ≥ 30 bp）时，结合盘口可套利买盘深度 `arb_bid_depth` 动态放大卖单供给量；
+/// 当 ETF 盘口卖一价显著低于 IOPV（折价 ≥ 30 bp）时，结合盘口可套利卖盘深度 `arb_ask_depth` 动态放大买单承接量。
+#[allow(clippy::too_many_arguments)]
+pub fn compute_market_maker_quotes_with_book(
+    config: &EtfMarketConfig,
+    target_inventory: u32,
+    iopv: Money,
+    current_inventory: u32,
+    sellable_inventory: u32,
+    available_cash: Money,
+    lower_limit: Money,
+    upper_limit: Money,
+    etf_best_bid: Option<Money>,
+    etf_best_ask: Option<Money>,
+    arb_bid_depth: u32,
+    arb_ask_depth: u32,
     lot_size: u32,
 ) -> MarketMakerQuotePlan {
     let iopv_cents = i128::from(iopv.cents().max(1));
@@ -125,10 +168,59 @@ pub fn compute_market_maker_quotes(
         }
     }
 
-    // 3. 按可用现金与可卖份额裁剪份数，向下取整到整手；预留 0.5% 费用缓冲避免 purse 校验失败。
+    // 3. 检测盘口折溢价套利空间并计算动态放量倍数。
+    let bid_premium_bp: i32 = etf_best_bid
+        .filter(|b| b.cents() > ask_cents)
+        .map(|b| {
+            let diff = i128::from(b.cents()) - iopv_cents;
+            if diff > 0 {
+                ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0);
+    let ask_discount_bp: i32 = etf_best_ask
+        .filter(|a| a.cents() > 0 && a.cents() < bid_cents)
+        .map(|a| {
+            let diff = iopv_cents - i128::from(a.cents());
+            if diff > 0 {
+                ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0);
+
     let lot = lot_size.max(1);
-    let target_qty = (config.quote_order_qty / lot) * lot;
-    let bid = if target_qty > 0 && bid_cents > 0 && bid_cents < ask_cents {
+    let base_target_qty = (config.quote_order_qty / lot) * lot;
+    let bid_mult: u32 = if ask_discount_bp >= ARB_TRIGGER_BP {
+        ((ask_discount_bp / ARB_TRIGGER_BP) as u32).clamp(2, ARB_MAX_QUOTE_MULTIPLIER)
+    } else {
+        1
+    };
+    let ask_mult: u32 = if bid_premium_bp >= ARB_TRIGGER_BP {
+        ((bid_premium_bp / ARB_TRIGGER_BP) as u32).clamp(2, ARB_MAX_QUOTE_MULTIPLIER)
+    } else {
+        1
+    };
+    let bid_target_qty = if ask_discount_bp >= ARB_TRIGGER_BP {
+        base_target_qty
+            .saturating_mul(bid_mult)
+            .max(arb_ask_depth)
+    } else {
+        base_target_qty
+    };
+    let ask_target_qty = if bid_premium_bp >= ARB_TRIGGER_BP {
+        base_target_qty
+            .saturating_mul(ask_mult)
+            .max(arb_bid_depth)
+    } else {
+        base_target_qty
+    };
+
+    // 4. 按可用现金与可卖份额裁剪份数，向下取整到整手；预留 0.5% 费用缓冲避免 purse 校验失败。
+    let bid = if bid_target_qty > 0 && bid_cents > 0 && bid_cents < ask_cents {
         let unit_cost_with_buffer = i128::from(bid_cents) * 1005 / 1000 + 1;
         let max_affordable_shares = if available_cash.cents() > 0 {
             (i128::from(available_cash.cents()) / unit_cost_with_buffer).min(i128::from(u32::MAX))
@@ -136,7 +228,7 @@ pub fn compute_market_maker_quotes(
         } else {
             0
         };
-        let qty = (target_qty.min(max_affordable_shares) / lot) * lot;
+        let qty = (bid_target_qty.min(max_affordable_shares) / lot) * lot;
         if qty >= lot {
             Some((Money::from_cents(bid_cents), qty))
         } else {
@@ -146,8 +238,8 @@ pub fn compute_market_maker_quotes(
         None
     };
 
-    let ask = if target_qty > 0 && ask_cents > bid_cents {
-        let qty = (target_qty.min(sellable_inventory) / lot) * lot;
+    let ask = if ask_target_qty > 0 && ask_cents > bid_cents {
+        let qty = (ask_target_qty.min(sellable_inventory) / lot) * lot;
         if qty >= lot {
             Some((Money::from_cents(ask_cents), qty))
         } else {
@@ -275,6 +367,222 @@ pub fn compute_hedge_intents(
     intents
 }
 
+/// 单只成份股用于 PCF 精确双向套利对冲的行情与持仓快照。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstituentPcfSnap {
+    pub code: StockCode,
+    /// 每申购/赎回 1 个标准篮子所需的精确成份股股数（100 股整数倍，> 0）。
+    pub shares_per_basket: u32,
+    /// 该成份股当前最新价（分）。
+    pub last_price: Money,
+    /// 该成份股当前盘口买一价/卖一价（可选）。
+    pub best_bid: Option<Money>,
+    pub best_ask: Option<Money>,
+    /// 该成份股当日跌停价与涨停价。
+    pub lower_limit: Money,
+    pub upper_limit: Money,
+    /// 做市商当前持有的该成份股总股数（含当日买入，用于申购篮子缺口扣减）。
+    pub held_shares: u32,
+    /// 做市商当前可卖出的该成份股股数（已扣 T+1 冻结与在途卖单）。
+    pub sellable_shares: u32,
+}
+
+/// 基于真实 PCF 篮子与实时 ETF 盘口折溢价的双向套利对冲引擎。
+///
+/// 双向传导机制：
+/// - **正向溢价套利（ETF 价格 > IOPV 或做市商 ETF 库存低于目标）**：
+///   按 PCF 精确比例计算目标篮子数，扣除做市商已有成份股持仓，只补齐短板股数以确保快速凑齐整篮子申购；
+///   买入出价随盘口溢价幅度向上追价（最高至涨停价），将 ETF 买压 100% 真实传导至成份股，拉升 IOPV。
+/// - **反向折价套利（ETF 价格 < IOPV 或做市商持有超额/赎回所得可卖成份股）**：
+///   按 PCF 精确比例（或可卖库存）积极卖出成份股，卖出出价随盘口折价幅度向下探价（最低至跌停价），
+///   将 ETF 卖压 100% 真实传导至成份股，压低 IOPV。
+#[allow(clippy::too_many_arguments)]
+pub fn compute_pcf_arbitrage_intents(
+    config: &EtfMarketConfig,
+    target_inventory: u32,
+    current_etf_inventory: u32,
+    etf_iopv: Money,
+    etf_best_bid: Option<Money>,
+    etf_best_ask: Option<Money>,
+    available_cash: Money,
+    basket_unit_shares: u32,
+    constituents: &[ConstituentPcfSnap],
+    lot_size: u32,
+) -> Vec<HedgeIntent> {
+    if !config.hedging_enabled
+        || etf_iopv.cents() <= 0
+        || basket_unit_shares == 0
+        || constituents.is_empty()
+    {
+        return Vec::new();
+    }
+
+    let iopv_cents = i128::from(etf_iopv.cents().max(1));
+    let bid_premium_bp: i32 = etf_best_bid
+        .filter(|b| b.cents() > 0)
+        .map(|b| {
+            let diff = i128::from(b.cents()) - iopv_cents;
+            if diff > 0 {
+                ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0);
+    let ask_discount_bp: i32 = etf_best_ask
+        .filter(|a| a.cents() > 0)
+        .map(|a| {
+            let diff = iopv_cents - i128::from(a.cents());
+            if diff > 0 {
+                ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0);
+
+    let lot = lot_size.max(1);
+    let inv_shortfall = target_inventory.saturating_sub(current_etf_inventory);
+    let inv_excess = current_etf_inventory.saturating_sub(target_inventory);
+    let total_sellable_comp: u64 = constituents
+        .iter()
+        .map(|c| u64::from(c.sellable_shares))
+        .sum();
+
+    let is_premium_arb = bid_premium_bp >= ARB_TRIGGER_BP;
+    let is_discount_arb = ask_discount_bp >= ARB_TRIGGER_BP;
+
+    // 1. 优先响应显著溢价或 ETF 库存缺口 → 买入成份股凑 PCF 篮子申购 ETF
+    let min_inv_trigger = lot.saturating_mul(10);
+    if is_premium_arb || (!is_discount_arb && inv_shortfall >= min_inv_trigger) {
+        let arb_baskets: u32 = if is_premium_arb {
+            ((bid_premium_bp / 100).clamp(1, 20)) as u32
+        } else {
+            0
+        };
+        let shortfall_baskets: u32 = if inv_shortfall > 0 {
+            inv_shortfall.div_ceil(basket_unit_shares)
+        } else {
+            0
+        };
+        let mut target_baskets = arb_baskets.max(shortfall_baskets).max(1);
+        // 溢价套利时单拍最多冲刺 20 个篮子；平价补库单拍最多 4 个篮子
+        target_baskets = target_baskets.min(if is_premium_arb { 20 } else { 4 });
+
+        // 追价幅度随溢价线性提升（按 120% 溢价幅度积极扫货，最高 2000 bp 直达涨停板，避免短板成份股滞涨凑不齐篮子）
+        let chase_bp: i128 = if is_premium_arb {
+            i128::from((bid_premium_bp * 120 / 100).clamp(50, 2000))
+        } else {
+            30
+        };
+        // 溢价套利动用最多 70% 可用现金，平价补库 30%，始终保留 ETF 买盘流动性
+        let budget_pct: i128 = if is_premium_arb { 70 } else { 30 };
+        let buy_budget = i128::from(available_cash.cents().max(0)) * budget_pct / 100;
+        if buy_budget <= 0 {
+            return Vec::new();
+        }
+
+        // 预先算出每只成份股的买入限价
+        let buy_prices: Vec<i64> = constituents
+            .iter()
+            .map(|item| {
+                let ref_px = item
+                    .best_ask
+                    .filter(|p| p.cents() > 0)
+                    .map(|p| p.cents().max(item.last_price.cents()))
+                    .unwrap_or(item.last_price.cents());
+                let raw = (i128::from(ref_px.max(1)) * (10_000 + chase_bp) + 5_000) / 10_000;
+                raw.clamp(
+                    i128::from(item.lower_limit.cents().max(1)),
+                    i128::from(item.upper_limit.cents().max(1)),
+                ) as i64
+            })
+            .collect();
+
+        // 若全额 target_baskets 超出预算，同步向下缩减篮子数，保证各成份股同比例买齐完整篮子
+        let cost_for_baskets = |baskets: u32| -> i128 {
+            constituents
+                .iter()
+                .zip(buy_prices.iter())
+                .map(|(item, &px)| {
+                    let target_shares = baskets.saturating_mul(item.shares_per_basket);
+                    let gap = target_shares.saturating_sub(item.held_shares);
+                    let unit = i128::from(px) * 1005 / 1000 + 1;
+                    i128::from(gap) * unit
+                })
+                .sum()
+        };
+        while target_baskets > 1 && cost_for_baskets(target_baskets) > buy_budget {
+            target_baskets -= 1;
+        }
+
+        let mut remaining_budget = buy_budget;
+        let mut intents = Vec::new();
+        for (item, &px) in constituents.iter().zip(buy_prices.iter()) {
+            if item.shares_per_basket == 0 || px <= 0 {
+                continue;
+            }
+            let target_shares = target_baskets.saturating_mul(item.shares_per_basket);
+            let gap = target_shares.saturating_sub(item.held_shares);
+            if gap < lot {
+                continue;
+            }
+            let unit_with_fee = i128::from(px) * 1005 / 1000 + 1;
+            let max_affordable =
+                (remaining_budget / unit_with_fee).min(i128::from(u32::MAX)) as u32;
+            let qty = (gap.min(max_affordable) / lot) * lot;
+            if qty >= lot {
+                remaining_budget =
+                    remaining_budget.saturating_sub(i128::from(qty) * unit_with_fee);
+                intents.push(HedgeIntent {
+                    code: item.code.clone(),
+                    side: Side::Buy,
+                    price: Money::from_cents(px),
+                    qty,
+                });
+            }
+        }
+        return intents;
+    }
+
+    // 2. 反向折价套利或持有赎回释放出的可卖成份股 → 卖出成份股压低 IOPV 并回笼现金
+    if (is_discount_arb || inv_excess >= min_inv_trigger || total_sellable_comp >= u64::from(lot))
+        && total_sellable_comp >= u64::from(lot)
+    {
+        let chase_bp: i128 = if is_discount_arb {
+            i128::from((ask_discount_bp * 120 / 100).clamp(50, 2000))
+        } else {
+            30
+        };
+        let mut intents = Vec::new();
+        for item in constituents {
+            let qty = (item.sellable_shares / lot) * lot;
+            if qty < lot || item.last_price.cents() <= 0 {
+                continue;
+            }
+            let ref_px = item
+                .best_bid
+                .filter(|p| p.cents() > 0)
+                .map(|p| p.cents().min(item.last_price.cents()))
+                .unwrap_or(item.last_price.cents());
+            let raw = (i128::from(ref_px.max(1)) * (10_000 - chase_bp)) / 10_000;
+            let px = raw.clamp(
+                i128::from(item.lower_limit.cents().max(1)),
+                i128::from(item.upper_limit.cents().max(1)),
+            ) as i64;
+            intents.push(HedgeIntent {
+                code: item.code.clone(),
+                side: Side::Sell,
+                price: Money::from_cents(px),
+                qty,
+            });
+        }
+        return intents;
+    }
+
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,5 +700,155 @@ mod tests {
         assert_eq!(intents[1].side, Side::Buy);
         assert!(intents[0].qty > 0 && intents[0].qty % 100 == 0);
         assert!(intents[1].qty > 0 && intents[1].qty % 100 == 0);
+    }
+
+    #[test]
+    fn premium_and_discount_amplify_quote_sizes_dynamically() {
+        let cfg = sample_config();
+        // 溢价 +10%（IOPV=4.00，盘口买一=4.40）：卖单量应远大于常规 quote_order_qty=10_000
+        let prem_plan = compute_market_maker_quotes_with_book(
+            &cfg,
+            1_000_000,
+            Money::from_cents(400),
+            1_000_000,
+            1_000_000,
+            Money::from_cents(1_000_000_000),
+            Money::from_cents(360),
+            Money::from_cents(440),
+            Some(Money::from_cents(440)),
+            None,
+            0,
+            0,
+            100,
+        );
+        assert!(
+            prem_plan.ask.unwrap().1 >= 100_000,
+            "10% 溢价时卖单应显著放量吸收溢价买盘，实际 {:?}",
+            prem_plan.ask
+        );
+        assert_eq!(prem_plan.bid.unwrap().1, 10_000);
+
+        // 折价 -10%（IOPV=4.00，盘口卖一=3.60）：买单量应远大于常规 quote_order_qty=10_000
+        let disc_plan = compute_market_maker_quotes_with_book(
+            &cfg,
+            1_000_000,
+            Money::from_cents(400),
+            1_000_000,
+            1_000_000,
+            Money::from_cents(1_000_000_000),
+            Money::from_cents(360),
+            Money::from_cents(440),
+            None,
+            Some(Money::from_cents(360)),
+            0,
+            0,
+            100,
+        );
+        assert!(
+            disc_plan.bid.unwrap().1 >= 100_000,
+            "10% 折价时买单应显著放量承接折价卖盘，实际 {:?}",
+            disc_plan.bid
+        );
+        assert_eq!(disc_plan.ask.unwrap().1, 10_000);
+    }
+
+    #[test]
+    fn pcf_arbitrage_buys_exact_shortfall_at_aggressive_price_on_premium() {
+        let cfg = sample_config();
+        // 即使库存尚未偏离（current == target），只要 ETF 溢价 +15%（4.00 vs 4.60），
+        // 做市商应立即按 PCF 比例追价买成份股（直冲涨停价），且扣除已持有的 600101 部分
+        let snaps = vec![
+            ConstituentPcfSnap {
+                code: StockCode("600101".to_string()),
+                shares_per_basket: 200_000,
+                last_price: Money::from_cents(1000),
+                best_bid: Some(Money::from_cents(999)),
+                best_ask: Some(Money::from_cents(1001)),
+                lower_limit: Money::from_cents(900),
+                upper_limit: Money::from_cents(1100),
+                held_shares: 150_000,
+                sellable_shares: 0,
+            },
+            ConstituentPcfSnap {
+                code: StockCode("002156".to_string()),
+                shares_per_basket: 100_000,
+                last_price: Money::from_cents(2000),
+                best_bid: Some(Money::from_cents(1999)),
+                best_ask: Some(Money::from_cents(2001)),
+                lower_limit: Money::from_cents(1800),
+                upper_limit: Money::from_cents(2200),
+                held_shares: 0,
+                sellable_shares: 0,
+            },
+        ];
+        // 可用现金仅够买 1 篮子（约 2.75M 元预算，缺口 50k*11 + 100k*22 = 2.75M）
+        let intents = compute_pcf_arbitrage_intents(
+            &cfg,
+            2_000_000,
+            2_000_000,
+            Money::from_cents(400),
+            Some(Money::from_cents(460)),
+            None,
+            Money::from_cents(500_000_000),
+            1_000_000,
+            &snaps,
+            100,
+        );
+        assert_eq!(intents.len(), 2);
+        assert_eq!(intents[0].side, Side::Buy);
+        assert_eq!(intents[0].price, Money::from_cents(1100)); // 溢价 15% 直冲涨停扫货
+        assert_eq!(intents[0].qty, 50_000); // 精确只补缺口 200k - 150k = 50k
+        assert_eq!(intents[1].side, Side::Buy);
+        assert_eq!(intents[1].price, Money::from_cents(2200));
+        assert_eq!(intents[1].qty, 100_000);
+    }
+
+    #[test]
+    fn pcf_arbitrage_sells_constituents_aggressively_on_discount() {
+        let cfg = sample_config();
+        let snaps = vec![
+            ConstituentPcfSnap {
+                code: StockCode("600101".to_string()),
+                shares_per_basket: 200_000,
+                last_price: Money::from_cents(1000),
+                best_bid: Some(Money::from_cents(998)),
+                best_ask: Some(Money::from_cents(1000)),
+                lower_limit: Money::from_cents(900),
+                upper_limit: Money::from_cents(1100),
+                held_shares: 200_000,
+                sellable_shares: 200_000,
+            },
+            ConstituentPcfSnap {
+                code: StockCode("002156".to_string()),
+                shares_per_basket: 100_000,
+                last_price: Money::from_cents(2000),
+                best_bid: Some(Money::from_cents(1998)),
+                best_ask: Some(Money::from_cents(2000)),
+                lower_limit: Money::from_cents(1800),
+                upper_limit: Money::from_cents(2200),
+                held_shares: 100_000,
+                sellable_shares: 100_000,
+            },
+        ];
+        // 折价 -12.5%（4.00 vs 3.50）→ 积极向下砸向跌停价卖出成份股
+        let intents = compute_pcf_arbitrage_intents(
+            &cfg,
+            2_000_000,
+            2_000_000,
+            Money::from_cents(400),
+            None,
+            Some(Money::from_cents(350)),
+            Money::from_cents(500_000_000),
+            1_000_000,
+            &snaps,
+            100,
+        );
+        assert_eq!(intents.len(), 2);
+        assert_eq!(intents[0].side, Side::Sell);
+        assert_eq!(intents[0].price, Money::from_cents(900));
+        assert_eq!(intents[0].qty, 200_000);
+        assert_eq!(intents[1].side, Side::Sell);
+        assert_eq!(intents[1].price, Money::from_cents(1800));
+        assert_eq!(intents[1].qty, 100_000);
     }
 }

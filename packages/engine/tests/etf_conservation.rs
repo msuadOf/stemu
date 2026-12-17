@@ -297,3 +297,257 @@ fn full_trading_day_and_in_kind_creation_redemption_conserve_all_invariants_ever
         "托管专户锁仓与发行份额不一致的损坏存档必须显式拒绝"
     );
 }
+
+#[test]
+fn large_etf_limit_up_buy_drives_iopv_up_and_converges_premium_with_intraday_creation() {
+    let mut setup = build_conservation_setup();
+    // 去掉平准基金，单独检验做市商一二级市场双向套利与净值收敛（与游戏宿主一致关闭价格笼子）
+    setup.stabilization_fund = None;
+    setup.config.price_cage_enabled = false;
+    setup.npcs.retail_count = 40;
+    setup.npcs.inst_count = 8;
+    setup.npcs.retail_cash_median = Money::from_cents(2_000_000);
+    setup.strategy_params.inst.order_size = 100_000;
+    setup.strategy_params.retail.order_size_mean = 2_000;
+    setup.config.starting_cash = Money::from_cents(5_000_000_000); // 玩家 5000 万元，足以买穿做市商常规挂单并驱动大盘
+    let mut session = GameSession::new(setup.clone(), 42).expect("初始化会话必须成功");
+    let initial_cash: i128 = all_account_ids(&setup)
+        .into_iter()
+        .filter_map(|id| session.account(id).map(|a| i128::from(a.cash().cents())))
+        .sum();
+
+    // 推进到连续竞价开始（跳过 15 tick 集合竞价）
+    for _ in 0..=setup.auction_ticks {
+        session.step().expect("推进至连续竞价必须成功");
+    }
+    let etf_id = session.stock_id("510300").expect("必须存在 510300");
+
+    let snap_before = session.snapshot();
+    let etf_before = snap_before.etf_market.as_ref().expect("必须有 ETF 视图");
+    let iopv_before = etf_before.iopv.cents();
+    let last_close = snap_before.markets[&etf_id].last_close.cents();
+    let limit_up = Money::from_cents((last_close * 110 + 50) / 100);
+
+    // 玩家按涨停价拆 6 笔挂入共 600 万份（每笔 100 万股符合 A 股单笔申报上限，超过做市商 400 万份底仓，倒逼做市商买成份股）
+    for _ in 0..6 {
+        session
+            .enqueue_player_intent(
+                AccountId(0),
+                engine::Intent::PlaceLimit {
+                    code: etf_id,
+                    side: engine::Side::Buy,
+                    price: engine::LimitPrice::Fixed(limit_up),
+                    qty: 1_000_000,
+                },
+            )
+            .expect("玩家大额涨停买单必须受理");
+    }
+
+    // 连续推进 45 个 tick，每拍检验三公理守恒
+    for tick in 1..=45 {
+        session.step().expect("连续竞价推进不得失败");
+        assert_full_market_conservation(
+            &session,
+            &setup,
+            initial_cash,
+            &format!("limit-up arb tick {tick}"),
+        );
+    }
+
+    let snap_after = session.snapshot();
+    let etf_after = snap_after.etf_market.as_ref().expect("必须有 ETF 视图");
+    let iopv_after = etf_after.iopv.cents();
+    let player_etf_qty = session
+        .account(AccountId(0))
+        .and_then(|a| a.position(&etf_id))
+        .map_or(0, |p| p.qty());
+
+    // 1. 做市商必须放量承接玩家大单，而非每拍只挂 2000 股（45 拍原逻辑最多成交 9 万股）
+    assert!(
+        player_etf_qty >= 2_000_000,
+        "溢价套利下玩家 600 万份涨停买单应被做市商大幅承接，实际仅成交 {player_etf_qty} 份"
+    );
+    // 2. 买压必须真实传导至成份股，拉升 IOPV（至少上涨 2%）
+    assert!(
+        iopv_after * 100 >= iopv_before * 102,
+        "巨额 ETF 买单必须通过套利买入成份股拉升 IOPV：before={iopv_before}, after={iopv_after}"
+    );
+    // 3. 折溢价必须明显收敛，不能长期死锁在 +8% 以上的虚高溢价
+    assert!(
+        etf_after.premium_bp < 800,
+        "溢价应被套利机制收敛，实际 premium_bp={} (iopv={iopv_after})",
+        etf_after.premium_bp
+    );
+    // 4. 做市商必须真实买入了成份股准备申购（若市场两只成份股均有足够卖盘还会直接触发盘中申购）
+    let mm_id = all_account_ids(&setup)
+        .into_iter()
+        .find(|&id| {
+            session
+                .account(id)
+                .is_some_and(|a| a.kind() == AccountKind::EtfMarketMaker)
+        })
+        .expect("必须存在做市商专户");
+    let c0_id = session.stock_id("600101").expect("600101");
+    let c1_id = session.stock_id("002156").expect("002156");
+    let mm_comp_total = session
+        .account(mm_id)
+        .map(|a| {
+            a.position(&c0_id).map_or(0, |p| p.qty()) + a.position(&c1_id).map_or(0, |p| p.qty())
+        })
+        .unwrap_or(0);
+    assert!(
+        etf_after.total_created_baskets.unwrap_or(0) >= 1 || mm_comp_total >= 100_000,
+        "做市商必须大举买入成份股（或已完成盘中申购），实际 created={:?}, mm_comp_total={mm_comp_total}",
+        etf_after.total_created_baskets
+    );
+}
+
+#[test]
+fn large_etf_limit_down_sell_drives_iopv_down_and_triggers_intraday_redemption() {
+    let mut setup = build_conservation_setup();
+    setup.stabilization_fund = None;
+    setup.config.price_cage_enabled = false;
+    setup.config.starting_cash = Money::from_cents(5_000_000_000);
+    let mut session = GameSession::new(setup.clone(), 77).expect("初始化会话必须成功");
+    let initial_cash: i128 = all_account_ids(&setup)
+        .into_iter()
+        .filter_map(|id| session.account(id).map(|a| i128::from(a.cash().cents())))
+        .sum();
+
+    let etf_id = session.stock_id("510300").expect("必须存在 510300");
+
+    // 第 1 日先买进大量 ETF，跑完第 1 日完成 T+1 解冻
+    for _ in 0..=setup.auction_ticks {
+        session.step().expect("推进至连续竞价必须成功");
+    }
+    let last_close_d1 = session.snapshot().markets[&etf_id].last_close.cents();
+    let limit_up_d1 = Money::from_cents((last_close_d1 * 110 + 50) / 100);
+    for _ in 0..3 {
+        session
+            .enqueue_player_intent(
+                AccountId(0),
+                engine::Intent::PlaceLimit {
+                    code: etf_id,
+                    side: engine::Side::Buy,
+                    price: engine::LimitPrice::Fixed(limit_up_d1),
+                    qty: 1_000_000,
+                },
+            )
+            .expect("第 1 日买入 ETF 必须受理");
+    }
+    for _ in (setup.auction_ticks + 1)..setup.ticks_per_day {
+        session.step().expect("第 1 日推进必须成功");
+    }
+    // 跨过第 1 日日结，进入第 2 日连续竞价
+    session
+        .end_civil_day()
+        .expect("第 1 日日结进入第 2 日必须成功");
+    for _ in 0..=setup.auction_ticks {
+        session.step().expect("推进至第 2 日连续竞价必须成功");
+    }
+
+    let sellable_etf = session
+        .account(AccountId(0))
+        .and_then(|a| a.position(&etf_id))
+        .map_or(0, |p| p.sellable());
+    assert!(
+        sellable_etf >= 2_000_000,
+        "第 2 日玩家应持有至少 200 万份可卖 ETF，实际 {sellable_etf}"
+    );
+
+    let snap_before = session.snapshot();
+    let iopv_before = snap_before
+        .etf_market
+        .as_ref()
+        .expect("必须有 ETF 视图")
+        .iopv
+        .cents();
+    let redeemed_before = snap_before
+        .etf_market
+        .as_ref()
+        .and_then(|v| v.total_redeemed_baskets)
+        .unwrap_or(0);
+    let last_close_d2 = snap_before.markets[&etf_id].last_close.cents();
+    let limit_down_d2 = Money::from_cents((last_close_d2 * 90 + 50) / 100);
+
+    // 为小型测试夹具的成份股提供低位承接买单（模拟市场下方买盘），验证做市商赎回后卖出成份股能真实砸低成交价与 IOPV
+    let c0_id = session.stock_id("600101").expect("600101");
+    let c1_id = session.stock_id("002156").expect("002156");
+    let c0_bid = Money::from_cents((snap_before.markets[&c0_id].last_close.cents() * 94) / 100);
+    let c1_bid = Money::from_cents((snap_before.markets[&c1_id].last_close.cents() * 94) / 100);
+    session
+        .enqueue_player_intent(
+            AccountId(0),
+            engine::Intent::PlaceLimit {
+                code: c0_id,
+                side: engine::Side::Buy,
+                price: engine::LimitPrice::Fixed(c0_bid),
+                qty: 100_000,
+            },
+        )
+        .expect("成份股 600101 下方承接买单必须受理");
+    session
+        .enqueue_player_intent(
+            AccountId(0),
+            engine::Intent::PlaceLimit {
+                code: c1_id,
+                side: engine::Side::Buy,
+                price: engine::LimitPrice::Fixed(c1_bid),
+                qty: 50_000,
+            },
+        )
+        .expect("成份股 002156 下方承接买单必须受理");
+
+    // 玩家在第 2 日按跌停价分笔倾销全部可卖 ETF（单笔 <= 100 万股）
+    let mut rem_sell = sellable_etf;
+    while rem_sell > 0 {
+        let chunk = rem_sell.min(1_000_000);
+        session
+            .enqueue_player_intent(
+                AccountId(0),
+                engine::Intent::PlaceLimit {
+                    code: etf_id,
+                    side: engine::Side::Sell,
+                    price: engine::LimitPrice::Fixed(limit_down_d2),
+                    qty: chunk,
+                },
+            )
+            .expect("第 2 日跌停大单卖出 ETF 必须受理");
+        rem_sell -= chunk;
+    }
+
+    let mut min_iopv_during_sell = iopv_before;
+    for tick in 1..=45 {
+        session.step().expect("第 2 日折价套利推进不得失败");
+        if let Some(ev) = session.snapshot().etf_market.as_ref() {
+            min_iopv_during_sell = min_iopv_during_sell.min(ev.iopv.cents());
+        }
+        assert_full_market_conservation(
+            &session,
+            &setup,
+            initial_cash,
+            &format!("limit-down arb tick {tick}"),
+        );
+    }
+
+    let snap_after = session.snapshot();
+    let etf_after = snap_after.etf_market.as_ref().expect("必须有 ETF 视图");
+    let redeemed_after = etf_after.total_redeemed_baskets.unwrap_or(0);
+
+    // 1. 做市商承接折价 ETF 后必须在盘中实时赎回成份股
+    assert!(
+        redeemed_after > redeemed_before,
+        "折价大单砸盘后做市商应在盘中触发实物赎回：before={redeemed_before}, after={redeemed_after}"
+    );
+    // 2. 卖压必须传导至成份股，在砸盘冲击窗口内真实压低 IOPV
+    assert!(
+        min_iopv_during_sell < iopv_before,
+        "巨额 ETF 卖单必须通过套利卖出成份股压低 IOPV：before={iopv_before}, min_during_sell={min_iopv_during_sell}"
+    );
+    // 3. 折价应明显收敛
+    assert!(
+        etf_after.premium_bp > -800,
+        "折价应被套利机制收敛，实际 premium_bp={}",
+        etf_after.premium_bp
+    );
+}

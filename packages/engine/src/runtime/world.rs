@@ -2110,6 +2110,21 @@ impl World {
         }
     }
 
+    /// 按组定向下发一级市场 ETF 实物申购/赎回原子持仓划转（FIFO 排在本拍 ExternalPlan 之前）。
+    pub fn send_etf_in_kind_transfer(
+        &mut self,
+        group: GroupIdx,
+        local: super::LocalIdx,
+        transfers: Vec<(super::StockIdx, i64, i64)>,
+    ) {
+        if transfers.is_empty() {
+            return;
+        }
+        if let Some(tx) = self.group_txs.get(group as usize) {
+            let _ = tx.send(GroupIn::ApplyEtfInKindTransfer { local, transfers });
+        }
+    }
+
     /// 计划簿收集（D3a-2c 件5：全量读面——EchoPlansFull 广播→收齐）。
     /// EveryTick 生产安装与诊断完整读取共用本面，不受 dirty 门控影响。
     pub fn collect_plans(
