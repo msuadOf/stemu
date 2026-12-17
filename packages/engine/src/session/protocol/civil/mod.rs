@@ -294,13 +294,20 @@ impl GameSession {
         report: crate::session::CivilDayEndReport,
         fact_cursor: &SessionFactCursor,
     ) -> Result<CivilUpdate, SessionError> {
-        self.project_civil_update_metadata(settled_phase, seq_from, report, fact_cursor)
-            .map(|prepared| prepared.finish(intraday))
+        self.project_civil_update_metadata(
+            settled_phase,
+            self.state.setup.ticks_per_day,
+            seq_from,
+            report,
+            fact_cursor,
+        )
+        .map(|prepared| prepared.finish(intraday))
     }
 
     fn project_civil_update_metadata(
         &self,
         settled_phase: crate::session::CivilPhase,
+        settled_ticks_per_day: u64,
         seq_from: u64,
         report: crate::session::CivilDayEndReport,
         fact_cursor: &SessionFactCursor,
@@ -335,7 +342,7 @@ impl GameSession {
                 seq_from,
                 seq_to: self.seq(),
                 refresh: CivilRefresh {
-                    ticks_per_day: self.state.setup.ticks_per_day,
+                    ticks_per_day: settled_ticks_per_day,
                     snapshot: self.snapshot(),
                     securities: self.state.setup.stocks.clone(),
                     intraday: Vec::new(),

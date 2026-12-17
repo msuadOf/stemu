@@ -49,6 +49,7 @@ impl<'candidate> TradingDayEndTransition<'candidate> {
             .day
             .checked_add(1)
             .ok_or_else(|| invariant("trading day overflow"))?;
+        session.state.day_start_tick = session.state.tick;
         for (stock, history) in &mut session.state.market_minute_closes {
             if open_stocks.contains(stock) {
                 history.clear();

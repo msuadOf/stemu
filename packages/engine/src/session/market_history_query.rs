@@ -244,12 +244,9 @@ impl GameSession {
         let trading = self
             .runtime_stock_trading_on(request.stock.0, date)
             .map_err(|e| invalid(format!("开市判定失败：{e:?}")))?;
-        // 收盘后：当日步数已满（tick 为 tpd 倍数）且日K已入历史。
+        // 收盘后：当日步数已满（处于日界）且日K已入历史。
         let after_close = trading
-            && self
-                .state
-                .tick
-                .is_multiple_of(self.state.setup.ticks_per_day)
+            && self.day_tick() == 0
             && self
                 .state
                 .candle_book

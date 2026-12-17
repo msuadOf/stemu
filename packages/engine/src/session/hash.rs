@@ -185,6 +185,8 @@ impl GameSession {
             etf_market_maker: _,
             etf_custody: _,
             stabilization_state: _,
+            day_start_tick: _,
+            pending_day_timing: _,
         } = state;
         let mut hash = StateHash(0xcbf29ce484222325);
         hash.field(&self.state.setup)?;

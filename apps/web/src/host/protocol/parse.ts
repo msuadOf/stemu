@@ -2,6 +2,8 @@ import type { CatalogResolver } from "../catalog-resolver.ts";
 import type { AuctionPoint } from "../../types/generated/AuctionPoint.ts";
 import type { ContinuousPoint } from "../../types/generated/ContinuousPoint.ts";
 import type { EntityTag } from "../../types/generated/EntityTag.ts";
+import type { DayTickTiming } from "../../types/generated/DayTickTiming.ts";
+import type { SnapshotDayTiming } from "../../types/generated/SnapshotDayTiming.ts";
 import type { EtfMarketView } from "../../types/generated/EtfMarketView.ts";
 import type { EventStableKey } from "../../types/generated/EventStableKey.ts";
 import type { StabilizationFundView } from "../../types/generated/StabilizationFundView.ts";
@@ -322,6 +324,38 @@ function parseStabilizationFundView(value: unknown, path: string): Stabilization
 }
 
 /** 原始（数值 StockId 键）快照解析：仅供 parseEngineUpdate 组装原始 EngineUpdate 使用。 */
+function parseDayTickTiming(value: unknown, path: string): DayTickTiming {
+  const source = record(value, path);
+  exact(source, ["ticks_per_day", "auction_ticks", "closing_auction_ticks"], path);
+  return {
+    ticks_per_day: safeInteger(field(source, "ticks_per_day", path), `${path}.ticks_per_day`, 1),
+    auction_ticks: safeInteger(field(source, "auction_ticks", path), `${path}.auction_ticks`, 0),
+    closing_auction_ticks: safeInteger(field(source, "closing_auction_ticks", path), `${path}.closing_auction_ticks`, 0),
+  };
+}
+
+function parseSnapshotDayTiming(value: unknown, path: string): SnapshotDayTiming {
+  const source = record(value, path);
+  const allowed = [
+    "day_start_tick",
+    "ticks_per_day",
+    "auction_ticks",
+    "closing_auction_ticks",
+    ...(Object.hasOwn(source, "pending_next_day") ? ["pending_next_day"] : []),
+  ];
+  exact(source, allowed, path);
+  const pendingRaw = Object.hasOwn(source, "pending_next_day") ? source.pending_next_day : undefined;
+  return {
+    day_start_tick: safeInteger(field(source, "day_start_tick", path), `${path}.day_start_tick`, 0),
+    ticks_per_day: safeInteger(field(source, "ticks_per_day", path), `${path}.ticks_per_day`, 1),
+    auction_ticks: safeInteger(field(source, "auction_ticks", path), `${path}.auction_ticks`, 0),
+    closing_auction_ticks: safeInteger(field(source, "closing_auction_ticks", path), `${path}.closing_auction_ticks`, 0),
+    ...(pendingRaw !== undefined && pendingRaw !== null
+      ? { pending_next_day: parseDayTickTiming(pendingRaw, `${path}.pending_next_day`) }
+      : {}),
+  };
+}
+
 export function parseSnapshotRaw(value: unknown, path = "Snapshot"): WireSnapshot {
   const source = record(normalizeSerdeValue(value, path), path);
   const allowedKeys = [
@@ -336,10 +370,12 @@ export function parseSnapshotRaw(value: unknown, path = "Snapshot"): WireSnapsho
     "active_daily_candles",
     ...(Object.hasOwn(source, "etf_market") ? ["etf_market"] : []),
     ...(Object.hasOwn(source, "stabilization_fund") ? ["stabilization_fund"] : []),
+    ...(Object.hasOwn(source, "day_timing") ? ["day_timing"] : []),
   ];
   exact(source, allowedKeys, path);
   const etfRaw = Object.hasOwn(source, "etf_market") ? source.etf_market : undefined;
   const stabRaw = Object.hasOwn(source, "stabilization_fund") ? source.stabilization_fund : undefined;
+  const dayTimingRaw = Object.hasOwn(source, "day_timing") ? source.day_timing : undefined;
   const snapshot: WireSnapshot = {
     seq: safeInteger(field(source, "seq", path), `${path}.seq`),
     tick: safeInteger(field(source, "tick", path), `${path}.tick`),
@@ -352,6 +388,7 @@ export function parseSnapshotRaw(value: unknown, path = "Snapshot"): WireSnapsho
     active_daily_candles: mapEntries(field(source, "active_daily_candles", path), `${path}.active_daily_candles`, parseDailyCandle),
     ...(etfRaw !== undefined && etfRaw !== null ? { etf_market: parseEtfMarketView(etfRaw, `${path}.etf_market`) } : {}),
     ...(stabRaw !== undefined && stabRaw !== null ? { stabilization_fund: parseStabilizationFundView(stabRaw, `${path}.stabilization_fund`) } : {}),
+    ...(dayTimingRaw !== undefined && dayTimingRaw !== null ? { day_timing: parseSnapshotDayTiming(dayTimingRaw, `${path}.day_timing`) } : {}),
   };
   if (snapshot.mirror_origin.source_tick > snapshot.tick) malformed(`${path}.mirror_origin.source_tick`, "来源 tick 不得晚于运行 tick");
   return snapshot;

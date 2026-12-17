@@ -1,7 +1,9 @@
 import { DEFAULT_SETUP, AUCTION_VOLUME_LINES_PER_MINUTE, CALL_AUCTION_ENTRY_MINUTES } from "../config/defaults.ts";
 import type { SessionSetup } from "../types/engine.ts";
 
-export type TradingTiming = Pick<SessionSetup, "ticks_per_day" | "auction_ticks" | "closing_auction_ticks">;
+export type TradingTiming = Pick<SessionSetup, "ticks_per_day" | "auction_ticks" | "closing_auction_ticks"> & {
+  readonly day_start_tick?: number;
+};
 
 /** 与 engine `observation::GAME_INTRADAY_MINUTES_PER_DAY` 同一游戏盘中分钟轴。 */
 const GAME_INTRADAY_MINUTES_PER_DAY = 240;
@@ -12,12 +14,14 @@ export class TradingTimeline {
   readonly openingTicks: number;
   readonly closingTicks: number;
   readonly auctionEntryTicks: number;
+  readonly dayStartTick: number;
   readonly customized: boolean;
   readonly displayNote: string | null;
 
   constructor(timing: TradingTiming = DEFAULT_SETUP) {
-    const { ticks_per_day: total, auction_ticks: opening, closing_auction_ticks: closing } = timing;
+    const { ticks_per_day: total, auction_ticks: opening, closing_auction_ticks: closing, day_start_tick: dayStart = 0 } = timing;
     if (!Number.isSafeInteger(total) || !Number.isSafeInteger(opening) || !Number.isSafeInteger(closing)
+      || !Number.isSafeInteger(dayStart) || dayStart < 0
       || total <= 0 || opening < 0 || closing < 0 || opening >= total || closing >= total - opening) {
       throw new RangeError("交易日必须包含连续竞价 tick，开盘及收盘窗口不能覆盖整个交易日");
     }
@@ -25,6 +29,7 @@ export class TradingTimeline {
     this.openingTicks = opening;
     this.closingTicks = closing;
     this.auctionEntryTicks = opening - Math.floor(opening / 3);
+    this.dayStartTick = dayStart;
     this.customized = total !== DEFAULT_SETUP.ticks_per_day || opening !== DEFAULT_SETUP.auction_ticks || closing !== DEFAULT_SETUP.closing_auction_ticks;
     const notes = ["自定义交易日时间映射（简化），整数 tick 可使阶段边界粗化"];
     if (opening === 0) notes.push("无开盘集合竞价及 PreOpen");
@@ -37,14 +42,14 @@ export class TradingTimeline {
   eventDay(tick: number): number { return Math.floor(this.eventOffset(tick) / this.ticksPerDay); }
 
   auctionSlot(tick: number, completed = false): number {
-    const offset = this.eventOffset(tick) % this.ticksPerDay;
+    const offset = this.eventDayOffset(tick);
     if (offset >= this.auctionEntryTicks) throw new RangeError(`竞价 tick ${tick} 超出开盘集合竞价窗口`);
     const count = CALL_AUCTION_ENTRY_MINUTES * AUCTION_VOLUME_LINES_PER_MINUTE;
     return completed ? count - 1 : scale(offset, count, this.auctionEntryTicks);
   }
 
   minuteSlot(tick: number): number {
-    const offset = this.eventOffset(tick) % this.ticksPerDay;
+    const offset = this.eventDayOffset(tick);
     if (offset < this.openingTicks) throw new RangeError(`连续竞价 tick ${tick} 尚未结束开盘窗口`);
     return Math.floor(this.tradingSecond(offset) / 60);
   }
@@ -60,7 +65,7 @@ export class TradingTimeline {
   currentMinuteOfDay(tick: number): number | null {
     if (!Number.isSafeInteger(tick) || tick < 0) throw new RangeError(`游戏 tick 必须是非负安全整数，收到 ${tick}`);
     if (tick === 0) return null;
-    const dayOffset = this.eventOffset(tick) % this.ticksPerDay;
+    const dayOffset = this.eventDayOffset(tick);
     const continuousTicks = this.ticksPerDay - this.openingTicks - this.closingTicks;
     const continuousTick = dayOffset - this.openingTicks;
     if (continuousTick < 0 || continuousTick >= continuousTicks) return null;
@@ -72,13 +77,24 @@ export class TradingTimeline {
 
   clock(tick: number): string {
     if (!Number.isSafeInteger(tick) || tick < 0) throw new RangeError(`游戏 tick 必须是非负安全整数，收到 ${tick}`);
-    return this.formatOffset(tick % this.ticksPerDay, false);
+    const offset = this.dayStartTick > 0 && tick >= this.dayStartTick
+      ? (tick - this.dayStartTick) % this.ticksPerDay
+      : tick % this.ticksPerDay;
+    return this.formatOffset(offset, false);
   }
 
   tradeTime(tick: number | undefined): string {
     if (tick === undefined) return "成交时间缺失";
-    const offset = this.eventOffset(tick) % this.ticksPerDay + 1;
+    const offset = this.eventDayOffset(tick) + 1;
     return this.formatOffset(offset, true);
+  }
+
+  private eventDayOffset(tick: number): number {
+    const raw = this.eventOffset(tick);
+    if (this.dayStartTick > 0 && raw >= this.dayStartTick) {
+      return (raw - this.dayStartTick) % this.ticksPerDay;
+    }
+    return raw % this.ticksPerDay;
   }
 
   private eventOffset(tick: number): number {

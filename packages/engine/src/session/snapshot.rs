@@ -72,6 +72,10 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stabilization_fund: Option<crate::etf::StabilizationFundView>,
+    /// 当前交易日 tick 布局与次日预约状态（支持游戏内切换 tick 粒度）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub day_timing: Option<crate::SnapshotDayTiming>,
 }
 
 /// 单次 Snapshot 构建中，由全部在簿订单派生的资源预留总额。
@@ -331,6 +335,7 @@ impl GameSession {
             active_daily_candles,
             etf_market: self.build_etf_and_stabilization_views().0,
             stabilization_fund: self.build_etf_and_stabilization_views().1,
+            day_timing: Some(self.snapshot_day_timing()),
         }
     }
 }

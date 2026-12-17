@@ -8,12 +8,12 @@ pub(crate) use super::exchange_calendar_model::intraday_observation_second;
 
 impl GameSession {
     pub(crate) fn observation_civil_instant(&self) -> CivilInstant {
-        let day_tick = self.state.tick - u64::from(self.state.day) * self.state.setup.ticks_per_day;
+        let day_tick = self.day_tick();
         if day_tick == 0
             && self.state.tick > 0
             && self.state.civil_clock.phase() == super::civil_clock::CivilPhase::IntradayTrading
         {
-            let completed_market_days = self.state.tick / self.state.setup.ticks_per_day;
+            let completed_market_days = u64::from(self.state.day);
             let expected_sessions = self
                 .state
                 .civil_clock

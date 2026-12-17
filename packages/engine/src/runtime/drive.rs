@@ -765,9 +765,8 @@ impl RuntimeDriver {
         // Sol 终审四审 A2（restore 重复日结）：恢复形态的上一拍若为
         // 日结拍（tick%tpd==0——session 日终迁移已完成）即视为该交易
         // 日已日结，防首拍 run_ticks 自动日结重复归档日 K。
-        let restore_tpd = session.export_setup_for_runtime().ticks_per_day.max(1);
         spec.initial_last_day_end_tick =
-            if session.tick() > 0 && session.tick().is_multiple_of(restore_tpd) {
+            if session.tick() > 0 && session.tick() == session.day_start_tick() {
                 Some(session.tick())
             } else {
                 None

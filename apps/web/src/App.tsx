@@ -23,6 +23,8 @@ import { SpeedMetricsRequestGate, speedMetricsMatchesUiState } from "./host/spee
 import { SessionControlCommands } from "./app/session-control-commands.ts";
 import { InitialAllocationSummary } from "./components/InitialAllocationSummary.tsx";
 import { EtfStabilizationStatus } from "./components/EtfStabilizationStatus.tsx";
+import { TICK_GRANULARITY_SPECS, type SimulationTickGranularity } from "./components/etf-stabilization-draft.ts";
+import type { SnapshotDayTiming } from "./types/generated/SnapshotDayTiming.ts";
 import { MarketMonitorPanel } from "./components/MarketMonitorPanel.tsx";
 import { formatTradingFeesSummary } from "./components/trading-fees.ts";
 import type { InitialAllocation } from "./host/initial-allocation.ts";
@@ -172,6 +174,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   const [showNpcInspector, setShowNpcInspector] = useState(false);
   const [error, setError] = useState<string | HostFailure | null>(null);
   const [activeSetup, setActiveSetup] = useState<SessionSetup>(sessionSetup);
+  const [pendingNextDayGranularity, setPendingNextDayGranularity] = useState<SimulationTickGranularity | null>(null);
+  const [schedulingTickTiming, setSchedulingTickTiming] = useState(false);
   const [startDateDraft, setStartDateDraft] = useState(sessionSetup.start_date);
   const [floatAllocationDraft, setFloatAllocationDraft] = useState(sessionSetup.float_allocation);
   const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(sessionSetup));
@@ -387,6 +391,35 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         return company.prepareBaseline({ civilDate: baseline.civilDate, revision: baseline.revision, seq: protocolState.snapshot.seq, catalogResolver: baseline.catalogResolver }, companyGeneration);
       },
       onBaseline(protocolState, baseline) {
+        const syncDayTiming = (timing: SnapshotDayTiming | undefined) => {
+          if (timing === undefined) return;
+          setPendingNextDayGranularity(
+            timing.pending_next_day
+              ? (timing.pending_next_day.ticks_per_day <= 300 ? "1m" : timing.pending_next_day.ticks_per_day <= 2000 ? "10s" : "1s")
+              : null,
+          );
+          if (
+            timing.ticks_per_day !== activeSetupRef.current.ticks_per_day
+            || timing.auction_ticks !== activeSetupRef.current.auction_ticks
+            || timing.closing_auction_ticks !== activeSetupRef.current.closing_auction_ticks
+          ) {
+            const updatedSetup: SessionSetup = {
+              ...activeSetupRef.current,
+              ticks_per_day: timing.ticks_per_day,
+              auction_ticks: timing.auction_ticks,
+              closing_auction_ticks: timing.closing_auction_ticks,
+            };
+            activeSetupRef.current = updatedSetup;
+            setActiveSetup(updatedSetup);
+          }
+          configureMarketTiming({
+            ticks_per_day: timing.ticks_per_day,
+            auction_ticks: timing.auction_ticks,
+            closing_auction_ticks: timing.closing_auction_ticks,
+            day_start_tick: timing.day_start_tick,
+          });
+        };
+        syncDayTiming(protocolState.snapshot.day_timing);
         runtimeLog?.market(protocolState.snapshot, "baseline", activeSetupRef.current);
         const resync = checkpointGeneration === baseline.generation && baseline.continuation !== true;
         applyBaselineEffects(baseline.continuation === true, {
@@ -426,9 +459,39 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             seq: reduction.update.update.seq_to,
             settledDate: reduction.update.update.boundary.settled_date,
           });
-          const { generation: civilGeneration, tick: settledTick, seq: settledSeq } = reduction.state.cursor;
+          const { generation: civilGeneration, seq: settledSeq } = reduction.state.cursor;
           const settledDate = reduction.update.update.boundary.settled_date;
-          const completedDays = Math.floor(settledTick / activeSetupRef.current.ticks_per_day);
+          const completedDays = reduction.state.snapshot.day;
+          const nextTiming = reduction.state.snapshot.day_timing;
+          if (nextTiming !== undefined) {
+            setPendingNextDayGranularity(
+              nextTiming.pending_next_day
+                ? (nextTiming.pending_next_day.ticks_per_day <= 300 ? "1m" : nextTiming.pending_next_day.ticks_per_day <= 2000 ? "10s" : "1s")
+                : null,
+            );
+            if (
+              nextTiming.ticks_per_day !== activeSetupRef.current.ticks_per_day
+              || nextTiming.auction_ticks !== activeSetupRef.current.auction_ticks
+              || nextTiming.closing_auction_ticks !== activeSetupRef.current.closing_auction_ticks
+            ) {
+              const updatedSetup: SessionSetup = {
+                ...activeSetupRef.current,
+                ticks_per_day: nextTiming.ticks_per_day,
+                auction_ticks: nextTiming.auction_ticks,
+                closing_auction_ticks: nextTiming.closing_auction_ticks,
+              };
+              activeSetupRef.current = updatedSetup;
+              setActiveSetup(updatedSetup);
+              const label = nextTiming.ticks_per_day <= 300 ? "1分钟/tick" : nextTiming.ticks_per_day <= 2000 ? "10秒/tick" : "1秒/tick";
+              setNotice(`新交易日已切换为 ${label}`);
+            }
+            configureMarketTiming({
+              ticks_per_day: nextTiming.ticks_per_day,
+              auction_ticks: nextTiming.auction_ticks,
+              closing_auction_ticks: nextTiming.closing_auction_ticks,
+              day_start_tick: nextTiming.day_start_tick,
+            });
+          }
           const waitCheckpointIdle = host.waitCheckpointIdle?.bind(host);
           if (dayEndFileTargetRef.current === null && waitCheckpointIdle !== undefined) {
             void waitCheckpointIdle().then(() => {
@@ -704,6 +767,55 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             <output className={`speed-actual ${speedMetricsError ? "is-error" : ""}`} title={measuredSpeedTitle}>
               {measuredSpeedText}
             </output>
+            {hostRef.current?.setNextDayTickTiming !== undefined && (() => {
+              const currentGranularity: SimulationTickGranularity =
+                activeSetup.ticks_per_day <= 300 ? "1m" : activeSetup.ticks_per_day <= 2000 ? "10s" : "1s";
+              const selectedGranularity = pendingNextDayGranularity ?? currentGranularity;
+              const labelMap: Record<SimulationTickGranularity, string> = { "1s": "1秒/t", "10s": "10秒/t", "1m": "1分/t" };
+              return (
+                <>
+                  <span className="label" title="切换每 tick 代表的游戏时间，下一交易日开盘生效">步长</span>
+                  <HTMLSelect
+                    className="speed-select"
+                    aria-label="次日仿真步长"
+                    disabled={!canControlMarket || schedulingTickTiming}
+                    value={selectedGranularity}
+                    onChange={(e) => {
+                      const next = e.target.value as SimulationTickGranularity;
+                      const scheduler = hostRef.current?.setNextDayTickTiming;
+                      if (!scheduler) return;
+                      setSchedulingTickTiming(true);
+                      void scheduler(TICK_GRANULARITY_SPECS[next]).then((result) => {
+                        const pending = result.pending_next_day;
+                        const nextPending = pending
+                          ? (pending.ticks_per_day <= 300 ? "1m" : pending.ticks_per_day <= 2000 ? "10s" : "1s")
+                          : null;
+                        setPendingNextDayGranularity(nextPending);
+                        setNotice(
+                          nextPending
+                            ? `已预约次交易日切换为 ${labelMap[nextPending]}（当日保持 ${labelMap[currentGranularity]}）`
+                            : `已取消次日步长切换，继续保持 ${labelMap[currentGranularity]}`,
+                        );
+                      }, (err: unknown) => {
+                        setNotice(`预约次日步长失败：${err instanceof Error ? err.message : String(err)}`);
+                      }).finally(() => {
+                        setSchedulingTickTiming(false);
+                      });
+                    }}
+                    options={[
+                      { label: "1秒/t", value: "1s" },
+                      { label: "10秒/t", value: "10s" },
+                      { label: "1分/t", value: "1m" },
+                    ]}
+                  />
+                  {pendingNextDayGranularity !== null && (
+                    <span className="label" style={{ color: "var(--accent, #2563eb)", fontWeight: 600 }} title="将在下一交易日开盘生效">
+                      次日→{labelMap[pendingNextDayGranularity]}
+                    </span>
+                  )}
+                </>
+              );
+            })()}
             {showRenderFps && <RenderFpsReadout />}
           </div>
           <div className="status-group status-tools">

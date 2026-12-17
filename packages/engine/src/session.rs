@@ -109,7 +109,7 @@ mod execution;
 mod intraday_disclosures;
 pub(crate) mod market_calendar_context;
 mod market_calendar_live;
-pub(crate) use market_calendar_live::calendar_clock_input;
+pub(crate) use market_calendar_live::{calendar_clock_input, calendar_clock_input_with_day_start};
 mod failure;
 mod hash;
 mod history_reads;
@@ -732,6 +732,42 @@ pub struct DailyTradeStats {
     pub trade_count: u64,
 }
 
+/// 单交易日 tick 步长与竞价窗口配置（支持游戏内预约，次交易日生效）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct DayTickTiming {
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub ticks_per_day: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub auction_ticks: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub closing_auction_ticks: u64,
+}
+
+/// 快照携带的当前交易日 tick 布局与次日预约状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct SnapshotDayTiming {
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub day_start_tick: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub ticks_per_day: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub auction_ticks: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub closing_auction_ticks: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pending_next_day: Option<DayTickTiming>,
+}
+
 /// 存档槽：保存权威市场、账户、集合竞价及连续竞价未成交委托。
 /// 前端分时采样属于派生 UI 数据，不进入权威存档；日 K 由 engine 持久化。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -854,6 +890,18 @@ pub struct SaveSlot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stabilization_state: Option<crate::etf::StabilizationState>,
+    /// 当日开盘起始全局 tick（支持跨日切换 tick 粒度后精确计算日内偏移；旧档缺席时按 day * ticks_per_day 推导）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub day_start_tick: Option<u64>,
+    /// 当日交易日序号（支持跨日切换 tick 粒度后不依赖 tick / ticks_per_day；旧档缺席时按 tick / ticks_per_day 推导）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub day_index: Option<u32>,
+    /// 已预约、将在下一个自然日日结后生效的 tick 步长配置；未预约时缺席。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pending_day_timing: Option<DayTickTiming>,
 }
 
 impl SaveSlot {
@@ -2326,6 +2374,10 @@ struct CommittableSessionState {
     receipt_watermark: u64,
     next_order_id: u64,
     tick: u64,
+    /// 当日开盘时的全局 tick 基准；支持跨日切换 ticks_per_day 后不依赖 tick % ticks_per_day。
+    day_start_tick: u64,
+    /// 已预约的次日 tick 粒度配置，在自然日日结完成后生效。
+    pending_day_timing: Option<DayTickTiming>,
     day: u32,
     seq: u64,
     /// 冻结日历与双时钟 自然日经营时钟：与 tick/交易日计数分离的权威自然日推进。
@@ -2995,6 +3047,8 @@ impl GameSession {
                 receipt_watermark: 0,
                 next_order_id: 1,
                 tick: 0,
+                day_start_tick: 0,
+                pending_day_timing: None,
                 day: 0,
                 seq: 0,
                 civil_clock,
@@ -3503,7 +3557,7 @@ impl GameSession {
         let day_start = u64::from(self.state.day)
             .checked_mul(u64::from(GAME_INTRADAY_MINUTES_PER_DAY))
             .expect("u32 session day times 240 fits u64");
-        let day_tick = self.state.tick % self.state.setup.ticks_per_day;
+        let day_tick = self.day_tick();
         let continuous_ticks_per_day = self
             .state
             .setup
@@ -4116,6 +4170,79 @@ impl GameSession {
         self.state.day
     }
 
+    /// 当日开盘时的全局 tick 基准。
+    pub fn day_start_tick(&self) -> u64 {
+        self.state.day_start_tick
+    }
+
+    /// 当日已推进的日内 tick 偏移（`0..ticks_per_day`）。
+    pub fn day_tick(&self) -> u64 {
+        self.state.tick.saturating_sub(self.state.day_start_tick)
+    }
+
+    /// 判断给定的全局 tick 是否恰好到达当日收盘日界。
+    pub(crate) fn is_day_end_tick(&self, tick: u64) -> bool {
+        tick.checked_sub(self.state.day_start_tick) == Some(self.state.setup.ticks_per_day)
+    }
+
+    /// 当前快照应展示的日内 tick 布局与次日预约状态。
+    pub fn snapshot_day_timing(&self) -> SnapshotDayTiming {
+        SnapshotDayTiming {
+            day_start_tick: self.state.day_start_tick,
+            ticks_per_day: self.state.setup.ticks_per_day,
+            auction_ticks: self.state.setup.auction_ticks,
+            closing_auction_ticks: self.state.setup.closing_auction_ticks,
+            pending_next_day: self.state.pending_day_timing,
+        }
+    }
+
+    /// 预约次交易日生效的 tick 步长与竞价窗口配置（不改动当日进行中的时间轴与守恒）。
+    pub fn schedule_next_day_timing(&mut self, timing: DayTickTiming) -> Result<(), SessionError> {
+        self.require_healthy()?;
+        if timing.ticks_per_day == 0 {
+            return Err(SessionError::InvalidSetup(ValidationFault::bare(1007)));
+        }
+        if timing.auction_ticks >= timing.ticks_per_day {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(
+                1008,
+                vec![timing.auction_ticks, timing.ticks_per_day],
+            )));
+        }
+        if timing
+            .auction_ticks
+            .checked_add(timing.closing_auction_ticks)
+            .is_none_or(|total| total >= timing.ticks_per_day)
+        {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(
+                1009,
+                vec![
+                    timing.auction_ticks,
+                    timing.closing_auction_ticks,
+                    timing.ticks_per_day,
+                ],
+            )));
+        }
+        let current = DayTickTiming {
+            ticks_per_day: self.state.setup.ticks_per_day,
+            auction_ticks: self.state.setup.auction_ticks,
+            closing_auction_ticks: self.state.setup.closing_auction_ticks,
+        };
+        self.state.pending_day_timing = if timing == current { None } else { Some(timing) };
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// 在自然日日结完成前应用已预约的次日 tick 布局；若发生切换则返回生效的配置。
+    pub(in crate::session) fn apply_pending_day_timing(&mut self) -> Option<DayTickTiming> {
+        let next = self.state.pending_day_timing.take()?;
+        self.state.setup.ticks_per_day = next.ticks_per_day;
+        self.state.setup.auction_ticks = next.auction_ticks;
+        self.state.setup.closing_auction_ticks = next.closing_auction_ticks;
+        self.state.day_start_tick = self.state.tick;
+        Some(next)
+    }
+
     /// 当前交易阶段。`auction_ticks` 表示 09:15–09:30 的整段开盘时间；
     /// 前 2/3 接受集合竞价申报，后 1/3 为不接受申报的盘前窗口。
     pub fn phase(&self) -> TradingPhase {
@@ -4123,7 +4250,11 @@ impl GameSession {
     }
 
     pub(in crate::session) fn phase_at_tick(&self, tick: u64) -> TradingPhase {
-        let day_tick = tick % self.state.setup.ticks_per_day;
+        let day_tick = if tick >= self.state.day_start_tick {
+            (tick - self.state.day_start_tick) % self.state.setup.ticks_per_day
+        } else {
+            tick % self.state.setup.ticks_per_day
+        };
         if day_tick < self.auction_entry_ticks() {
             TradingPhase::CallAuction
         } else if day_tick < self.state.setup.auction_ticks {
@@ -4505,11 +4636,12 @@ impl GameSession {
             // 休市日没有 market tick，必须在投影前显式写入本日日终 retained 条目。
             candidate.freeze_serial_closed_retained_day_if_needed(report.settled_date)?;
             candidate.market_calendar_day = None;
+            let applied_timing = candidate.apply_pending_day_timing();
             let instant = report.disclosure_instant;
             let publication = project(&candidate, report)?;
-            Ok((candidate, instant, publication))
+            Ok((candidate, instant, applied_timing, publication))
         })();
-        let (candidate, instant, publication) = match prepared {
+        let (candidate, instant, applied_timing, publication) = match prepared {
             Ok(value) => value,
             Err(error) if correction_prepare_rejected => {
                 // 外持 lease 只证明身份与 epoch，不能证明 World 健康；保留原健康拒绝但不授资格。
@@ -4535,6 +4667,10 @@ impl GameSession {
             Err(error) => return Err(error.into()),
         };
         self.commit_tick_shadow(candidate);
+        if applied_timing.is_some() {
+            // 次日 tick 粒度已切换，惰性重建 runtime_driver 以同步新 DeskSetup 与 day_start_tick。
+            self.runtime_driver = None;
+        }
         for observer in self.state.civil_clock.disclosure_observers() {
             observer(instant);
         }
@@ -5310,6 +5446,9 @@ impl GameSession {
             etf_market_maker: self.state.etf_market_maker.clone(),
             etf_custody: self.state.etf_custody.clone(),
             stabilization_state: self.state.stabilization_state.clone(),
+            day_start_tick: Some(self.state.day_start_tick),
+            day_index: Some(self.state.day),
+            pending_day_timing: self.state.pending_day_timing,
         }
     }
 
@@ -5528,13 +5667,29 @@ impl GameSession {
                     ))
                 })?;
         }
-        // 恢复进度
+        // 恢复进度（兼容旧档：缺省 day_start_tick 时按等长交易日推导）
         sess.state.tick = save.snapshot.tick;
-        sess.state.day =
-            u32::try_from(save.snapshot.tick / save.setup.ticks_per_day).map_err(|_| {
-                // fault1040: 存档交易日序号超出 u32。
-                SessionError::InvalidSave(ValidationFault::bare(1040))
-            })?;
+        if let Some(day_start_tick) = save.day_start_tick {
+            if day_start_tick > save.snapshot.tick {
+                return Err(SessionError::InvalidSave(ValidationFault::bare(1040)));
+            }
+            sess.state.day = match save.day_index {
+                Some(day) => day,
+                None => u32::try_from(save.snapshot.tick / save.setup.ticks_per_day)
+                    .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(1040)))?,
+            };
+            sess.state.day_start_tick = day_start_tick;
+        } else {
+            sess.state.day =
+                u32::try_from(save.snapshot.tick / save.setup.ticks_per_day).map_err(|_| {
+                    // fault1040: 存档交易日序号超出 u32。
+                    SessionError::InvalidSave(ValidationFault::bare(1040))
+                })?;
+            sess.state.day_start_tick = u64::from(sess.state.day)
+                .checked_mul(save.setup.ticks_per_day)
+                .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(1040)))?;
+        }
+        sess.state.pending_day_timing = save.pending_day_timing;
         sess.state.seq = save.snapshot.seq;
         // 恢复自然日时钟；全量校验其自洽性，并使用随存档冻结的政策。
         sess.state.civil_clock = CivilClock::from_parts_for_exchanges(
@@ -5600,7 +5755,12 @@ impl GameSession {
             let differs_beyond_json_roundtrip =
                 (reconstructed.base_probability - saved_state.base_probability).abs()
                     > probability_scale * f64::EPSILON * 4.0;
-            if differs_beyond_json_roundtrip {
+            let variable_granularity = save.day_start_tick.is_some_and(|start| {
+                u64::from(sess.state.day)
+                    .checked_mul(save.setup.ticks_per_day)
+                    .is_none_or(|uniform| uniform != start)
+            });
+            if differs_beyond_json_roundtrip && !variable_granularity {
                 // fault1041: 恢复的 NPC 注意力基础概率与确定性重建值不符（超出 JSON 往返容差）。
                 // ctx[0] = AccountId；ctx[1] = 存档值 f64 位模式，ctx[2] = 重建值 f64 位模式
                 // （f64 以 IEEE-754 位模式入槽，C 批可改定点点表示）。
@@ -5614,13 +5774,18 @@ impl GameSession {
                 )));
             }
             // 基础概率来自账户的确定性行为档案，不是随时间演进的状态。JSON 数字
-            // 边界可能造成 f64 的末位变化；继续使用重建值可使存档前后保持完全重放。
+            // 边界可能造成 f64 的末位变化；跨日切换过 tick 粒度时保留原存档概率以保证可重放。
+            let effective_base_probability = if variable_granularity {
+                saved_state.base_probability
+            } else {
+                reconstructed.base_probability
+            };
             restored_attention.insert(
                 *id,
                 NpcAttentionState {
                     information_cadence: saved_state.information_cadence,
                     next_information_check: saved_state.next_information_check,
-                    base_probability: reconstructed.base_probability,
+                    base_probability: effective_base_probability,
                     next_attention_candidate_tick: saved_state.next_attention_candidate_tick,
                     rng_state: saved_state.rng_state,
                 },
@@ -8441,6 +8606,8 @@ impl CommittableSessionState {
             receipt_watermark,
             next_order_id,
             tick,
+            day_start_tick,
+            pending_day_timing,
             day,
             seq,
             civil_clock,
@@ -8522,6 +8689,8 @@ impl CommittableSessionState {
             receipt_watermark: *receipt_watermark,
             next_order_id: *next_order_id,
             tick: *tick,
+            day_start_tick: *day_start_tick,
+            pending_day_timing: *pending_day_timing,
             day: *day,
             seq: *seq,
             civil_clock: civil_clock.clone(),
@@ -8600,6 +8769,8 @@ impl CommittableSessionState {
             receipt_watermark,
             next_order_id,
             tick,
+            day_start_tick,
+            pending_day_timing,
             day,
             seq,
             civil_clock,
@@ -8749,6 +8920,8 @@ impl CommittableSessionState {
         self.receipt_watermark = receipt_watermark;
         self.retained_market_days = retained_market_days;
         self.tick = tick;
+        self.day_start_tick = day_start_tick;
+        self.pending_day_timing = pending_day_timing;
         self.day = day;
         self.seq = seq;
         defer_swap(&mut self.civil_clock, civil_clock, FieldId::CivilClock);

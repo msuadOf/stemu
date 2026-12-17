@@ -46,7 +46,10 @@ export function createRuntimeLog(page: Window) {
   let openingDetails = "";
   const summary = () => [latestError, latestOpening, ...lines].filter(Boolean).join("\n");
   const text = () => [summary(), openingDetails].filter(Boolean).join("\n");
-  const describe = ({ day, tick, seq }: Progress) => `第 ${day + 1} 个交易日 · 日内 ${Math.floor(tradingSecond(tick % timing.ticks_per_day, timing))} 秒 · seq ${seq}`;
+  const describe = ({ day, tick, seq, day_timing }: Progress & { readonly day_timing?: { readonly day_start_tick: number } }) => {
+    const dayTick = day_timing !== undefined ? Math.max(0, tick - day_timing.day_start_tick) : tick % timing.ticks_per_day;
+    return `第 ${day + 1} 个交易日 · 日内 ${Math.floor(tradingSecond(dayTick, timing, 0, 0))} 秒 · seq ${seq}`;
+  };
   function storageFailed(error: unknown) {
     storageError = "运行日志无法保存到浏览器，仅在本页可用。" + String(error);
     console.warn(storageError);

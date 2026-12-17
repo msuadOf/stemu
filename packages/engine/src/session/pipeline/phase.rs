@@ -83,7 +83,7 @@ impl PhasePolicy {
     pub(in crate::session) fn capture(session: &crate::GameSession) -> Self {
         Self::new(
             session.phase(),
-            session.tick() % session.state.setup.ticks_per_day,
+            session.day_tick(),
             session.state.setup.auction_ticks / 3,
         )
     }
@@ -91,7 +91,7 @@ impl PhasePolicy {
     pub(in crate::session) fn capture_on(view: &super::npc_split::SessionReadView<'_>) -> Self {
         Self::new(
             view.phase(),
-            view.tick % view.setup.ticks_per_day,
+            view.day_tick(),
             view.setup.auction_ticks / 3,
         )
     }
@@ -202,13 +202,14 @@ impl PhasePolicy {
             .tick()
             .checked_add(1)
             .ok_or_else(|| invariant("市场 tick 溢出"))?;
-        let ends_day = tick_after.is_multiple_of(setup.ticks_per_day);
+        let ends_day = session.is_day_end_tick(tick_after);
         if ends_day && session.day() == u32::MAX {
             return Err(invariant("交易日序号溢出"));
         }
         let finishes_auction = match self.phase {
             crate::TradingPhase::CallAuction => {
-                tick_after % setup.ticks_per_day == setup.auction_ticks - setup.auction_ticks / 3
+                tick_after.saturating_sub(session.day_start_tick())
+                    == setup.auction_ticks - setup.auction_ticks / 3
             }
             crate::TradingPhase::ClosingAuction => ends_day,
             crate::TradingPhase::PreOpen | crate::TradingPhase::Continuous => false,

@@ -632,7 +632,7 @@ fn build_self_view_for(
     self_positions: Option<BTreeMap<StockId, PositionView>>,
 ) -> Result<SelfView, DecisionSnapshotCaptureError> {
     let auction_cancelable = phase == crate::TradingPhase::CallAuction
-        && view.tick % view.setup.ticks_per_day < view.setup.auction_ticks / 3;
+        && view.day_tick() < view.setup.auction_ticks / 3;
     let entry = view
         .accounts
         .get(&account)

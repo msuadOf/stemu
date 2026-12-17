@@ -56,6 +56,7 @@ pub(in crate::session) struct SessionReadView<'a> {
     pub(in crate::session) company_facts: std::sync::Arc<crate::company::CompanyReadFacts>,
     pub(in crate::session) library: &'a std::sync::Arc<crate::information::PublicLibrary>,
     pub(in crate::session) tick: u64,
+    pub(in crate::session) day_start_tick: u64,
     pub(in crate::session) day: u32,
     /// npc_split 持有独立目录 snapshot，账户页/strategy 的写入由 COW 隔离。
     pub(in crate::session) accounts: Cow<'a, AccountBook>,
@@ -101,6 +102,7 @@ impl GameSession {
             ),
             library: &self.state.library,
             tick: self.state.tick,
+            day_start_tick: self.state.day_start_tick,
             day: self.state.day,
             accounts: Cow::Borrowed(&self.state.accounts),
             desk_book_mirror: &self.state.desk_book_mirror,
@@ -170,6 +172,7 @@ pub(in crate::session) fn npc_split(
         company_facts,
         library: &state.library,
         tick: state.tick,
+        day_start_tick: state.day_start_tick,
         day: state.day,
         accounts: Cow::Owned(state.accounts.clone()),
         desk_book_mirror: &state.desk_book_mirror,
@@ -191,9 +194,13 @@ pub(in crate::session) fn npc_split(
 }
 
 impl<'a> SessionReadView<'a> {
+    pub(in crate::session) fn day_tick(&self) -> u64 {
+        self.tick.saturating_sub(self.day_start_tick)
+    }
+
     /// 与 [`GameSession::phase`] 相同的相位推导（tick+setup 纯函数）。
     pub(in crate::session) fn phase(&self) -> crate::TradingPhase {
-        let day_tick = self.tick % self.setup.ticks_per_day;
+        let day_tick = self.day_tick();
         let auction_entry_ticks = self.setup.auction_ticks - self.setup.auction_ticks / 3;
         let closing_auction_start_tick =
             self.setup.ticks_per_day - self.setup.closing_auction_ticks;
@@ -214,7 +221,7 @@ impl<'a> SessionReadView<'a> {
 
     /// 与 [`GameSession::observation_civil_instant`] 相同的观察时刻推导。
     pub(in crate::session) fn observation_civil_instant(&self) -> crate::calendar::CivilInstant {
-        let day_tick = self.tick - u64::from(self.day) * self.setup.ticks_per_day;
+        let day_tick = self.day_tick();
         let continuous =
             self.setup.ticks_per_day - self.setup.auction_ticks - self.setup.closing_auction_ticks;
         let second = if day_tick < self.setup.auction_ticks {
@@ -247,7 +254,7 @@ impl<'a> SessionReadView<'a> {
         let day_start = u64::from(self.day)
             .checked_mul(u64::from(crate::GAME_INTRADAY_MINUTES_PER_DAY))
             .expect("u32 session day times 240 fits u64");
-        let day_tick = self.tick % self.setup.ticks_per_day;
+        let day_tick = self.day_tick();
         let continuous_ticks_per_day = self
             .setup
             .ticks_per_day

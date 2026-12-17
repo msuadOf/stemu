@@ -54,6 +54,7 @@ type WasmTransportExtensions = Omit<typeof import("../../wasm-pkg/web_wasm.js"),
   readonly personal_trade_confirmations?: (handle: number, beforeReceipt: bigint | null) => unknown;
   readonly calculate_intraday_average?: (turnoverCents: string, tradeCount: bigint, volumeShares: bigint) => unknown;
   readonly calculate_intraday_average_curve?: (samples: unknown) => unknown;
+  readonly schedule_next_day_tick_timing?: (handle: number, ticksPerDay: bigint, auctionTicks: bigint, closingAuctionTicks: bigint) => unknown;
 };
 type WorkerPort = {
   postMessage(message: unknown): void;
@@ -722,6 +723,31 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
             pause_before_open: preferences.pause_before_open,
           });
           ctx.postMessage({ type: "pausePreferencesSet", requestId: message.requestId, generation: requestedGeneration });
+          return;
+        }
+        case "setNextDayTickTiming": {
+          const requestedGeneration = slot.requireGeneration(message.generation);
+          const timing = requireRecord(message.timing, "次日 tick 粒度配置");
+          const ticksPerDay = Number(timing.ticks_per_day);
+          const auctionTicks = Number(timing.auction_ticks);
+          const closingAuctionTicks = Number(timing.closing_auction_ticks);
+          if (
+            !Number.isSafeInteger(ticksPerDay) || ticksPerDay < 1
+            || !Number.isSafeInteger(auctionTicks) || auctionTicks < 0
+            || !Number.isSafeInteger(closingAuctionTicks) || closingAuctionTicks < 0
+            || auctionTicks + closingAuctionTicks >= ticksPerDay
+          ) {
+            throw new Error("次日 tick 粒度配置非法");
+          }
+          const [session, wasm] = slot.requireHandle();
+          const schedule = transportExtensions(wasm).schedule_next_day_tick_timing;
+          if (typeof schedule !== "function") {
+            throw new Error("当前 WASM bindings 不支持次日 tick 粒度切换，请重建 bindings");
+          }
+          const dayTiming = normalizeSerdeMaps(
+            schedule(session, BigInt(ticksPerDay), BigInt(auctionTicks), BigInt(closingAuctionTicks)),
+          );
+          ctx.postMessage({ type: "nextDayTickTimingSet", requestId: message.requestId, generation: requestedGeneration, dayTiming });
           return;
         }
         case "speedMetrics": {

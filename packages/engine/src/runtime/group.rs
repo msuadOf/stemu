@@ -947,6 +947,8 @@ pub struct GroupState {
     decision: Option<(Vec<NpcProfile>, u32)>,
     /// 每交易日 tick 数（T+1 日界解冻判定）。
     ticks_per_day: u64,
+    /// 当前交易日首个 tick 起点（支持跨日变粒度，避免 `tick % ticks_per_day` 整除假设）。
+    day_start_tick: u64,
     /// 开盘集合竞价 tick 数（组端相位门禁——Sol 复审修复 3；与
     /// DeskSetup::phase_at 的 entry 同式消费）。
     auction_ticks: u64,
@@ -1154,15 +1156,32 @@ impl GroupState {
             auction_ticks: self.auction_ticks,
             closing_auction_ticks: self.closing_auction_ticks,
         };
-        let input = crate::session::calendar_clock_input(
-            clock.day(),
-            layout,
-            self.cur_tick,
-            self.cur_tick / self.ticks_per_day,
-        )
-        .map_err(|error| RuntimeError::ProtocolInvariant {
-            detail: error.to_string(),
-        })?;
+        let input = if let Some(record) = clock.committed_record() {
+            record.calendar.after_input()
+        } else if let Some(snapshot) = self
+            .snapshot
+            .as_ref()
+            .filter(|s| s.calendar.after_input().tick == self.cur_tick)
+        {
+            snapshot.calendar.after_input()
+        } else {
+            let before = clock.day().day_model().shared_sessions_before_date();
+            let completed_today = matches!(
+                clock.input().progress,
+                crate::session::exchange_calendar_model::SharedDayProgress::TradingCompleted
+            );
+            let sessions = if completed_today { before + 1 } else { before };
+            crate::session::calendar_clock_input_with_day_start(
+                clock.day(),
+                layout,
+                self.cur_tick,
+                Some(self.day_start_tick),
+                sessions,
+            )
+            .map_err(|error| RuntimeError::ProtocolInvariant {
+                detail: error.to_string(),
+            })?
+        };
         clock.validate(super::information_clock_context::ExpectedInformationClock {
             source: owner,
             bindings,
@@ -1297,6 +1316,7 @@ impl GroupState {
             lot,
             config,
             ticks_per_day,
+            day_start_tick: initial_tick,
             auction_ticks,
             closing_auction_ticks,
             decision,
@@ -2751,9 +2771,7 @@ impl GroupState {
         RuntimeError,
     > {
         use super::protocol::DayEndCalendar;
-        use crate::session::exchange_calendar_model::{
-            calendar_clock_projection, SessionTickLayout, SharedDayProgress,
-        };
+        use crate::session::exchange_calendar_model::{SessionTickLayout, SharedDayProgress};
         let fail = |detail: String| RuntimeError::ProtocolInvariant { detail };
         let (owner, bindings) = self
             .calendar_owner
@@ -2767,17 +2785,30 @@ impl GroupState {
             auction_ticks: self.auction_ticks,
             closing_auction_ticks: self.closing_auction_ticks,
         };
-        let sessions = directive
-            .tick
-            .checked_div(self.ticks_per_day)
-            .filter(|_| directive.tick > 0)
-            .ok_or_else(|| fail("DayEnd 缺少真实已提交 tick 或布局无效".to_owned()))?;
+        if directive.tick == 0 || self.ticks_per_day == 0 {
+            return Err(fail("DayEnd 缺少真实已提交 tick 或布局无效".to_owned()));
+        }
         if u64::from(directive.day) != day.day_model().shared_sessions_before_date() {
             return Err(fail("DayEnd 共享 day 与当前 Calendar 不一致".to_owned()));
         }
-        let input = crate::session::calendar_clock_input(day, layout, directive.tick, sessions)
-            .map_err(|error| fail(error.to_string()))?;
-        let projection = calendar_clock_projection(day.day_model(), layout, input)
+        let sessions = u64::from(directive.day)
+            .checked_add(1)
+            .ok_or_else(|| fail("DayEnd 共享 day 溢出".to_owned()))?;
+        let input = crate::session::calendar_clock_input_with_day_start(
+            day,
+            layout,
+            directive.tick,
+            Some(directive.tick),
+            sessions,
+        )
+        .map_err(|error| fail(error.to_string()))?;
+        let projection =
+            crate::session::exchange_calendar_model::calendar_clock_projection_with_day_start(
+                day.day_model(),
+                layout,
+                input,
+                Some(directive.tick),
+            )
             .map_err(|error| fail(error.to_string()))?;
 
         if let DayEndCalendar::MarketTick(calendar) = &directive.calendar {
@@ -3822,6 +3853,7 @@ impl GroupState {
                     style,
                     phase_continuous: phase_is_continuous(
                         snapshot.tick,
+                        self.day_start_tick,
                         self.ticks_per_day,
                         projection.auction_ticks,
                         projection.closing_auction_ticks,
@@ -4443,6 +4475,7 @@ impl GroupState {
             {
                 let cancellable_now = phase_is_continuous(
                     snapshot.tick,
+                    self.day_start_tick,
                     self.ticks_per_day,
                     projection.auction_ticks,
                     projection.closing_auction_ticks,
@@ -4499,6 +4532,7 @@ impl GroupState {
                 .unwrap_or(0);
             let is_continuous = phase_is_continuous(
                 snapshot.tick,
+                self.day_start_tick,
                 self.ticks_per_day,
                 projection.auction_ticks,
                 projection.closing_auction_ticks,
@@ -4553,6 +4587,7 @@ impl GroupState {
                 active_child: None,
                 cancellable_now: phase_is_continuous(
                     snapshot.tick,
+                    self.day_start_tick,
                     self.ticks_per_day,
                     projection.auction_ticks,
                     projection.closing_auction_ticks,
@@ -5673,6 +5708,7 @@ impl<'a> crate::session::PlanReviewHost for GroupReviewHost<'a> {
         let tick = self.state.cur_tick;
         phase_is_continuous(
             tick,
+            self.state.day_start_tick,
             self.state.ticks_per_day,
             projection.auction_ticks,
             projection.closing_auction_ticks,
@@ -5996,11 +6032,12 @@ fn plan_book_policy_reverse_threshold(state: &GroupState) -> i32 {
 /// 余量、收盘窗=尾部——Continuous ⟺ 连续段内）。
 fn phase_is_continuous(
     tick: u64,
+    day_start_tick: u64,
     ticks_per_day: u64,
     auction_ticks: u64,
     closing_ticks: u64,
 ) -> bool {
-    let day_tick = tick % ticks_per_day;
+    let day_tick = tick.saturating_sub(day_start_tick) % ticks_per_day;
     let closing_start = ticks_per_day.saturating_sub(closing_ticks);
     day_tick >= auction_ticks && day_tick < closing_start
 }
@@ -6431,6 +6468,16 @@ pub(crate) fn group_main(
                     });
                     result = Err(error);
                     break;
+                }
+                if let crate::session::exchange_calendar_model::SharedDayProgress::Trading {
+                    completed_ticks,
+                } = snapshot.calendar.before_input().progress
+                {
+                    state.day_start_tick = snapshot
+                        .calendar
+                        .before_input()
+                        .tick
+                        .saturating_sub(completed_ticks);
                 }
                 state.snapshot = Some(snapshot);
                 let start_prior_tick = state.cur_tick;

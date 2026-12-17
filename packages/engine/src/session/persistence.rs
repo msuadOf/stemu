@@ -1,7 +1,7 @@
 //! 存档结构、市场、账户、订单与日 K 不变量校验。
 
 use super::exchange_calendar_model::{
-    calendar_clock_projection, SessionTickLayout, SharedDayProgress,
+    SessionTickLayout, SharedDayProgress,
 };
 use super::*;
 use crate::error::ValidationFault;
@@ -275,15 +275,29 @@ impl<'a> SaveValidationContext<'a> {
     fn derive_trading_clock(
         save: &SaveSlot,
     ) -> Result<(u64, u64, u64, TradingPhase), SessionError> {
-        let saved_day = save.snapshot.tick / save.setup.ticks_per_day;
-        if saved_day > u64::from(u32::MAX) {
-            // fault2000：tick 超出支持的最大交易日范围；ctx[0]=tick。
-            return Err(SessionError::InvalidSave(ValidationFault::new(
-                2000,
-                vec![save.snapshot.tick],
-            )));
-        }
-        let day_tick = save.snapshot.tick % save.setup.ticks_per_day;
+        let (saved_day, day_tick) = if let Some(day_start_tick) = save.day_start_tick {
+            if day_start_tick > save.snapshot.tick {
+                return Err(SessionError::InvalidSave(ValidationFault::new(
+                    2000,
+                    vec![save.snapshot.tick],
+                )));
+            }
+            let day = match save.day_index {
+                Some(day) => u64::from(day),
+                None => save.snapshot.tick / save.setup.ticks_per_day,
+            };
+            (day, save.snapshot.tick - day_start_tick)
+        } else {
+            let day = save.snapshot.tick / save.setup.ticks_per_day;
+            if day > u64::from(u32::MAX) {
+                // fault2000：tick 超出支持的最大交易日范围；ctx[0]=tick。
+                return Err(SessionError::InvalidSave(ValidationFault::new(
+                    2000,
+                    vec![save.snapshot.tick],
+                )));
+            }
+            (day, save.snapshot.tick % save.setup.ticks_per_day)
+        };
         let auction_entry_ticks = save.setup.auction_ticks - save.setup.auction_ticks / 3;
         let phase = if day_tick < auction_entry_ticks {
             TradingPhase::CallAuction
@@ -447,15 +461,21 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
         auction_ticks: save.setup.auction_ticks,
         closing_auction_ticks: save.setup.closing_auction_ticks,
     };
-    let clock_input = super::market_calendar_live::calendar_clock_input(
+    let clock_input = super::market_calendar_live::calendar_clock_input_with_day_start(
         &calendar_day,
         layout,
         save.snapshot.tick,
+        save.day_start_tick,
         saved_day,
     )
     .map_err(saved_calendar_error)?;
-    let clock_projection = calendar_clock_projection(calendar_day.day_model(), layout, clock_input)
-        .map_err(saved_calendar_error)?;
+    let clock_projection = super::exchange_calendar_model::calendar_clock_projection_with_day_start(
+        calendar_day.day_model(),
+        layout,
+        clock_input,
+        save.day_start_tick,
+    )
+    .map_err(saved_calendar_error)?;
     let continuous_ticks_per_day =
         save.setup.ticks_per_day - save.setup.auction_ticks - save.setup.closing_auction_ticks;
     let current_continuous_ticks = match clock_input.progress {
@@ -488,7 +508,17 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
         let expected_len = usize::try_from(completed_continuous_ticks)
             .unwrap_or(usize::MAX)
             .min(save.setup.history_len);
-        if prices.len() != expected_len || prices.iter().any(|price| price.cents() <= 0) {
+        let variable_granularity_history = save.day_start_tick.is_some_and(|start| {
+            saved_day
+                .checked_mul(save.setup.ticks_per_day)
+                .is_none_or(|uniform| uniform != start)
+        });
+        let len_invalid = if variable_granularity_history {
+            prices.len() > save.setup.history_len
+        } else {
+            prices.len() != expected_len
+        };
+        if len_invalid || prices.iter().any(|price| price.cents() <= 0) {
             // fault2010：价格历史长度或价格非法；ctx[0]=StockId，ctx[1]=实际长度，ctx[2]=期望长度。
             return Err(SessionError::InvalidSave(ValidationFault::new(
                 2010,
@@ -1181,16 +1211,25 @@ fn validate_saved_information_anchors(
         auction_ticks: save.setup.auction_ticks,
         closing_auction_ticks: save.setup.closing_auction_ticks,
     };
-    let input = super::market_calendar_live::calendar_clock_input(
+    let saved_day_for_info = match save.day_index {
+        Some(day) => u64::from(day),
+        None => save.snapshot.tick / save.setup.ticks_per_day,
+    };
+    let input = super::market_calendar_live::calendar_clock_input_with_day_start(
         &day,
         layout,
         save.snapshot.tick,
-        save.snapshot.tick / save.setup.ticks_per_day,
+        save.day_start_tick,
+        saved_day_for_info,
     )
     .map_err(|error| saved_information_clock_error(save, error))?;
-    let projection =
-        super::exchange_calendar_model::calendar_clock_projection(day.day_model(), layout, input)
-            .map_err(|error| saved_information_clock_error(save, error))?;
+    let projection = super::exchange_calendar_model::calendar_clock_projection_with_day_start(
+        day.day_model(),
+        layout,
+        input,
+        save.day_start_tick,
+    )
+    .map_err(|error| saved_information_clock_error(save, error))?;
     let anchors =
         super::information_anchor::information_trading_anchors(day.day_model(), &projection)
             .map_err(|error| invalid(error.to_string()))?;
@@ -1761,8 +1800,7 @@ fn disclosure_cursor_observation_instant(
             .iter()
             .map(|stock| session_calendar_exchange(stock.exchange)),
     )?;
-    let saved_day = save.snapshot.tick / save.setup.ticks_per_day;
-    let day_tick = save.snapshot.tick % save.setup.ticks_per_day;
+    let (saved_day, day_tick, _, _) = SaveValidationContext::derive_trading_clock(save)?;
     let second = if day_tick == 0
         && saved_day
             == u64::from(

@@ -5,6 +5,7 @@ import type { DailyCandle } from "./DailyCandle";
 import type { EtfMarketView } from "./EtfMarketView";
 import type { MarketSnap } from "./MarketSnap";
 import type { RuntimeMirrorOrigin } from "./RuntimeMirrorOrigin";
+import type { SnapshotDayTiming } from "./SnapshotDayTiming";
 import type { StabilizationFundView } from "./StabilizationFundView";
 import type { StockId } from "./StockId";
 import type { TradingPhase } from "./TradingPhase";
@@ -36,4 +37,8 @@ export type Snapshot = {
    * 平准基金（国家队）实时运行态视图（未启用时缺席）。
    */
   stabilization_fund?: StabilizationFundView;
+  /**
+   * 当前交易日 tick 布局与次日预约状态（支持游戏内切换 tick 粒度）。
+   */
+  day_timing?: SnapshotDayTiming;
 };

@@ -14,6 +14,7 @@ pub(super) struct PreparedCivilFields {
     report_corrections: ReportCorrectionStatus,
     seq: u64,
     retained: Option<Arc<crate::runtime::publication::RetainedDaySnapshot>>,
+    applied_next_day_timing: Option<DayTickTiming>,
 }
 
 impl PreparedCivilFields {
@@ -22,6 +23,7 @@ impl PreparedCivilFields {
         next_date: crate::CivilDate,
         seq_from: u64,
         retained: Option<Arc<crate::runtime::publication::RetainedDaySnapshot>>,
+        applied_next_day_timing: Option<DayTickTiming>,
     ) -> Result<Self, SessionError> {
         if shadow.civil_date() != next_date
             || shadow.seq() < seq_from
@@ -39,6 +41,7 @@ impl PreparedCivilFields {
             report_corrections: shadow.state.report_corrections,
             seq: shadow.state.seq,
             retained,
+            applied_next_day_timing,
         })
     }
 
@@ -55,6 +58,14 @@ impl PreparedCivilFields {
         session.state.disclosures = self.disclosures;
         session.state.report_corrections = self.report_corrections;
         session.state.seq = self.seq;
+        if let Some(timing) = self.applied_next_day_timing {
+            session.state.setup.ticks_per_day = timing.ticks_per_day;
+            session.state.setup.auction_ticks = timing.auction_ticks;
+            session.state.setup.closing_auction_ticks = timing.closing_auction_ticks;
+            session.state.pending_day_timing = None;
+            session.state.day_start_tick = session.state.tick;
+            session.runtime_driver = None;
+        }
         if let Some(retained) = &self.retained {
             session.set_runtime_retained_day(Arc::clone(retained));
         }
@@ -272,9 +283,15 @@ impl GameSession {
                                     .0,
                             )
                         });
+                    let applied_next_day_timing = shadow.apply_pending_day_timing();
                     let publication = project(&shadow, report)?;
-                    let fields =
-                        PreparedCivilFields::from_shadow(shadow, next_date, seq_from, retained)?;
+                    let fields = PreparedCivilFields::from_shadow(
+                        shadow,
+                        next_date,
+                        seq_from,
+                        retained,
+                        applied_next_day_timing,
+                    )?;
                     Ok((fields, (instant, publication)))
                 },
             )
