@@ -228,11 +228,15 @@ impl super::GameSession {
         })
     }
 
-    /// 浏览器已持久化的非玩家交割单不参与默认市场的下一日决策。
-    /// CompanySystem 的登记和税务仍依赖完整来源。回执到达时可能已经开始下一日。
+    /// 浏览器已持久化的非玩家交割单不参与下一日决策。
+    /// 若启用了 CompanySystem，先将 `<= through` 已结算交易日的股权登记簿市场来源明细折叠为
+    /// 确定性 `(count, digest)` 摘要，再释放非玩家旧日交割单，防止长局存档膨胀至 GB 级触发 WASM OOM。
+    /// 玩家（`AccountId(0)`）的交割单始终完整保留。
     pub(super) fn release_archived_npc_receipts(&mut self, through: CivilDate) {
-        if self.corporate_actions().is_some() {
-            return;
+        if let Some(actions) = self.state.companies.corporate_actions_mut() {
+            for registry in &mut actions.registries {
+                registry.archive_market_sources_through(through);
+            }
         }
         self.state
             .personal_trade_confirmations

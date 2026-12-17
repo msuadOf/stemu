@@ -44,10 +44,41 @@ pub enum ShareMarketSource {
     FinalConfirmations {
         receipts: Vec<ShareConfirmationRef>,
     },
+    /// 宿主持久化旧日交割单并释放内存后，将当日完整确认明细折叠为确定性计数与内容摘要，
+    /// 防止长局（百日以上）在 WASM32 2 GiB 线性内存上限下因重复保存数百万条明细而 OOM。
+    ArchivedConfirmations {
+        #[serde(with = "crate::orderbook::canonical_u64_decimal")]
+        count: u64,
+        digest: String,
+    },
     CalendarClosed {
         exchange: CalendarExchange,
         policy_digest: String,
     },
+}
+
+/// 为当日市场成交确认集合计算顺序无关的确定性 128-bit 十六进制内容摘要。
+pub fn confirmations_digest(receipts: &[ShareConfirmationRef]) -> String {
+    let mut keys: Vec<(u64, u64)> = receipts
+        .iter()
+        .map(|r| (r.account.0, r.receipt_id))
+        .collect();
+    keys.sort_unstable();
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    for (account, receipt_id) in keys {
+        for byte in account.to_le_bytes() {
+            h1 ^= u64::from(byte);
+            h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
+            h2 = h2.wrapping_mul(0x0000_0100_0000_01b3) ^ u64::from(byte);
+        }
+        for byte in receipt_id.to_le_bytes() {
+            h1 ^= u64::from(byte);
+            h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
+            h2 = h2.wrapping_mul(0x0000_0100_0000_01b3) ^ u64::from(byte);
+        }
+    }
+    format!("{h1:016x}{h2:016x}")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -489,6 +520,14 @@ impl ShareRegistry {
                             ));
                         }
                     }
+                    ShareMarketSource::ArchivedConfirmations { digest, .. }
+                        if digest.trim().is_empty() =>
+                    {
+                        return Err(error(
+                            "archived market confirmation source digest is empty",
+                        ));
+                    }
+                    ShareMarketSource::ArchivedConfirmations { .. } => {}
                     ShareMarketSource::CalendarClosed { policy_digest, .. }
                         if policy_digest.trim().is_empty() =>
                     {
@@ -876,6 +915,38 @@ impl ShareRegistry {
                             }
                         }
                     }
+                    ShareMarketSource::ArchivedConfirmations { count, digest } => {
+                        if !trading {
+                            return Err(error(
+                                "archived market confirmations claim an exchange-closed day",
+                            ));
+                        }
+                        if digest.trim().is_empty() {
+                            return Err(error(
+                                "archived market confirmation source digest is empty",
+                            ));
+                        }
+                        let present_count = rows.len() as u64;
+                        if present_count > *count {
+                            return Err(error(
+                                "archived market confirmation count is smaller than present confirmations",
+                            ));
+                        }
+                        if present_count == *count {
+                            let refs: Vec<ShareConfirmationRef> = rows
+                                .iter()
+                                .map(|row| ShareConfirmationRef {
+                                    account: row.account,
+                                    receipt_id: row.receipt_id,
+                                })
+                                .collect();
+                            if confirmations_digest(&refs) != *digest {
+                                return Err(error(
+                                    "archived market confirmation digest disagrees with full confirmations",
+                                ));
+                            }
+                        }
+                    }
                 }
                 Ok(())
             };
@@ -887,6 +958,24 @@ impl ShareRegistry {
             })?;
         }
         Ok(())
+    }
+
+    /// 将 `<= through` 的已结算市场日确认明细折叠为确定性 `(count, digest)` 摘要，
+    /// 供宿主在持久化旧日交割单后释放内存与存档体积，避免长局在 WASM32 下 OOM。
+    pub fn archive_market_sources_through(&mut self, through: CivilDate) {
+        for receipt in &mut self.receipts {
+            if receipt.request.day > through {
+                continue;
+            }
+            let MovementScope::SettlementDayMarket { binding } = &mut receipt.request.scope else {
+                continue;
+            };
+            if let ShareMarketSource::FinalConfirmations { receipts } = &binding.market_source {
+                let count = receipts.len() as u64;
+                let digest = confirmations_digest(receipts);
+                binding.market_source = ShareMarketSource::ArchivedConfirmations { count, digest };
+            }
+        }
     }
 }
 
