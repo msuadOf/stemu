@@ -73,8 +73,9 @@ export class QuickTrading {
   private readonly listeners = new Set<() => void>();
   private revision = 0;
   private epoch = 0;
+  private timelineVersion = 0;
   private lastTick = -1;
-  private readonly reservations: { tick: number; code: string; side: TradeSide; qty: number; cash: bigint }[] = [];
+  private readonly reservations: { timelineVersion: number; tick: number; code: string; side: TradeSide; qty: number; cash: bigint }[] = [];
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   readonly version = () => this.revision;
   private readonly options: Options;
@@ -198,7 +199,8 @@ export class QuickTrading {
     let removed = false;
     for (let index = this.reservations.length - 1; index >= 0; index--) {
       const item = this.reservations[index]!;
-      if (item.tick < currentTick && !this.pending.has(this.key(item.code, item.side))) {
+      // 与 TLA+ 规约 QuickTradingReservation.PruneStale 一致：仅保留当前时间线代际与当前权威 tick 的预占，过期、回退及 ABA 残留一律清除。
+      if ((item.timelineVersion !== this.timelineVersion || item.tick !== currentTick) && !this.pending.has(this.key(item.code, item.side))) {
         this.reservations.splice(index, 1);
         removed = true;
       }
@@ -210,7 +212,7 @@ export class QuickTrading {
     const price = this.price(code, side, draft);
     const intent: Intent = draft.orderKind === "market" ? { PlaceMarket: { code, side, qty } } : { PlaceLimit: { code, side, qty, price: draft.priceMode === "highest" ? "Highest" : draft.priceMode === "lowest" ? "Lowest" : { Fixed: price } } };
     const cash = side === "Buy" ? buyReservation(moneyToBigInt(price) * BigInt(qty), this.options.setup().config) : 0n;
-    const reservation = { tick: this.snapshot().tick, code, side, qty, cash };
+    const reservation = { timelineVersion: this.timelineVersion, tick: this.snapshot().tick, code, side, qty, cash };
     this.reservations.push(reservation);
     try {
       await this.options.submit(intent);
@@ -271,11 +273,9 @@ export class QuickTrading {
     const epoch = this.epoch;
     // 若跨日/读档导致 tick 回退，重置游标并清空已失效的旧预占，避免 advance 永远提前返回。
     if (snapshot.tick < this.lastTick) {
+      this.timelineVersion += 1;
       this.lastTick = snapshot.tick;
-      for (let index = this.reservations.length - 1; index >= 0; index--) {
-        const item = this.reservations[index]!;
-        if (!this.pending.has(this.key(item.code, item.side))) this.reservations.splice(index, 1);
-      }
+      this.pruneExpiredReservations(snapshot.tick);
       this.changed();
       return;
     }
@@ -331,5 +331,5 @@ export class QuickTrading {
     if (latest && this.pruneExpiredReservations(latest.tick)) this.changed();
     if (failures.length) throw new Error(`部分撤单请求未提交：${failures.join("；")}`);
   }
-  reset() { this.epoch += 1; this.drafts.clear(); this.statuses.clear(); this.repeating.clear(); this.splits.clear(); this.pending.clear(); this.reservations.length = 0; this.lastTick = -1; this.changed(); }
+  reset() { this.epoch += 1; this.timelineVersion += 1; this.drafts.clear(); this.statuses.clear(); this.repeating.clear(); this.splits.clear(); this.pending.clear(); this.reservations.length = 0; this.lastTick = -1; this.changed(); }
 }

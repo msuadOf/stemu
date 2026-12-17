@@ -98,4 +98,46 @@ describe("pages-engine WASM 预热加载与断流超时", () => {
     });
     await expect(pagesEngine()).resolves.toBe(okModule);
   });
+
+  it("重试发起新代际后，旧代际延迟失败不得覆盖新代际的 ready 状态与句柄（对应 TLA+ PagesEngineLoader）", async () => {
+    let rejectOldFetch!: (err: Error) => void;
+    const oldFetchPromise = new Promise<Response>((_resolve, reject) => {
+      rejectOldFetch = reject;
+    });
+
+    preparePagesEngine({
+      url: "https://example.test/old-slow.wasm",
+      fetchFn: () => oldFetchPromise,
+      compileFn: async () => fakeWasmModule(),
+      headerTimeoutMs: 5_000,
+      stallTimeoutMs: 5_000,
+    });
+
+    const newModule = fakeWasmModule();
+    retryPagesEngine({
+      url: "https://example.test/new-fast.wasm",
+      fetchFn: async () =>
+        new Response(new Uint8Array([0, 97, 115, 109]), {
+          status: 200,
+          headers: { "content-type": "application/wasm" },
+        }),
+      compileFn: async () => newModule,
+      headerTimeoutMs: 1_000,
+      stallTimeoutMs: 1_000,
+    });
+
+    await expect(pagesEngine()).resolves.toBe(newModule);
+
+    // 模拟被取代的旧代际此时才超时/失败，绝不能污染最新代际的状态
+    const observed: PagesEngineProgress[] = [];
+    const unsubscribe = subscribePagesEngineProgress((p) => observed.push(p));
+    try {
+      rejectOldFetch(new Error("old attempt timed out"));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(observed[observed.length - 1]?.phase).toBe("ready");
+      await expect(pagesEngine()).resolves.toBe(newModule);
+    } finally {
+      unsubscribe();
+    }
+  });
 });
