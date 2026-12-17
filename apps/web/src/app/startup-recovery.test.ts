@@ -185,8 +185,16 @@ test("启动选择切换模式和编辑地址不建立连接，提交一次并�
 function mountLocalMenu(remove = vi.fn(async () => {})) {
   let shell: AppRootShellProps | undefined;
   const archive = { has: async () => true, remove };
+  const setupSchemaClient = {
+    async fetchSchema() {
+      return { schema_version: 1, title: "新游戏设置", description: "", groups: [] };
+    },
+    async resolveSetup(baseSetup: AppRootShellProps["sessionSetup"]) {
+      return baseSetup;
+    },
+  };
   render(createElement(AppRoot, {
-    startup: { selectTarget: () => ({ kind: "wasm" as const }), archive },
+    startup: { selectTarget: () => ({ kind: "wasm" as const }), archive, setupSchemaClient },
     createCredentialStore: () => assert.fail("本地启动不需要凭据"),
     renderShell(props) { shell = props; return createElement("div", null, "已进入游戏"); },
   }));
@@ -205,7 +213,11 @@ test("已有日终档时先选择，继续才读档，返回后新局跳过旧�
   await act(() => shell.onSelectHost(async () => {}));
   fireEvent.click(await screen.findByRole("button", { name: "开始新游戏" }));
   screen.getByText(/首次日终保存成功后/);
-  fireEvent.click(screen.getByRole("button", { name: "确认新开局" }));
+  await screen.findByRole("region", { name: "新游戏设置" });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "确认新开局" }));
+    await Promise.resolve();
+  });
   assert.equal(await menu.current()!.initialSaveSourceRef.current.read(read), null);
   assert.equal(read.mock.calls.length, 1);
   assert.equal(menu.remove.mock.calls.length, 0);

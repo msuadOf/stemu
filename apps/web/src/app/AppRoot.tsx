@@ -3,28 +3,25 @@ import { createNewSessionSeed } from "../config/session-seed.ts";
 import { RemoteLoginScreen } from "./RemoteLoginScreen.tsx";
 import { useCallback, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactElement, type SetStateAction } from "react";
 import { DEFAULT_SETUP } from "../config/defaults";
-import { companyDraftOf, type CompanyNewGameDraft } from "../config/company-default-preset.ts";
-import { parseStartDate, setupWithStartDate } from "../components/start-date.ts";
-import type { ReportFrequencyDraft } from "../components/report-frequency.ts";
-import { tradingFeesDraftOf, type TradingFeesDraft } from "../components/trading-fees.ts";
-import {
-  etfStabilizationDraftOf,
-  type EtfStabilizationDraft,
-} from "../components/etf-stabilization-draft.ts";
-import { DEFAULT_STARTUP_NEW_GAME_FEATURES } from "../host/new-game-features.ts";
 import type { AutoOrderManager } from "../components/auto-order-manager.ts";
+import { SetupSchemaForm } from "../components/SetupSchemaForm.tsx";
+import { useSetupSchemaForm, type UseSetupSchemaFormResult } from "../components/useSetupSchemaForm.ts";
 import type { EngineHost } from "../host/engine-host.ts";
 import type { HostFailure } from "../host/host-update.ts";
-import { initialStartupTarget, type StartupMode, type StartupTarget } from "../host/startup-policy.ts";
+import {
+  createRemoteSetupSchemaClient,
+  createTauriSetupSchemaClient,
+  createWasmSetupSchemaClient,
+  type SetupSchemaClient,
+} from "../host/setup-schema-client.ts";
+import { initialStartupTarget, isDesktopShell, type StartupMode, type StartupTarget } from "../host/startup-policy.ts";
 import { DayEndPersistence } from "../save/day-end-persistence.ts";
 import { InitialSaveSource } from "../save/session-replacement.ts";
 import type { InitialArchive } from "../save/quick-start.ts";
 import { clearAutoOrders, setRunning, store } from "../store/store.ts";
-import type { FloatAllocation, SessionSetup } from "../types/engine.ts";
+import type { SessionSetup } from "../types/engine.ts";
 import { HostSpawnFailureReport } from "./HostStatusViews.tsx";
 import { TRADING_E2E_MODE } from "../host/runtime-mode.ts";
-import { applyNewGameDrafts, reportFrequencyDraftOf } from "./new-game-setup.ts";
-import { NewGameSetupFields } from "./NewGameSetupFields.tsx";
 import { StartupScreen, type StartupArchive } from "./StartupScreen.tsx";
 
 const INITIAL_SESSION_SETUP: SessionSetup = TRADING_E2E_MODE
@@ -58,6 +55,56 @@ export interface AppRootShellProps {
 export interface StartupSelectionPort {
   archive?: StartupArchive;
   selectTarget(mode: StartupMode, remoteAddress: string): StartupTarget;
+  /** 可选注入的本地初始化 Schema 客户端（默认按桌面/浏览器自动选择 Tauri 或 WASM 后端）。 */
+  setupSchemaClient?: SetupSchemaClient;
+  /** 可选注入的远程初始化 Schema 客户端工厂（默认连接远程 Server /api/setup-schema）。 */
+  createRemoteSetupClient?: (baseUrl: string) => SetupSchemaClient;
+}
+
+function SetupSchemaPanel({
+  form,
+  onInteraction,
+}: {
+  readonly form: UseSetupSchemaFormResult;
+  readonly onInteraction?: () => void;
+}) {
+  if (form.loading) {
+    return (
+      <section className="startup-new-game-settings" aria-label="新游戏设置">
+        <p className="setup-schema-status" role="status">
+          正在从后端加载初始化设置选项…
+        </p>
+      </section>
+    );
+  }
+  if (form.loadError !== null) {
+    return (
+      <section className="startup-new-game-settings" aria-label="新游戏设置">
+        <div role="alert" className="setup-schema-field-error">
+          加载初始化设置选项失败：{form.loadError}
+        </div>
+        <button type="button" onClick={form.reload}>
+          重新加载选项
+        </button>
+      </section>
+    );
+  }
+  if (form.schema === null) return null;
+  return (
+    <SetupSchemaForm
+      schema={form.schema}
+      values={form.values}
+      fieldErrors={form.fieldErrors}
+      onChange={(fieldId, value) => {
+        form.setFieldValue(fieldId, value);
+        onInteraction?.();
+      }}
+      onApplyPreset={(patch) => {
+        form.applyPreset(patch);
+        onInteraction?.();
+      }}
+    />
+  );
 }
 
 /** 启动选择与重选状态机；游戏 Shell 通过 renderShell 注入，避免外层测试装载整棵 UI 模块图。 */
@@ -70,13 +117,6 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
   const initialSaveSourceRef = useRef(new InitialSaveSource<InitialArchive>());
   const dayEndPersistenceRef = useRef(new DayEndPersistence());
   const [sessionSetup, setSessionSetup] = useState<SessionSetup>(INITIAL_SESSION_SETUP);
-  const [startDateDraft, setStartDateDraft] = useState<string>(INITIAL_SESSION_SETUP.start_date);
-  const [startDateError, setStartDateError] = useState<string | null>(null);
-  const [floatAllocationDraft, setFloatAllocationDraft] = useState<FloatAllocation>(INITIAL_SESSION_SETUP.float_allocation);
-  const [tradingFeesDraft, setTradingFeesDraft] = useState<TradingFeesDraft>(() => tradingFeesDraftOf(INITIAL_SESSION_SETUP));
-  const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(INITIAL_SESSION_SETUP));
-  const [companyDraft, setCompanyDraft] = useState<CompanyNewGameDraft>(() => companyDraftOf(INITIAL_SESSION_SETUP));
-  const [etfStabilizationDraft, setEtfStabilizationDraft] = useState<EtfStabilizationDraft>(() => etfStabilizationDraftOf(INITIAL_SESSION_SETUP));
   const returningToStartupRef = useRef(false);
   const [returningToStartup, setReturningToStartup] = useState(false);
   const [startupReturnError, setStartupReturnError] = useState<string | null>(null);
@@ -88,6 +128,32 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
   const autoOrderMgrRef = useRef<AutoOrderManager | null>(null);
   const hostRef = useRef<EngineHost | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const localSetupClient = useMemo<SetupSchemaClient | null>(() => {
+    if (startupTarget !== null || startupMode !== "local") return null;
+    if (startup.setupSchemaClient !== undefined) return startup.setupSchemaClient;
+    return isDesktopShell(globalThis)
+      ? createTauriSetupSchemaClient()
+      : createWasmSetupSchemaClient();
+  }, [startupTarget, startupMode, startup.setupSchemaClient]);
+
+  const remoteBaseUrl =
+    startupTarget !== null && startupTarget.kind === "remote" && startupTarget.market === undefined
+      ? startupTarget.baseUrl
+      : null;
+
+  const customRemoteSetupClientFactory = startup.createRemoteSetupClient;
+  const remoteSetupClient = useMemo<SetupSchemaClient | null>(() => {
+    if (remoteBaseUrl === null) return null;
+    if (customRemoteSetupClientFactory !== undefined) {
+      return customRemoteSetupClientFactory(remoteBaseUrl);
+    }
+    return createRemoteSetupSchemaClient(remoteBaseUrl);
+  }, [remoteBaseUrl, customRemoteSetupClientFactory]);
+
+  const localSetupForm = useSetupSchemaForm(localSetupClient);
+  const remoteSetupForm = useSetupSchemaForm(remoteSetupClient);
+
   const returnToStartup = useCallback(async (stopSession: () => Promise<void>) => {
     if (returningToStartupRef.current) return;
     returningToStartupRef.current = true;
@@ -108,96 +174,75 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
       setReturningToStartup(false);
     }
   }, []);
-  const newGameSettingsNode = <NewGameSetupFields
-    startDate={startDateDraft}
-    startDateError={startDateError}
-    onStartDateChange={(value) => { setStartDateDraft(value); setStartDateError(null); setStartupError(null); }}
-    floatAllocation={floatAllocationDraft}
-    onFloatAllocationChange={(value) => { setFloatAllocationDraft(value); setStartupError(null); }}
-    tradingFees={tradingFeesDraft}
-    onTradingFeesChange={(value) => { setTradingFeesDraft(value); setStartupError(null); }}
-    reportFrequency={reportFrequencyDraft}
-    onReportFrequencyChange={(value) => { setReportFrequencyDraft(value); setStartupError(null); }}
-    company={companyDraft}
-    onCompanyChange={(value) => { setCompanyDraft(value); setStartupError(null); }}
-    etfStabilization={etfStabilizationDraft}
-    onEtfStabilizationChange={(value) => { setEtfStabilizationDraft(value); setStartupError(null); }}
-    features={DEFAULT_STARTUP_NEW_GAME_FEATURES}
-  />;
-  const remoteSetupState = useMemo(() => {
-    const parsedDate = parseStartDate(startDateDraft);
-    if (parsedDate.kind !== "valid") return { setup: sessionSetup, error: parsedDate.message };
-    try {
-      return {
-        setup: applyNewGameDrafts(setupWithStartDate(INITIAL_SESSION_SETUP, parsedDate.value), {
-          floatAllocation: floatAllocationDraft,
-          tradingFees: tradingFeesDraft,
-          reportFrequency: reportFrequencyDraft,
-          company: companyDraft,
-          etfStabilization: etfStabilizationDraft,
-          features: DEFAULT_STARTUP_NEW_GAME_FEATURES,
-        }),
-        error: null as string | null,
-      };
-    } catch (draftError) {
-      return {
-        setup: sessionSetup,
-        error: draftError instanceof Error ? draftError.message : String(draftError),
-      };
-    }
-  }, [startDateDraft, floatAllocationDraft, tradingFeesDraft, reportFrequencyDraft, companyDraft, etfStabilizationDraft, sessionSetup]);
-  const remoteCreationSettings = <>
-    {newGameSettingsNode}
-    {remoteSetupState.error !== null && <p role="alert">新游戏设置不完整：{remoteSetupState.error}</p>}
-  </>;
+
   if (startupTarget === null) {
-    return <HostSpawnFailureReport failures={spawnFailures} onDismiss={dismissSpawnFailures}><StartupScreen archive={startup.archive} mode={startupMode} remoteAddress={remoteAddress} error={startupError}
-      developmentHint={import.meta.env.DEV && (import.meta.env.VITE_ENGINE_HOST !== undefined || import.meta.env.VITE_REMOTE_BASE_URL !== undefined)}
-      newGameSettings={newGameSettingsNode}
-      onModeChange={(mode) => { setStartupMode(mode); setStartupError(null); }}
-      onAddressChange={(address) => { setRemoteAddress(address); setStartupError(null); }}
-      onStart={(choice) => {
-        try {
-          const target = startup.selectTarget(startupMode, remoteAddress);
-          setStartupError(null);
-          setStartDateError(null);
-          if (target.kind === "remote") setRemoteSeed(createNewSessionSeed().toString());
-          if (target.kind !== "remote") {
-            initialSaveSourceRef.current = new InitialSaveSource<InitialArchive>();
-            if (choice === "new") {
-              const parsedDate = parseStartDate(startDateDraft);
-              if (parsedDate.kind !== "valid") {
-                setStartDateError(parsedDate.message);
-                setStartupError(parsedDate.message);
+    return (
+      <HostSpawnFailureReport failures={spawnFailures} onDismiss={dismissSpawnFailures}>
+        <StartupScreen
+          archive={startup.archive}
+          mode={startupMode}
+          remoteAddress={remoteAddress}
+          error={startupError}
+          developmentHint={import.meta.env.DEV && (import.meta.env.VITE_ENGINE_HOST !== undefined || import.meta.env.VITE_REMOTE_BASE_URL !== undefined)}
+          newGameSettings={
+            <SetupSchemaPanel
+              form={localSetupForm}
+              onInteraction={() => setStartupError(null)}
+            />
+          }
+          onModeChange={(mode) => { setStartupMode(mode); setStartupError(null); }}
+          onAddressChange={(address) => { setRemoteAddress(address); setStartupError(null); }}
+          onStart={(choice) => {
+            try {
+              const target = startup.selectTarget(startupMode, remoteAddress);
+              setStartupError(null);
+              if (target.kind === "remote") {
+                setRemoteSeed(createNewSessionSeed().toString());
+                setStartupTarget(target);
                 return;
               }
-              const nextSetup = applyNewGameDrafts(setupWithStartDate(INITIAL_SESSION_SETUP, parsedDate.value), {
-                floatAllocation: floatAllocationDraft,
-                tradingFees: tradingFeesDraft,
-                reportFrequency: reportFrequencyDraft,
-                company: companyDraft,
-                etfStabilization: etfStabilizationDraft,
-                features: DEFAULT_STARTUP_NEW_GAME_FEATURES,
-              });
-              initialSaveSourceRef.current.reset();
-              setSessionSetup(nextSetup);
+              initialSaveSourceRef.current = new InitialSaveSource<InitialArchive>();
+              if (choice === "new") {
+                void localSetupForm.resolve(INITIAL_SESSION_SETUP).then(
+                  (nextSetup) => {
+                    initialSaveSourceRef.current.reset();
+                    setSessionSetup(nextSetup);
+                    setStartupTarget(target);
+                  },
+                  (startupFailure: unknown) => {
+                    setStartupError(startupFailure instanceof Error ? startupFailure.message : String(startupFailure));
+                  },
+                );
+                return;
+              }
+              setStartupTarget(target);
+            } catch (startupFailure) {
+              setStartupError(startupFailure instanceof Error ? startupFailure.message : String(startupFailure));
             }
-          }
-          setStartupTarget(target);
-        } catch (startupFailure) {
-          setStartupError(startupFailure instanceof Error ? startupFailure.message : String(startupFailure));
-        }
-      }} /></HostSpawnFailureReport>;
+          }}
+        />
+      </HostSpawnFailureReport>
+    );
   }
+
   if (startupTarget.kind === "remote" && startupTarget.market === undefined) {
     if (remoteSeed === null) throw new Error("远程市场创建选项缺少种子");
-    return <HostSpawnFailureReport failures={spawnFailures} onDismiss={dismissSpawnFailures}>
-      <RemoteLoginScreen createCredentialStore={createCredentialStore} baseUrl={startupTarget.baseUrl} setup={remoteSetupState.setup} seed={remoteSeed}
-        creationSettings={remoteCreationSettings}
-        onConnected={(token, context, created) => setStartupTarget({ ...startupTarget, market: { token, context, created } })}
-        onBack={() => setStartupTarget(null)} />
-    </HostSpawnFailureReport>;
+    return (
+      <HostSpawnFailureReport failures={spawnFailures} onDismiss={dismissSpawnFailures}>
+        <RemoteLoginScreen
+          createCredentialStore={createCredentialStore}
+          baseUrl={startupTarget.baseUrl}
+          setup={sessionSetup}
+          resolveSetup={() => remoteSetupForm.resolve(INITIAL_SESSION_SETUP)}
+          seed={remoteSeed}
+          creationSettings={<SetupSchemaPanel form={remoteSetupForm} />}
+          onConnected={(token, context, created) => setStartupTarget({ ...startupTarget, market: { token, context, created } })}
+          onBack={() => setStartupTarget(null)}
+        />
+      </HostSpawnFailureReport>
+    );
   }
+
   return (
     <HostSpawnFailureReport failures={spawnFailures} onDismiss={dismissSpawnFailures}>
       {renderShell({

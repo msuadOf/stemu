@@ -20,6 +20,11 @@ declare module "*wasm-pkg/web_wasm.js" {
   export default init;
   export function initSync(options: { module: BufferSource | WebAssembly.Module; memory?: WebAssembly.Memory; thread_stack_size?: number } | BufferSource | WebAssembly.Module, memory?: WebAssembly.Memory): InitOutput;
   export function world_runtime_abi_version(): number;
+  export function new_game_setup_schema(): import("./types/generated/SetupSchema").SetupSchema;
+  export function resolve_new_game_setup(
+    baseSetup: SessionSetup,
+    values: Record<string, import("./types/generated/SetupFieldValue").SetupFieldValue>,
+  ): SessionSetup;
   export function start_wasm_reclaimer(): void;
   export function close_wasm_reclaimer(): boolean;
   export function facade_slot_init(capacity: number): void;

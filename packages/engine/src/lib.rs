@@ -149,6 +149,7 @@ pub use etf::{
 /// 新局可选功能支持声明（宿主初始化时交给前端，用于禁用未支持的设置）。
 pub mod features;
 pub mod information;
+pub mod setup_schema;
 
 /// std-thread 所有权转移模型运行时原语（身份/实体/事实/批次协议类型，批 1 类型先行）。
 pub mod runtime;

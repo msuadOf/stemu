@@ -845,6 +845,26 @@ pub fn host_capabilities() -> Result<JsValue, JsValue> {
     })
 }
 
+/// 返回后端权威的新游戏初始化设置 Schema（前端通用渲染器据此渲染）。
+#[wasm_bindgen]
+pub fn new_game_setup_schema() -> Result<JsValue, JsValue> {
+    to_js(&engine::setup_schema::new_game_setup_schema())
+}
+
+/// 将前端提交的通用初始化字段值严格校验并解析为权威 `SessionSetup`。
+#[wasm_bindgen]
+pub fn resolve_new_game_setup(base_setup: JsValue, values: JsValue) -> Result<JsValue, JsValue> {
+    let base: SessionSetup = serde_wasm_bindgen::from_value(base_setup)
+        .map_err(|error| JsValue::from_str(&format!("解析基础 SessionSetup 失败：{error}")))?;
+    let map: std::collections::BTreeMap<String, engine::setup_schema::SetupFieldValue> =
+        serde_wasm_bindgen::from_value(values)
+            .map_err(|error| JsValue::from_str(&format!("解析初始化选项值失败：{error}")))?;
+    match engine::setup_schema::resolve_new_game_setup(base, &map) {
+        Ok(resolved) => to_js(&resolved),
+        Err(validation_error) => Err(to_js(&validation_error)?),
+    }
+}
+
 #[cfg(all(feature = "simulation-diagnostics", debug_assertions))]
 #[wasm_bindgen]
 pub fn npc_decision_trace(handle: u32, account: u64) -> Result<JsValue, JsValue> {

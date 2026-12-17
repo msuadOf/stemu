@@ -60,6 +60,19 @@ fn host_capabilities() -> HostCapabilities {
 }
 
 #[tauri::command]
+fn new_game_setup_schema() -> engine::setup_schema::SetupSchema {
+    engine::setup_schema::new_game_setup_schema()
+}
+
+#[tauri::command]
+fn resolve_new_game_setup(
+    base_setup: SessionSetup,
+    values: std::collections::BTreeMap<String, engine::setup_schema::SetupFieldValue>,
+) -> Result<SessionSetup, engine::setup_schema::SetupValidationError> {
+    engine::setup_schema::resolve_new_game_setup(base_setup, &values)
+}
+
+#[tauri::command]
 fn calculate_indicators(
     prices: Vec<f64>,
     candles: Vec<engine::indicators::OhlcBar>,
@@ -805,6 +818,8 @@ fn command_builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> 
             engine_resume_observer,
             engine_ack_observer,
             host_capabilities,
+            new_game_setup_schema,
+            resolve_new_game_setup,
             calculate_indicators,
             calculate_intraday_average,
             calculate_intraday_average_curve,
@@ -852,6 +867,8 @@ fn command_builder<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> 
             engine_resume_observer,
             engine_ack_observer,
             host_capabilities,
+            new_game_setup_schema,
+            resolve_new_game_setup,
             calculate_indicators,
             calculate_intraday_average,
             calculate_intraday_average_curve,
