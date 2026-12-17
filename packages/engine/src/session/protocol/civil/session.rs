@@ -903,6 +903,12 @@ impl ProtocolSession {
         );
         if self.state.game.archive_terminal_plans {
             self.state.game.state.plans.retire_archived_plans();
+            // 浏览器/WASM 归档模式下，冻结完当日 day_end_save 后立即释放 <= 已结算日的非玩家交割单，
+            // 防止 MAX 加速下异步写盘回执持续 Stale 导致 135+ 交易日交割单累积至 GB 级触发 WASM OOM。
+            // 玩家（AccountId(0)）交割单始终完整保留，当日冻结候选 day_end_save 亦不受影响。
+            if let Some(settled_date) = self.state.game.state.civil_clock.settled_through() {
+                self.state.game.release_archived_npc_receipts(settled_date);
+            }
         }
         *self.state.published_runtime.borrow_mut() = None;
         Ok(update)

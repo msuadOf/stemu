@@ -1158,11 +1158,10 @@ impl GroupState {
         };
         let input = if let Some(record) = clock.committed_record() {
             record.calendar.after_input()
-        } else if let Some(snapshot) = self
-            .snapshot
-            .as_ref()
-            .filter(|s| s.calendar.after_input().tick == self.cur_tick)
-        {
+        } else if let Some(snapshot) = self.snapshot.as_ref().filter(|s| {
+            s.calendar.after_input().tick == self.cur_tick
+                && s.calendar.day().day_model().current_date() == frontier.civil_date
+        }) {
             snapshot.calendar.after_input()
         } else {
             let before = clock.day().day_model().shared_sessions_before_date();
@@ -1175,7 +1174,7 @@ impl GroupState {
                 clock.day(),
                 layout,
                 self.cur_tick,
-                Some(self.day_start_tick),
+                Some(self.cur_tick),
                 sessions,
             )
             .map_err(|error| RuntimeError::ProtocolInvariant {

@@ -1539,6 +1539,7 @@ impl GameSession {
         self.state.seq = prepared.seq;
         if prepared.installed_market_close {
             self.state.day_start_tick = prepared.tick;
+            self.on_etf_and_stabilization_day_end();
             self.runtime_installed_market_close = Some((
                 prepared.source.authority_epoch,
                 prepared.tick,

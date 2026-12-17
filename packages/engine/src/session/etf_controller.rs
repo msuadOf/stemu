@@ -939,17 +939,20 @@ impl GameSession {
                 if let Some(stab_acc) = self.state.accounts.get(&stab_id) {
                     let pos = stab_acc.position(&etf_id);
                     let total_shares = pos.map_or(0, |p| p.qty());
-                    // 扣除平准基金在 ETF 上的在途挂单占用，防止重复占用资金或超卖
+                    // 扣除平准基金在 ETF 上的在途挂单占用，防止重复占用资金或超卖；
+                    // 同时记录在途买单编号与价格，连续竞价发新托底单前撤掉滞后低价买单以释放资金。
                     let mut stab_reserved_sell: u32 = 0;
                     let mut stab_reserved_buy_cents: i128 = 0;
+                    let mut stab_resting_buys: Vec<(u64, Money)> = Vec::new();
                     if let Some(mirror) = self.state.desk_book_mirror.get(&etf_id) {
-                        for &(owner, side, price, qty, _, _, _) in &mirror.orders {
+                        for &(owner, side, price, qty, serial, _, _) in &mirror.orders {
                             if owner != stab_id {
                                 continue;
                             }
                             match side {
                                 Side::Sell => stab_reserved_sell = stab_reserved_sell.saturating_add(qty),
                                 Side::Buy => {
+                                    stab_resting_buys.push((serial, price));
                                     stab_reserved_buy_cents +=
                                         i128::from(price.cents().max(0)) * i128::from(qty) * 1005
                                             / 1000
@@ -967,7 +970,8 @@ impl GameSession {
                         .min(i128::from(i64::MAX)) as i64;
                     let avg_cost = pos.and_then(|p| p.cost_price());
                     let prev_close = Money::from_cents(etf_pub.last_close.max(1));
-                    // 集合竞价期若 ETF 已有参考撮合价且与昨收偏离更大，以之作为开盘缺口观察价，及时平抑跌停/暴跌开盘
+                    // 集合竞价期若 ETF 已有参考撮合价且与昨收偏离更大，以之作为开盘缺口观察价，及时平抑跌停/暴跌开盘；
+                    // 连续竞价期若成交价跌破 IOPV（恐慌砸盘），取两者中更低者确保立即托底。
                     let observed_price = if matches!(phase, TradingPhase::CallAuction) {
                         let ref_px = if etf_pub.last_price > 0 {
                             Money::from_cents(etf_pub.last_price)
@@ -981,14 +985,16 @@ impl GameSession {
                         } else {
                             iopv
                         }
+                    } else if etf_pub.last_price > 0 && etf_pub.last_price < iopv.cents() {
+                        Money::from_cents(etf_pub.last_price)
                     } else {
                         iopv
                     };
-                    // 集合竞价期仅在出现明显跳空（>= 1.5%）时出手平抑，避免正常开盘刷单
+                    // 集合竞价期仅在出现明显跳空（>= 1.5%）且尚无在途平抑单时出手一次，避免开盘前耗尽全日预算
                     let allow_this_tick = if matches!(phase, TradingPhase::CallAuction) {
                         let gap_bp = ((observed_price.cents() - prev_close.cents()).abs() * 10_000)
                             / prev_close.cents().max(1);
-                        gap_bp >= 150
+                        gap_bp >= 150 && stab_resting_buys.is_empty() && stab_reserved_sell == 0
                     } else {
                         true
                     };
@@ -1012,6 +1018,22 @@ impl GameSession {
                         };
                         let decision = evaluate_stabilization_step(&stab_cfg, stab_state, obs);
                         if let Some(action) = decision.action {
+                            if matches!(phase, TradingPhase::Continuous) && action.side == Side::Buy
+                            {
+                                for &(serial, price) in &stab_resting_buys {
+                                    if price.cents() < action.price.cents() {
+                                        out.push(ReceiptBearingIntent {
+                                            owner: stab_id,
+                                            intent: Intent::Cancel {
+                                                code: etf_id,
+                                                id: OrderId(serial),
+                                            },
+                                            account_ordinal: 0,
+                                            stock_ordinal: 0,
+                                        });
+                                    }
+                                }
+                            }
                             push_chunked_limit_orders(
                                 &mut out,
                                 stab_id,
