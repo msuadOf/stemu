@@ -51,7 +51,9 @@ export function WasmEngineStatusBar({ onRetry, progressOverride }: Props) {
           ? `流式下载本地引擎 · 已接收 ${formatMb(progress.receivedBytes)}`
           : "正在连接本地引擎…";
       case "error":
-        return `引擎加载失败：${progress.message}`;
+        return progress.receivedBytes > 0
+          ? `下载中断（已缓存 ${formatMb(progress.receivedBytes)}，支持断点续传）：${progress.message}`
+          : `引擎加载失败：${progress.message}`;
       case "idle":
         return "正在准备本地行情引擎…";
     }
@@ -78,7 +80,11 @@ export function WasmEngineStatusBar({ onRetry, progressOverride }: Props) {
             className="wasm-engine-retry"
             onClick={onRetry}
           >
-            {progress.phase === "error" ? "重新下载" : "重试"}
+            {progress.phase === "error"
+              ? progress.receivedBytes > 0
+                ? "断点续传"
+                : "重新下载"
+              : "重试"}
           </button>
         )}
       </div>

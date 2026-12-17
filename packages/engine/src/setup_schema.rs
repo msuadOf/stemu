@@ -391,6 +391,22 @@ pub fn new_game_setup_schema_for(features: &NewGameFeatureSupport) -> SetupSchem
                 visible_when: None,
                 disabled_when: None,
             },
+            SetupField {
+                id: "player.starting_cash_yi".to_owned(),
+                label: "玩家初始资金".to_owned(),
+                hint: Some("可自定义开局可用现金（0.01 亿～100000 亿元，即 100 万元～10 万亿元）；默认 10000 亿元方便大单测试。".to_owned()),
+                widget: SetupFieldKind::Number {
+                    min: Some(0.01),
+                    max: Some(100_000.0),
+                    step: Some(100.0),
+                    unit: Some("亿元".to_owned()),
+                    placeholder: Some("10000".to_owned()),
+                },
+                default_value: Some(SetupFieldValue::Number(10_000.0)),
+                disabled_reason: None,
+                visible_when: None,
+                disabled_when: None,
+            },
         ],
     };
 
@@ -1598,6 +1614,15 @@ pub fn resolve_new_game_setup_for(
         }
     }
 
+    let player_cash_yi = get_number(values, &defaults, "player.starting_cash_yi")?;
+    if !player_cash_yi.is_finite() || !(0.01..=100_000.0).contains(&player_cash_yi) {
+        return Err(SetupValidationError::single(
+            "player.starting_cash_yi",
+            "玩家初始资金必须在 0.01 亿元至 100000 亿元之间",
+        ));
+    }
+    setup.config.starting_cash = Money::from_cents((player_cash_yi * 10_000_000_000.0).round() as i64);
+
     // 价格笼子关闭以保持默认连续竞价行为一致
     setup.config.price_cage_enabled = false;
     setup.config.intraday_u_curve_enabled = get_bool(values, &defaults, "market.intraday_u_curve")?;
@@ -2314,5 +2339,54 @@ mod tests {
         assert!(err
             .field_errors
             .contains_key("etf.stabilization_initial_cash_yi"));
+    }
+
+    #[test]
+    fn resolves_custom_player_starting_cash_with_10000_yi_default() {
+        let schema = new_game_setup_schema();
+        let defaults = default_setup_values(&schema);
+
+        // 1. 默认 10000 亿元 = 100_000_000_000_000 分
+        let resolved_default =
+            resolve_new_game_setup(sample_base_setup(), &defaults).expect("默认开局资金应合法");
+        assert_eq!(
+            resolved_default.config.starting_cash,
+            Money::from_cents(100_000_000_000_000)
+        );
+        GameSession::new(resolved_default, 21).expect("默认 10000 亿元应可开局");
+
+        // 2. 自定义 25.5 亿元 = 255_000_000_000 分
+        let mut custom = defaults.clone();
+        custom.insert(
+            "player.starting_cash_yi".to_owned(),
+            SetupFieldValue::Number(25.5),
+        );
+        let resolved_custom =
+            resolve_new_game_setup(sample_base_setup(), &custom).expect("25.5 亿元应合法");
+        assert_eq!(
+            resolved_custom.config.starting_cash,
+            Money::from_cents(255_000_000_000)
+        );
+
+        // 3. 越界值必须显式报错
+        let mut too_small = defaults.clone();
+        too_small.insert(
+            "player.starting_cash_yi".to_owned(),
+            SetupFieldValue::Number(0.0),
+        );
+        assert!(resolve_new_game_setup(sample_base_setup(), &too_small)
+            .unwrap_err()
+            .field_errors
+            .contains_key("player.starting_cash_yi"));
+
+        let mut too_large = defaults;
+        too_large.insert(
+            "player.starting_cash_yi".to_owned(),
+            SetupFieldValue::Number(200_000.0),
+        );
+        assert!(resolve_new_game_setup(sample_base_setup(), &too_large)
+            .unwrap_err()
+            .field_errors
+            .contains_key("player.starting_cash_yi"));
     }
 }

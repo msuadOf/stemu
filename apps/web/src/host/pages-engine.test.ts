@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
+  clearPagesEngineResumeCache,
   loadPagesEngineModule,
   pagesEngine,
   preparePagesEngine,
@@ -7,6 +8,10 @@ import {
   subscribePagesEngineProgress,
   type PagesEngineProgress,
 } from "./pages-engine.ts";
+
+afterEach(() => {
+  clearPagesEngineResumeCache();
+});
 
 function fakeWasmModule(): WebAssembly.Module {
   return {} as WebAssembly.Module;
@@ -139,5 +144,77 @@ describe("pages-engine WASM 预热加载与断流超时", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("流式下载中途断流后保留已接收前缀，重试时发送 HTTP Range 206 断点续传并无缝拼接", async () => {
+    const part1 = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const part2 = new Uint8Array([7, 8, 9, 10]);
+    const requestedRanges: Array<string | null> = [];
+    let attempt = 0;
+    const fetchFn: typeof fetch = async (_url, init) => {
+      attempt += 1;
+      const headers = new Headers(init?.headers);
+      requestedRanges.push(headers.get("range"));
+      if (attempt === 1) {
+        let sent = false;
+        const brokenStream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(part1);
+              return;
+            }
+            controller.error(new Error("模拟网络断开"));
+          },
+        });
+        return new Response(brokenStream, {
+          status: 200,
+          headers: {
+            "content-type": "application/wasm",
+            "content-length": String(part1.byteLength + part2.byteLength),
+            etag: '"wasm-v1"',
+          },
+        });
+      }
+      const tailStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(part2);
+          controller.close();
+        },
+      });
+      return new Response(tailStream, {
+        status: 206,
+        headers: {
+          "content-type": "application/wasm",
+          "content-length": String(part2.byteLength),
+          "content-range": `bytes ${part1.byteLength}-${part1.byteLength + part2.byteLength - 1}/${part1.byteLength + part2.byteLength}`,
+          etag: '"wasm-v1"',
+        },
+      });
+    };
+
+    let compiledBytes: Uint8Array | null = null;
+    await expect(
+      loadPagesEngineModule({
+        url: "https://example.test/engine.wasm",
+        fetchFn,
+        compileFn: async (bytes) => {
+          compiledBytes = new Uint8Array(bytes as ArrayBufferView as Uint8Array);
+          return fakeWasmModule();
+        },
+      }),
+    ).rejects.toThrow("模拟网络断开");
+
+    await loadPagesEngineModule({
+      url: "https://example.test/engine.wasm",
+      fetchFn,
+      compileFn: async (bytes) => {
+        compiledBytes = new Uint8Array(bytes as ArrayBufferView as Uint8Array);
+        return fakeWasmModule();
+      },
+    });
+
+    expect(requestedRanges).toEqual([null, `bytes=${part1.byteLength}-`]);
+    expect(Array.from(compiledBytes ?? [])).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 });
