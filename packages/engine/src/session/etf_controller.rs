@@ -6,12 +6,14 @@
 //! - 严格遵守资金/股份守恒、T+1、涨跌停边界与非对称滞回规则，不绕过任何撮合校验。
 //! - 提供 `Snapshot` 只读视图构造（IOPV、折溢价率、做市商库存、平准基金状态与储备）和日终结算钩子。
 
-use crate::account::AccountKind;
+use std::collections::BTreeMap;
+
+use crate::account::{AccountKind, StockCode};
 use crate::etf::market_maker::ConstituentHedgeSnap;
 use crate::etf::{
-    calculate_iopv, calculate_premium_bp, compute_hedge_intents, compute_market_maker_quotes,
-    evaluate_stabilization_step, EtfMarketView, IopvConstituentInput, StabilizationFundView,
-    StabilizationObservation,
+    calculate_iopv, calculate_pcf_iopv, calculate_premium_bp, compute_hedge_intents,
+    compute_market_maker_quotes, evaluate_stabilization_step, CustodyError, EtfCustodyVault,
+    EtfMarketView, IopvConstituentInput, StabilizationFundView, StabilizationObservation,
 };
 use crate::money::Money;
 use crate::orderbook::{AccountId, OrderId, Side};
@@ -31,7 +33,90 @@ impl GameSession {
             .map(|acc| acc.id())
     }
 
-    /// 基于当前已提交市场价格计算宽基 ETF 的实时 IOPV（用于快照与日终视图）。
+    /// 读取当前局宽基 ETF 基金托管专户（只读视图，供查询与守恒验证测试使用）。
+    pub fn etf_custody(&self) -> Option<&EtfCustodyVault> {
+        self.state.etf_custody.as_ref()
+    }
+
+    /// 一级市场实物申购（Creation）：由指定账户向托管专户交付 `num_baskets` 篮子成份股并铸造等额 ETF。
+    pub fn etf_create_baskets(
+        &mut self,
+        account_id: AccountId,
+        num_baskets: u32,
+    ) -> Result<u32, CustodyError> {
+        let stock_ids: BTreeMap<StockCode, StockId> = self
+            .state
+            .setup
+            .stocks
+            .iter()
+            .filter_map(|s| {
+                self.state
+                    .stocks
+                    .id(&s.code.0)
+                    .map(|id| (s.code.clone(), id))
+            })
+            .collect();
+        let vault = self
+            .state
+            .etf_custody
+            .as_mut()
+            .ok_or(CustodyError::InvalidPcfWeights(0))?;
+        let account = self
+            .state
+            .accounts
+            .get_mut(&account_id)
+            .ok_or_else(|| CustodyError::Account(format!("账户 {account_id:?} 不存在")))?;
+        vault.create_baskets(account, num_baskets, &stock_ids)
+    }
+
+    /// 一级市场实物赎回（Redemption）：由指定账户向托管专户交回 `num_baskets` 篮子 ETF 并领回成份股。
+    pub fn etf_redeem_baskets(
+        &mut self,
+        account_id: AccountId,
+        num_baskets: u32,
+    ) -> Result<u32, CustodyError> {
+        let stock_ids: BTreeMap<StockCode, StockId> = self
+            .state
+            .setup
+            .stocks
+            .iter()
+            .filter_map(|s| {
+                self.state
+                    .stocks
+                    .id(&s.code.0)
+                    .map(|id| (s.code.clone(), id))
+            })
+            .collect();
+        let current_prices: BTreeMap<StockCode, Money> = self
+            .state
+            .setup
+            .stocks
+            .iter()
+            .filter_map(|s| {
+                let id = self.state.stocks.id(&s.code.0)?;
+                let m = self.state.markets.get(&id)?;
+                let px = if m.last_price().cents() > 0 {
+                    m.last_price()
+                } else {
+                    m.last_close()
+                };
+                Some((s.code.clone(), px))
+            })
+            .collect();
+        let vault = self
+            .state
+            .etf_custody
+            .as_mut()
+            .ok_or(CustodyError::InvalidPcfWeights(0))?;
+        let account = self
+            .state
+            .accounts
+            .get_mut(&account_id)
+            .ok_or_else(|| CustodyError::Account(format!("账户 {account_id:?} 不存在")))?;
+        vault.redeem_baskets(account, num_baskets, &stock_ids, &current_prices)
+    }
+
+    /// 基于当前已提交市场价格计算宽基 ETF 的实时 IOPV（优先使用真实 PCF 托管篮子精确计算）。
     pub(super) fn current_etf_iopv_from_markets(&self) -> Option<(StockId, Money, Money)> {
         let etf_cfg = self.state.setup.etf_market.as_ref()?;
         let etf_id = self.state.stocks.id(&etf_cfg.etf_code.0)?;
@@ -42,28 +127,43 @@ impl GameSession {
             .iter()
             .find(|s| s.code == etf_cfg.etf_code)?;
         let etf_market = self.state.markets.get(&etf_id)?;
-        let mut inputs = Vec::with_capacity(etf_cfg.constituents.len());
-        for item in &etf_cfg.constituents {
-            let cid = self.state.stocks.id(&item.code.0)?;
-            let cspec = self
-                .state
-                .setup
-                .stocks
-                .iter()
-                .find(|s| s.code == item.code)?;
-            let cmarket = self.state.markets.get(&cid)?;
-            let current_price = if cmarket.last_price().cents() > 0 {
-                cmarket.last_price()
-            } else {
-                cmarket.last_close()
-            };
-            inputs.push(IopvConstituentInput {
-                weight_bp: item.weight_bp,
-                base_price: cspec.initial_price,
-                current_price,
-            });
-        }
-        let iopv = calculate_iopv(etf_spec.initial_price, &inputs).ok()?;
+        let iopv = if let Some(vault) = &self.state.etf_custody {
+            let mut prices = BTreeMap::new();
+            for comp in &vault.pcf {
+                let cid = self.state.stocks.id(&comp.code.0)?;
+                let cmarket = self.state.markets.get(&cid)?;
+                let px = if cmarket.last_price().cents() > 0 {
+                    cmarket.last_price()
+                } else {
+                    cmarket.last_close()
+                };
+                prices.insert(comp.code.clone(), px);
+            }
+            calculate_pcf_iopv(&vault.pcf, vault.basket_unit_shares, &prices).ok()?
+        } else {
+            let mut inputs = Vec::with_capacity(etf_cfg.constituents.len());
+            for item in &etf_cfg.constituents {
+                let cid = self.state.stocks.id(&item.code.0)?;
+                let cspec = self
+                    .state
+                    .setup
+                    .stocks
+                    .iter()
+                    .find(|s| s.code == item.code)?;
+                let cmarket = self.state.markets.get(&cid)?;
+                let current_price = if cmarket.last_price().cents() > 0 {
+                    cmarket.last_price()
+                } else {
+                    cmarket.last_close()
+                };
+                inputs.push(IopvConstituentInput {
+                    weight_bp: item.weight_bp,
+                    base_price: cspec.initial_price,
+                    current_price,
+                });
+            }
+            calculate_iopv(etf_spec.initial_price, &inputs).ok()?
+        };
         let market_price = if etf_market.last_price().cents() > 0 {
             etf_market.last_price()
         } else {
@@ -84,12 +184,18 @@ impl GameSession {
                 .and_then(|id| self.state.accounts.get(&id))
                 .and_then(|acc| acc.position(&etf_id))
                 .map_or(0, |pos| pos.qty());
+            let vault = self.state.etf_custody.as_ref();
             Some(EtfMarketView {
                 code: etf_cfg.etf_code.clone(),
                 iopv,
                 premium_bp,
                 market_maker_inventory: mm_inventory,
-                hedging_enabled: etf_cfg.hedging_enabled,
+                hedging_enabled: true,
+                issued_shares: vault.map(|v| v.issued_shares),
+                basket_unit_shares: vault.map(|v| v.basket_unit_shares),
+                total_created_baskets: vault.map(|v| v.total_created_baskets),
+                total_redeemed_baskets: vault.map(|v| v.total_redeemed_baskets),
+                pcf: vault.map(|v| v.pcf.clone()),
             })
         });
 
@@ -158,8 +264,9 @@ impl GameSession {
             return Vec::new();
         };
 
-        // 1. 计算实时 IOPV
+        // 1. 计算实时 IOPV（优先按真实 PCF 物理篮子精确计算）
         let mut iopv_inputs = Vec::with_capacity(etf_cfg.constituents.len());
+        let mut pcf_prices = BTreeMap::new();
         let mut hedge_snaps = Vec::with_capacity(etf_cfg.constituents.len());
         let mm_id = self.special_account_id(AccountKind::EtfMarketMaker);
 
@@ -178,10 +285,12 @@ impl GameSession {
             } else {
                 cpub.last_close.max(1)
             };
+            let cur_money = Money::from_cents(price_cents);
+            pcf_prices.insert(item.code.clone(), cur_money);
             iopv_inputs.push(IopvConstituentInput {
                 weight_bp: item.weight_bp,
                 base_price: cspec.initial_price,
-                current_price: Money::from_cents(price_cents),
+                current_price: cur_money,
             });
             let mm_sellable_comp = mm_id
                 .and_then(|id| self.state.accounts.get(&id))
@@ -190,15 +299,24 @@ impl GameSession {
             hedge_snaps.push(ConstituentHedgeSnap {
                 code: item.code.clone(),
                 weight_bp: item.weight_bp,
-                last_price: Money::from_cents(price_cents),
+                last_price: cur_money,
                 lower_limit: Money::from_cents(cpub.daily_lower_limit.max(1)),
                 upper_limit: Money::from_cents(cpub.daily_upper_limit.max(1)),
                 sellable_shares: mm_sellable_comp,
             });
         }
 
-        let Ok(iopv) = calculate_iopv(etf_spec.initial_price, &iopv_inputs) else {
-            return Vec::new();
+        let iopv = if let Some(vault) = &self.state.etf_custody {
+            let Ok(v) = calculate_pcf_iopv(&vault.pcf, vault.basket_unit_shares, &pcf_prices)
+            else {
+                return Vec::new();
+            };
+            v
+        } else {
+            let Ok(v) = calculate_iopv(etf_spec.initial_price, &iopv_inputs) else {
+                return Vec::new();
+            };
+            v
         };
         let lot_size = self.state.setup.config.lot_size;
         let etf_lower = Money::from_cents(etf_pub.daily_lower_limit.max(1));
@@ -400,13 +518,66 @@ impl GameSession {
         out
     }
 
-    /// 日终结算：清空做市商盘口报价缓存，并更新平准基金 20 日 EMA 锚定均价与当日预算计数。
+    /// 日终结算：清空做市商盘口报价缓存，执行做市商一级市场实物申购/赎回闭环归拢，
+    /// 并更新平准基金 20 日 EMA 锚定均价与当日预算计数。
     pub(super) fn on_etf_and_stabilization_day_end(&mut self) {
         if let Some(mm_state) = self.state.etf_market_maker.as_mut() {
             mm_state.last_quoted_iopv = None;
             mm_state.last_bid_price = None;
             mm_state.last_ask_price = None;
             mm_state.hedge_cooldown_ticks = 0;
+        }
+        // 日终静点自动执行做市商实物申购/赎回：凑齐完整 PCF 篮子即申购 ETF 补库存，超额 ETF 篮子即赎回成份股。
+        if let (Some(mm_id), Some(target_inv)) = (
+            self.special_account_id(AccountKind::EtfMarketMaker),
+            self.state
+                .etf_market_maker
+                .as_ref()
+                .map(|m| m.target_inventory),
+        ) {
+            let stock_ids: BTreeMap<StockCode, StockId> = self
+                .state
+                .setup
+                .stocks
+                .iter()
+                .filter_map(|s| {
+                    self.state
+                        .stocks
+                        .id(&s.code.0)
+                        .map(|id| (s.code.clone(), id))
+                })
+                .collect();
+            let creatable = match (
+                self.state.etf_custody.as_ref(),
+                self.state.accounts.get(&mm_id),
+            ) {
+                (Some(vault), Some(acc)) => vault.max_creatable_baskets(acc, &stock_ids),
+                _ => 0,
+            };
+            if creatable > 0 {
+                let _ = self.etf_create_baskets(mm_id, creatable);
+            }
+            let redeemable = match (
+                self.state.etf_custody.as_ref(),
+                self.state.accounts.get(&mm_id),
+            ) {
+                (Some(vault), Some(acc)) => {
+                    let etf_sid = stock_ids.get(&vault.etf_code);
+                    let etf_qty = etf_sid
+                        .and_then(|sid| acc.position(sid))
+                        .map_or(0, |p| p.qty());
+                    let excess = etf_qty.saturating_sub(target_inv);
+                    if vault.basket_unit_shares > 0 {
+                        (excess / vault.basket_unit_shares).min(vault.issued_baskets())
+                    } else {
+                        0
+                    }
+                }
+                _ => 0,
+            };
+            if redeemable > 0 {
+                let _ = self.etf_redeem_baskets(mm_id, redeemable);
+            }
         }
         let day_close = self
             .current_etf_iopv_from_markets()

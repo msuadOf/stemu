@@ -303,6 +303,82 @@ impl Account {
         Ok(())
     }
 
+    /// 一级市场 ETF 实物申购/赎回：从本账户原子扣除指定证券份额（零现金变化）。
+    ///
+    /// 按上交所/深交所 ETF 业务实施细则，当日买入的成份股可用于申购 ETF、当日买入的 ETF 可用于赎回，
+    /// 因此校验总持仓 `qty >= deduct_qty`；扣减后维持 `t1_locked <= qty` 不变量，
+    /// 并按比例返回划出的净投入成本（分），供换入标的继承账面成本。
+    pub(crate) fn in_kind_deduct(
+        &mut self,
+        code: StockId,
+        deduct_qty: u32,
+    ) -> Result<i64, AccountError> {
+        if deduct_qty == 0 {
+            return Ok(0);
+        }
+        let state = Arc::make_mut(&mut self.state);
+        let pos = state
+            .positions
+            .get_mut(&code)
+            .ok_or(AccountError::NoPosition(code))?;
+        if pos.qty < deduct_qty {
+            return Err(AccountError::InsufficientShares {
+                code,
+                needed: deduct_qty,
+                have: pos.qty,
+            });
+        }
+        let net_invested = pos
+            .invested_cents
+            .saturating_sub(pos.recovered_cents)
+            .max(0);
+        let transferred_cost =
+            ((net_invested as i128) * (deduct_qty as i128) / (pos.qty as i128)) as i64;
+        let remain = pos.qty - deduct_qty;
+        if remain == 0 {
+            state.positions.remove(&code);
+        } else {
+            pos.qty = remain;
+            pos.t1_locked = pos.t1_locked.min(remain);
+            pos.invested_cents = pos.invested_cents.saturating_sub(transferred_cost);
+        }
+        Ok(transferred_cost)
+    }
+
+    /// 一级市场 ETF 实物申购/赎回：向本账户原子划入指定证券份额（零现金变化，按 A 股 ETF 申赎 T+0 细则当日可卖）。
+    pub(crate) fn in_kind_credit(
+        &mut self,
+        code: StockId,
+        credit_qty: u32,
+        cost_cents: i64,
+    ) -> Result<(), AccountError> {
+        if credit_qty == 0 {
+            return Ok(());
+        }
+        let state = Arc::make_mut(&mut self.state);
+        let pos = state.positions.entry(code).or_insert(Position {
+            qty: 0,
+            t1_locked: 0,
+            invested_cents: 0,
+            recovered_cents: 0,
+        });
+        pos.qty = pos
+            .qty
+            .checked_add(credit_qty)
+            .ok_or(MoneyError::Overflow {
+                op: crate::money::MoneyOp::PositionQtyAdd,
+                operand: credit_qty as i64,
+            })?;
+        pos.invested_cents =
+            pos.invested_cents
+                .checked_add(cost_cents.max(0))
+                .ok_or(MoneyError::Overflow {
+                    op: crate::money::MoneyOp::InvestedCentsAdd,
+                    operand: cost_cents.max(0),
+                })?;
+        Ok(())
+    }
+
     /// 买入结算：扣现金(成交额 + 佣金)、加持仓、累加 invested。
     ///
     /// - `cost = price.mul_shares(qty)`：成交额（分），透传 money 溢出错误（铁律二，绝不静默吞）。

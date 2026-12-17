@@ -5,6 +5,7 @@
 //! - 所有外部配置输入经显式校验返回 `Result`，绝不静默修正或吞错。
 //! - 做市商与平准基金均作为真实现货账户走同一订单簿撮合，遵守资金与股份守恒（ADR-0024）。
 
+pub mod custody;
 pub mod iopv;
 pub mod market_maker;
 pub mod stabilization;
@@ -12,6 +13,10 @@ pub mod stabilization;
 use crate::account::StockCode;
 use crate::money::Money;
 
+pub use custody::{
+    calculate_pcf_iopv, derive_pcf_from_weights, CustodyError, EtfCustodyVault, PcfComponent,
+    DEFAULT_BASKET_UNIT_SHARES,
+};
 pub use iopv::{calculate_iopv, calculate_premium_bp, IopvConstituentInput, IopvError};
 pub use market_maker::{
     compute_hedge_intents, compute_market_maker_quotes, EtfMarketMakerState, HedgeIntent,
@@ -182,20 +187,40 @@ impl StabilizationFundConfig {
     }
 }
 
-/// 快照中公开的 ETF 参考净值与做市视图。
+/// 快照中公开的 ETF 参考净值、托管专户与做市视图。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct EtfMarketView {
     /// ETF 证券代码。
     pub code: StockCode,
-    /// 实时参考净值（IOPV，分）。
+    /// 实时参考净值（IOPV，分，由托管篮子 PCF 精确计算）。
     pub iopv: Money,
     /// 当前折溢价率（基点，正=溢价，负=折价）。
     pub premium_bp: i32,
     /// 做市商当前 ETF 库存份数。
     pub market_maker_inventory: u32,
-    /// 是否开启成份股联动对冲。
+    /// 是否开启成份股联动对冲（向后兼容保留字段；实物申赎架构下恒为 true）。
     pub hedging_enabled: bool,
+    /// 当前已发行并由托管专户 100% 足额抵押的 ETF 总份数。
+    #[serde(default)]
+    #[ts(optional)]
+    pub issued_shares: Option<u32>,
+    /// 1 个标准申赎篮子对应的 ETF 份数。
+    #[serde(default)]
+    #[ts(optional)]
+    pub basket_unit_shares: Option<u32>,
+    /// 累计一级市场申购篮子数。
+    #[serde(default)]
+    #[ts(optional)]
+    pub total_created_baskets: Option<u64>,
+    /// 累计一级市场赎回篮子数。
+    #[serde(default)]
+    #[ts(optional)]
+    pub total_redeemed_baskets: Option<u64>,
+    /// 托管专户实时锁仓的各成份股股数明细。
+    #[serde(default)]
+    #[ts(optional)]
+    pub pcf: Option<Vec<PcfComponent>>,
 }
 
 /// 快照中公开的平准基金（国家队）状态视图。

@@ -9,7 +9,8 @@
 //!
 //! 详见 docs/architecture.md 与 docs/decisions/0002-engine-rust-wasm.md。
 
-// 选择 LibOS 的宿主分配器；实际分配与释放直接链接对应的实现。
+// 选择 LibOS 的宿主分配器；实际分配与释放直接链接对应的实现（Miri/Kani 验证环境回退标准分配器，生产构建零影响）。
+#[cfg(not(any(miri, kani)))]
 #[global_allocator]
 static ALLOCATOR: libos::allocator::ProcessAllocator = libos::allocator::PROCESS_ALLOCATOR;
 

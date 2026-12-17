@@ -307,31 +307,46 @@ export function ConnectedCompanyPanel(props: CompanyPanelActions & { stockContex
     const premiumText = etfMarket !== undefined
       ? `${etfMarket.premium_bp >= 0 ? "+" : ""}${(etfMarket.premium_bp / 100).toFixed(2)}%`
       : "--";
+    const pcfByCode = new Map((etfMarket?.pcf ?? []).map((c) => [c.code, c.shares_per_basket]));
+    const issuedBaskets =
+      etfMarket?.issued_shares !== undefined &&
+      etfMarket.basket_unit_shares !== undefined &&
+      etfMarket.basket_unit_shares > 0
+        ? Math.floor(etfMarket.issued_shares / etfMarket.basket_unit_shares)
+        : null;
     return <section className="etf-f10-panel" aria-label="宽基 ETF 基金资料">
       <header className="etf-f10-head">
         <h2>{STOCK_NAMES[props.etfConfig.etf_code] ?? "全市场宽基ETF"}</h2>
-        <span className="mono">{props.etfConfig.etf_code} · 交易型开放式指数基金（ETF）</span>
+        <span className="mono">{props.etfConfig.etf_code} · 交易型开放式指数基金（ETF · 100% 实物篮子托管）</span>
       </header>
       <p className="etf-f10-desc">
-        宽基 ETF 追踪市场成份股加权组合，无独立实体经营财务报表；实时参考净值（IOPV）由后端按成份股权重计算，卖出免征印花税（0.01 元最小变动价位与 T+1 交收为本局游戏简化口径）。
+        宽基 ETF 每一份流通份额均由托管专户中锁仓的成份股篮子（PCF）100% 实物足额抵押，无独立实体经营财务报表；实时参考净值（IOPV）由后端按 PCF 篮子精确计算，卖出免征印花税（0.01 元最小变动价位与 T+1 交收为本局游戏简化口径）。
       </p>
       <dl className="etf-f10-summary">
         <div><dt>当前市价</dt><dd className="mono">{priceText}</dd></div>
         <div><dt>实时参考净值（IOPV）</dt><dd className="mono" style={{ color: "#8b5cf6" }}>{iopvText}</dd></div>
         <div><dt>当前折溢价</dt><dd className="mono">{premiumText}</dd></div>
-        <div><dt>做市商成份股对冲</dt><dd>{props.etfConfig.hedging_enabled ? "已开启" : "已关闭"}</dd></div>
+        <div><dt>托管已发行份额</dt><dd className="mono">{etfMarket?.issued_shares !== undefined ? `${etfMarket.issued_shares.toLocaleString("zh-CN")} 份` : "--"}</dd></div>
+        <div><dt>标准申赎篮子</dt><dd className="mono">{etfMarket?.basket_unit_shares !== undefined ? `${etfMarket.basket_unit_shares.toLocaleString("zh-CN")} 份/篮` : "--"}</dd></div>
+        <div><dt>累计申购 / 赎回</dt><dd className="mono">{etfMarket?.total_created_baskets !== undefined ? `${etfMarket.total_created_baskets} 申 / ${etfMarket.total_redeemed_baskets ?? 0} 赎` : "--"}</dd></div>
       </dl>
-      <h3>成份股权重明细</h3>
+      <h3>申购赎回清单（PCF）与托管专户实时锁仓</h3>
       <table className="grid-table etf-f10-weights">
-        <thead><tr><th>代码</th><th>名称</th><th className="num">初始权重</th></tr></thead>
+        <thead><tr><th>代码</th><th>名称</th><th className="num">初始权重</th><th className="num">每篮子股数 (PCF)</th><th className="num">托管专户锁仓</th></tr></thead>
         <tbody>
-          {props.etfConfig.constituents.map((item) => (
-            <tr key={item.code}>
-              <td className="mono">{item.code}</td>
-              <td>{STOCK_NAMES[item.code] ?? item.code}</td>
-              <td className="num mono">{(item.weight_bp / 100).toFixed(2)}%</td>
-            </tr>
-          ))}
+          {props.etfConfig.constituents.map((item) => {
+            const perBasket = pcfByCode.get(item.code);
+            const totalLocked = perBasket !== undefined && issuedBaskets !== null ? perBasket * issuedBaskets : null;
+            return (
+              <tr key={item.code}>
+                <td className="mono">{item.code}</td>
+                <td>{STOCK_NAMES[item.code] ?? item.code}</td>
+                <td className="num mono">{(item.weight_bp / 100).toFixed(2)}%</td>
+                <td className="num mono">{perBasket !== undefined ? `${perBasket.toLocaleString("zh-CN")} 股` : "--"}</td>
+                <td className="num mono">{totalLocked !== null ? `${totalLocked.toLocaleString("zh-CN")} 股` : "--"}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </section>;
