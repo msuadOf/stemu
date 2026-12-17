@@ -4795,7 +4795,18 @@ impl GroupState {
                 // snapshot 的纯函数且不消费 RNG——共享后决策序列/RNG 流
                 // 逐位不变（等价守卫=同种子终态逐字段对比）。
                 let shared_market = super::decision::build_market_view(&snapshot);
-                let shared_signal = crate::session::market_attention_signal(&shared_market);
+                let base_signal = crate::session::market_attention_signal(&shared_market);
+                let shared_signal = if self.config.intraday_u_curve_enabled
+                    && snapshot.calendar.phase_before() == crate::TradingPhase::Continuous
+                {
+                    let sec = snapshot
+                        .calendar
+                        .observation_instant_before()
+                        .second_of_day();
+                    (base_signal * intraday_u_curve_multiplier(sec)).clamp(0.0, 1.0)
+                } else {
+                    base_signal
+                };
                 // D3a-3：belief 位的决策链轮（observe 直调——方向 A 深移植）
                 // 与 retail 的 decide_data 轮分离：due 判定+重排在 profiles
                 // 借用内完成（Sol 二审修复集 5 的 undo 语义），observe 链
@@ -5052,6 +5063,13 @@ impl GroupState {
                         pendings.push(Pending::InstitutionOp(plan, op));
                     }
                     chain_cancels.extend(cancels);
+                    // 所有持有底仓的机构在连续竞价期均可自然开展日内做 T（高抛低吸），
+                    // 既贴合机构赚取日内价差利润的目标，又为市场自然涌现弹性阻力与承接深度。
+                    if snapshot.calendar.phase_before() == crate::TradingPhase::Continuous {
+                        for op in self.emit_institution_intraday_t0_ops(local, tick, &snapshot) {
+                            pendings.push(Pending::Op(op));
+                        }
+                    }
                 }
                 // D5 #4 retail 链：观察+决策+trace+经验行（组内权威）。
                 // P1-B：复用本轮共享公共视图（原每轮零售位再建一次——
@@ -6025,6 +6043,204 @@ fn group_max_holdable_shares(
 /// 组簿反手阈值（D3b 件 3 辅助——plan_book.policy() 的只读便捷）。
 fn plan_book_policy_reverse_threshold(state: &GroupState) -> i32 {
     state.plan_book.policy().reverse_revision_threshold_bp
+}
+
+/// 机构日内做 T（高抛低吸）辅助方法与日内 U 型活跃节律曲线。
+fn intraday_u_curve_multiplier(second_of_day: u32) -> f64 {
+    // 09:30 = 34200s, 10:15 = 36900s, 14:25 = 51900s, 15:00 = 54000s
+    if (34_200..36_900).contains(&second_of_day) {
+        let progress = f64::from(second_of_day - 34_200) / 2700.0;
+        1.45 - 0.40 * progress
+    } else if (36_900..51_900).contains(&second_of_day) {
+        0.85
+    } else if (51_900..=54_000).contains(&second_of_day) {
+        let progress = f64::from(second_of_day - 51_900) / 2100.0;
+        1.05 + 0.35 * progress
+    } else {
+        1.0
+    }
+}
+
+impl GroupState {
+    /// 持有底仓的机构在连续竞价期围绕日内参考均价做 T（高抛低吸）：
+    /// - 急涨/偏高：部分主动砸向买一兑现 + 贴卖一挂出弹性卖墙（拉升时自然涌现主动卖盘碰撞与阻力）；
+    /// - 急跌/偏低：部分主动吃卖一低吸回补 + 贴买一挂出承接买垫（防止买盘空虚与无量封跌停）；
+    /// - 窄幅震荡：贴近盘口双边温和挂单，自然维持厚五档。
+    /// 严格受账户真实 `sellable`（T+1）与可用现金约束，确定性可重放，不破坏守恒。
+    fn emit_institution_intraday_t0_ops(
+        &self,
+        local: LocalIdx,
+        tick: u64,
+        snapshot: &TickSnapshot,
+    ) -> Vec<PendingOp> {
+        use crate::strategy::Rng;
+        let Some(acct) = self.accounts.get(local as usize) else {
+            return Vec::new();
+        };
+        let account_id = self
+            .root_projection
+            .as_ref()
+            .and_then(|p| p.account_ids.get(self.roster_offset + local as usize))
+            .copied();
+        let lot = self.lot.max(1);
+        let mut ops = Vec::new();
+        let mut remaining_cash = acct.cash.max(0);
+        for (stock_idx, view) in snapshot.stocks.iter().enumerate() {
+            let held = acct.shares.get(stock_idx).copied().unwrap_or(0);
+            if held < lot || view.last_price <= 0 || view.last_close <= 0 {
+                continue;
+            }
+            if !self.stock_is_open(stock_idx as StockIdx).unwrap_or(false) {
+                continue;
+            }
+            // 若该机构当前在这只股票上已有在途计划，避免与计划子单成交归因冲突，留给计划链执行。
+            if account_id.is_some_and(|aid| {
+                self.plan_book
+                    .active_entry(aid, &crate::StockId(stock_idx as u32))
+                    .is_some()
+            }) {
+                continue;
+            }
+            let mut qrng = crate::session::SplitMix64::new(
+                tick.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (local as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+                    ^ (stock_idx as u64).wrapping_mul(0x94D0_49BB_1331_11EB),
+            );
+            // 计算日内参考锚（昨收与近期均价各半）及短周期速度
+            let recent_avg = if view.recent_prices.is_empty() {
+                view.last_close
+            } else {
+                let sum: i128 = view.recent_prices.iter().map(|&p| i128::from(p)).sum();
+                (sum / view.recent_prices.len() as i128) as i64
+            };
+            let anchor = ((i128::from(view.last_close) + i128::from(recent_avg)) / 2).max(1) as i64;
+            let dev_bp = ((i128::from(view.last_price) - i128::from(anchor)) * 10_000
+                / i128::from(anchor)) as i64;
+            let vel_bp = if view.recent_prices.len() >= 4 {
+                let prev = view.recent_prices[view.recent_prices.len() - 4].max(1);
+                ((i128::from(view.last_price) - i128::from(prev)) * 10_000 / i128::from(prev))
+                    as i64
+            } else {
+                0
+            };
+            let sellable = acct.sellable(stock_idx as StockIdx);
+            let min_p = view.min_sell_price.max(1);
+            let max_buy_p = view.max_buy_price.max(min_p);
+            let max_sell_p = view.daily_upper_limit.max(min_p);
+
+            // 1. 高抛做 T（急涨或高于日内锚）：主动卖 + 贴卖一弹性卖单
+            if sellable >= lot && (dev_bp >= 40 || vel_bp >= 35) {
+                let intensity = ((dev_bp.max(vel_bp * 2) - 35) as f64 / 350.0).clamp(0.15, 1.0);
+                let raw_qty = ((sellable as f64) * (0.002 + 0.008 * intensity)) as u32;
+                let qty = ((raw_qty.clamp(lot, 40_000).min(sellable)) / lot) * lot;
+                if qty >= lot {
+                    let active_sell = (vel_bp >= 35 || dev_bp >= 120)
+                        && view.best_bid.is_some()
+                        && qrng.next_f64() < 0.60;
+                    let price = if active_sell {
+                        view.best_bid
+                            .unwrap_or(view.last_price)
+                            .clamp(min_p, max_sell_p)
+                    } else {
+                        let offset = (qrng.next_f64() * 4.0).floor() as i64;
+                        view.best_ask
+                            .unwrap_or(view.last_price)
+                            .saturating_add(offset)
+                            .clamp(min_p, max_sell_p)
+                    };
+                    ops.push(PendingOp {
+                        local,
+                        stock: stock_idx as StockIdx,
+                        side: Side::Sell,
+                        routed: RoutedPrice::Fixed(price),
+                        purse_reference: 0,
+                        qty,
+                    });
+                }
+            } else if remaining_cash > 0 && (dev_bp <= -40 || vel_bp <= -35) {
+                // 2. 低吸做 T（急跌或低于日内锚）：主动承接 + 贴买一弹性买垫
+                let intensity =
+                    (((-dev_bp).max((-vel_bp) * 2) - 35) as f64 / 350.0).clamp(0.15, 1.0);
+                let active_buy = (vel_bp <= -35 || dev_bp <= -120)
+                    && view.best_ask.is_some()
+                    && qrng.next_f64() < 0.60;
+                let price = if active_buy {
+                    view.best_ask
+                        .unwrap_or(view.last_price)
+                        .clamp(min_p, max_buy_p)
+                } else {
+                    let offset = (qrng.next_f64() * 4.0).floor() as i64;
+                    view.best_bid
+                        .unwrap_or(view.last_price)
+                        .saturating_sub(offset)
+                        .clamp(min_p, max_buy_p)
+                };
+                let cash_budget = remaining_cash / 25;
+                let unit_cost = i128::from(price) * 1005 / 1000 + 1;
+                let max_affordable = ((i128::from(cash_budget) / unit_cost).min(40_000) as u32 / lot)
+                    * lot;
+                let raw_qty = ((held as f64) * (0.002 + 0.008 * intensity)) as u32;
+                let qty = ((raw_qty.clamp(lot, 40_000).min(max_affordable)) / lot) * lot;
+                if qty >= lot {
+                    remaining_cash = remaining_cash
+                        .saturating_sub((i128::from(qty) * unit_cost).min(i128::from(i64::MAX)) as i64);
+                    ops.push(PendingOp {
+                        local,
+                        stock: stock_idx as StockIdx,
+                        side: Side::Buy,
+                        routed: RoutedPrice::Fixed(price),
+                        purse_reference: price,
+                        qty,
+                    });
+                }
+            } else if qrng.next_f64() < 0.35 {
+                // 3. 窄幅震荡期：双边近端温和挂单，自然形成厚五档流动性
+                let small_qty = (((held as f64 * 0.0015) as u32).clamp(lot, 10_000) / lot) * lot;
+                if sellable >= small_qty && small_qty >= lot {
+                    let ask_offset = (qrng.next_f64() * 4.0).floor() as i64;
+                    let ask_p = view
+                        .best_ask
+                        .unwrap_or(view.last_price)
+                        .saturating_add(ask_offset)
+                        .clamp(min_p, max_sell_p);
+                    ops.push(PendingOp {
+                        local,
+                        stock: stock_idx as StockIdx,
+                        side: Side::Sell,
+                        routed: RoutedPrice::Fixed(ask_p),
+                        purse_reference: 0,
+                        qty: small_qty,
+                    });
+                }
+                if remaining_cash > 0 && small_qty >= lot {
+                    let bid_offset = (qrng.next_f64() * 4.0).floor() as i64;
+                    let bid_p = view
+                        .best_bid
+                        .unwrap_or(view.last_price)
+                        .saturating_sub(bid_offset)
+                        .clamp(min_p, max_buy_p);
+                    let unit_cost = i128::from(bid_p) * 1005 / 1000 + 1;
+                    let max_aff =
+                        ((i128::from(remaining_cash / 40) / unit_cost).min(10_000) as u32 / lot)
+                            * lot;
+                    let bq = small_qty.min(max_aff);
+                    if bq >= lot {
+                        remaining_cash = remaining_cash
+                            .saturating_sub((i128::from(bq) * unit_cost).min(i128::from(i64::MAX)) as i64);
+                        ops.push(PendingOp {
+                            local,
+                            stock: stock_idx as StockIdx,
+                            side: Side::Buy,
+                            routed: RoutedPrice::Fixed(bid_p),
+                            purse_reference: bid_p,
+                            qty: bq,
+                        });
+                    }
+                }
+            }
+        }
+        ops
+    }
 }
 
 /// 相位判定（与 session `phase()` 同式：申报窗=竞价窗前 2/3、盘前=竞价窗

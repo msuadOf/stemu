@@ -44,4 +44,8 @@ export type GameConfig = {
    * 初始资金（默认 100 亿元 = 1_000_000_000_000 分）。
    */
   starting_cash: Money;
+  /**
+   * 可选：日内 U 型活跃节律（09:30–10:15 开盘活跃、午间平稳、14:25–15:00 尾盘活跃；缺席默认 false）。
+   */
+  intraday_u_curve_enabled?: boolean;
 };

@@ -9,6 +9,11 @@
 .market-trade-tape > .market-tape-heading { position: sticky; top: 34px; z-index: var(--z-sticky); }
 .market-tape-cache-label { font-size: 10px; color: var(--muted); }
 .market-tape-scroll { max-height: 280px; overflow: auto; scrollbar-gutter: stable; }
+.ob-tape-section { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 4px; }
+.ob-tape-section .market-trade-tape > .market-tape-heading { position: static; }
+.ob-tape-section .market-tape-scroll { max-height: 260px; }
+.order-book-queries { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 12px; color: var(--muted); }
+.order-book-queries > summary { cursor: pointer; user-select: none; padding: 4px 0; }
 .market-trade-tape table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .market-trade-tape th { position: sticky; top: 0; background: var(--card-bg); color: var(--muted); font-weight: 400; }
 .market-trade-tape td, .market-trade-tape th { padding: 4px 2px; text-align: right; white-space: nowrap; }

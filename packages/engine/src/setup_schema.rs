@@ -510,6 +510,19 @@ pub fn new_game_setup_schema_for(features: &NewGameFeatureSupport) -> SetupSchem
                 default_value: Some(SetupFieldValue::Bool(true)),
                 disabled_reason: None,
                 visible_when: None,
+                disabled_when: None,
+            },
+            SetupField {
+                id: "market.intraday_u_curve".to_owned(),
+                label: "启用日内 U 型活跃节律".to_owned(),
+                hint: Some(
+                    "开启后模拟真实 A 股 09:30–10:15 开盘活跃、午间平稳、14:25–15:00 尾盘活跃的交易到达节律；关闭后全天保持均匀到达率。"
+                        .to_owned(),
+                ),
+                widget: SetupFieldKind::Toggle,
+                default_value: Some(SetupFieldValue::Bool(true)),
+                disabled_reason: None,
+                visible_when: None,
                 disabled_when: Some(SetupConditionalReason {
                     condition: company_exempt_cond.clone(),
                     reason: "公司系统「不扣税」模式下印花税已锁定为 0%".to_owned(),
@@ -1587,6 +1600,7 @@ pub fn resolve_new_game_setup_for(
 
     // 价格笼子关闭以保持默认连续竞价行为一致
     setup.config.price_cage_enabled = false;
+    setup.config.intraday_u_curve_enabled = get_bool(values, &defaults, "market.intraday_u_curve")?;
 
     // 2. 初始持仓分配
     let between_kinds = get_string(values, &defaults, "float.between_kinds")?;

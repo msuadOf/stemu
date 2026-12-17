@@ -348,40 +348,54 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             strategy.chase_prob,
         )
     } else if let Some(ctx) = quote_ctx {
-        // 连续竞价真实盘口分层报价：
-        // - 约 30%-32% 主动跨过一分钱价差吃对手一档，保证多空博弈持续成交、不卡死直线；
-        // - 约 42%-44% 均匀铺在近端买1~买5 / 卖1~卖5（0~10 ticks），确保五档饱满不空；
-        // - 约 26% 铺在更远端的心理价位（直达 -10% 跌停与 +10% 涨停），形成全区间真实承接与抛压。
+        // 连续竞价拟真盘口分层报价 + 快速波动期主动买卖博弈：
+        // - 快速拉升/急跌期（短周期波动 >= 0.8%）：主动成交比例升至 ~52%，买方跟风吃卖一、
+        //   卖方逢高主动砸买一兑现，在同一价位形成远超静态挂单厚度的放量博弈；
+        // - 常态震荡期：约 36% 主动跨价差成交，约 54% 密集铺在买1~买5 / 卖1~卖5（0~6 ticks）
+        //   形成真实厚五档阻力，仅 ~10% 铺在 7~25 ticks 远端心理位（不再把 26% 挂单稀疏撒到 ±10%）。
         let mut qrng = crate::session::SplitMix64::new(ctx.dispersion_seed);
         let tier = qrng.next_f64();
         let spread_u = qrng.next_f64();
         let last = stock.last_price.cents();
+        let recent_move_abs = stock
+            .recent_market_minute_prices
+            .last()
+            .filter(|prev| prev.cents() > 0)
+            .map(|prev| ((last - prev.cents()) as f64 / prev.cents() as f64).abs())
+            .unwrap_or(0.0);
+        let fast_move = recent_move_abs >= 0.008;
+        let buy_taker_prob = if fast_move { 0.54 } else { 0.36 };
+        let sell_taker_prob = if fast_move {
+            0.54
+        } else if is_urgent_sell {
+            0.40
+        } else {
+            0.34
+        };
         if decision.executable_delta_shares > 0 {
-            if is_momentum_buy || tier < 0.32 {
+            if is_momentum_buy || tier < buy_taker_prob {
                 stock
                     .best_ask
                     .unwrap_or_else(|| Money::from_cents(last.saturating_add(1)))
                     .min(stock.max_buy_price)
                     .max(Money::from_cents(1))
-            } else if tier < 0.74 {
+            } else if tier < 0.90 {
                 let anchor = stock.best_bid.map_or(last, |b| b.cents());
-                let ticks = (spread_u * 11.0).floor() as i64;
+                let ticks = (spread_u * 7.0).floor() as i64;
                 Money::from_cents(anchor.saturating_sub(ticks))
                     .clamp(stock.min_sell_price, stock.max_buy_price)
                     .max(Money::from_cents(1))
             } else {
                 let anchor = stock.best_bid.map_or(last, |b| b.cents());
-                let floor = stock.min_sell_price.cents().max(1);
-                let span = anchor.saturating_sub(floor);
-                let drop = ((span as f64) * (0.08 + 0.92 * spread_u * spread_u)).round() as i64;
-                Money::from_cents(anchor.saturating_sub(drop))
+                let ticks = 7 + (spread_u * spread_u * 20.0).round() as i64;
+                Money::from_cents(anchor.saturating_sub(ticks))
                     .clamp(stock.min_sell_price, stock.max_buy_price)
                     .max(Money::from_cents(1))
             }
-        } else if (is_urgent_sell && tier < 0.35) || (!is_urgent_sell && tier < 0.30) {
+        } else if tier < sell_taker_prob {
             if ctx.bid_depth_shares == 0 {
-                // 买盘为空时不再往跌停价砸单，转为挂在现价上方 1~5 ticks 等待买盘恢复。
-                let ticks = 1 + (spread_u * 5.0).floor() as i64;
+                // 买盘为空时不再往跌停价砸单，转为挂在现价上方 1~4 ticks 等待买盘恢复。
+                let ticks = 1 + (spread_u * 4.0).floor() as i64;
                 Money::from_cents(last.saturating_add(ticks))
                     .clamp(stock.min_sell_price, stock.daily_upper_limit)
                     .max(Money::from_cents(1))
@@ -392,18 +406,16 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                     .clamp(stock.min_sell_price, stock.daily_upper_limit)
                     .max(Money::from_cents(1))
             }
-        } else if tier < 0.74 {
+        } else if tier < 0.90 {
             let anchor = stock.best_ask.map_or(last, |a| a.cents());
-            let ticks = (spread_u * 11.0).floor() as i64;
+            let ticks = (spread_u * 7.0).floor() as i64;
             Money::from_cents(anchor.saturating_add(ticks))
                 .clamp(stock.min_sell_price, stock.daily_upper_limit)
                 .max(Money::from_cents(1))
         } else {
             let anchor = stock.best_ask.map_or(last, |a| a.cents());
-            let ceil = stock.daily_upper_limit.cents();
-            let span = ceil.saturating_sub(anchor);
-            let lift = ((span as f64) * (0.08 + 0.92 * spread_u * spread_u)).round() as i64;
-            Money::from_cents(anchor.saturating_add(lift))
+            let ticks = 7 + (spread_u * spread_u * 20.0).round() as i64;
+            Money::from_cents(anchor.saturating_add(ticks))
                 .clamp(stock.min_sell_price, stock.daily_upper_limit)
                 .max(Money::from_cents(1))
         }

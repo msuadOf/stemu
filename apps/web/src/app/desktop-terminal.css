@@ -175,16 +175,20 @@
 
 .desktop-terminal .shared-kline-host, .desktop-terminal .shared-intraday-host { height: 100%; }
 
-/* 同屏交易保持非模态：上方继续看盘，底部共用原委托和查询面板。 */
-.terminal-trading-region { display: flex; flex-direction: column; flex: 0 0 240px; min-height: 0; border-top: 1px solid var(--border); background: var(--card-bg); }
+/* 同屏交易保持非模态：上方继续看盘，中间支持鼠标拖拽调整上下比例，底部共用原委托和查询面板。 */
+.terminal-dock-resizer { flex: 0 0 6px; cursor: ns-resize; background: var(--surface-subtle); border-top: 1px solid var(--border); position: relative; transition: background 0.12s ease; }
+.terminal-dock-resizer::after { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 36px; height: 2px; border-radius: 2px; background: var(--muted); opacity: 0.45; }
+.terminal-dock-resizer:hover, .terminal-dock-resizer:active { background: var(--surface-hover); }
+.terminal-dock-resizer:hover::after, .terminal-dock-resizer:active::after { opacity: 0.9; background: var(--accent); }
+.terminal-trading-region { display: flex; flex-direction: column; flex: 0 0 320px; min-height: 180px; border-top: 1px solid var(--border); background: var(--card-bg); }
 .terminal-trading-region[hidden] { display: none; }
 .terminal-trading-region[data-expanded="full"] { flex: 1; }
-.terminal-dockbar { display: flex; align-items: center; gap: 18px; flex: none; min-height: 34px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--surface-subtle); }
+.terminal-dockbar { display: flex; align-items: center; gap: 18px; flex: none; min-height: 30px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--surface-subtle); }
 .terminal-dockbar .terminal-ledger-tabs { border: 0; gap: 8px; }
-.terminal-dock-close { margin-left: auto; border: 0; background: transparent; color: var(--muted); padding: 6px; }
-.terminal-dock-content { display: grid; grid-template-columns: minmax(350px, 440px) minmax(0, 1fr); flex: 1; min-height: 0; }
-.terminal-dock-content .terminal-slot-section-order { border-right: 1px solid var(--border); }
-.terminal-dock-content .terminal-slot > .panel { padding: 8px 12px; }
+.terminal-dock-close { margin-left: auto; border: 0; background: transparent; color: var(--muted); padding: 4px 6px; }
+.terminal-dock-content { display: grid; grid-template-columns: minmax(480px, 58%) minmax(0, 1fr); flex: 1; min-height: 0; }
+.terminal-dock-content .terminal-slot-section-order { border-right: 1px solid var(--border); overflow: auto; }
+.terminal-dock-content .terminal-slot > .panel { padding: 6px 10px; }
 .terminal-trading-region[data-expanded="dock"] .order-panel > .panel-title { display: none; }
 .terminal-trading-region[data-expanded="dock"] .order-entry { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; flex: none; }
 .terminal-trading-region[data-expanded="dock"] .order-entry .field { display: flex; flex-direction: column; align-items: stretch; gap: 2px; margin: 0; }
