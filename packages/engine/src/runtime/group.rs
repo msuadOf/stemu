@@ -6563,6 +6563,31 @@ pub(crate) fn group_main(
                 state.external_pending.extend(ops);
                 state.external_cancels.extend(cancels);
             }
+            GroupIn::ApplyEtfInKindTransfer { local, transfers } => {
+                if let Some(acct_arc) = state.accounts.get_mut(local as usize) {
+                    let acct = std::sync::Arc::make_mut(acct_arc);
+                    for (stock, qty_delta, cost_delta) in transfers {
+                        let idx = stock as usize;
+                        if idx >= acct.shares.len() {
+                            continue;
+                        }
+                        if qty_delta < 0 {
+                            let deduct = (-qty_delta) as u32;
+                            acct.shares[idx] = acct.shares[idx].saturating_sub(deduct);
+                            acct.frozen_today[idx] = acct.frozen_today[idx].min(acct.shares[idx]);
+                            let cost_out = (-cost_delta).max(0);
+                            acct.invested_cents[idx] =
+                                acct.invested_cents[idx].saturating_sub(cost_out);
+                        } else if qty_delta > 0 {
+                            let credit = qty_delta as u32;
+                            acct.shares[idx] = acct.shares[idx].saturating_add(credit);
+                            acct.invested_cents[idx] =
+                                acct.invested_cents[idx].saturating_add(cost_delta.max(0));
+                            acct.ever_held[idx] = true;
+                        }
+                    }
+                }
+            }
             GroupIn::InformationDelivery {
                 now,
                 clock,

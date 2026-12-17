@@ -1862,7 +1862,7 @@ pub fn resolve_new_game_setup_for(
             etf_code: etf_code.clone(),
             constituents,
             half_spread_bp: 10,
-            quote_order_qty: 20_000,
+            quote_order_qty: 500_000,
             inventory_skew_bp: 25,
             market_maker_initial_cash: Money::from_cents(1_000_000_000_000),
             market_maker_initial_etf_shares: 200_000_000,

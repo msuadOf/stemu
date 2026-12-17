@@ -307,13 +307,25 @@ impl EtfCustodyVault {
         account: &Account,
         stock_ids: &BTreeMap<StockCode, StockId>,
     ) -> u32 {
+        self.max_creatable_baskets_excluding_reserved(account, stock_ids, &BTreeMap::new())
+    }
+
+    /// 查询某账户扣除在途卖单余量后，当前自由成份股最多可申购多少个完整篮子。
+    pub fn max_creatable_baskets_excluding_reserved(
+        &self,
+        account: &Account,
+        stock_ids: &BTreeMap<StockCode, StockId>,
+        reserved_sell: &BTreeMap<StockId, u32>,
+    ) -> u32 {
         let mut max_baskets = u32::MAX;
         for comp in &self.pcf {
             let Some(&sid) = stock_ids.get(&comp.code) else {
                 return 0;
             };
             let held = account.position(&sid).map(|p| p.qty()).unwrap_or(0);
-            max_baskets = max_baskets.min(held / comp.shares_per_basket);
+            let reserved = reserved_sell.get(&sid).copied().unwrap_or(0);
+            let free = held.saturating_sub(reserved);
+            max_baskets = max_baskets.min(free / comp.shares_per_basket);
         }
         if max_baskets == u32::MAX {
             0
@@ -331,6 +343,18 @@ impl EtfCustodyVault {
         num_baskets: u32,
         stock_ids: &BTreeMap<StockCode, StockId>,
     ) -> Result<u32, CustodyError> {
+        self.create_baskets_with_transfers(account, num_baskets, stock_ids)
+            .map(|(minted, _)| minted)
+    }
+
+    /// 与 `create_baskets` 相同，同时返回精确的 `(StockId, qty_delta, cost_delta_cents)` 划转明细，
+    /// 供运行时驱动器同步至组内权威账户。
+    pub fn create_baskets_with_transfers(
+        &mut self,
+        account: &mut Account,
+        num_baskets: u32,
+        stock_ids: &BTreeMap<StockCode, StockId>,
+    ) -> Result<(u32, Vec<(StockId, i64, i64)>), CustodyError> {
         if num_baskets == 0 {
             return Err(CustodyError::ZeroBaskets);
         }
@@ -372,17 +396,20 @@ impl EtfCustodyVault {
 
         // 2. 原子划转：扣成份股 -> 锁仓 -> 铸造 ETF
         let mut total_cost_cents: i64 = 0;
+        let mut transfers = Vec::with_capacity(plan.len() + 1);
         for (code, sid, need, next_locked) in plan {
             let cost = account.in_kind_deduct(sid, need)?;
             total_cost_cents = total_cost_cents.saturating_add(cost);
             self.locked_constituents.insert(code, next_locked);
+            transfers.push((sid, -i64::from(need), -cost));
         }
         account.in_kind_credit(etf_sid, mint_qty, total_cost_cents)?;
+        transfers.push((etf_sid, i64::from(mint_qty), total_cost_cents));
         self.issued_shares = next_issued;
         self.total_created_baskets = self
             .total_created_baskets
             .saturating_add(num_baskets as u64);
-        Ok(mint_qty)
+        Ok((mint_qty, transfers))
     }
 
     /// 一级市场原子实物赎回（Redemption）：扣减账户 ETF → 托管专户注销 → 释放成份股给账户。
@@ -395,6 +422,19 @@ impl EtfCustodyVault {
         stock_ids: &BTreeMap<StockCode, StockId>,
         current_prices: &BTreeMap<StockCode, Money>,
     ) -> Result<u32, CustodyError> {
+        self.redeem_baskets_with_transfers(account, num_baskets, stock_ids, current_prices)
+            .map(|(burned, _)| burned)
+    }
+
+    /// 与 `redeem_baskets` 相同，同时返回精确的 `(StockId, qty_delta, cost_delta_cents)` 划转明细，
+    /// 供运行时驱动器同步至组内权威账户。
+    pub fn redeem_baskets_with_transfers(
+        &mut self,
+        account: &mut Account,
+        num_baskets: u32,
+        stock_ids: &BTreeMap<StockCode, StockId>,
+        current_prices: &BTreeMap<StockCode, Money>,
+    ) -> Result<(u32, Vec<(StockId, i64, i64)>), CustodyError> {
         if num_baskets == 0 {
             return Err(CustodyError::ZeroBaskets);
         }
@@ -454,6 +494,8 @@ impl EtfCustodyVault {
         // 2. 原子划转：注销 ETF -> 释放成份股
         let etf_cost = account.in_kind_deduct(etf_sid, burn_qty)?;
         self.issued_shares -= burn_qty;
+        let mut transfers = Vec::with_capacity(release_plan.len() + 1);
+        transfers.push((etf_sid, -i64::from(burn_qty), -etf_cost));
         let mut remaining_cost = etf_cost;
         let last_idx = release_plan.len().saturating_sub(1);
         for (idx, (code, sid, release, next_locked, val)) in release_plan.into_iter().enumerate() {
@@ -466,11 +508,12 @@ impl EtfCustodyVault {
             };
             self.locked_constituents.insert(code, next_locked);
             account.in_kind_credit(sid, release, alloc_cost)?;
+            transfers.push((sid, i64::from(release), alloc_cost));
         }
         self.total_redeemed_baskets = self
             .total_redeemed_baskets
             .saturating_add(num_baskets as u64);
-        Ok(burn_qty)
+        Ok((burn_qty, transfers))
     }
 }
 

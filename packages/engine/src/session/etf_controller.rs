@@ -12,8 +12,9 @@ use crate::account::{AccountKind, StockCode};
 use crate::etf::market_maker::ConstituentHedgeSnap;
 use crate::etf::{
     calculate_iopv, calculate_pcf_iopv, calculate_premium_bp, compute_hedge_intents,
-    compute_market_maker_quotes, evaluate_stabilization_step, CustodyError, EtfCustodyVault,
-    EtfMarketView, IopvConstituentInput, StabilizationFundView, StabilizationObservation,
+    compute_market_maker_quotes_with_book, compute_pcf_arbitrage_intents,
+    evaluate_stabilization_step, ConstituentPcfSnap, CustodyError, EtfCustodyVault, EtfMarketView,
+    IopvConstituentInput, StabilizationFundView, StabilizationObservation, ARB_TRIGGER_BP,
 };
 use crate::money::Money;
 use crate::orderbook::{AccountId, OrderId, Side};
@@ -22,6 +23,37 @@ use crate::stock::StockId;
 use crate::strategy::{Intent, LimitPrice};
 
 use super::{GameSession, ReceiptBearingIntent, TradingPhase};
+
+/// 按现行大 A 交易所单笔限价申报上限（主板/ETF 100 万股、创业板 30 万股）将大额套利单拆分为合规子单。
+fn push_chunked_limit_orders(
+    out: &mut Vec<ReceiptBearingIntent>,
+    owner: AccountId,
+    code: StockId,
+    side: Side,
+    price: Money,
+    total_qty: u32,
+    lot_size: u32,
+    max_single_qty: u32,
+) {
+    let lot = lot_size.max(1);
+    let max_chunk = ((max_single_qty.max(lot)) / lot) * lot;
+    let mut remaining = (total_qty / lot) * lot;
+    while remaining >= lot {
+        let chunk = remaining.min(max_chunk);
+        out.push(ReceiptBearingIntent {
+            owner,
+            intent: Intent::PlaceLimit {
+                code,
+                side,
+                price: LimitPrice::Fixed(price),
+                qty: chunk,
+            },
+            account_ordinal: 0,
+            stock_ordinal: 0,
+        });
+        remaining -= chunk;
+    }
+}
 
 impl GameSession {
     /// 查找指定专户种类对应的唯一 AccountId（若本局未启用返回 None）。
@@ -232,10 +264,10 @@ impl GameSession {
         (etf_view, stab_view)
     }
 
-    /// 每 tick 市场步进前，为 ETF 做市商和平准基金生成经 `ExternalPlan` 注入的限价/撤单意图。
+    /// 每 tick 市场步进前，为 ETF 做市商执行盘中实时实物申赎，并为做市商与平准基金生成经 `ExternalPlan` 注入的限价/撤单意图。
     pub(super) fn prepare_etf_and_stabilization_intents(
         &mut self,
-        driver: &RuntimeDriver,
+        driver: &mut RuntimeDriver,
     ) -> Vec<ReceiptBearingIntent> {
         let Some(etf_cfg) = self.state.setup.etf_market.clone() else {
             return Vec::new();
@@ -259,7 +291,7 @@ impl GameSession {
             return Vec::new();
         };
 
-        let views = driver.world_public_views();
+        let views = driver.world_public_views().to_vec();
         let Some(etf_pub) = views.get(etf_id.0 as usize) else {
             return Vec::new();
         };
@@ -267,8 +299,8 @@ impl GameSession {
         // 1. 计算实时 IOPV（优先按真实 PCF 物理篮子精确计算）
         let mut iopv_inputs = Vec::with_capacity(etf_cfg.constituents.len());
         let mut pcf_prices = BTreeMap::new();
-        let mut hedge_snaps = Vec::with_capacity(etf_cfg.constituents.len());
-        let mm_id = self.special_account_id(AccountKind::EtfMarketMaker);
+        let mut stock_ids: BTreeMap<StockCode, StockId> = BTreeMap::new();
+        stock_ids.insert(etf_cfg.etf_code.clone(), etf_id);
 
         for item in &etf_cfg.constituents {
             let Some(cid) = self.state.stocks.id(&item.code.0) else {
@@ -286,23 +318,12 @@ impl GameSession {
                 cpub.last_close.max(1)
             };
             let cur_money = Money::from_cents(price_cents);
+            stock_ids.insert(item.code.clone(), cid);
             pcf_prices.insert(item.code.clone(), cur_money);
             iopv_inputs.push(IopvConstituentInput {
                 weight_bp: item.weight_bp,
                 base_price: cspec.initial_price,
                 current_price: cur_money,
-            });
-            let mm_sellable_comp = mm_id
-                .and_then(|id| self.state.accounts.get(&id))
-                .and_then(|acc| acc.position(&cid))
-                .map_or(0, |p| p.sellable());
-            hedge_snaps.push(ConstituentHedgeSnap {
-                code: item.code.clone(),
-                weight_bp: item.weight_bp,
-                last_price: cur_money,
-                lower_limit: Money::from_cents(cpub.daily_lower_limit.max(1)),
-                upper_limit: Money::from_cents(cpub.daily_upper_limit.max(1)),
-                sellable_shares: mm_sellable_comp,
             });
         }
 
@@ -319,19 +340,161 @@ impl GameSession {
             v
         };
         let lot_size = self.state.setup.config.lot_size;
+        let etf_max_order_qty = etf_spec.category.max_order_qty(false);
         let etf_lower = Money::from_cents(etf_pub.daily_lower_limit.max(1));
         let etf_upper = Money::from_cents(etf_pub.daily_upper_limit.max(1));
+        let etf_best_bid = etf_pub.best_bid.filter(|&p| p > 0).map(Money::from_cents);
+        let etf_best_ask = etf_pub.best_ask.filter(|&p| p > 0).map(Money::from_cents);
+
+        let iopv_cents = i128::from(iopv.cents().max(1));
+        let bid_premium_bp: i32 = etf_best_bid
+            .map(|b| {
+                let diff = i128::from(b.cents()) - iopv_cents;
+                if diff > 0 {
+                    ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
+                } else {
+                    0
+                }
+            })
+            .unwrap_or(0);
+        let ask_discount_bp: i32 = etf_best_ask
+            .map(|a| {
+                let diff = iopv_cents - i128::from(a.cents());
+                if diff > 0 {
+                    ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
+                } else {
+                    0
+                }
+            })
+            .unwrap_or(0);
+
+        let mm_id = self.special_account_id(AccountKind::EtfMarketMaker);
         let mut out = Vec::new();
 
-        // 2. ETF 做市商双边报价与成份股联动对冲
+        // 2. 统计做市商在全部股票上的在途挂单占用（防止盘中申赎与挂单冲突或重复占用资金）
+        let mut mm_reserved_sell: BTreeMap<StockId, u32> = BTreeMap::new();
+        let mut mm_reserved_buy_cents: i128 = 0;
+        if let Some(mm_account_id) = mm_id {
+            for (&sid, mirror) in &self.state.desk_book_mirror {
+                for &(owner, side, price, qty, _, _, _) in &mirror.orders {
+                    if owner == mm_account_id {
+                        match side {
+                            Side::Sell => {
+                                *mm_reserved_sell.entry(sid).or_insert(0) += qty;
+                            }
+                            Side::Buy => {
+                                let est = i128::from(price.cents().max(0)) * i128::from(qty) * 1005
+                                    / 1000
+                                    + i128::from(qty);
+                                mm_reserved_buy_cents += est;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. 连续竞价期：做市商一级市场盘中实时实物申购/赎回（严格原子且同步至 RuntimeDriver）
+        if matches!(phase, TradingPhase::Continuous) {
+            if let (Some(mm_account_id), Some(target_inv)) = (
+                mm_id,
+                self.state
+                    .etf_market_maker
+                    .as_ref()
+                    .map(|m| m.target_inventory),
+            ) {
+                // 3a. 盘中实时申购：买齐完整 PCF 篮子成份股即铸造 T+0 可卖 ETF 份额
+                let creatable = match (
+                    self.state.etf_custody.as_ref(),
+                    self.state.accounts.get(&mm_account_id),
+                ) {
+                    (Some(vault), Some(acc)) => {
+                        let mm_etf_qty = acc.position(&etf_id).map_or(0, |p| p.qty());
+                        if bid_premium_bp > 0 || mm_etf_qty < target_inv {
+                            vault.max_creatable_baskets_excluding_reserved(
+                                acc,
+                                &stock_ids,
+                                &mm_reserved_sell,
+                            )
+                        } else {
+                            0
+                        }
+                    }
+                    _ => 0,
+                };
+                if creatable > 0 {
+                    if let (Some(vault), Some(acc)) = (
+                        self.state.etf_custody.as_mut(),
+                        self.state.accounts.get_mut(&mm_account_id),
+                    ) {
+                        if let Ok((_, transfers)) =
+                            vault.create_baskets_with_transfers(acc, creatable, &stock_ids)
+                        {
+                            driver
+                                .apply_etf_in_kind_transfer(mm_account_id, &transfers)
+                                .expect("做市商专户必须已注册在 RuntimeDriver 名册中");
+                        }
+                    }
+                }
+
+                // 3b. 盘中实时赎回：显著折价套利或 ETF 库存显著超额时，即时赎回释放 T+0 可卖成份股
+                let redeemable = match (
+                    self.state.etf_custody.as_ref(),
+                    self.state.accounts.get(&mm_account_id),
+                ) {
+                    (Some(vault), Some(acc)) => {
+                        let mm_etf_qty = acc.position(&etf_id).map_or(0, |p| p.qty());
+                        let reserved_etf = mm_reserved_sell.get(&etf_id).copied().unwrap_or(0);
+                        let free_etf = mm_etf_qty.saturating_sub(reserved_etf);
+                        if vault.basket_unit_shares == 0 {
+                            0
+                        } else if ask_discount_bp >= ARB_TRIGGER_BP {
+                            // 折价套利时仅保留基础报价底仓，其余整篮子全部赎回成份股砸盘传导卖压
+                            let keep = etf_cfg.quote_order_qty.max(lot_size);
+                            (free_etf.saturating_sub(keep) / vault.basket_unit_shares)
+                                .min(vault.issued_baskets())
+                        } else if free_etf >= target_inv.saturating_add(vault.basket_unit_shares) {
+                            let excess = free_etf.saturating_sub(target_inv);
+                            (excess / vault.basket_unit_shares).min(vault.issued_baskets())
+                        } else {
+                            0
+                        }
+                    }
+                    _ => 0,
+                };
+                if redeemable > 0 {
+                    if let (Some(vault), Some(acc)) = (
+                        self.state.etf_custody.as_mut(),
+                        self.state.accounts.get_mut(&mm_account_id),
+                    ) {
+                        if let Ok((_, transfers)) = vault.redeem_baskets_with_transfers(
+                            acc,
+                            redeemable,
+                            &stock_ids,
+                            &pcf_prices,
+                        ) {
+                            driver
+                                .apply_etf_in_kind_transfer(mm_account_id, &transfers)
+                                .expect("做市商专户必须已注册在 RuntimeDriver 名册中");
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. ETF 做市商双边报价（含折溢价套利放量）与成份股 PCF 精确双向套利对冲
         if let (Some(mm_account_id), Some(mm_state)) = (mm_id, self.state.etf_market_maker.as_mut())
         {
             if let Some(mm_acc) = self.state.accounts.get(&mm_account_id) {
-                let mm_cash = mm_acc.cash();
+                let raw_cash_cents = i128::from(mm_acc.cash().cents());
+                let free_cash_cents = (raw_cash_cents - mm_reserved_buy_cents).max(0);
+                let mm_free_cash =
+                    Money::from_cents(free_cash_cents.min(i128::from(i64::MAX)) as i64);
+
                 let mm_pos = mm_acc.position(&etf_id);
                 let mm_qty = mm_pos.map_or(0, |p| p.qty());
-                // 做市商在宽基 ETF 上按显式登记简化支持日内回转（使用总持仓而非仅 sellable），
-                // 扣除已在途卖单余量防止超卖。
+                let mm_sellable_etf = mm_pos.map_or(0, |p| p.sellable());
+
                 let active_mm_orders: Vec<(OrderId, Side, Money, u32)> = self
                     .state
                     .desk_book_mirror
@@ -347,39 +510,75 @@ impl GameSession {
                             .collect()
                     })
                     .unwrap_or_default();
-                let reserved_sell: u32 = active_mm_orders
+                let reserved_sell_etf: u32 = active_mm_orders
                     .iter()
                     .filter(|(_, side, _, _)| *side == Side::Sell)
                     .map(|(_, _, _, qty)| *qty)
                     .sum();
-                let available_sell_etf = mm_qty.saturating_sub(reserved_sell);
+                let active_bid_qty: u32 = active_mm_orders
+                    .iter()
+                    .filter(|(_, side, _, _)| *side == Side::Buy)
+                    .map(|(_, _, _, qty)| *qty)
+                    .sum();
+                let available_sell_etf = mm_sellable_etf.saturating_sub(reserved_sell_etf);
 
-                let plan = compute_market_maker_quotes(
+                // 统计 ETF 盘口上所有非做市商的可套利买盘深度（买价 > IOPV）与可套利卖盘深度（卖价 < IOPV）
+                let (arb_bid_depth, arb_ask_depth) = self
+                    .state
+                    .desk_book_mirror
+                    .get(&etf_id)
+                    .map(|mirror| {
+                        let mut bid_sum: u64 = 0;
+                        let mut ask_sum: u64 = 0;
+                        for &(owner, side, price, qty, _, _, _) in &mirror.orders {
+                            if owner == mm_account_id {
+                                continue;
+                            }
+                            if side == Side::Buy && price.cents() > iopv.cents() {
+                                bid_sum = bid_sum.saturating_add(u64::from(qty));
+                            } else if side == Side::Sell && price.cents() < iopv.cents() {
+                                ask_sum = ask_sum.saturating_add(u64::from(qty));
+                            }
+                        }
+                        (
+                            bid_sum.min(u64::from(u32::MAX)) as u32,
+                            ask_sum.min(u64::from(u32::MAX)) as u32,
+                        )
+                    })
+                    .unwrap_or((0, 0));
+
+                let plan = compute_market_maker_quotes_with_book(
                     &etf_cfg,
                     mm_state.target_inventory,
                     iopv,
                     mm_qty,
                     available_sell_etf,
-                    mm_cash,
+                    mm_free_cash,
                     etf_lower,
                     etf_upper,
+                    etf_best_bid,
+                    etf_best_ask,
+                    arb_bid_depth,
+                    arb_ask_depth,
                     lot_size,
                 );
 
                 let target_bid_price = plan.bid.map(|(p, _)| p);
                 let target_ask_price = plan.ask.map(|(p, _)| p);
-                let has_bid_resting = active_mm_orders
-                    .iter()
-                    .any(|(_, side, _, _)| *side == Side::Buy);
-                let has_ask_resting = active_mm_orders
-                    .iter()
-                    .any(|(_, side, _, _)| *side == Side::Sell);
+                let target_bid_qty = plan.bid.map_or(0, |(_, q)| q);
+                let target_ask_qty = plan.ask.map_or(0, |(_, q)| q);
+                let has_bid_resting = active_bid_qty > 0;
+                let has_ask_resting = reserved_sell_etf > 0;
 
+                // 盘口价差变化、某边被打空、或套利放量需要显著增大挂单量时立即撤旧重挂
                 let quote_stale = mm_state.last_bid_price != target_bid_price
                     || mm_state.last_ask_price != target_ask_price
                     || (target_bid_price.is_some() && !has_bid_resting)
-                    || (target_ask_price.is_some() && !has_ask_resting);
+                    || (target_ask_price.is_some() && !has_ask_resting)
+                    || (target_ask_qty > 0 && reserved_sell_etf < target_ask_qty / 2)
+                    || (target_bid_qty > 0 && active_bid_qty < target_bid_qty / 2);
 
+                let mut cash_after_etf_quote = free_cash_cents;
                 if quote_stale {
                     // 连续竞价阶段先撤销过时的旧做市单再重挂（开盘集合竞价仅首次挂单，避免频繁撤挂）。
                     if matches!(phase, TradingPhase::Continuous) {
@@ -397,32 +596,83 @@ impl GameSession {
                     }
                     if !has_bid_resting || matches!(phase, TradingPhase::Continuous) {
                         if let Some((bid_price, bid_qty)) = plan.bid {
-                            out.push(ReceiptBearingIntent {
-                                owner: mm_account_id,
-                                intent: Intent::PlaceLimit {
-                                    code: etf_id,
-                                    side: Side::Buy,
-                                    price: LimitPrice::Fixed(bid_price),
-                                    qty: bid_qty,
-                                },
-                                account_ordinal: 0,
-                                stock_ordinal: 0,
-                            });
+                            let est_cost = i128::from(bid_price.cents()) * i128::from(bid_qty)
+                                * 1005
+                                / 1000
+                                + i128::from(bid_qty);
+                            cash_after_etf_quote = cash_after_etf_quote.saturating_sub(est_cost);
+                            push_chunked_limit_orders(
+                                &mut out,
+                                mm_account_id,
+                                etf_id,
+                                Side::Buy,
+                                bid_price,
+                                bid_qty,
+                                lot_size,
+                                etf_max_order_qty,
+                            );
+                            // 连续竞价期在外侧 1 分处加挂二档 2x 厚度护城河买单，防止散户/游资常规单打穿盘口扎针
+                            if matches!(phase, TradingPhase::Continuous)
+                                && bid_price.cents() > etf_lower.cents()
+                            {
+                                let bid2_price = Money::from_cents(bid_price.cents() - 1);
+                                let bid2_target = etf_cfg.quote_order_qty.saturating_mul(2);
+                                let unit2 = i128::from(bid2_price.cents()) * 1005 / 1000 + 1;
+                                let max_aff2 = (cash_after_etf_quote.max(0) / unit2)
+                                    .min(i128::from(u32::MAX))
+                                    as u32;
+                                let bid2_qty = (bid2_target.min(max_aff2) / lot_size) * lot_size;
+                                if bid2_qty >= lot_size {
+                                    cash_after_etf_quote = cash_after_etf_quote
+                                        .saturating_sub(i128::from(bid2_qty) * unit2);
+                                    push_chunked_limit_orders(
+                                        &mut out,
+                                        mm_account_id,
+                                        etf_id,
+                                        Side::Buy,
+                                        bid2_price,
+                                        bid2_qty,
+                                        lot_size,
+                                        etf_max_order_qty,
+                                    );
+                                }
+                            }
                         }
                     }
                     if !has_ask_resting || matches!(phase, TradingPhase::Continuous) {
                         if let Some((ask_price, ask_qty)) = plan.ask {
-                            out.push(ReceiptBearingIntent {
-                                owner: mm_account_id,
-                                intent: Intent::PlaceLimit {
-                                    code: etf_id,
-                                    side: Side::Sell,
-                                    price: LimitPrice::Fixed(ask_price),
-                                    qty: ask_qty,
-                                },
-                                account_ordinal: 0,
-                                stock_ordinal: 0,
-                            });
+                            push_chunked_limit_orders(
+                                &mut out,
+                                mm_account_id,
+                                etf_id,
+                                Side::Sell,
+                                ask_price,
+                                ask_qty,
+                                lot_size,
+                                etf_max_order_qty,
+                            );
+                            // 连续竞价期在外侧 1 分处加挂二档 2x 厚度护城河卖单，防止情绪追高轻易拉飞脱离 IOPV
+                            if matches!(phase, TradingPhase::Continuous)
+                                && ask_price.cents() < etf_upper.cents()
+                            {
+                                let ask2_price = Money::from_cents(ask_price.cents() + 1);
+                                let remain_sell = available_sell_etf.saturating_sub(ask_qty);
+                                let ask2_target = etf_cfg.quote_order_qty.saturating_mul(2);
+                                let ask2_qty =
+                                    (ask2_target.min(remain_sell) / lot_size) * lot_size;
+                                if ask2_qty >= lot_size {
+                                    push_chunked_limit_orders(
+                                        &mut out,
+                                        mm_account_id,
+                                        etf_id,
+                                        Side::Sell,
+                                        ask2_price,
+                                        ask2_qty,
+                                        lot_size,
+                                        etf_max_order_qty,
+                                    );
+                                }
+                            }
                         }
                     }
                     mm_state.last_quoted_iopv = Some(iopv);
@@ -430,37 +680,179 @@ impl GameSession {
                     mm_state.last_ask_price = target_ask_price;
                 }
 
-                // 成份股联动对冲（仅连续竞价且冷却归零）
-                if matches!(phase, TradingPhase::Continuous) {
-                    if mm_state.hedge_cooldown_ticks > 0 {
+                // 成份股 PCF 精确双向套利对冲（连续竞价期：存在显著折溢价时无冷却立即触发）
+                if matches!(phase, TradingPhase::Continuous) && etf_cfg.hedging_enabled {
+                    let urgent_arb =
+                        bid_premium_bp >= ARB_TRIGGER_BP || ask_discount_bp >= ARB_TRIGGER_BP;
+                    if !urgent_arb && mm_state.hedge_cooldown_ticks > 0 {
                         mm_state.hedge_cooldown_ticks -= 1;
-                    } else if etf_cfg.hedging_enabled {
-                        let hedges = compute_hedge_intents(
-                            &etf_cfg,
-                            mm_state.target_inventory,
-                            mm_qty,
-                            iopv,
-                            mm_cash,
-                            &hedge_snaps,
-                            lot_size,
+                    } else {
+                        let cash_for_hedge = Money::from_cents(
+                            cash_after_etf_quote.clamp(0, i128::from(i64::MAX)) as i64,
                         );
-                        if !hedges.is_empty() {
-                            // 冷却按交易日 tick 数缩放：默认 1 秒/tick 冷却 15 tick，1 分钟/tick 冷却 1 tick
-                            let cd = ((self.state.setup.ticks_per_day / 1000).max(1)) as u32;
-                            mm_state.hedge_cooldown_ticks = cd;
-                            for hedge in hedges {
-                                if let Some(cid) = self.state.stocks.id(&hedge.code.0) {
-                                    out.push(ReceiptBearingIntent {
-                                        owner: mm_account_id,
-                                        intent: Intent::PlaceLimit {
-                                            code: cid,
-                                            side: hedge.side,
-                                            price: LimitPrice::Fixed(hedge.price),
-                                            qty: hedge.qty,
-                                        },
-                                        account_ordinal: 0,
-                                        stock_ordinal: 0,
+                        let hedges = if let Some(vault) = &self.state.etf_custody {
+                            let mut pcf_snaps = Vec::with_capacity(vault.pcf.len());
+                            for comp in &vault.pcf {
+                                let Some(&cid) = stock_ids.get(&comp.code) else {
+                                    continue;
+                                };
+                                let Some(cpub) = views.get(cid.0 as usize) else {
+                                    continue;
+                                };
+                                let px = if cpub.last_price > 0 {
+                                    Money::from_cents(cpub.last_price)
+                                } else {
+                                    Money::from_cents(cpub.last_close.max(1))
+                                };
+                                let pos = mm_acc.position(&cid);
+                                let held = pos.map_or(0, |p| p.qty());
+                                let reserved_c =
+                                    mm_reserved_sell.get(&cid).copied().unwrap_or(0);
+                                let sellable_c =
+                                    pos.map_or(0, |p| p.sellable()).saturating_sub(reserved_c);
+                                pcf_snaps.push(ConstituentPcfSnap {
+                                    code: comp.code.clone(),
+                                    shares_per_basket: comp.shares_per_basket,
+                                    last_price: px,
+                                    best_bid: cpub
+                                        .best_bid
+                                        .filter(|&p| p > 0)
+                                        .map(Money::from_cents),
+                                    best_ask: cpub
+                                        .best_ask
+                                        .filter(|&p| p > 0)
+                                        .map(Money::from_cents),
+                                    lower_limit: Money::from_cents(cpub.daily_lower_limit.max(1)),
+                                    upper_limit: Money::from_cents(cpub.daily_upper_limit.max(1)),
+                                    held_shares: held,
+                                    sellable_shares: sellable_c,
+                                });
+                            }
+                            compute_pcf_arbitrage_intents(
+                                &etf_cfg,
+                                mm_state.target_inventory,
+                                mm_qty,
+                                iopv,
+                                etf_best_bid,
+                                etf_best_ask,
+                                cash_for_hedge,
+                                vault.basket_unit_shares,
+                                &pcf_snaps,
+                                lot_size,
+                            )
+                        } else {
+                            let mut hedge_snaps = Vec::with_capacity(etf_cfg.constituents.len());
+                            for item in &etf_cfg.constituents {
+                                let Some(&cid) = stock_ids.get(&item.code) else {
+                                    continue;
+                                };
+                                let Some(cpub) = views.get(cid.0 as usize) else {
+                                    continue;
+                                };
+                                let px = if cpub.last_price > 0 {
+                                    Money::from_cents(cpub.last_price)
+                                } else {
+                                    Money::from_cents(cpub.last_close.max(1))
+                                };
+                                let reserved_c =
+                                    mm_reserved_sell.get(&cid).copied().unwrap_or(0);
+                                let sellable_c = mm_acc
+                                    .position(&cid)
+                                    .map_or(0, |p| p.sellable())
+                                    .saturating_sub(reserved_c);
+                                hedge_snaps.push(ConstituentHedgeSnap {
+                                    code: item.code.clone(),
+                                    weight_bp: item.weight_bp,
+                                    last_price: px,
+                                    lower_limit: Money::from_cents(cpub.daily_lower_limit.max(1)),
+                                    upper_limit: Money::from_cents(cpub.daily_upper_limit.max(1)),
+                                    sellable_shares: sellable_c,
+                                });
+                            }
+                            compute_hedge_intents(
+                                &etf_cfg,
+                                mm_state.target_inventory,
+                                mm_qty,
+                                iopv,
+                                cash_for_hedge,
+                                &hedge_snaps,
+                                lot_size,
+                            )
+                        };
+
+                        // 智能增量同步成份股对冲挂单：方向与价格已对齐的挂单直接保留（不“挂一拍撤一拍”），
+                        // 仅撤销方向或价格过时的挂单，并按各板块大 A 单笔上限拆单补足剩余量。
+                        let hedge_by_code: BTreeMap<&StockCode, &crate::etf::HedgeIntent> =
+                            hedges.iter().map(|h| (&h.code, h)).collect();
+                        let mut resting_aligned_qty: BTreeMap<StockId, u32> = BTreeMap::new();
+
+                        for item in &etf_cfg.constituents {
+                            let Some(&cid) = stock_ids.get(&item.code) else {
+                                continue;
+                            };
+                            let desired = hedge_by_code.get(&item.code).copied();
+                            if let Some(mirror) = self.state.desk_book_mirror.get(&cid) {
+                                for &(owner, side, price, qty, serial, _, _) in &mirror.orders {
+                                    if owner != mm_account_id {
+                                        continue;
+                                    }
+                                    let aligned = desired.is_some_and(|h| {
+                                        h.side == side && h.price == price
                                     });
+                                    if aligned {
+                                        *resting_aligned_qty.entry(cid).or_insert(0) += qty;
+                                    } else {
+                                        out.push(ReceiptBearingIntent {
+                                            owner: mm_account_id,
+                                            intent: Intent::Cancel {
+                                                code: cid,
+                                                id: OrderId(serial),
+                                            },
+                                            account_ordinal: 0,
+                                            stock_ordinal: 0,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+
+                        if !hedges.is_empty() {
+                            if !urgent_arb {
+                                let cd = ((self.state.setup.ticks_per_day / 1000).max(1)) as u32;
+                                mm_state.hedge_cooldown_ticks = cd;
+                            } else {
+                                mm_state.hedge_cooldown_ticks = 0;
+                            }
+                            for hedge in hedges {
+                                let Some(&cid) = stock_ids.get(&hedge.code) else {
+                                    continue;
+                                };
+                                let max_single_qty = self
+                                    .state
+                                    .setup
+                                    .stocks
+                                    .iter()
+                                    .find(|s| s.code == hedge.code)
+                                    .map_or(1_000_000, |s| s.category.max_order_qty(false));
+                                let already_resting =
+                                    resting_aligned_qty.get(&cid).copied().unwrap_or(0);
+                                let add_qty = if hedge.side == Side::Buy {
+                                    hedge.qty.saturating_sub(already_resting)
+                                } else {
+                                    // 卖单在 compute_pcf_arbitrage_intents 中已扣除 reserved_sell，故直接发增量
+                                    hedge.qty
+                                };
+                                if add_qty >= lot_size {
+                                    push_chunked_limit_orders(
+                                        &mut out,
+                                        mm_account_id,
+                                        cid,
+                                        hedge.side,
+                                        hedge.price,
+                                        add_qty,
+                                        lot_size,
+                                        max_single_qty,
+                                    );
                                 }
                             }
                         }
@@ -518,66 +910,16 @@ impl GameSession {
         out
     }
 
-    /// 日终结算：清空做市商盘口报价缓存，执行做市商一级市场实物申购/赎回闭环归拢，
-    /// 并更新平准基金 20 日 EMA 锚定均价与当日预算计数。
+    /// 日终结算：清空做市商盘口报价缓存，并更新平准基金 20 日 EMA 锚定均价与当日预算计数。
+    ///
+    /// 说明：做市商一级市场实物申购/赎回已在连续竞价期每拍实时执行并原子同步至 `RuntimeDriver`
+    /// 的组内权威账户，避免日终单边修改 `session.state.accounts` 造成跨日账户分歧。
     pub(super) fn on_etf_and_stabilization_day_end(&mut self) {
         if let Some(mm_state) = self.state.etf_market_maker.as_mut() {
             mm_state.last_quoted_iopv = None;
             mm_state.last_bid_price = None;
             mm_state.last_ask_price = None;
             mm_state.hedge_cooldown_ticks = 0;
-        }
-        // 日终静点自动执行做市商实物申购/赎回：凑齐完整 PCF 篮子即申购 ETF 补库存，超额 ETF 篮子即赎回成份股。
-        if let (Some(mm_id), Some(target_inv)) = (
-            self.special_account_id(AccountKind::EtfMarketMaker),
-            self.state
-                .etf_market_maker
-                .as_ref()
-                .map(|m| m.target_inventory),
-        ) {
-            let stock_ids: BTreeMap<StockCode, StockId> = self
-                .state
-                .setup
-                .stocks
-                .iter()
-                .filter_map(|s| {
-                    self.state
-                        .stocks
-                        .id(&s.code.0)
-                        .map(|id| (s.code.clone(), id))
-                })
-                .collect();
-            let creatable = match (
-                self.state.etf_custody.as_ref(),
-                self.state.accounts.get(&mm_id),
-            ) {
-                (Some(vault), Some(acc)) => vault.max_creatable_baskets(acc, &stock_ids),
-                _ => 0,
-            };
-            if creatable > 0 {
-                let _ = self.etf_create_baskets(mm_id, creatable);
-            }
-            let redeemable = match (
-                self.state.etf_custody.as_ref(),
-                self.state.accounts.get(&mm_id),
-            ) {
-                (Some(vault), Some(acc)) => {
-                    let etf_sid = stock_ids.get(&vault.etf_code);
-                    let etf_qty = etf_sid
-                        .and_then(|sid| acc.position(sid))
-                        .map_or(0, |p| p.qty());
-                    let excess = etf_qty.saturating_sub(target_inv);
-                    if vault.basket_unit_shares > 0 {
-                        (excess / vault.basket_unit_shares).min(vault.issued_baskets())
-                    } else {
-                        0
-                    }
-                }
-                _ => 0,
-            };
-            if redeemable > 0 {
-                let _ = self.etf_redeem_baskets(mm_id, redeemable);
-            }
         }
         let day_close = self
             .current_etf_iopv_from_markets()

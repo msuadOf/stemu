@@ -1061,6 +1061,13 @@ pub(crate) enum GroupIn {
         ops: Vec<super::decision::PendingOp>,
         cancels: Vec<(super::LocalIdx, super::StockIdx, u64)>,
     },
+    /// 一级市场 ETF 实物申购/赎回原子持仓划转（零现金变化；按 A 股 ETF 实时申赎规则，
+    /// 贷记份额当日可卖，扣减份额同步裁剪 `frozen_today <= shares`）。
+    ApplyEtfInKindTransfer {
+        local: super::LocalIdx,
+        /// `(stock, qty_delta, cost_delta_cents)`：负数扣减、正数贷记。
+        transfers: Vec<(super::StockIdx, i64, i64)>,
+    },
     /// 观察基读面（D3a-1：price_paths 上行——计划链端口径/测试面）。
     EchoObservations,
     /// 信念个人态读面（D3a-2b：构造投影同源校验/后续驱动面）。
