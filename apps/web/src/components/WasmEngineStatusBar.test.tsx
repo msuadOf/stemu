@@ -54,5 +54,21 @@ describe("WasmEngineStatusBar", () => {
     expect(errView.getByRole("alert").textContent).toContain("网络超时");
     fireEvent.click(errView.getByRole("button", { name: "重新下载" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const resumeErrView = render(
+      <WasmEngineStatusBar
+        onRetry={onRetry}
+        progressOverride={{
+          phase: "error",
+          receivedBytes: 4 * 1024 * 1024,
+          totalBytes: 16 * 1024 * 1024,
+          message: "下载停滞",
+        }}
+      />,
+    );
+    expect(resumeErrView.getByRole("alert").textContent).toContain("已缓存 4.0 MB");
+    fireEvent.click(resumeErrView.getByRole("button", { name: "断点续传" }));
+    expect(onRetry).toHaveBeenCalledTimes(2);
   });
 });
