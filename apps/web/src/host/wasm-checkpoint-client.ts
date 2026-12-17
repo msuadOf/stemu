@@ -1,7 +1,7 @@
 import type { HistoryPages } from "../save/quick-start.ts";
 import { loadHistory, readArchivedSlot, readReceiptPages } from "../save/worker-checkpoint-repository.ts";
 import type { DayEndSaveReference } from "../save/day-end-candidate.ts";
-import { CHECKPOINT_EXIT_BUDGET_MS, shutdownClock } from "./wasm-shutdown-budget.ts";
+import { CHECKPOINT_EXIT_BUDGET_MS, CHECKPOINT_READY_BUDGET_MS, shutdownClock } from "./wasm-shutdown-budget.ts";
 // 权威会话的独立归档连接；连接只发送小型控制信号，不传存档正文。
 import { browserWorkerEntry, cancelTimeout, scheduleTimeout, spawnModuleWorker, type TimeoutHandle } from "../../../../packages/libos/browser/browser-transport.ts";
 import type { FacadeSubstrate } from "./engine-supervisor.ts";
@@ -171,7 +171,7 @@ class CheckpointConnection {
 
   forceUnknownExitForVerification(): void { this.forceUnknownExit(); }
 
-  waitReady(): Promise<void> { return bounded(this.ready, "归档 Worker 未就绪"); }
+  waitReady(): Promise<void> { return bounded(this.ready, `归档 Worker 未就绪（超过 ${Math.round(CHECKPOINT_READY_BUDGET_MS / 1000)} 秒未响应）`, CHECKPOINT_READY_BUDGET_MS); }
 
   async waitStored(wanted: string | null | undefined): Promise<void> {
     if (this.failure !== null) throw this.failure;
