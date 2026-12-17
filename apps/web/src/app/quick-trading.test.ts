@@ -217,3 +217,48 @@ test("同秒拆单先发出整批，不等上一笔返回；失败只退回该�
   assert.match(trading.status("600101", "Buy"), /入队失败/);
   assert.equal(trading.busy("600101", "Buy"), false);
 });
+
+test("提交期间若 tick 已推进，submit 结束后立即释放过期买单预占，暂停状态下不会永久锁死可用资金", async () => {
+  const current = snapshot();
+  current.tick = 10;
+  current.accounts[0]!.cash = "1000000";
+  let resolveSubmit!: () => void;
+  const trading = new QuickTrading({
+    setup: () => DEFAULT_SETUP,
+    snapshot: () => current,
+    autoAllowed: () => true,
+    submit: () => new Promise<void>((resolve) => { resolveSubmit = resolve; }),
+  });
+  trading.edit("600101", "Buy", { priceText: "10.00", quantityText: "9" });
+  const submitting = trading.submit("600101", "Buy");
+  // 提交尚未返回时，行情已推进到下一 tick=11（advance 此时因 pending 跳过清理）
+  current.tick = 11;
+  await trading.advance(current);
+  // 提交返回后游戏保持暂停（tick 停留在 11 不再前进）
+  resolveSubmit();
+  await submitting;
+  // 过期预占（tick 10 < 11）必须已被立即清理，可用资金恢复完整 1000000
+  assert.equal(trading.availableCash(), "1000000");
+  assert.equal(trading.error("600101", "Buy"), null);
+});
+
+test("tick 回退（跨会话/读档）时自动重置游标并清理旧预占", async () => {
+  const current = snapshot();
+  current.tick = 50;
+  current.accounts[0]!.cash = "1000000";
+  const trading = new QuickTrading({
+    setup: () => DEFAULT_SETUP,
+    snapshot: () => current,
+    autoAllowed: () => true,
+    submit: async () => {},
+  });
+  await trading.advance(current);
+  trading.edit("600101", "Buy", { priceText: "10.00", quantityText: "9" });
+  await trading.submit("600101", "Buy");
+  assert.notEqual(trading.availableCash(), "1000000");
+
+  // 读档或回退到更小 tick 时，不得卡死在 <= lastTick 分支
+  current.tick = 5;
+  await trading.advance(current);
+  assert.equal(trading.availableCash(), "1000000");
+});

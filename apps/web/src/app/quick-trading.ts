@@ -187,9 +187,23 @@ export class QuickTrading {
     } finally {
       if (epoch === this.epoch) {
         this.pending.delete(key);
+        // 若异步提交期间行情 tick 已推进，advance() 曾因 pending 标志跳过清理；此处必须立即补清过期预占，防止僵尸预占永久锁死可用资金。
+        const latest = this.options.snapshot();
+        if (latest) this.pruneExpiredReservations(latest.tick);
         this.changed();
       }
     }
+  }
+  private pruneExpiredReservations(currentTick: number): boolean {
+    let removed = false;
+    for (let index = this.reservations.length - 1; index >= 0; index--) {
+      const item = this.reservations[index]!;
+      if (item.tick < currentTick && !this.pending.has(this.key(item.code, item.side))) {
+        this.reservations.splice(index, 1);
+        removed = true;
+      }
+    }
+    return removed;
   }
   private async enqueue(code: string, side: TradeSide, draft: TradeDraft): Promise<string | null> {
     const qty = parseShareQuantity(yuanTextToCents(draft.quantityText));
@@ -255,9 +269,22 @@ export class QuickTrading {
   }
   async advance(snapshot: Snapshot, observation?: SplitObservation) {
     const epoch = this.epoch;
-    if (snapshot.tick <= this.lastTick) return;
+    // 若跨日/读档导致 tick 回退，重置游标并清空已失效的旧预占，避免 advance 永远提前返回。
+    if (snapshot.tick < this.lastTick) {
+      this.lastTick = snapshot.tick;
+      for (let index = this.reservations.length - 1; index >= 0; index--) {
+        const item = this.reservations[index]!;
+        if (!this.pending.has(this.key(item.code, item.side))) this.reservations.splice(index, 1);
+      }
+      this.changed();
+      return;
+    }
+    const pruned = this.pruneExpiredReservations(snapshot.tick);
+    if (snapshot.tick <= this.lastTick) {
+      if (pruned) this.changed();
+      return;
+    }
     this.lastTick = snapshot.tick;
-    for (let index = this.reservations.length - 1; index >= 0; index--) if (this.reservations[index]!.tick < snapshot.tick && !this.pending.has(this.key(this.reservations[index]!.code, this.reservations[index]!.side))) this.reservations.splice(index, 1);
     const now = tradingSecond(snapshot.tick, this.options.setup());
     for (const job of this.splits.values()) if (job.awaitingOutcome && observation?.facts?.some(fact => outcomeMatches(job, fact))) job.awaitingOutcome = false;
     // 同一交付跨多个间隔时仅用最新权威资源执行一次，不补造过去时点的委托。
@@ -300,6 +327,8 @@ export class QuickTrading {
       try { await this.options.submit({ Cancel: { code: order.code, id: order.id } }); } catch (error) { failures.push(`#${order.id}：${error instanceof Error ? error.message : String(error)}`); }
     }
     if (epoch !== this.epoch) throw new Error("游戏会话已发生变化，请核对当前挂单");
+    const latest = this.options.snapshot();
+    if (latest && this.pruneExpiredReservations(latest.tick)) this.changed();
     if (failures.length) throw new Error(`部分撤单请求未提交：${failures.join("；")}`);
   }
   reset() { this.epoch += 1; this.drafts.clear(); this.statuses.clear(); this.repeating.clear(); this.splits.clear(); this.pending.clear(); this.reservations.length = 0; this.lastTick = -1; this.changed(); }
