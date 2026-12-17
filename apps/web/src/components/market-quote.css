@@ -28,7 +28,7 @@
 .msd-ticks .market-tape-cache-label, .msd-ticks .market-tape-prefix { display: none; }
 .msd-ticks .market-trade-tape table { font-size: clamp(8px, 2.55cqw, 11px); }
 .msd-ticks .market-trade-tape td, .msd-ticks .market-trade-tape th { padding: 2px 1px; }
-.msd-ticks .market-trade-tape th { background: #fff; }
+.msd-ticks .market-trade-tape th { background: var(--card-bg); color: var(--muted); }
 .msd-ticks .market-tape-scroll { max-height: 170px; }
 .msd-ticks .market-trade-tape td.up { color: var(--msd-rise); }
 .msd-ticks .market-trade-tape td.down { color: var(--msd-fall); }

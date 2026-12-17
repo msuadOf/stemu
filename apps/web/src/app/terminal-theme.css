@@ -15,14 +15,16 @@
 .layout-desktop .session-status { align-items: center; gap: var(--space-1); padding: 0 var(--space-2); min-height: 22px; border-radius: var(--radius-pill); background: var(--color-divider); color: var(--color-text-secondary); font-size: var(--font-size-xs); }
 .layout-desktop .session-status.is-running { background: var(--color-rise-soft); color: var(--color-rise-text); }
 .layout-desktop .controls .label { color: var(--color-text-muted); font-size: var(--font-size-xs); }
-.layout-desktop .simulation-button.bp6-button { min-width: 64px; min-height: var(--control-h-md); border-radius: var(--radius-sm); font-weight: var(--font-weight-bold); }
-.layout-desktop .speed-select select { min-height: var(--control-h-md); border-radius: var(--radius-sm); }
+.layout-desktop .simulation-button.bp6-button { min-width: 64px; min-height: var(--control-h-md); border-radius: var(--radius-sm); font-weight: var(--font-weight-bold); background: var(--color-surface-sunken); color: var(--color-text); border: 1px solid var(--color-border); }
+.layout-desktop .speed-select select { min-height: var(--control-h-md); border-radius: var(--radius-sm); background: var(--color-surface-sunken); color: var(--color-text); border: 1px solid var(--color-border); }
 .layout-desktop .speed-actual { width: auto; min-width: 72px; color: var(--color-text-secondary); }
 .render-fps { min-width: 78px; padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--color-divider); color: var(--color-text-secondary); font-family: var(--font-family-mono); font-size: var(--font-size-xs); line-height: 22px; text-align: center; white-space: nowrap; }
 .render-fps[data-level="smooth"] { background: var(--color-fall-soft); color: var(--color-fall-text); }
 .render-fps[data-level="fair"] { background: var(--color-warning-soft); color: var(--color-warning); }
 .render-fps[data-level="slow"] { background: var(--color-danger-soft); color: var(--color-danger); }
-.layout-desktop .status-tools .bp6-button { min-height: var(--control-h-md); border-radius: var(--radius-sm); color: var(--color-text); }
+.layout-desktop .status-tools .bp6-button { min-height: var(--control-h-md); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface-sunken); border: 1px solid var(--color-border); }
+.layout-desktop .status-tools .bp6-button:hover,
+.layout-desktop .simulation-button.bp6-button:hover { background: var(--color-surface-hover); color: var(--color-text); }
 
 /* ── 左侧导航与视图栏 ── */
 .terminal-rail { background: var(--color-surface-sunken); border-right-color: var(--color-border); }

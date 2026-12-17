@@ -1,4 +1,4 @@
-import type { StockSpec } from "../types/engine.ts";
+import type { EtfMarketConfig, StockSpec } from "../types/engine.ts";
 import { StockMetrics } from "../components/StockMetrics.tsx";
 import { latestAnnualNetIncomeYuan } from "../components/stock-metrics.ts";
 import type { SecurityBrowser } from "./useSecurityBrowser.ts";
@@ -99,14 +99,14 @@ export function DesktopAssets() {
   </div>;
 }
 
-interface MarketPanelProps { browser: SecurityBrowser; onSelect: (code: string) => void; onOpen?: (code: string) => void }
-export function ConnectedMarketPanel({ onSelect, onOpen, browser }: MarketPanelProps) {
+interface MarketPanelProps { browser: SecurityBrowser; onSelect: (code: string) => void; onOpen?: (code: string) => void; stocks?: readonly StockSpec[] }
+export function ConnectedMarketPanel({ onSelect, onOpen, browser, stocks }: MarketPanelProps) {
   const markets = useSelector((state: RootState) => state.snapshot.snapshot?.markets ?? {});
   const account = useSelector((state: RootState) => state.snapshot.snapshot?.accounts[PLAYER_ACCOUNT_KEY] ?? null);
   const chartCode = useMarketRuntimeSelection();
   const { getPriceHistory, getActiveDailyCandles } = useMarketRuntimeActions();
   const heldCodes = useMemo(() => new Set(Object.entries(account?.positions ?? {}).filter(([, position]) => position.qty > 0).map(([code]) => code)), [account]);
-  return <MarketGrid browser={browser} markets={markets} selectedCode={chartCode} onSelect={onSelect} onOpen={onOpen} heldCodes={heldCodes} priceHistoryByCode={getPriceHistory()} activeDailyCandles={getActiveDailyCandles()} />;
+  return <MarketGrid browser={browser} stocks={stocks} markets={markets} selectedCode={chartCode} onSelect={onSelect} onOpen={onOpen} heldCodes={heldCodes} priceHistoryByCode={getPriceHistory()} activeDailyCandles={getActiveDailyCandles()} />;
 }
 
 export function ConnectedTerminalStockList({ onSelect, browser }: MarketPanelProps) {
@@ -287,9 +287,13 @@ export function ChartAttribution() {
 interface CompanyPanelActions { companySystemEnabled: boolean; initialCivilDate: string; onCompanyQuery: (companyId: string, cursor: string | null) => void; onAdvanceCivilDay: () => Promise<void>; contractReadHost?: EngineHost | null }
 interface MobileDetailProps extends CompanyPanelActions { stock: StockSpec | undefined; browser: SecurityBrowser; klineDays: number; setKlineDays: Dispatch<SetStateAction<number>>; period: MobileChartPeriod; infoTab: MobileInfoTab; speed: number; measuredSpeed: string; measuredSpeedTitle: string; running: boolean; marketControlsDisabled?: boolean; onPeriodChange: (period: MobileChartPeriod) => void; onInfoTabChange: (tab: MobileInfoTab) => void; onSpeedChange: (speed: number) => void; onPauseToggle: () => void; onBack: () => void; onSelect: (code: string) => void }
 
-export function ConnectedCompanyPanel(props: CompanyPanelActions & { stockContext?: boolean }) {
+export function ConnectedCompanyPanel(props: CompanyPanelActions & { stockContext?: boolean; etfConfig?: EtfMarketConfig }) {
   const chartCode = useMarketRuntimeSelection();
   const companyState = useSelector((state: RootState) => state.company);
+  const etfMarket = useSelector((state: RootState) => state.snapshot.snapshot?.etf_market);
+  const etfLastPrice = useSelector((state: RootState) =>
+    props.etfConfig !== undefined ? state.snapshot.snapshot?.markets[props.etfConfig.etf_code]?.last_price : undefined,
+  );
   const membership = useSelector((state: RootState) => state.remoteMembership);
   const snapshotGeneration = useSelector((state: RootState) => state.snapshot.generation);
   const owner = membership.ready === false || membership.needsRejoin || (membership.generation !== undefined && membership.generation !== snapshotGeneration) ? null : membership.accountId;
@@ -297,6 +301,41 @@ export function ConnectedCompanyPanel(props: CompanyPanelActions & { stockContex
   const contractReadContext = useMemo(() => !props.companySystemEnabled ? undefined : ({ host: props.contractReadHost === undefined ? null : props.contractReadHost, owner,
     refreshKey: JSON.stringify([snapshotGeneration, companyState.generation, owner, companyState.civilDate]),
   }), [props.companySystemEnabled, props.contractReadHost, owner, snapshotGeneration, companyState.generation, companyState.civilDate]);
+  if (props.etfConfig !== undefined && chartCode === props.etfConfig.etf_code) {
+    const iopvText = etfMarket !== undefined ? `${yuan(etfMarket.iopv)} 元` : "--";
+    const priceText = etfLastPrice !== undefined ? `${yuan(etfLastPrice)} 元` : "--";
+    const premiumText = etfMarket !== undefined
+      ? `${etfMarket.premium_bp >= 0 ? "+" : ""}${(etfMarket.premium_bp / 100).toFixed(2)}%`
+      : "--";
+    return <section className="etf-f10-panel" aria-label="宽基 ETF 基金资料">
+      <header className="etf-f10-head">
+        <h2>{STOCK_NAMES[props.etfConfig.etf_code] ?? "全市场宽基ETF"}</h2>
+        <span className="mono">{props.etfConfig.etf_code} · 交易型开放式指数基金（ETF）</span>
+      </header>
+      <p className="etf-f10-desc">
+        宽基 ETF 追踪市场成份股加权组合，无独立实体经营财务报表；实时参考净值（IOPV）由后端按成份股权重计算，卖出免征印花税（0.01 元最小变动价位与 T+1 交收为本局游戏简化口径）。
+      </p>
+      <dl className="etf-f10-summary">
+        <div><dt>当前市价</dt><dd className="mono">{priceText}</dd></div>
+        <div><dt>实时参考净值（IOPV）</dt><dd className="mono" style={{ color: "#8b5cf6" }}>{iopvText}</dd></div>
+        <div><dt>当前折溢价</dt><dd className="mono">{premiumText}</dd></div>
+        <div><dt>做市商成份股对冲</dt><dd>{props.etfConfig.hedging_enabled ? "已开启" : "已关闭"}</dd></div>
+      </dl>
+      <h3>成份股权重明细</h3>
+      <table className="grid-table etf-f10-weights">
+        <thead><tr><th>代码</th><th>名称</th><th className="num">初始权重</th></tr></thead>
+        <tbody>
+          {props.etfConfig.constituents.map((item) => (
+            <tr key={item.code}>
+              <td className="mono">{item.code}</td>
+              <td>{STOCK_NAMES[item.code] ?? item.code}</td>
+              <td className="num mono">{(item.weight_bp / 100).toFixed(2)}%</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>;
+  }
   const companies = actualPublicCompanies(companyState.companyCatalog, companyState.stockCatalog);
   const listed = companies.find(company => company.stockCode === chartCode);
   const companyId = props.stockContext ? listed?.id ?? null : companyState.selectedCompanyId ?? listed?.id ?? null;
