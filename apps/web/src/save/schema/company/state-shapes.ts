@@ -2091,6 +2091,13 @@ export const STATE_SHAPES: Readonly<Record<string, StateRule>> = {
           ]
         }
       ],
+      "ArchivedConfirmations": [
+        "object",
+        {
+          "count": "canonicalU64",
+          "digest": "string"
+        }
+      ],
       "CalendarClosed": [
         "object",
         {
@@ -2256,7 +2263,7 @@ export type LotConsumptionWire = { "lot_id": string; "qty": string };
 export type ShareDayFrontierWire = { "settled_on": string; "receipt_count": string; "unit": ShareUnitIdentityWire };
 export type OpeningMovementRefWire = { "movement_event_id": string; "registration_event_id": string; "source_lots": ((string)[])[]; "from_unit": ShareUnitIdentityWire; "to_unit": ShareUnitIdentityWire };
 export type ShareUnitIdentityWire = "Initial" | { "ReDenominated": { "movement_event_id": string } };
-export type ShareMarketSourceWire = { "FinalConfirmations": { "receipts": (ShareConfirmationRefWire)[] } } | { "CalendarClosed": { "exchange": CalendarExchangeWire; "policy_digest": string } };
+export type ShareMarketSourceWire = { "FinalConfirmations": { "receipts": (ShareConfirmationRefWire)[] } } | { "ArchivedConfirmations": { "count": string; "digest": string } } | { "CalendarClosed": { "exchange": CalendarExchangeWire; "policy_digest": string } };
 export type SharePostActionRefWire = { "Movement": { "event_id": string } } | { "UnitMovement": { "event_id": string; "from_unit": ShareUnitIdentityWire; "to_unit": ShareUnitIdentityWire } } | { "CaptureRegistration": { "event_id": string } };
 export type ShareConfirmationRefWire = { "account": string; "receipt_id": string };
 export type RepurchaseExecutionBindingWire = { "event_id": string; "issuer": number; "stock": string; "account": string; "plan_id": PlanIdWire; "funding_committed": boolean; "funding_amount": string; "applied_fact_cursor": string; "closing_state": RepurchaseBindingClosingStateWire };

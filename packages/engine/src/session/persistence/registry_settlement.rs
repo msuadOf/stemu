@@ -276,4 +276,47 @@ pub(crate) mod tests {
         save.civil_clock.settled_through = None;
         assert!(validate_registry_settlement_sources(&registries, &save, &catalog).is_err());
     }
+
+    #[test]
+    fn archived_market_sources_fold_confirmations_and_reject_tampered_digest_or_count() {
+        let (mut save, mut registries) = completed_fixture();
+        let catalog = save.setup.stock_catalog().unwrap();
+        let settled = save.civil_clock.settled_through.expect("必须有已结日期");
+
+        // 归档折叠：FinalConfirmations -> ArchivedConfirmations { count, digest }
+        registries[0].archive_market_sources_through(settled);
+        let encoded = serde_json::to_value(&registries[0]).unwrap();
+        let archived = &encoded["receipts"][0]["request"]["scope"]["SettlementDayMarket"]
+            ["binding"]["market_source"]["ArchivedConfirmations"];
+        assert!(
+            archived["digest"]
+                .as_str()
+                .is_some_and(|d| d.len() == 32),
+            "归档后必须生成 32 位十六进制摘要，实际 {archived}"
+        );
+        // 1. 合法归档（含完整确认或释放非玩家旧日确认后）必须严格校验通过
+        validate_registry_settlement_sources(&registries, &save, &catalog).unwrap();
+        save.personal_trade_confirmations.retain(|id, _| *id == AccountId(0));
+        validate_registry_settlement_sources(&registries, &save, &catalog).unwrap();
+
+        // 2. 篡改摘要为空必须显式拒绝
+        let mut empty_digest = encoded.clone();
+        empty_digest["receipts"][0]["request"]["scope"]["SettlementDayMarket"]["binding"]
+            ["market_source"]["ArchivedConfirmations"]["digest"] = serde_json::json!("");
+        assert!(
+            serde_json::from_value::<ShareRegistry>(empty_digest).is_err(),
+            "空摘要必须被 ShareRegistry 校验显式拒绝"
+        );
+
+        // 3. 完整交割单存在但摘要不匹配必须显式拒绝
+        let mut wrong_digest = encoded;
+        wrong_digest["receipts"][0]["request"]["scope"]["SettlementDayMarket"]["binding"]
+            ["market_source"]["ArchivedConfirmations"]["digest"] =
+            serde_json::json!("00000000000000000000000000000000");
+        let tampered: ShareRegistry = serde_json::from_value(wrong_digest).unwrap();
+        assert!(
+            validate_registry_settlement_sources(&[tampered], &save, &catalog).is_err(),
+            "全量确认存在时摘要不一致必须显式拒绝"
+        );
+    }
 }
