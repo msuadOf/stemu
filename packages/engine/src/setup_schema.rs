@@ -613,6 +613,51 @@ pub fn new_game_setup_schema_for(features: &NewGameFeatureSupport) -> SetupSchem
                 }),
                 disabled_when: None,
             },
+            SetupField {
+                id: "etf.stabilization_funding_mode".to_owned(),
+                label: "平准基金资金模式".to_owned(),
+                hint: Some(
+                    "自定义资金量用完即止；无限资金开局划拨 50 万亿元流动性池且不设单日买入总额上限（全市场现金仍严格守恒）。"
+                        .to_owned(),
+                ),
+                widget: SetupFieldKind::Segmented {
+                    options: vec![
+                        opt("Finite", "自定义资金量"),
+                        opt("Unlimited", "无限资金"),
+                    ],
+                },
+                default_value: Some(SetupFieldValue::String("Finite".to_owned())),
+                disabled_reason: None,
+                visible_when: Some(SetupCondition::All {
+                    conditions: vec![
+                        eq_bool("etf.enabled", true),
+                        eq_bool("etf.stabilization_enabled", true),
+                    ],
+                }),
+                disabled_when: None,
+            },
+            SetupField {
+                id: "etf.stabilization_initial_cash_yi".to_owned(),
+                label: "平准基金初始资金量".to_owned(),
+                hint: Some("默认 100 亿元，可配置 10–100000 亿元。".to_owned()),
+                widget: SetupFieldKind::Number {
+                    min: Some(10.0),
+                    max: Some(100_000.0),
+                    step: Some(10.0),
+                    unit: Some("亿元".to_owned()),
+                    placeholder: Some("100".to_owned()),
+                },
+                default_value: Some(SetupFieldValue::Number(100.0)),
+                disabled_reason: None,
+                visible_when: Some(SetupCondition::All {
+                    conditions: vec![
+                        eq_bool("etf.enabled", true),
+                        eq_bool("etf.stabilization_enabled", true),
+                        eq_str("etf.stabilization_funding_mode", "Finite"),
+                    ],
+                }),
+                disabled_when: None,
+            },
         ],
     };
 
@@ -1255,8 +1300,9 @@ fn build_stabilization_config(
     etf_code: StockCode,
     preset: StabilizationPreset,
     inventory_policy: StabilizationInventoryPolicy,
+    initial_cash: Money,
+    unlimited_cash: bool,
 ) -> StabilizationFundConfig {
-    let initial_cash = Money::from_cents(1_000_000_000_000); // 100 亿元储备资金
     let initial_shares = 100_000_000; // 1 亿份初始 ETF 底仓
     let target_shares = initial_shares;
     match preset {
@@ -1274,6 +1320,7 @@ fn build_stabilization_config(
             hysteresis_exit_bp: 100,
             max_daily_budget_bp: 1500,
             protect_cost_on_sell: true,
+            unlimited_cash,
         },
         StabilizationPreset::Strong => StabilizationFundConfig {
             target_code: etf_code,
@@ -1289,6 +1336,7 @@ fn build_stabilization_config(
             hysteresis_exit_bp: 60,
             max_daily_budget_bp: 4000,
             protect_cost_on_sell: true,
+            unlimited_cash,
         },
         StabilizationPreset::Standard | StabilizationPreset::Custom => StabilizationFundConfig {
             target_code: etf_code,
@@ -1304,6 +1352,7 @@ fn build_stabilization_config(
             hysteresis_exit_bp: 80,
             max_daily_budget_bp: 2500,
             protect_cost_on_sell: true,
+            unlimited_cash,
         },
     }
 }
@@ -1892,7 +1941,38 @@ pub fn resolve_new_game_setup_for(
                     ));
                 }
             };
-            setup.stabilization_fund = Some(build_stabilization_config(etf_code, preset, policy));
+            let (initial_cash, unlimited_cash) =
+                match get_string(values, &defaults, "etf.stabilization_funding_mode")? {
+                    "Finite" => {
+                        let cash_yi =
+                            get_number(values, &defaults, "etf.stabilization_initial_cash_yi")?;
+                        if !cash_yi.is_finite() || !(10.0..=100_000.0).contains(&cash_yi) {
+                            return Err(SetupValidationError::single(
+                                "etf.stabilization_initial_cash_yi",
+                                "平准基金初始资金量必须在 10–100000 亿元之间",
+                            ));
+                        }
+                        let cents = (cash_yi * 10_000_000_000.0).round() as i64;
+                        (Money::from_cents(cents.max(1)), false)
+                    }
+                    "Unlimited" => (
+                        Money::from_cents(crate::etf::STABILIZATION_UNLIMITED_INITIAL_CASH_CENTS),
+                        true,
+                    ),
+                    other => {
+                        return Err(SetupValidationError::single(
+                            "etf.stabilization_funding_mode",
+                            format!("未知平准基金资金模式：{other}"),
+                        ));
+                    }
+                };
+            setup.stabilization_fund = Some(build_stabilization_config(
+                etf_code,
+                preset,
+                policy,
+                initial_cash,
+                unlimited_cash,
+            ));
         } else {
             setup.stabilization_fund = None;
         }
@@ -2155,5 +2235,70 @@ mod tests {
         );
         let err = resolve_new_game_setup(sample_base_setup(), &sim).unwrap_err();
         assert!(err.field_errors.contains_key("company.simulation_mode"));
+    }
+
+    #[test]
+    fn resolves_stabilization_custom_cash_and_unlimited_funding_modes() {
+        let schema = new_game_setup_schema();
+
+        // 1. 自定义资金量（500 亿元）
+        let mut custom = default_setup_values(&schema);
+        custom.insert("etf.enabled".to_owned(), SetupFieldValue::Bool(true));
+        custom.insert(
+            "etf.stabilization_enabled".to_owned(),
+            SetupFieldValue::Bool(true),
+        );
+        custom.insert(
+            "etf.stabilization_funding_mode".to_owned(),
+            SetupFieldValue::String("Finite".to_owned()),
+        );
+        custom.insert(
+            "etf.stabilization_initial_cash_yi".to_owned(),
+            SetupFieldValue::Number(500.0),
+        );
+        let resolved_custom =
+            resolve_new_game_setup(sample_base_setup(), &custom).expect("500亿元配置应合法");
+        let stab_custom = resolved_custom
+            .stabilization_fund
+            .as_ref()
+            .expect("应启用平准基金");
+        assert!(!stab_custom.unlimited_cash);
+        assert_eq!(stab_custom.initial_cash, Money::from_cents(5_000_000_000_000));
+        GameSession::new(resolved_custom, 11).expect("自定义资金量应可开局");
+
+        // 2. 无限资金模式（50 万亿元流动性池 + 不设单日买入上限）
+        let mut unlimited = default_setup_values(&schema);
+        unlimited.insert("etf.enabled".to_owned(), SetupFieldValue::Bool(true));
+        unlimited.insert(
+            "etf.stabilization_enabled".to_owned(),
+            SetupFieldValue::Bool(true),
+        );
+        unlimited.insert(
+            "etf.stabilization_funding_mode".to_owned(),
+            SetupFieldValue::String("Unlimited".to_owned()),
+        );
+        let resolved_unlimited =
+            resolve_new_game_setup(sample_base_setup(), &unlimited).expect("无限资金模式应合法");
+        let stab_unlimited = resolved_unlimited
+            .stabilization_fund
+            .as_ref()
+            .expect("应启用平准基金");
+        assert!(stab_unlimited.unlimited_cash);
+        assert_eq!(
+            stab_unlimited.initial_cash,
+            Money::from_cents(crate::etf::STABILIZATION_UNLIMITED_INITIAL_CASH_CENTS)
+        );
+        GameSession::new(resolved_unlimited, 12).expect("无限资金模式应可开局");
+
+        // 3. 超出范围的自定义资金量必须显式报错
+        let mut invalid = custom.clone();
+        invalid.insert(
+            "etf.stabilization_initial_cash_yi".to_owned(),
+            SetupFieldValue::Number(5.0),
+        );
+        let err = resolve_new_game_setup(sample_base_setup(), &invalid).unwrap_err();
+        assert!(err
+            .field_errors
+            .contains_key("etf.stabilization_initial_cash_yi"));
     }
 }

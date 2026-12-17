@@ -10,7 +10,10 @@
 use crate::money::Money;
 use crate::orderbook::Side;
 
-use super::{StabilizationFundConfig, StabilizationInventoryPolicy, ETF_WEIGHT_TOTAL_BP};
+use super::{
+    StabilizationFundConfig, StabilizationInventoryPolicy, ETF_WEIGHT_TOTAL_BP,
+    STABILIZATION_UNLIMITED_REFERENCE_CASH_CENTS,
+};
 
 /// 平准基金当前运行态。
 #[derive(
@@ -261,19 +264,28 @@ pub fn evaluate_stabilization_step(
     let action = match state.mode {
         StabilizationMode::Idle => None,
         StabilizationMode::Support => {
-            let daily_cap = (i128::from(state.day_start_cash.cents().max(0))
+            let base_cash_cents = if config.unlimited_cash {
+                STABILIZATION_UNLIMITED_REFERENCE_CASH_CENTS
+            } else {
+                state.day_start_cash.cents().max(0)
+            };
+            let daily_cap = (i128::from(base_cash_cents)
                 * i128::from(config.max_daily_budget_bp)
                 / i128::from(ETF_WEIGHT_TOTAL_BP)) as i64;
-            let remaining_daily = daily_cap.saturating_sub(state.daily_buy_spent.cents());
-            // 连续比例式单拍预算：跌得少买得少、跌得多买得多（满强度单拍最多动用日预算 1/16，
-            // 使平准基金在整个交易日持续分批护盘，而不是开盘 1 分钟耗尽全日弹药后整日静默）
+            // 连续比例式单拍预算：跌得少买得少、跌得多买得多（满强度单拍最多动用参考日预算 1/16，
+            // 使平准基金在整个交易日持续分批护盘；无限资金模式不设单日总额上限，仅受可用现金约束）
             let max_slice = (daily_cap / 16).max(1);
             let proportional_slice = ((i128::from(max_slice) * i128::from(buy_intensity_bp))
                 / i128::from(ETF_WEIGHT_TOTAL_BP))
             .max(1) as i64;
-            let slice_budget = proportional_slice
-                .min(remaining_daily)
-                .min(obs.available_cash.cents());
+            let slice_budget = if config.unlimited_cash {
+                proportional_slice.min(obs.available_cash.cents())
+            } else {
+                let remaining_daily = daily_cap.saturating_sub(state.daily_buy_spent.cents());
+                proportional_slice
+                    .min(remaining_daily)
+                    .min(obs.available_cash.cents())
+            };
             if slice_budget <= 0 {
                 None
             } else {
@@ -354,14 +366,23 @@ pub fn evaluate_stabilization_step(
         StabilizationMode::Rebalance => {
             // 温和回补至目标底仓：挂在买一或观察价附近，单拍最多动用日预算 1/10，且不超过持仓缺口。
             let deficit = config.target_shares.saturating_sub(obs.total_shares);
-            let daily_cap = (i128::from(state.day_start_cash.cents().max(0))
+            let base_cash_cents = if config.unlimited_cash {
+                STABILIZATION_UNLIMITED_REFERENCE_CASH_CENTS
+            } else {
+                state.day_start_cash.cents().max(0)
+            };
+            let daily_cap = (i128::from(base_cash_cents)
                 * i128::from(config.max_daily_budget_bp)
                 / i128::from(ETF_WEIGHT_TOTAL_BP)) as i64;
-            let remaining_daily = daily_cap.saturating_sub(state.daily_buy_spent.cents());
-            let slice_budget = (daily_cap / 10)
-                .max(1)
-                .min(remaining_daily)
-                .min(obs.available_cash.cents());
+            let slice_budget = if config.unlimited_cash {
+                (daily_cap / 10).max(1).min(obs.available_cash.cents())
+            } else {
+                let remaining_daily = daily_cap.saturating_sub(state.daily_buy_spent.cents());
+                (daily_cap / 10)
+                    .max(1)
+                    .min(remaining_daily)
+                    .min(obs.available_cash.cents())
+            };
             if deficit < lot || slice_budget <= 0 {
                 None
             } else {
@@ -611,6 +632,35 @@ mod tests {
             a_mild_rise.qty,
             a_mid_rise.qty,
             a_limit_up.qty
+        );
+    }
+
+    #[test]
+    fn unlimited_cash_mode_ignores_daily_budget_exhaustion_and_keeps_proportional_slices() {
+        let mut cfg = sample_cfg();
+        cfg.unlimited_cash = true;
+        cfg.initial_cash =
+            Money::from_cents(crate::etf::STABILIZATION_UNLIMITED_INITIAL_CASH_CENTS);
+        let mut state =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, cfg.initial_shares);
+        // 连续 30 拍满强度跌停托底：即使累计买入远超 100 亿 * 25% 参考日预算，仍持续出单不枯竭
+        for step in 0..30 {
+            let decision = evaluate_stabilization_step(
+                &cfg,
+                &mut state,
+                base_obs(362, 400, cfg.initial_cash.cents(), cfg.initial_shares),
+            );
+            assert_eq!(decision.next_mode, StabilizationMode::Support);
+            let action = decision
+                .action
+                .unwrap_or_else(|| panic!("无限资金模式第 {step} 拍不得因日预算耗尽而停止托底"));
+            assert_eq!(action.side, Side::Buy);
+            assert!(action.qty >= 100 && action.qty % 100 == 0);
+        }
+        assert!(
+            state.daily_buy_spent.cents()
+                > (STABILIZATION_UNLIMITED_REFERENCE_CASH_CENTS * 2500 / 10_000),
+            "无限资金模式应允许突破参考日预算上限持续护盘"
         );
     }
 }

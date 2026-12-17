@@ -1,4 +1,5 @@
 import type { EtfMarketConfig, StockSpec } from "../types/engine.ts";
+import { computeEtfPrevCloseHoldingWeightPct } from "../components/etf-holdings.ts";
 import { StockMetrics } from "../components/StockMetrics.tsx";
 import { latestAnnualNetIncomeYuan } from "../components/stock-metrics.ts";
 import type { SecurityBrowser } from "./useSecurityBrowser.ts";
@@ -291,9 +292,8 @@ export function ConnectedCompanyPanel(props: CompanyPanelActions & { stockContex
   const chartCode = useMarketRuntimeSelection();
   const companyState = useSelector((state: RootState) => state.company);
   const etfMarket = useSelector((state: RootState) => state.snapshot.snapshot?.etf_market);
-  const etfLastPrice = useSelector((state: RootState) =>
-    props.etfConfig !== undefined ? state.snapshot.snapshot?.markets[props.etfConfig.etf_code]?.last_price : undefined,
-  );
+  const snapshotMarkets = useSelector((state: RootState) => state.snapshot.snapshot?.markets);
+  const etfLastPrice = props.etfConfig !== undefined ? snapshotMarkets?.[props.etfConfig.etf_code]?.last_price : undefined;
   const membership = useSelector((state: RootState) => state.remoteMembership);
   const snapshotGeneration = useSelector((state: RootState) => state.snapshot.generation);
   const owner = membership.ready === false || membership.needsRejoin || (membership.generation !== undefined && membership.generation !== snapshotGeneration) ? null : membership.accountId;
@@ -308,6 +308,7 @@ export function ConnectedCompanyPanel(props: CompanyPanelActions & { stockContex
       ? `${etfMarket.premium_bp >= 0 ? "+" : ""}${(etfMarket.premium_bp / 100).toFixed(2)}%`
       : "--";
     const pcfByCode = new Map((etfMarket?.pcf ?? []).map((c) => [c.code, c.shares_per_basket]));
+    const prevCloseWeights = computeEtfPrevCloseHoldingWeightPct(etfMarket?.pcf, snapshotMarkets);
     const issuedBaskets =
       etfMarket?.issued_shares !== undefined &&
       etfMarket.basket_unit_shares !== undefined &&
@@ -330,18 +331,19 @@ export function ConnectedCompanyPanel(props: CompanyPanelActions & { stockContex
         <div><dt>标准申赎篮子</dt><dd className="mono">{etfMarket?.basket_unit_shares !== undefined ? `${etfMarket.basket_unit_shares.toLocaleString("zh-CN")} 份/篮` : "--"}</dd></div>
         <div><dt>累计申购 / 赎回</dt><dd className="mono">{etfMarket?.total_created_baskets !== undefined ? `${etfMarket.total_created_baskets} 申 / ${etfMarket.total_redeemed_baskets ?? 0} 赎` : "--"}</dd></div>
       </dl>
-      <h3>申购赎回清单（PCF）与托管专户实时锁仓</h3>
+      <h3>申购赎回清单（PCF）与托管专户持仓</h3>
       <table className="grid-table etf-f10-weights">
-        <thead><tr><th>代码</th><th>名称</th><th className="num">初始权重</th><th className="num">每篮子股数 (PCF)</th><th className="num">托管专户锁仓</th></tr></thead>
+        <thead><tr><th>代码</th><th>名称</th><th className="num">持仓占比（截至上日收盘）</th><th className="num">每篮子股数 (PCF)</th><th className="num">托管专户锁仓</th></tr></thead>
         <tbody>
           {props.etfConfig.constituents.map((item) => {
             const perBasket = pcfByCode.get(item.code);
             const totalLocked = perBasket !== undefined && issuedBaskets !== null ? perBasket * issuedBaskets : null;
+            const prevWeightPct = prevCloseWeights.get(item.code);
             return (
               <tr key={item.code}>
                 <td className="mono">{item.code}</td>
                 <td>{STOCK_NAMES[item.code] ?? item.code}</td>
-                <td className="num mono">{(item.weight_bp / 100).toFixed(2)}%</td>
+                <td className="num mono">{prevWeightPct !== undefined ? `${prevWeightPct.toFixed(2)}%` : "--"}</td>
                 <td className="num mono">{perBasket !== undefined ? `${perBasket.toLocaleString("zh-CN")} 股` : "--"}</td>
                 <td className="num mono">{totalLocked !== null ? `${totalLocked.toLocaleString("zh-CN")} 股` : "--"}</td>
               </tr>
