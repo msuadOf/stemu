@@ -18,9 +18,11 @@ interface StartupScreenProps {
   readonly onStart: (choice: "new" | "continue") => void;
   /** 新游戏设置表单（本地无存档或明确选择开始新游戏时展示）。 */
   readonly newGameSettings?: ReactNode;
+  /** 常驻的本地 WASM 引擎流式下载进度与重试条。 */
+  readonly engineStatusBar?: ReactNode;
 }
 
-export function StartupScreen({ archive, mode, remoteAddress, error, developmentHint, onModeChange, onAddressChange, onStart, newGameSettings }: StartupScreenProps) {
+export function StartupScreen({ archive, mode, remoteAddress, error, developmentHint, onModeChange, onAddressChange, onStart, newGameSettings, engineStatusBar }: StartupScreenProps) {
   const [status, setStatus] = useState<"checking" | "saved" | "empty" | "deleting" | "failed">(archive ? "checking" : "empty");
   const [confirmation, setConfirmation] = useState<"new" | "delete" | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
@@ -64,6 +66,7 @@ export function StartupScreen({ archive, mode, remoteAddress, error, development
   return <main className="startup-menu" aria-labelledby="startup-title">
     <section>
       <h1 id="startup-title">股票模拟游戏 · 启动选择</h1>
+      {mode === "local" && engineStatusBar}
       <form noValidate onSubmit={submit}>
         <fieldset>
           <legend>引擎运行位置</legend>
