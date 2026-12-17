@@ -404,6 +404,7 @@ pub fn compute_pcf_arbitrage_intents(
     etf_iopv: Money,
     etf_best_bid: Option<Money>,
     etf_best_ask: Option<Money>,
+    arb_bid_depth: u32,
     available_cash: Money,
     basket_unit_shares: u32,
     constituents: &[ConstituentPcfSnap],
@@ -452,11 +453,13 @@ pub fn compute_pcf_arbitrage_intents(
     let is_premium_arb = bid_premium_bp >= ARB_TRIGGER_BP;
     let is_discount_arb = ask_discount_bp >= ARB_TRIGGER_BP;
 
-    // 1. 优先响应显著溢价或 ETF 库存缺口 → 买入成份股凑 PCF 篮子申购 ETF
+    // 1. 优先响应显著溢价或 ETF 库存缺口 → 严格按 PCF 市值比例买入成份股凑篮子申购 ETF
     let min_inv_trigger = lot.saturating_mul(10);
     if is_premium_arb || (!is_discount_arb && inv_shortfall >= min_inv_trigger) {
         let arb_baskets: u32 = if is_premium_arb {
-            ((bid_premium_bp / 100).clamp(1, 20)) as u32
+            let bp_baskets = ((bid_premium_bp / 100).clamp(1, 20)) as u32;
+            let depth_baskets = arb_bid_depth.div_ceil(basket_unit_shares);
+            bp_baskets.max(depth_baskets)
         } else {
             0
         };
@@ -466,8 +469,8 @@ pub fn compute_pcf_arbitrage_intents(
             0
         };
         let mut target_baskets = arb_baskets.max(shortfall_baskets).max(1);
-        // 溢价套利时单拍最多冲刺 20 个篮子；平价补库单拍最多 4 个篮子
-        target_baskets = target_baskets.min(if is_premium_arb { 20 } else { 4 });
+        // 溢价套利且买盘汹涌时单拍最高按严格 PCF 市值比例冲刺 50 篮子；平价补库单拍最多 4 篮子
+        target_baskets = target_baskets.min(if is_premium_arb { 50 } else { 4 });
 
         // 追价幅度随溢价线性提升（按 120% 溢价幅度积极扫货，最高 2000 bp 直达涨停板，避免短板成份股滞涨凑不齐篮子）
         let chase_bp: i128 = if is_premium_arb {
@@ -789,6 +792,7 @@ mod tests {
             Money::from_cents(400),
             Some(Money::from_cents(460)),
             None,
+            0,
             Money::from_cents(500_000_000),
             1_000_000,
             &snaps,
@@ -838,6 +842,7 @@ mod tests {
             Money::from_cents(400),
             None,
             Some(Money::from_cents(350)),
+            0,
             Money::from_cents(500_000_000),
             1_000_000,
             &snaps,

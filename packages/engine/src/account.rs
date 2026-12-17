@@ -379,6 +379,40 @@ impl Account {
         Ok(())
     }
 
+    /// 一级市场 ETF 涨停股现金替代：原子扣减账户现金（不透支，用于交付托管专户现金替代池）。
+    pub(crate) fn in_kind_cash_debit(&mut self, cents: i64) -> Result<(), AccountError> {
+        if cents <= 0 {
+            return Ok(());
+        }
+        let state = Arc::make_mut(&mut self.state);
+        if state.cash.cents() < cents {
+            return Err(AccountError::InsufficientCash {
+                needed: Money::from_cents(cents),
+                have: state.cash,
+            });
+        }
+        state.cash = Money::from_cents(state.cash.cents() - cents);
+        Ok(())
+    }
+
+    /// 一级市场 ETF 赎回退还现金替代：原子增加账户现金（由托管专户现金替代池退回）。
+    pub(crate) fn in_kind_cash_credit(&mut self, cents: i64) -> Result<(), AccountError> {
+        if cents <= 0 {
+            return Ok(());
+        }
+        let state = Arc::make_mut(&mut self.state);
+        let next = state
+            .cash
+            .cents()
+            .checked_add(cents)
+            .ok_or(MoneyError::Overflow {
+                op: crate::money::MoneyOp::CashAdd,
+                operand: cents,
+            })?;
+        state.cash = Money::from_cents(next);
+        Ok(())
+    }
+
     /// 买入结算：扣现金(成交额 + 佣金)、加持仓、累加 invested。
     ///
     /// - `cost = price.mul_shares(qty)`：成交额（分），透传 money 溢出错误（铁律二，绝不静默吞）。

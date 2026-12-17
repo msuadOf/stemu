@@ -2110,18 +2110,23 @@ impl World {
         }
     }
 
-    /// 按组定向下发一级市场 ETF 实物申购/赎回原子持仓划转（FIFO 排在本拍 ExternalPlan 之前）。
+    /// 按组定向下发一级市场 ETF 实物申购/赎回原子持仓与现金替代划转（FIFO 排在本拍 ExternalPlan 之前）。
     pub fn send_etf_in_kind_transfer(
         &mut self,
         group: GroupIdx,
         local: super::LocalIdx,
         transfers: Vec<(super::StockIdx, i64, i64)>,
+        cash_delta_cents: i64,
     ) {
-        if transfers.is_empty() {
+        if transfers.is_empty() && cash_delta_cents == 0 {
             return;
         }
         if let Some(tx) = self.group_txs.get(group as usize) {
-            let _ = tx.send(GroupIn::ApplyEtfInKindTransfer { local, transfers });
+            let _ = tx.send(GroupIn::ApplyEtfInKindTransfer {
+                local,
+                transfers,
+                cash_delta_cents,
+            });
         }
     }
 

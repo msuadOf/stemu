@@ -6563,9 +6563,14 @@ pub(crate) fn group_main(
                 state.external_pending.extend(ops);
                 state.external_cancels.extend(cancels);
             }
-            GroupIn::ApplyEtfInKindTransfer { local, transfers } => {
+            GroupIn::ApplyEtfInKindTransfer {
+                local,
+                transfers,
+                cash_delta_cents,
+            } => {
                 if let Some(acct_arc) = state.accounts.get_mut(local as usize) {
                     let acct = std::sync::Arc::make_mut(acct_arc);
+                    acct.cash = acct.cash.saturating_add(cash_delta_cents);
                     for (stock, qty_delta, cost_delta) in transfers {
                         let idx = stock as usize;
                         if idx >= acct.shares.len() {

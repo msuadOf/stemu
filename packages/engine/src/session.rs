@@ -5364,7 +5364,13 @@ impl GameSession {
                 let expected = baskets
                     .checked_mul(comp.shares_per_basket)
                     .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(3025)))?;
-                if vault.locked_constituents.get(&comp.code).copied() != Some(expected) {
+                let locked = vault.locked_constituents.get(&comp.code).copied().unwrap_or(0);
+                let substituted = vault
+                    .substituted_constituents
+                    .get(&comp.code)
+                    .copied()
+                    .unwrap_or(0);
+                if locked.checked_add(substituted) != Some(expected) {
                     return Err(SessionError::InvalidSave(ValidationFault::bare(3025)));
                 }
             }
