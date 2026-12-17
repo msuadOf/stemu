@@ -265,8 +265,9 @@ pub fn evaluate_stabilization_step(
                 * i128::from(config.max_daily_budget_bp)
                 / i128::from(ETF_WEIGHT_TOTAL_BP)) as i64;
             let remaining_daily = daily_cap.saturating_sub(state.daily_buy_spent.cents());
-            // 连续比例式单拍预算：跌得少买得少、跌得多买得多（满强度单拍最多动用日预算 1/4）
-            let max_slice = (daily_cap / 4).max(1);
+            // 连续比例式单拍预算：跌得少买得少、跌得多买得多（满强度单拍最多动用日预算 1/16，
+            // 使平准基金在整个交易日持续分批护盘，而不是开盘 1 分钟耗尽全日弹药后整日静默）
+            let max_slice = (daily_cap / 16).max(1);
             let proportional_slice = ((i128::from(max_slice) * i128::from(buy_intensity_bp))
                 / i128::from(ETF_WEIGHT_TOTAL_BP))
             .max(1) as i64;
@@ -276,8 +277,8 @@ pub fn evaluate_stabilization_step(
             if slice_budget <= 0 {
                 None
             } else {
-                // 跌幅越大，买入出价越积极（跌停或深跌时允许向上提价最多 +2.5% 主动平抑拉起）
-                let lift_bp = i128::from(buy_intensity_bp) * 250 / i128::from(ETF_WEIGHT_TOTAL_BP);
+                // 跌幅越大，买入出价越积极（跌停或深跌时允许向上提价最多 +3.5% 主动扫盘平抑）
+                let lift_bp = i128::from(buy_intensity_bp) * 350 / i128::from(ETF_WEIGHT_TOTAL_BP);
                 let target_buy = (i128::from(obs.observed_price.cents().max(1))
                     * (10_000 + lift_bp)
                     + 5_000)
@@ -320,7 +321,7 @@ pub fn evaluate_stabilization_step(
                 * u64::from(config.max_daily_budget_bp)
                 / u64::from(ETF_WEIGHT_TOTAL_BP)) as u32)
                 .max(lot);
-            let max_slice = (daily_share_cap / 4).max(lot);
+            let max_slice = (daily_share_cap / 16).max(lot);
             let proportional_shares = ((u64::from(max_slice) * u64::from(sell_intensity_bp))
                 / u64::from(ETF_WEIGHT_TOTAL_BP)) as u32;
             let slice_shares = proportional_shares.max(lot).min(obs.sellable_shares);
