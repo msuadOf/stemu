@@ -793,7 +793,7 @@ impl GameSession {
         };
         let mut active = self.state.candle_book.active().clone();
         let setup = &self.state.setup;
-        let day_tick = tick % setup.ticks_per_day;
+        let day_tick = tick.saturating_sub(self.day_start_tick()) % setup.ticks_per_day;
         // desk 的 recent_prices 已按真实 open 拍及 history_len 限界；不再用共享日数裁本股历史。
         let history_len = setup.history_len;
         let published = input
@@ -1255,6 +1255,17 @@ impl GameSession {
             active_daily_candles: candle_book.active().clone(),
             etf_market: etf_market_view,
             stabilization_fund: stabilization_fund_view,
+            day_timing: Some(crate::SnapshotDayTiming {
+                day_start_tick: if installed_market_close {
+                    tick
+                } else {
+                    self.state.day_start_tick
+                },
+                ticks_per_day: self.state.setup.ticks_per_day,
+                auction_ticks: self.state.setup.auction_ticks,
+                closing_auction_ticks: self.state.setup.closing_auction_ticks,
+                pending_next_day: self.state.pending_day_timing,
+            }),
         };
         let runtime = GameSession::public_runtime_from_prepared(&snapshot, working_orders)
             .map_err(|error| error.to_string())?;
@@ -1527,6 +1538,7 @@ impl GameSession {
         self.state.tick = prepared.tick;
         self.state.seq = prepared.seq;
         if prepared.installed_market_close {
+            self.state.day_start_tick = prepared.tick;
             self.runtime_installed_market_close = Some((
                 prepared.source.authority_epoch,
                 prepared.tick,

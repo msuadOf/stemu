@@ -2841,15 +2841,24 @@ impl World {
                 });
             }
         }
-        let input = crate::session::calendar_clock_input(
-            clock.day(),
-            self.tick_layout,
-            self.global.committed_tick,
-            self.global.committed_tick / self.ticks_per_day,
-        )
-        .map_err(|error| RuntimeError::ProtocolInvariant {
-            detail: error.to_string(),
-        })?;
+        let input = if let Some(record) = clock.committed_record() {
+            record.calendar.after_input()
+        } else {
+            let before = clock.day().day_model().shared_sessions_before_date();
+            let completed_today = self.last_day_end_tick == Some(self.global.committed_tick)
+                && clock.day().day_model().shared_trading_on_date();
+            let sessions = if completed_today { before + 1 } else { before };
+            crate::session::calendar_clock_input_with_day_start(
+                clock.day(),
+                self.tick_layout,
+                self.global.committed_tick,
+                self.last_day_end_tick,
+                sessions,
+            )
+            .map_err(|error| RuntimeError::ProtocolInvariant {
+                detail: error.to_string(),
+            })?
+        };
         clock.validate(super::information_clock_context::ExpectedInformationClock {
             source: &self.calendar_source,
             bindings: &self.calendar_bindings,
@@ -2995,20 +3004,31 @@ impl World {
         .map_err(|error| RuntimeError::ProtocolInvariant {
             detail: error.to_string(),
         })?;
-        let base = day
-            .day_model()
-            .shared_sessions_before_date()
-            .checked_mul(self.ticks_per_day)
-            .ok_or_else(|| RuntimeError::ProtocolInvariant {
-                detail: "raw tick base 溢出".to_owned(),
-            })?;
-        let elapsed = self
-            .global
-            .committed_tick
-            .checked_sub(base)
-            .ok_or_else(|| RuntimeError::ProtocolInvariant {
-                detail: "raw tick 早于当前 civil date".to_owned(),
-            })?;
+        let elapsed = if let Some(calendar) = &self.pending_calendar_tick {
+            match calendar.before_input().progress {
+                crate::session::exchange_calendar_model::SharedDayProgress::Trading {
+                    completed_ticks,
+                } => completed_ticks,
+                crate::session::exchange_calendar_model::SharedDayProgress::TradingCompleted => {
+                    self.ticks_per_day
+                }
+                crate::session::exchange_calendar_model::SharedDayProgress::ClosedDay => 0,
+            }
+        } else {
+            let base = day
+                .day_model()
+                .shared_sessions_before_date()
+                .checked_mul(self.ticks_per_day)
+                .ok_or_else(|| RuntimeError::ProtocolInvariant {
+                    detail: "raw tick base 溢出".to_owned(),
+                })?;
+            self.global
+                .committed_tick
+                .checked_sub(base)
+                .ok_or_else(|| RuntimeError::ProtocolInvariant {
+                    detail: "raw tick 早于当前 civil date".to_owned(),
+                })?
+        };
         let remaining = if day.day_model().shared_trading_on_date() {
             self.ticks_per_day.checked_sub(elapsed).ok_or_else(|| {
                 RuntimeError::ProtocolInvariant {
@@ -3794,7 +3814,11 @@ impl World {
         // 硬编码 240——非 240 配置（如 tpd=1 的存档契约 fixture）下组
         // 侧日历超前，session 日终计划迁移的 TradingDayEnded 落后于
         // plan 事件 day，precedes 校验显红（save_contract 38 败同根因）。
-        self.global.day = ((tick - 1) / self.ticks_per_day) as u32;
+        self.global.day = self
+            .calendar_source
+            .day(self.civil_date)
+            .map(|d| d.day_model().shared_sessions_before_date() as u32)
+            .unwrap_or(((tick - 1) / self.ticks_per_day) as u32);
         self.global.events_installed += evidence.entities_out;
         let group_hashes = evidence.group_hashes;
         let desk_hashes = evidence.desk_hashes;
@@ -3876,7 +3900,7 @@ impl World {
         calendar: super::protocol::DayEndCalendar,
     ) -> Result<(), RuntimeError> {
         use crate::session::exchange_calendar_model::{
-            calendar_clock_projection, SharedDayProgress,
+            calendar_clock_projection_with_day_start, SharedDayProgress,
         };
         let fail = |detail: String| RuntimeError::ProtocolInvariant { detail };
         if let Some(reason) = &self.dead_reason {
@@ -3898,13 +3922,28 @@ impl World {
             self.civil_date,
         )
         .map_err(|error| fail(error.to_string()))?;
-        let sessions = tick
-            .checked_div(self.ticks_per_day)
-            .ok_or_else(|| fail("DayEnd ticks_per_day 无效".to_owned()))?;
-        let input = crate::session::calendar_clock_input(day, self.tick_layout, tick, sessions)
-            .map_err(|error| fail(error.to_string()))?;
-        let projection = calendar_clock_projection(day.day_model(), self.tick_layout, input)
-            .map_err(|error| fail(error.to_string()))?;
+        let (input, day_start) = match &calendar {
+            super::protocol::DayEndCalendar::MarketTick(context) => {
+                (context.after_input(), Some(tick))
+            }
+            _ => {
+                let sessions = tick
+                    .checked_div(self.ticks_per_day)
+                    .ok_or_else(|| fail("DayEnd ticks_per_day 无效".to_owned()))?;
+                (
+                    crate::session::calendar_clock_input(day, self.tick_layout, tick, sessions)
+                        .map_err(|error| fail(error.to_string()))?,
+                    None,
+                )
+            }
+        };
+        let projection = calendar_clock_projection_with_day_start(
+            day.day_model(),
+            self.tick_layout,
+            input,
+            day_start,
+        )
+        .map_err(|error| fail(error.to_string()))?;
         #[cfg(not(feature = "simulation-diagnostics"))]
         let _ = projection;
 

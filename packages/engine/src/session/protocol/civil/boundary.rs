@@ -23,7 +23,7 @@ impl CivilBoundary {
         };
         if update.kinds != expected || self.settled_date.next().ok() != Some(self.next_date)
             || self.next_date.to_iso() != update.civil_date
-            || (after && (update.tick == 0 || update.refresh.ticks_per_day == 0 || !update.tick.is_multiple_of(update.refresh.ticks_per_day)))
+            || (after && (update.tick == 0 || update.refresh.ticks_per_day == 0 || update.tick < update.refresh.ticks_per_day))
             || !update.events().any(|event| matches!(event, Event::CivilDateAdvanced { settled_date, next_date, next_status, .. }
                 if *settled_date == self.settled_date && *next_date == self.next_date && *next_status == self.next_status))
         { return Err(ProtocolError::CivilBoundary); }

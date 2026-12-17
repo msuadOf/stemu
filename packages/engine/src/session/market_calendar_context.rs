@@ -7,7 +7,7 @@ use crate::calendar::{CalendarExchange, CivilDate, TradingCalendar};
 use crate::stock::StockId;
 
 use super::exchange_calendar_model::{
-    calendar_clock_projection, calendar_day_model, CalendarClockModelError,
+    calendar_day_model, CalendarClockModelError,
     CalendarClockProjection, CalendarDayModel, SessionTickLayout, SharedClockInput,
     SharedDayProgress,
 };
@@ -196,7 +196,21 @@ impl MarketDayContext {
         layout: SessionTickLayout,
         before: SharedClockInput,
     ) -> Result<Arc<MarketTickContext>, MarketCalendarContextError> {
-        let before_projection = calendar_clock_projection(&self.model, layout, before)?;
+        self.tick_with_day_start(layout, before, None)
+    }
+
+    pub(crate) fn tick_with_day_start(
+        self: &Arc<Self>,
+        layout: SessionTickLayout,
+        before: SharedClockInput,
+        day_start_tick: Option<u64>,
+    ) -> Result<Arc<MarketTickContext>, MarketCalendarContextError> {
+        let before_projection = super::exchange_calendar_model::calendar_clock_projection_with_day_start(
+            &self.model,
+            layout,
+            before,
+            day_start_tick,
+        )?;
         let SharedDayProgress::Trading { completed_ticks } = before.progress else {
             return Err(MarketCalendarContextError::MarketTickRequiresTrading {
                 progress: before.progress,
@@ -229,7 +243,16 @@ impl MarketDayContext {
             completed_shared_sessions,
             progress,
         };
-        let after_projection = calendar_clock_projection(&self.model, layout, after)?;
+        let after_day_start = match (day_start_tick, progress) {
+            (Some(_), SharedDayProgress::TradingCompleted) => Some(tick),
+            (other, _) => other,
+        };
+        let after_projection = super::exchange_calendar_model::calendar_clock_projection_with_day_start(
+            &self.model,
+            layout,
+            after,
+            after_day_start,
+        )?;
         Ok(Arc::new(MarketTickContext {
             day: Arc::clone(self),
             layout,

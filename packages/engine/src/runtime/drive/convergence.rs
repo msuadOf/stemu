@@ -117,12 +117,7 @@ impl PreparedDriverStep {
         match &self.calendar {
             PreparedDriverCalendar::MarketTick(calendar) => {
                 let setup = session.export_setup_for_runtime();
-                let base = calendar
-                    .day()
-                    .day_model()
-                    .shared_sessions_before_date()
-                    .checked_mul(setup.ticks_per_day)
-                    .ok_or_else(|| "市场拍 Calendar 当日 tick 基线溢出".to_owned())?;
+                let base = session.day_start_tick();
                 let before_tick = tick
                     .checked_sub(1)
                     .ok_or_else(|| "市场拍 Calendar 缺少前一 tick".to_owned())?;
@@ -472,12 +467,11 @@ impl RuntimeDriver {
             .world_committed_tick()
             .checked_add(1)
             .ok_or_else(|| "driver sync 下一 tick 已耗尽".to_owned())?;
-        let registrations =
-            if automatic_day_end && next_tick.is_multiple_of(session.ticks_per_day()) {
-                2
-            } else {
-                1
-            };
+        let registrations = if automatic_day_end && session.is_day_end_tick(next_tick) {
+            2
+        } else {
+            1
+        };
         self.sync_source_seq
             .checked_add(registrations)
             .ok_or_else(|| "driver sync source_seq 在本拍完整登记前已耗尽".to_owned())?;
@@ -488,7 +482,7 @@ impl RuntimeDriver {
             .prepare_step_with_capture(session, true)
             .and_then(|mut input| {
                 let tick = self.world.global.committed_tick;
-                if automatic_day_end && tick.is_multiple_of(session.ticks_per_day()) {
+                if automatic_day_end && session.is_day_end_tick(tick) {
                     input = self.prepare_day_end_input(session, input, true, true)?;
                 }
                 Ok(input)

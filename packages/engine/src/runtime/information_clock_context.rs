@@ -57,10 +57,11 @@ impl InformationClockContext {
             auction_ticks: setup.auction_ticks,
             closing_auction_ticks: setup.closing_auction_ticks,
         };
-        let input = crate::session::calendar_clock_input(
+        let input = crate::session::calendar_clock_input_with_day_start(
             &day,
             layout,
             session.tick(),
+            Some(session.day_start_tick()),
             u64::from(session.day()),
         )
         .map_err(|error| Self::invalid(error.to_string()))?;
@@ -100,10 +101,11 @@ impl InformationClockContext {
             auction_ticks: setup.auction_ticks,
             closing_auction_ticks: setup.closing_auction_ticks,
         };
-        let input = crate::session::calendar_clock_input(
+        let input = crate::session::calendar_clock_input_with_day_start(
             &day,
             layout,
             session.tick(),
+            Some(session.day_start_tick()),
             u64::from(session.day()),
         )
         .map_err(|error| fail(error.to_string()))?;

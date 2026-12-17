@@ -267,10 +267,20 @@ pub(crate) fn calendar_day_model(
 }
 
 /// progress 同时受 Calendar、tick、completed_shared_sessions 约束；不按 tick 取模猜测阶段。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn calendar_clock_projection(
     day: &CalendarDayModel,
     layout: SessionTickLayout,
     input: SharedClockInput,
+) -> Result<CalendarClockProjection, CalendarClockModelError> {
+    calendar_clock_projection_with_day_start(day, layout, input, None)
+}
+
+pub(crate) fn calendar_clock_projection_with_day_start(
+    day: &CalendarDayModel,
+    layout: SessionTickLayout,
+    input: SharedClockInput,
+    day_start_tick: Option<u64>,
 ) -> Result<CalendarClockProjection, CalendarClockModelError> {
     let invalid_layout = || CalendarClockModelError::InvalidTickLayout {
         ticks_per_day: layout.ticks_per_day,
@@ -322,10 +332,18 @@ pub(crate) fn calendar_clock_projection(
             240,
         ),
     };
-    let expected_tick = expected_sessions
-        .checked_mul(layout.ticks_per_day)
-        .and_then(|base| base.checked_add(completed_ticks))
-        .ok_or(CalendarClockModelError::ArithmeticOverflow)?;
+    let expected_tick = match day_start_tick {
+        Some(base) => match input.progress {
+            SharedDayProgress::TradingCompleted | SharedDayProgress::ClosedDay => base,
+            SharedDayProgress::Trading { .. } => base
+                .checked_add(completed_ticks)
+                .ok_or(CalendarClockModelError::ArithmeticOverflow)?,
+        },
+        None => expected_sessions
+            .checked_mul(layout.ticks_per_day)
+            .and_then(|base| base.checked_add(completed_ticks))
+            .ok_or(CalendarClockModelError::ArithmeticOverflow)?,
+    };
     if input.tick != expected_tick || input.completed_shared_sessions != expected_sessions {
         return Err(CalendarClockModelError::CountersMismatch {
             expected_tick,

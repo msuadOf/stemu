@@ -56,7 +56,7 @@ impl GameSession {
         working: WorkingOrderSlices<'_>,
     ) -> ReconciliationPlan {
         plan_npc_working_order_reconciliation_standalone(
-            view.tick % view.setup.ticks_per_day < view.setup.auction_ticks / 3,
+            view.day_tick() < view.setup.auction_ticks / 3,
             view.markets,
             desired,
             phase,

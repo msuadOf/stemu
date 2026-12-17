@@ -21,6 +21,8 @@ import type {
   HistoricalStockData,
 } from "../types/engine.ts";
 import { wireIntentOf } from "./protocol/stock-identity.ts";
+import type { DayTickTiming } from "../types/generated/DayTickTiming.ts";
+import type { SnapshotDayTiming } from "../types/generated/SnapshotDayTiming.ts";
 import type { PausePreferences } from "../types/generated/PausePreferences.ts";
 import { parseSaveSlot } from "../save/save-schema.ts";
 import type { InitialArchive } from "../save/quick-start.ts";
@@ -1059,6 +1061,16 @@ export async function createWorkerHost(
         },
         async setPausePreferences(preferences: PausePreferences) {
           await control("setPausePreferences", "pausePreferencesSet", { preferences });
+        },
+        async setNextDayTickTiming(timing: DayTickTiming): Promise<SnapshotDayTiming> {
+          if (disposed || closing || pendingFailure !== null) throw new Error("Worker 会话不可用，无法预约次日步长");
+          const requestGeneration = currentGeneration;
+          const response = await requests.request(
+            { type: "setNextDayTickTiming", requestId: requests.nextRequestId(), generation: requestGeneration, timing },
+            "nextDayTickTimingSet",
+          );
+          if (disposed || closing || currentGeneration !== requestGeneration) throw new Error("Worker 次日步长响应属于已过期会话 generation");
+          return (response as unknown as { readonly dayTiming: SnapshotDayTiming }).dayTiming;
         },
         async readSpeedMetrics() {
           return currentResult(() => readWorkerSpeedMetrics(requests, requests.nextRequestId(), currentGeneration));

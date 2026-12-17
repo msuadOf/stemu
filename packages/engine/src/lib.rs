@@ -90,7 +90,8 @@ pub use session::{
     NpcAttentionState, NpcSetup, PositionSnap, ReceiptBearingIntent, RejectionReason,
     SaveDecodeLimits, SaveSlot, SavedEnvelopeKey, SavedFeeComponents, SavedJournalRank,
     SavedLiveEnvelope, SavedReceiptLocalKey, SavedReceiptSource, SavedReceiptTransition,
-    SavedRetailReceiptIdentity, SavedRuntimeState, SecurityCategory, SessionError, SessionSetup,
+    DayTickTiming, SavedRetailReceiptIdentity, SavedRuntimeState, SecurityCategory, SessionError,
+    SessionSetup, SnapshotDayTiming,
     SharedSessionIngress, Snapshot, SplitMix64, StockExchange, StockSpec, TradingPhase,
     WithinKindDistribution, MAX_SAVE_DECODE_BYTES, SIMULATION_POLICY_ID,
 };

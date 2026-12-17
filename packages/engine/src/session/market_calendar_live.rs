@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use super::exchange_calendar_model::{
-    calendar_clock_projection, CalendarClockProjection, SessionTickLayout, SharedClockInput,
-    SharedDayProgress,
+    CalendarClockProjection, SessionTickLayout, SharedClockInput, SharedDayProgress,
 };
 use super::market_calendar_context::{
     MarketCalendarContextError, MarketCalendarSource, MarketDayContext, MarketTickContext,
@@ -20,18 +19,33 @@ pub(crate) fn calendar_clock_input(
     tick: u64,
     completed_shared_sessions: u64,
 ) -> Result<SharedClockInput, super::exchange_calendar_model::CalendarClockModelError> {
+    calendar_clock_input_with_day_start(day, layout, tick, None, completed_shared_sessions)
+}
+
+pub(crate) fn calendar_clock_input_with_day_start(
+    day: &MarketDayContext,
+    layout: SessionTickLayout,
+    tick: u64,
+    day_start_tick: Option<u64>,
+    completed_shared_sessions: u64,
+) -> Result<SharedClockInput, super::exchange_calendar_model::CalendarClockModelError> {
     use super::exchange_calendar_model::CalendarClockModelError;
     let model = day.day_model();
     let before_sessions = model.shared_sessions_before_date();
-    let base = before_sessions
-        .checked_mul(layout.ticks_per_day)
-        .ok_or(CalendarClockModelError::ArithmeticOverflow)?;
+    let base = match day_start_tick {
+        Some(start) => start,
+        None => before_sessions
+            .checked_mul(layout.ticks_per_day)
+            .ok_or(CalendarClockModelError::ArithmeticOverflow)?,
+    };
     let end = base
         .checked_add(layout.ticks_per_day)
         .ok_or(CalendarClockModelError::ArithmeticOverflow)?;
     let progress = if !model.shared_trading_on_date() {
         SharedDayProgress::ClosedDay
-    } else if tick == end {
+    } else if (day_start_tick.is_some() && completed_shared_sessions > before_sessions && tick == base)
+        || tick == end
+    {
         SharedDayProgress::TradingCompleted
     } else {
         let completed_ticks =
@@ -203,11 +217,15 @@ impl GameSession {
             description: error.to_string(),
         })?;
         let (layout, input) = self.market_calendar_clock_input(day)?;
-        calendar_clock_projection(day.day_model(), layout, input).map_err(|error| {
-            StepFatal::InvariantViolation {
-                location: "GameSession::prepare_market_calendar_projection".to_owned(),
-                description: error.to_string(),
-            }
+        super::exchange_calendar_model::calendar_clock_projection_with_day_start(
+            day.day_model(),
+            layout,
+            input,
+            Some(self.state.day_start_tick),
+        )
+        .map_err(|error| StepFatal::InvariantViolation {
+            location: "GameSession::prepare_market_calendar_projection".to_owned(),
+            description: error.to_string(),
         })
     }
 
@@ -221,8 +239,14 @@ impl GameSession {
             auction_ticks: self.state.setup.auction_ticks,
             closing_auction_ticks: self.state.setup.closing_auction_ticks,
         };
-        let input = calendar_clock_input(day, layout, self.state.tick, u64::from(self.state.day))
-            .map_err(|error| StepFatal::InvariantViolation {
+        let input = calendar_clock_input_with_day_start(
+            day,
+            layout,
+            self.state.tick,
+            Some(self.state.day_start_tick),
+            u64::from(self.state.day),
+        )
+        .map_err(|error| StepFatal::InvariantViolation {
             location: "GameSession::prepare_market_calendar_tick".to_owned(),
             description: error.to_string(),
         })?;
@@ -236,7 +260,7 @@ impl GameSession {
         let day = self.prepare_market_calendar_day()?;
         let (layout, input) = self.market_calendar_clock_input(&day)?;
         let context = day
-            .tick(layout, input)
+            .tick_with_day_start(layout, input, Some(self.state.day_start_tick))
             .map_err(|error| StepFatal::InvariantViolation {
                 location: "GameSession::prepare_market_calendar_tick".to_owned(),
                 description: error.to_string(),

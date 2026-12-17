@@ -1118,7 +1118,7 @@ impl GameSession {
     }
 
     fn is_open_review_tick(&self) -> bool {
-        self.state.tick % self.state.setup.ticks_per_day == self.state.setup.auction_ticks
+        self.day_tick() == self.state.setup.auction_ticks
     }
 
     fn capture_decision_chain_roots_with_market(

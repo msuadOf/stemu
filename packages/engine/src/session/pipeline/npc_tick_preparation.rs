@@ -1169,8 +1169,7 @@ pub(in crate::session) fn produce_decision_output_on(
         projection: super::npc_state_projection::NpcAccountProjectionContext {
             working_continuous,
             working_auction,
-            cancelable_auction_window: view.tick % view.setup.ticks_per_day
-                < view.setup.auction_ticks / 3,
+            cancelable_auction_window: view.day_tick() < view.setup.auction_ticks / 3,
         },
         taken: std::sync::Mutex::new(taken),
         #[cfg(test)]

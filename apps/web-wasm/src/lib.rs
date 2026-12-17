@@ -884,6 +884,27 @@ pub fn enqueue(handle: u32, intent: JsValue) -> Result<(), JsValue> {
     })
 }
 
+/// 预约次交易日生效的 tick 步长与竞价窗口配置（日内不改动当日时间轴，次日日结后生效）。
+#[wasm_bindgen]
+pub fn schedule_next_day_tick_timing(
+    handle: u32,
+    ticks_per_day: u64,
+    auction_ticks: u64,
+    closing_auction_ticks: u64,
+) -> Result<JsValue, JsValue> {
+    market_runner::require_write(handle)?;
+    let timing = engine::DayTickTiming {
+        ticks_per_day,
+        auction_ticks,
+        closing_auction_ticks,
+    };
+    with_session(handle, |sess| {
+        sess.schedule_next_day_timing(timing)
+            .map_err(session_error_to_js)?;
+        to_js(&sess.snapshot_day_timing())
+    })
+}
+
 #[wasm_bindgen]
 pub fn ingress_token(handle: u32) -> Result<u32, JsValue> {
     with_session(handle, |_| Ok(handle))

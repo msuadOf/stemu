@@ -6,7 +6,10 @@ export type DayEndSaveReference = { readonly seq: number; readonly settledDate: 
 export function validateDayEndArchive(slot: StrictSaveEnvelope): StrictSaveEnvelope {
   checkSaveHeader(slot);
   if (slot.civil_clock.settled_through === null) throw new Error("存档没有已完成的日终结算");
-  if (slot.snapshot.tick % slot.setup.ticks_per_day !== 0) throw new Error("日内快照不能作为日终存档加载");
+  const atDayBoundary = slot.day_start_tick !== undefined
+    ? slot.snapshot.tick === slot.day_start_tick
+    : slot.snapshot.tick % slot.setup.ticks_per_day === 0;
+  if (!atDayBoundary) throw new Error("日内快照不能作为日终存档加载");
   // T3 批四：pending_npc 载体删除（旧格式档在根解析层显式拒绝）。
   if (slot.pending_player.length > 0) {
     throw new Error("日终存档不能包含未处理的日内请求");

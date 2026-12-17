@@ -278,7 +278,10 @@ impl ProtocolSession {
                 SessionError::InvalidSave(ValidationFault::bare(3012))
             })?;
         let completed = slot.civil_clock.settled_through.is_some()
-            && slot.snapshot.tick.is_multiple_of(slot.setup.ticks_per_day)
+            && match slot.day_start_tick {
+                Some(day_start_tick) => slot.snapshot.tick == day_start_tick,
+                None => slot.snapshot.tick.is_multiple_of(slot.setup.ticks_per_day),
+            }
             && game.day() == sessions_through_settled_date;
         if !completed {
             // fault3013: 公共日级档必须来自完整的自然日日终结算。
@@ -610,8 +613,9 @@ impl ProtocolSession {
         let mut by_slot: std::collections::BTreeMap<IntradaySlot, TickFrame> =
             std::collections::BTreeMap::new();
 
+        let day_start_tick = self.state.game.day_start_tick();
         for frame in self.state.intraday.iter() {
-            let offset = frame.tick.saturating_sub(1) % ticks_per_day;
+            let offset = frame.tick.saturating_sub(1).saturating_sub(day_start_tick) % ticks_per_day;
             if !frame.timeseries_payload.auction_points.is_empty() {
                 let mut filtered_auction = std::collections::BTreeMap::new();
                 let mut has_completion = false;
@@ -811,6 +815,17 @@ impl ProtocolSession {
         Ok((frame, evidence))
     }
 
+    pub fn schedule_next_day_timing(
+        &mut self,
+        timing: crate::DayTickTiming,
+    ) -> Result<(), SessionError> {
+        self.state.game.schedule_next_day_timing(timing)
+    }
+
+    pub fn snapshot_day_timing(&self) -> crate::SnapshotDayTiming {
+        self.state.game.snapshot_day_timing()
+    }
+
     pub fn end_civil_day_update(&mut self) -> Result<CivilUpdate, SessionError> {
         self.end_civil_day_update_classified()
             .map_err(super::CivilDayEndFailure::into_error)
@@ -828,6 +843,7 @@ impl ProtocolSession {
             .state
             .game
             .validate_civil_intraday_refs(self.state.intraday.iter().map(Arc::as_ref))?;
+        let settled_ticks_per_day = self.state.game.ticks_per_day();
         let seq_from = self.state.game.seq();
         let mut cursor = self.state.fact_cursor.clone();
         cursor.begin_tick(self.state.game.tick());
@@ -837,6 +853,7 @@ impl ProtocolSession {
                 .with_prepared_civil_day_classified(|candidate, report| {
                     let prepared = candidate.project_civil_update_metadata(
                         settled_phase,
+                        settled_ticks_per_day,
                         seq_from,
                         report,
                         &cursor,

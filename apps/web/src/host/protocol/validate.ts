@@ -132,7 +132,7 @@ export function validateCivilUpdate(update: WireCivilUpdate, identity: CatalogRe
     || nextDate(update.boundary.settled_date) !== update.boundary.next_date
     || update.boundary.next_date !== update.civil_date
     || (update.boundary.settled_phase === "IntradayTrading" && (
-      update.tick === 0 || update.tick % update.refresh.ticks_per_day !== 0
+      update.tick === 0 || update.tick < update.refresh.ticks_per_day
     ))
   ) {
     malformed("protocol.civil", "CivilUpdate 的快照、屏障元数据或自然日事件不匹配");

@@ -59,6 +59,9 @@ export type StrictSaveEnvelope = {
   readonly etf_market_maker?: unknown
   readonly etf_custody?: unknown
   readonly stabilization_state?: unknown
+  readonly day_start_tick?: number
+  readonly day_index?: number
+  readonly pending_day_timing?: unknown
 }
 
 const ROOT_KEYS = ["desk_mirrored_resting", "runtime_state", "setup", "seed", "snapshot", "resting_orders", "book_next_sequences", "filled_orders", "price_history", "market_minute_closes", "market_minute_bars", "retained_market_days", "personal_trade_confirmations", "receipt_watermark", "rng_state", "npc_attention", "retail_experience", "npc_order_lifecycles", "pending_player", "ingress_receipt_cursors", "next_order_id", "civil_clock", "company_state", "report_correction_operations", "public_library", "disclosures", "plans", "urgency_policy", "information_states", "belief_books", "watchlists", "price_memories", "history_reads", "market_memberships"] as const
@@ -140,6 +143,9 @@ export function checkSaveHeader(root: Readonly<Record<string, unknown>>): string
     ...("etf_market_maker" in root ? ["etf_market_maker"] : []),
     ...("etf_custody" in root ? ["etf_custody"] : []),
     ...("stabilization_state" in root ? ["stabilization_state"] : []),
+    ...("day_start_tick" in root ? ["day_start_tick"] : []),
+    ...("day_index" in root ? ["day_index"] : []),
+    ...("pending_day_timing" in root ? ["pending_day_timing"] : []),
   ]
   exact(root, allowedRootKeys, "根节点")
   return decimal(root.seed, "seed")
@@ -201,5 +207,5 @@ export function parseStrictSaveEnvelope(value: unknown): StrictSaveEnvelope {
     }
   }
   const receiptWatermark = parseReceiptWatermark(root.receipt_watermark, tradeConfirmations)
-  return { ...(sessionEventIndex === undefined ? {} : { session_event_index: sessionEventIndex }), ...("etf_market_maker" in root ? { etf_market_maker: root.etf_market_maker } : {}), ...("etf_custody" in root ? { etf_custody: root.etf_custody } : {}), ...("stabilization_state" in root ? { stabilization_state: root.stabilization_state } : {}), desk_mirrored_resting: boolean(root.desk_mirrored_resting, "desk_mirrored_resting"), runtime_state, setup, seed, snapshot, ...order, retail_experience: parseRetailExperienceStates(root.retail_experience), civil_clock: clock, company_state, report_correction_operations, public_library, disclosures: parseDisclosureDispatch(root.disclosures), plans: parsePlanBook(root.plans), urgency_policy: parseUrgencyPolicy(root.urgency_policy), information_states: parseInformationStates(root.information_states), belief_books: parseBeliefBooks(root.belief_books), watchlists: parseWatchlists(root.watchlists), price_memories: parsePriceMemories(root.price_memories), history_reads: parseHistoryReads(root.history_reads), market_memberships, market_minute_bars: marketMinuteBars, retained_market_days: retainedDays, personal_trade_confirmations: tradeConfirmations, receipt_watermark: receiptWatermark }
+  return { ...(sessionEventIndex === undefined ? {} : { session_event_index: sessionEventIndex }), ...("etf_market_maker" in root ? { etf_market_maker: root.etf_market_maker } : {}), ...("etf_custody" in root ? { etf_custody: root.etf_custody } : {}), ...("stabilization_state" in root ? { stabilization_state: root.stabilization_state } : {}), ...("day_start_tick" in root && root.day_start_tick !== undefined ? { day_start_tick: integer(root.day_start_tick, "day_start_tick", 0) } : {}), ...("day_index" in root && root.day_index !== undefined ? { day_index: integer(root.day_index, "day_index", 0) } : {}), ...("pending_day_timing" in root ? { pending_day_timing: root.pending_day_timing } : {}), desk_mirrored_resting: boolean(root.desk_mirrored_resting, "desk_mirrored_resting"), runtime_state, setup, seed, snapshot, ...order, retail_experience: parseRetailExperienceStates(root.retail_experience), civil_clock: clock, company_state, report_correction_operations, public_library, disclosures: parseDisclosureDispatch(root.disclosures), plans: parsePlanBook(root.plans), urgency_policy: parseUrgencyPolicy(root.urgency_policy), information_states: parseInformationStates(root.information_states), belief_books: parseBeliefBooks(root.belief_books), watchlists: parseWatchlists(root.watchlists), price_memories: parsePriceMemories(root.price_memories), history_reads: parseHistoryReads(root.history_reads), market_memberships, market_minute_bars: marketMinuteBars, retained_market_days: retainedDays, personal_trade_confirmations: tradeConfirmations, receipt_watermark: receiptWatermark }
 }

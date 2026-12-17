@@ -38,7 +38,7 @@ export const DEFAULT_ETF_STABILIZATION_DRAFT: EtfStabilizationDraft = {
   tickGranularity: "1s",
 };
 
-const TICK_GRANULARITY_SPECS: Record<
+export const TICK_GRANULARITY_SPECS: Record<
   SimulationTickGranularity,
   { readonly ticks_per_day: number; readonly auction_ticks: number; readonly closing_auction_ticks: number }
 > = {

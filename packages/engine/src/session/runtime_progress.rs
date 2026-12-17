@@ -209,7 +209,8 @@ impl GameSession {
                 bids,
                 asks,
             };
-            let day_tick = tick % self.state.setup.ticks_per_day;
+            let day_tick =
+                tick.saturating_sub(self.day_start_tick()) % self.state.setup.ticks_per_day;
             let before_open_match = day_tick != 0
                 && day_tick < self.state.setup.auction_ticks - self.state.setup.auction_ticks / 3;
             if !before_open_match {

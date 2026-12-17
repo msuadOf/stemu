@@ -174,8 +174,7 @@ impl GameSession {
         match self.phase() {
             TradingPhase::Continuous => true,
             TradingPhase::CallAuction => {
-                self.state.tick % self.state.setup.ticks_per_day
-                    < self.state.setup.auction_ticks / 3
+                self.day_tick() < self.state.setup.auction_ticks / 3
             }
             TradingPhase::PreOpen | TradingPhase::ClosingAuction => false,
         }

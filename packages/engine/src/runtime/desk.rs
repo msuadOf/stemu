@@ -450,6 +450,8 @@ pub struct DeskState {
     flushed: Vec<bool>,
     pending_ops: Vec<Vec<DeskIn>>,
     cur_tick: u64,
+    /// 当日开盘起始全局 tick，支持跨日切换 ticks_per_day 后不依赖 tick % ticks_per_day。
+    day_start_tick: u64,
     #[cfg(test)]
     last_applied_start_for_test: Option<u64>,
     #[cfg(test)]
@@ -573,7 +575,13 @@ impl DeskState {
         &mut self,
         tick: u64,
     ) -> Result<std::sync::Arc<super::protocol::StockPublic>, RuntimeError> {
-        let phase = self.setup.phase_at(tick);
+        let day_tick = tick.saturating_sub(self.day_start_tick);
+        let phase = phase_at_tick(
+            self.setup.ticks_per_day,
+            self.setup.auction_ticks,
+            self.setup.closing_auction_ticks,
+            day_tick,
+        );
         #[cfg(test)]
         let disabled = Self::projection_cache_disabled();
         #[cfg(not(test))]
@@ -646,6 +654,11 @@ impl DeskState {
                     .filter(|&&(_, _, _, _, v)| v > 0)
                     .count() as u64,
         };
+        let day_start_tick = if setup.initial_market.is_some() {
+            initial_tick.saturating_sub(initial_tick % setup.ticks_per_day.max(1))
+        } else {
+            initial_tick
+        };
         DeskState {
             calendar_owner: None,
             initial_calendar_day: None,
@@ -668,6 +681,7 @@ impl DeskState {
             flushed: vec![false; n_groups],
             pending_ops: vec![Vec::new(); n_groups],
             cur_tick: initial_tick,
+            day_start_tick,
             #[cfg(test)]
             last_applied_start_for_test: None,
             #[cfg(test)]
@@ -831,6 +845,7 @@ impl DeskState {
         self.bump_book_ver();
         self.bump_market_ver();
         self.opening_cleared = false;
+        self.day_start_tick = self.cur_tick;
         let undo = std::mem::take(&mut self.undo);
         for entry in undo.into_iter().rev() {
             match entry {
@@ -2814,6 +2829,7 @@ impl DeskState {
         // 跨日不残留（此前第二日开盘窗被首日标记抑制，
         // batch4_second_day_auction_window 显红）。
         self.opening_cleared = false;
+        self.day_start_tick = self.cur_tick;
         // 收盘清算已完成，归档完整当日 K；有成交日仅在此计数一次。
         {
             let m = &mut self.market;
@@ -2965,7 +2981,13 @@ impl DeskState {
         // 委托受理窗口为 N−1；最后一拍及其 Continue 都必须使用当日昨收。
         // 自然日日结的 Drain 在收盘清算后统一归档与 roll，Start 不提前换基准。
         self.snapshot_market();
-        let phase = self.setup.phase_at(tick);
+        let day_tick = tick.saturating_sub(self.day_start_tick);
+        let phase = phase_at_tick(
+            self.setup.ticks_per_day,
+            self.setup.auction_ticks,
+            self.setup.closing_auction_ticks,
+            day_tick,
+        );
         // D5 attention 公开可见性门禁：连续→收盘竞价切换时点记公开截点
         //（老单公开、竞价新单隐藏——旧管线 set_matching_mode 的 cutoff
         // 语义等价，desk 权威域承载）。
@@ -3003,10 +3025,16 @@ impl DeskState {
     /// 多一条）。日结拍（tick%tpd==0）不产窗指示价——其竞价事件由
     /// 日终 Drain 清算承载（AuctionTick+AuctionCompleted）。
     fn note_auction_indicative(&mut self, tick: u64) {
-        if tick.is_multiple_of(self.setup.ticks_per_day.max(1)) {
+        let day_tick_after = tick.saturating_sub(self.day_start_tick);
+        if day_tick_after > 0 && day_tick_after == self.setup.ticks_per_day {
             return;
         }
-        let phase = self.setup.phase_at(tick.saturating_sub(1));
+        let phase = phase_at_tick(
+            self.setup.ticks_per_day,
+            self.setup.auction_ticks,
+            self.setup.closing_auction_ticks,
+            tick.saturating_sub(1).saturating_sub(self.day_start_tick),
+        );
         if phase != DeskPhase::CallAuction && phase != DeskPhase::ClosingAuction {
             return;
         }
@@ -3083,7 +3111,13 @@ impl DeskState {
         // 连续全公开（竞价清算后的揭示=簿全量）。desk 广播是组内观察
         // （signal/imbalance）与路由（best/depth）的输入——公开面与
         // 真实簿分离。
-        let phase = self.setup.phase_at(tick);
+        let day_tick = tick.saturating_sub(self.day_start_tick);
+        let phase = phase_at_tick(
+            self.setup.ticks_per_day,
+            self.setup.auction_ticks,
+            self.setup.closing_auction_ticks,
+            day_tick,
+        );
         let public_orders: Vec<&DeskOrder> = match phase {
             DeskPhase::CallAuction => Vec::new(),
             DeskPhase::ClosingAuction => self
@@ -4171,8 +4205,16 @@ fn process_msg(
                     state.causal_drain_date = Some(day.day_model().current_date());
                 }
                 state.drain_all()?;
-                if state.cur_tick > 0 && state.cur_tick.rem_euclid(state.setup.ticks_per_day) == 0 {
-                    if state.setup.phase_at(state.cur_tick - 1) == DeskPhase::ClosingAuction {
+                if state.cur_tick > state.day_start_tick
+                    && state.cur_tick - state.day_start_tick == state.setup.ticks_per_day
+                {
+                    if phase_at_tick(
+                        state.setup.ticks_per_day,
+                        state.setup.auction_ticks,
+                        state.setup.closing_auction_ticks,
+                        state.cur_tick - 1 - state.day_start_tick,
+                    ) == DeskPhase::ClosingAuction
+                    {
                         let candle =
                             state
                                 .market

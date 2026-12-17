@@ -56,8 +56,9 @@ export function pickBookDraft(market: MarketSnap, side: TradeSide, index: number
   return { priceText: centsToYuanText(level[0]), quantityText: field === "price" ? quantityText : String(accumulated < capacity ? accumulated : capacity) };
 }
 /** 压缩休市后的游戏秒进度；与 TradingTimeline 相同的阶段比例，保留亚秒间隔精度。 */
-export function tradingSecond(tick: number, setup: SessionSetup): number {
-  const day = Math.floor(tick / setup.ticks_per_day), offset = tick % setup.ticks_per_day;
+export function tradingSecond(tick: number, setup: SessionSetup, dayStartTick?: number, dayOverride?: number): number {
+  const day = dayOverride !== undefined ? dayOverride : Math.floor(tick / setup.ticks_per_day);
+  const offset = dayStartTick !== undefined ? Math.max(0, tick - dayStartTick) : tick % setup.ticks_per_day;
   const opening = setup.auction_ticks, closing = setup.closing_auction_ticks, continuous = setup.ticks_per_day - opening - closing;
   const openingSeconds = opening > 0 ? 900 : 0, closingSeconds = closing > 0 ? 180 : 0;
   const continuousSeconds = closing > 0 ? 14220 : 14400;
@@ -227,7 +228,7 @@ export class QuickTrading {
   toggleAuto(code: string, side: TradeSide) {
     const key = this.key(code, side), old = this.repeating.get(key);
     if (old?.enabled) { old.enabled = false; old.status = "自动已停止，已有挂单保留"; }
-    else this.repeating.set(key, { code, side, enabled: true, status: "自动已开启，等待游戏时间到期", nextSecond: tradingSecond(this.snapshot().tick, this.options.setup()) + this.draft(code, side).interval });
+    else this.repeating.set(key, { code, side, enabled: true, status: "自动已开启，等待游戏时间到期", nextSecond: tradingSecond(this.snapshot().tick, this.options.setup(), this.snapshot().day_timing?.day_start_tick, this.snapshot().day_timing ? this.snapshot().day : undefined) + this.draft(code, side).interval });
     this.changed();
   }
   splitJobs(): readonly SplitJob[] { return [...this.splits.values()]; }
@@ -241,7 +242,7 @@ export class QuickTrading {
       id: ++this.splitSequence,
       plan: { code: input.code, side: input.side, totalLots: check.totalLots, sliceLots: check.sliceLots, intervalSeconds: check.intervalSeconds, waitForWorking: input.waitForWorking, pricing: { priceMode, priceText, orderKind } },
       submittedLots: 0, submissions: 0, status: "running", awaitingOutcome: false,
-      nextSecond: tradingSecond(this.snapshot().tick, this.options.setup()),
+      nextSecond: tradingSecond(this.snapshot().tick, this.options.setup(), this.snapshot().day_timing?.day_start_tick, this.snapshot().day_timing ? this.snapshot().day : undefined),
       message: "已创建，等待游戏时间推进",
     };
     this.splits.set(job.id, job);
@@ -285,7 +286,7 @@ export class QuickTrading {
       return;
     }
     this.lastTick = snapshot.tick;
-    const now = tradingSecond(snapshot.tick, this.options.setup());
+    const now = tradingSecond(snapshot.tick, this.options.setup(), snapshot.day_timing?.day_start_tick, snapshot.day_timing ? snapshot.day : undefined);
     for (const job of this.splits.values()) if (job.awaitingOutcome && observation?.facts?.some(fact => outcomeMatches(job, fact))) job.awaitingOutcome = false;
     // 同一交付跨多个间隔时仅用最新权威资源执行一次，不补造过去时点的委托。
     for (const job of this.repeating.values()) if (job.enabled && now >= job.nextSecond && !this.busy(job.code, job.side)) {

@@ -22,6 +22,7 @@ import type { CompanyDisclosureKind } from "../../types/generated/CompanyDisclos
 import type { ContinuousPoint } from "../../types/generated/ContinuousPoint.ts";
 import type { DailyCandle } from "../../types/generated/DailyCandle.ts";
 import type { DayStatus } from "../../types/generated/DayStatus.ts";
+import type { SnapshotDayTiming } from "../../types/generated/SnapshotDayTiming.ts";
 import type { EntityTag } from "../../types/generated/EntityTag.ts";
 import type { Event } from "../../types/generated/Event.ts";
 import type { EventSourceIndex } from "../../types/generated/EventSourceIndex.ts";
@@ -79,6 +80,7 @@ export type WireSnapshot = {
   readonly active_daily_candles: Readonly<Record<string, DailyCandle>>;
   readonly etf_market?: EtfMarketView;
   readonly stabilization_fund?: StabilizationFundView;
+  readonly day_timing?: SnapshotDayTiming;
 };
 
 /** wire 玩家活动委托（公共 DTO 字段，code 为数值 StockId）。 */
@@ -198,6 +200,7 @@ export type CodedSnapshot = {
   active_daily_candles: Record<string, DailyCandle>;
   etf_market?: EtfMarketView;
   stabilization_fund?: StabilizationFundView;
+  day_timing?: SnapshotDayTiming;
 };
 
 /** 翻译后的玩家活动委托增量（公共 DTO 形态，code 为代码串）。 */
@@ -383,6 +386,7 @@ function translateSnapshot(snapshot: WireSnapshot, path: string): CodedSnapshot 
     active_daily_candles: codedStockKeys(snapshot.active_daily_candles, `${path}.active_daily_candles`),
     ...(snapshot.etf_market !== undefined ? { etf_market: snapshot.etf_market } : {}),
     ...(snapshot.stabilization_fund !== undefined ? { stabilization_fund: snapshot.stabilization_fund } : {}),
+    ...(snapshot.day_timing !== undefined ? { day_timing: snapshot.day_timing } : {}),
   };
 }
 
