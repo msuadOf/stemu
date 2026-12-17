@@ -119,6 +119,14 @@ impl GameSession {
                     category.zero_holders += 1;
                 }
             }
+            // 成份股划转进 ETF 基金托管专户锁仓的股数计入专户分配，保证全市场流通盘严格守恒。
+            if let Some(vault) = &self.state.etf_custody {
+                if let Some(&locked) = vault.locked_constituents.get(&spec.code) {
+                    special_allocated = special_allocated
+                        .checked_add(locked)
+                        .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(1104)))?;
+                }
+            }
             // fault1104: 初始分配三类 NPC + 专户合计股数（u32）溢出。
             let allocated = categories
                 .iter()

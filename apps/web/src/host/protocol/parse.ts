@@ -215,13 +215,55 @@ const STABILIZATION_MODES = ["Idle", "Support", "CoolDown", "Rebalance"] as cons
 
 function parseEtfMarketView(value: unknown, path: string): EtfMarketView {
   const source = record(value, path);
-  exact(source, ["code", "iopv", "premium_bp", "market_maker_inventory", "hedging_enabled"], path);
+  const optionalKeys = [
+    "issued_shares",
+    "basket_unit_shares",
+    "total_created_baskets",
+    "total_redeemed_baskets",
+    "pcf",
+  ].filter((key) => Object.hasOwn(source, key));
+  exact(
+    source,
+    ["code", "iopv", "premium_bp", "market_maker_inventory", "hedging_enabled", ...optionalKeys],
+    path,
+  );
+  const pcfRaw = Object.hasOwn(source, "pcf") ? source.pcf : undefined;
+  let pcf: { code: string; shares_per_basket: number }[] | undefined;
+  if (pcfRaw !== undefined && pcfRaw !== null) {
+    if (!Array.isArray(pcfRaw)) {
+      throw new ProtocolError("PROTOCOL_MALFORMED", `${path}.pcf`, `${path}.pcf 必须为数组`);
+    }
+    pcf = pcfRaw.map((item: unknown, idx: number) => {
+      const entry = record(item, `${path}.pcf[${idx}]`);
+      exact(entry, ["code", "shares_per_basket"], `${path}.pcf[${idx}]`);
+      return {
+        code: text(field(entry, "code", `${path}.pcf[${idx}]`), `${path}.pcf[${idx}].code`),
+        shares_per_basket: safeU32(
+          field(entry, "shares_per_basket", `${path}.pcf[${idx}]`),
+          `${path}.pcf[${idx}].shares_per_basket`,
+        ),
+      };
+    });
+  }
   return {
     code: text(field(source, "code", path), `${path}.code`),
     iopv: parseMoney(field(source, "iopv", path), `${path}.iopv`),
     premium_bp: safeInteger(field(source, "premium_bp", path), `${path}.premium_bp`),
     market_maker_inventory: safeU32(field(source, "market_maker_inventory", path), `${path}.market_maker_inventory`),
     hedging_enabled: boolean(field(source, "hedging_enabled", path), `${path}.hedging_enabled`),
+    ...(Object.hasOwn(source, "issued_shares") && source.issued_shares !== undefined && source.issued_shares !== null
+      ? { issued_shares: safeU32(source.issued_shares, `${path}.issued_shares`) }
+      : {}),
+    ...(Object.hasOwn(source, "basket_unit_shares") && source.basket_unit_shares !== undefined && source.basket_unit_shares !== null
+      ? { basket_unit_shares: safeU32(source.basket_unit_shares, `${path}.basket_unit_shares`) }
+      : {}),
+    ...(Object.hasOwn(source, "total_created_baskets") && source.total_created_baskets !== undefined && source.total_created_baskets !== null
+      ? { total_created_baskets: safeInteger(source.total_created_baskets, `${path}.total_created_baskets`) }
+      : {}),
+    ...(Object.hasOwn(source, "total_redeemed_baskets") && source.total_redeemed_baskets !== undefined && source.total_redeemed_baskets !== null
+      ? { total_redeemed_baskets: safeInteger(source.total_redeemed_baskets, `${path}.total_redeemed_baskets`) }
+      : {}),
+    ...(pcf !== undefined ? { pcf } : {}),
   };
 }
 

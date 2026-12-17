@@ -183,11 +183,13 @@ impl GameSession {
             seq: _,
             civil_clock: _,
             etf_market_maker: _,
+            etf_custody: _,
             stabilization_state: _,
         } = state;
         let mut hash = StateHash(0xcbf29ce484222325);
         hash.field(&self.state.setup)?;
         hash.field(&self.state.etf_market_maker)?;
+        hash.field(&self.state.etf_custody)?;
         hash.field(&self.state.stabilization_state)?;
         hash.field(&self.state.seed)?;
         hash.field(&self.state.rng.state)?;

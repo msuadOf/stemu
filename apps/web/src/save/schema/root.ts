@@ -57,6 +57,7 @@ export type StrictSaveEnvelope = {
   readonly session_event_index?: number
   readonly receipt_watermark: number
   readonly etf_market_maker?: unknown
+  readonly etf_custody?: unknown
   readonly stabilization_state?: unknown
 }
 
@@ -137,6 +138,7 @@ export function checkSaveHeader(root: Readonly<Record<string, unknown>>): string
     ...ROOT_KEYS,
     ...("session_event_index" in root ? ["session_event_index"] : []),
     ...("etf_market_maker" in root ? ["etf_market_maker"] : []),
+    ...("etf_custody" in root ? ["etf_custody"] : []),
     ...("stabilization_state" in root ? ["stabilization_state"] : []),
   ]
   exact(root, allowedRootKeys, "根节点")
@@ -199,5 +201,5 @@ export function parseStrictSaveEnvelope(value: unknown): StrictSaveEnvelope {
     }
   }
   const receiptWatermark = parseReceiptWatermark(root.receipt_watermark, tradeConfirmations)
-  return { ...(sessionEventIndex === undefined ? {} : { session_event_index: sessionEventIndex }), ...("etf_market_maker" in root ? { etf_market_maker: root.etf_market_maker } : {}), ...("stabilization_state" in root ? { stabilization_state: root.stabilization_state } : {}), desk_mirrored_resting: boolean(root.desk_mirrored_resting, "desk_mirrored_resting"), runtime_state, setup, seed, snapshot, ...order, retail_experience: parseRetailExperienceStates(root.retail_experience), civil_clock: clock, company_state, report_correction_operations, public_library, disclosures: parseDisclosureDispatch(root.disclosures), plans: parsePlanBook(root.plans), urgency_policy: parseUrgencyPolicy(root.urgency_policy), information_states: parseInformationStates(root.information_states), belief_books: parseBeliefBooks(root.belief_books), watchlists: parseWatchlists(root.watchlists), price_memories: parsePriceMemories(root.price_memories), history_reads: parseHistoryReads(root.history_reads), market_memberships, market_minute_bars: marketMinuteBars, retained_market_days: retainedDays, personal_trade_confirmations: tradeConfirmations, receipt_watermark: receiptWatermark }
+  return { ...(sessionEventIndex === undefined ? {} : { session_event_index: sessionEventIndex }), ...("etf_market_maker" in root ? { etf_market_maker: root.etf_market_maker } : {}), ...("etf_custody" in root ? { etf_custody: root.etf_custody } : {}), ...("stabilization_state" in root ? { stabilization_state: root.stabilization_state } : {}), desk_mirrored_resting: boolean(root.desk_mirrored_resting, "desk_mirrored_resting"), runtime_state, setup, seed, snapshot, ...order, retail_experience: parseRetailExperienceStates(root.retail_experience), civil_clock: clock, company_state, report_correction_operations, public_library, disclosures: parseDisclosureDispatch(root.disclosures), plans: parsePlanBook(root.plans), urgency_policy: parseUrgencyPolicy(root.urgency_policy), information_states: parseInformationStates(root.information_states), belief_books: parseBeliefBooks(root.belief_books), watchlists: parseWatchlists(root.watchlists), price_memories: parsePriceMemories(root.price_memories), history_reads: parseHistoryReads(root.history_reads), market_memberships, market_minute_bars: marketMinuteBars, retained_market_days: retainedDays, personal_trade_confirmations: tradeConfirmations, receipt_watermark: receiptWatermark }
 }

@@ -57,27 +57,18 @@ export function EtfStabilizationSetup({ value, onChange }: EtfStabilizationSetup
 
       <div className="new-game-etf-section">
         <ToggleSwitch
-          label="启用宽基 ETF（510300 全市场宽基ETF）与做市商"
+          label="启用宽基 ETF（510300 全市场宽基ETF）与托管专户"
           checked={value.etfEnabled}
           onChange={(etfEnabled) =>
             onChange({
               ...value,
               etfEnabled,
+              hedgingEnabled: true,
               stabilizationEnabled: etfEnabled ? value.stabilizationEnabled : false,
             })
           }
-          hint="后端按成份股初始流通市值加权计算实时参考净值（IOPV），分时图叠加紫色参考线，卖出免征印花税（0.01 元最小变动价位为游戏简化）。"
+          hint="100% 由成份股托管专户实物抵押（PCF 篮子申购/赎回），后端实时计算参考净值（IOPV）并叠加分时紫线，卖出免征印花税（0.01 元报价单位为游戏简化）。"
         />
-        {value.etfEnabled && (
-          <div className="new-game-etf-subpanel">
-            <ToggleSwitch
-              label="开启做市商成份股联动对冲"
-              checked={value.hedgingEnabled}
-              onChange={(hedgingEnabled) => onChange({ ...value, hedgingEnabled })}
-              hint="将 ETF 净买卖库存压力传导至成份股，使宽基 ETF 与大盘联动更紧密。"
-            />
-          </div>
-        )}
       </div>
 
       <div className="new-game-etf-section">

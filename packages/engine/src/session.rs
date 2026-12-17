@@ -846,6 +846,10 @@ pub struct SaveSlot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub etf_market_maker: Option<crate::etf::EtfMarketMakerState>,
+    /// 宽基 ETF 托管专户（真实锁仓成份股与已发行份额）；未启用时缺席。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub etf_custody: Option<crate::etf::EtfCustodyVault>,
     /// 平准基金（国家队）三态滞回运行态；未启用时缺席，保持旧档严格兼容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -2328,6 +2332,8 @@ struct CommittableSessionState {
     civil_clock: CivilClock,
     /// 宽基 ETF 做市商运行态（与 `setup.etf_market` 同在场）。
     etf_market_maker: Option<crate::etf::EtfMarketMakerState>,
+    /// 宽基 ETF 基金托管专户（真实锁仓成份股与已发行份额，与 `setup.etf_market` 同在场）。
+    etf_custody: Option<crate::etf::EtfCustodyVault>,
     /// 平准基金（国家队）三态滞回运行态（与 `setup.stabilization_fund` 同在场）。
     stabilization_state: Option<crate::etf::StabilizationState>,
 }
@@ -2993,6 +2999,7 @@ impl GameSession {
                 seq: 0,
                 civil_clock,
                 etf_market_maker: None,
+                etf_custody: None,
                 stabilization_state: None,
             },
         };
@@ -3029,14 +3036,64 @@ impl GameSession {
                 .stocks
                 .id(&etf_cfg.etf_code.0)
                 .expect("setup 校验已保证 ETF 代码入目录");
-            let etf_initial_price = sess
+            let etf_spec = sess
                 .state
                 .setup
                 .stocks
                 .iter()
                 .find(|s| s.code == etf_cfg.etf_code)
                 .expect("setup 校验已保证 ETF 规格存在")
-                .initial_price;
+                .clone();
+            let etf_initial_price = etf_spec.initial_price;
+            // 构建真实 ETF 托管专户与 PCF：开局 ETF 流通份额 100% 由成份股初始流通盘划转锁仓铸造。
+            let initial_prices: BTreeMap<StockCode, Money> = sess
+                .state
+                .setup
+                .stocks
+                .iter()
+                .map(|s| (s.code.clone(), s.initial_price))
+                .collect();
+            let basket_unit_shares = if etf_spec.float_shares
+                >= crate::etf::DEFAULT_BASKET_UNIT_SHARES
+                && etf_spec.float_shares % crate::etf::DEFAULT_BASKET_UNIT_SHARES == 0
+            {
+                crate::etf::DEFAULT_BASKET_UNIT_SHARES
+            } else if etf_spec.float_shares >= 10_000 && etf_spec.float_shares % 10_000 == 0 {
+                10_000
+            } else {
+                100
+            };
+            let initial_baskets = etf_spec.float_shares / basket_unit_shares;
+            let pcf = crate::etf::derive_pcf_from_weights(
+                &etf_cfg.constituents,
+                &initial_prices,
+                etf_initial_price,
+                basket_unit_shares,
+            )
+            .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(3023)))?;
+            let vault = crate::etf::EtfCustodyVault::from_initial_baskets(
+                etf_cfg.etf_code.clone(),
+                basket_unit_shares,
+                pcf,
+                initial_baskets,
+            )
+            .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(3023)))?;
+            // 严检每只成份股初始流通盘足以覆盖开局托管锁仓，绝不凭空造股。
+            for (c_code, &locked) in &vault.locked_constituents {
+                let c_float = sess
+                    .state
+                    .setup
+                    .stocks
+                    .iter()
+                    .find(|s| &s.code == c_code)
+                    .map(|s| s.float_shares)
+                    .unwrap_or(0);
+                if locked > c_float {
+                    return Err(SessionError::InvalidSave(ValidationFault::bare(3024)));
+                }
+            }
+            sess.state.etf_custody = Some(vault);
+
             let mm_id = AccountId(next_special_account_id);
             next_special_account_id = next_special_account_id.saturating_add(1);
             let mut mm_acc = Account::new(
@@ -3654,7 +3711,16 @@ impl GameSession {
                 .filter_map(|acc| acc.position(&code))
                 .map(|pos| pos.qty())
                 .sum();
-            let remaining_float = spec.float_shares.saturating_sub(reserved_special);
+            let reserved_custody: u32 = self
+                .state
+                .etf_custody
+                .as_ref()
+                .and_then(|v| v.locked_constituents.get(&spec.code).copied())
+                .unwrap_or(0);
+            let remaining_float = spec
+                .float_shares
+                .saturating_sub(reserved_special)
+                .saturating_sub(reserved_custody);
             if remaining_float == 0 {
                 continue;
             }
@@ -5242,6 +5308,7 @@ impl GameSession {
                 .collect(),
             history_reads: self.state.history_reads.to_map(),
             etf_market_maker: self.state.etf_market_maker.clone(),
+            etf_custody: self.state.etf_custody.clone(),
             stabilization_state: self.state.stabilization_state.clone(),
         }
     }
@@ -5284,10 +5351,29 @@ impl GameSession {
         if save.etf_market_maker.is_some() != save.setup.etf_market.is_some() {
             return Err(SessionError::InvalidSave(ValidationFault::bare(3021)));
         }
+        if save.etf_custody.is_some() != save.setup.etf_market.is_some() {
+            return Err(SessionError::InvalidSave(ValidationFault::bare(3025)));
+        }
+        if let Some(vault) = &save.etf_custody {
+            if vault.basket_unit_shares == 0 || vault.issued_shares % vault.basket_unit_shares != 0
+            {
+                return Err(SessionError::InvalidSave(ValidationFault::bare(3025)));
+            }
+            let baskets = vault.issued_baskets();
+            for comp in &vault.pcf {
+                let expected = baskets
+                    .checked_mul(comp.shares_per_basket)
+                    .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(3025)))?;
+                if vault.locked_constituents.get(&comp.code).copied() != Some(expected) {
+                    return Err(SessionError::InvalidSave(ValidationFault::bare(3025)));
+                }
+            }
+        }
         if save.stabilization_state.is_some() != save.setup.stabilization_fund.is_some() {
             return Err(SessionError::InvalidSave(ValidationFault::bare(3022)));
         }
         sess.state.etf_market_maker = save.etf_market_maker.clone();
+        sess.state.etf_custody = save.etf_custody.clone();
         sess.state.stabilization_state = save.stabilization_state.clone();
         for member in save.market_memberships.members.values() {
             if !sess.state.accounts.contains_key(&member.account_id) {
@@ -8354,6 +8440,7 @@ impl CommittableSessionState {
             civil_clock,
             runtime_information_authority,
             etf_market_maker,
+            etf_custody,
             stabilization_state,
         } = self;
         let accounts =
@@ -8434,6 +8521,7 @@ impl CommittableSessionState {
             civil_clock: civil_clock.clone(),
             runtime_information_authority: *runtime_information_authority,
             etf_market_maker: etf_market_maker.clone(),
+            etf_custody: etf_custody.clone(),
             stabilization_state: stabilization_state.clone(),
         })
     }
@@ -8512,6 +8600,7 @@ impl CommittableSessionState {
             runtime_information_authority,
             urgency_policy,
             etf_market_maker,
+            etf_custody,
             stabilization_state,
         } = shadow;
         // 专用析构线程（E7 复活路径）：旧权威值的析构整体移交池外线程，
@@ -8661,6 +8750,7 @@ impl CommittableSessionState {
         // 与 seed/tick 先例同式，不扩 FieldId/COMMIT_FIELD_EXPECTED）。
         self.runtime_information_authority = runtime_information_authority;
         self.etf_market_maker = etf_market_maker;
+        self.etf_custody = etf_custody;
         self.stabilization_state = stabilization_state;
     }
 }
