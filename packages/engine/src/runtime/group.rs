@@ -5059,14 +5059,21 @@ impl GroupState {
                     )?;
                     #[cfg(test)]
                     lifecycle_actions_for_test.extend(_record.lifecycle_actions_for_test);
+                    let mut new_plan_stocks: Vec<StockIdx> = Vec::new();
                     for (plan, op) in child_ops {
+                        new_plan_stocks.push(op.stock);
                         pendings.push(Pending::InstitutionOp(plan, op));
                     }
                     chain_cancels.extend(cancels);
-                    // 所有持有底仓的机构在连续竞价期均可自然开展日内做 T（高抛低吸），
-                    // 既贴合机构赚取日内价差利润的目标，又为市场自然涌现弹性阻力与承接深度。
+                    // 所有持有底仓的机构在连续竞价期均可自然开展日内做 T 降成本（即使该股同时有长期方向性 Plan），
+                    // 仅避开本拍刚发出尚未 adopt order_id 的计划子单窗口，避免成交归因错配。
                     if snapshot.calendar.phase_before() == crate::TradingPhase::Continuous {
-                        for op in self.emit_institution_intraday_t0_ops(local, tick, &snapshot) {
+                        for op in self.emit_institution_intraday_t0_ops(
+                            local,
+                            tick,
+                            &snapshot,
+                            &new_plan_stocks,
+                        ) {
                             pendings.push(Pending::Op(op));
                         }
                     }
@@ -6072,6 +6079,7 @@ impl GroupState {
         local: LocalIdx,
         tick: u64,
         snapshot: &TickSnapshot,
+        new_plan_stocks: &[StockIdx],
     ) -> Vec<PendingOp> {
         use crate::strategy::Rng;
         let Some(acct) = self.accounts.get(local as usize) else {
@@ -6093,12 +6101,15 @@ impl GroupState {
             if !self.stock_is_open(stock_idx as StockIdx).unwrap_or(false) {
                 continue;
             }
-            // 若该机构当前在这只股票上已有在途计划，避免与计划子单成交归因冲突，留给计划链执行。
-            if account_id.is_some_and(|aid| {
-                self.plan_book
-                    .active_entry(aid, &crate::StockId(stock_idx as u32))
-                    .is_some()
-            }) {
+            // 允许在已有长期 Plan 的股票上同步做 T 降成本；仅避开本拍刚提交或尚未 adopt order_id 的
+            // 计划子单窗口（1 拍），一旦计划子单已确定 order_id，成交会按 order_id 精确路由互不干扰。
+            if new_plan_stocks.contains(&(stock_idx as StockIdx))
+                || account_id.is_some_and(|aid| {
+                    self.child_in_flight
+                        .get(&(aid, crate::StockId(stock_idx as u32)))
+                        .is_some_and(|ticket| ticket.order_id.is_none())
+                })
+            {
                 continue;
             }
             let mut qrng = crate::session::SplitMix64::new(

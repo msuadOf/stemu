@@ -346,7 +346,8 @@ pub(crate) struct PreparedRuntimeMirror {
     resting: RuntimeRestingSnapshot,
     mirrors: BTreeMap<StockId, std::sync::Arc<DeskBookMirror>>,
     serials: Vec<u64>,
-    receipts: BTreeMap<AccountId, crate::experience::AppendOnlyHistory<PersonalTradeConfirmation>>,
+    /// 本拍新增个人成交确认增量（仅存本拍新条目，避免 O(T²) 深克隆）。
+    receipts: BTreeMap<AccountId, Vec<PersonalTradeConfirmation>>,
     receipt_watermark: u64,
     tick: u64,
     seq: u64,
@@ -1515,10 +1516,15 @@ impl GameSession {
         self.state.runtime_resting_snapshot = Some(prepared.resting);
         self.state.desk_book_mirror = prepared.mirrors;
         self.state.runtime_desk_serial_cursors = prepared.serials;
-        for (account, history) in prepared.receipts {
-            self.state
+        for (account, delta) in prepared.receipts {
+            let history = self
+                .state
                 .personal_trade_confirmations
-                .insert(account, history);
+                .entry(account)
+                .or_default();
+            for row in delta {
+                history.push(row);
+            }
         }
         self.state.receipt_watermark = prepared.receipt_watermark;
         self.state.npc_order_lifecycles = prepared.npc_order_lifecycles;

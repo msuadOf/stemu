@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { DEFAULT_SETUP } from "../config/defaults";
 import type { AutoOrderManager } from "../components/auto-order-manager.ts";
 import { SetupSchemaForm } from "../components/SetupSchemaForm.tsx";
+import { WasmEngineStatusBar } from "../components/WasmEngineStatusBar.tsx";
 import { useSetupSchemaForm, type UseSetupSchemaFormResult } from "../components/useSetupSchemaForm.ts";
 import type { EngineHost } from "../host/engine-host.ts";
 import type { HostFailure } from "../host/host-update.ts";
@@ -204,6 +205,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
           remoteAddress={remoteAddress}
           error={startupError}
           developmentHint={import.meta.env.DEV && (import.meta.env.VITE_ENGINE_HOST !== undefined || import.meta.env.VITE_REMOTE_BASE_URL !== undefined)}
+          engineStatusBar={<WasmEngineStatusBar onRetry={localSetupForm.reload} />}
           newGameSettings={
             <SetupSchemaPanel
               form={localSetupForm}

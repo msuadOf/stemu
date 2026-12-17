@@ -449,11 +449,12 @@ where
     }
     let previous_date = port.session().civil_date();
     let result = runner::run_cycle(port, permit, pause);
-    if port.session().civil_date() != previous_date {
-        port.authority().civil_committed();
-    }
     let tick = port.session().tick();
     let now = port.now();
+    if port.session().civil_date() != previous_date {
+        port.authority().civil_committed();
+        port.authority().reanchor_after_civil(tick, now);
+    }
     runner::apply_cycle_pacing(port.authority(), tick, now, result)
         .err()
         .map(classify_cycle)

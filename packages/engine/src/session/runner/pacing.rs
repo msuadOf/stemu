@@ -122,6 +122,13 @@ impl Pacing {
         self.reset_sample(tick, now);
     }
 
+    /// 跨越自然日日结边界后重新锚定节拍与测速窗口，避免日结序列化与周末归档耗时污染次日倍率或引发固定倍率追赶卡顿。
+    pub fn reanchor_after_civil(&mut self, tick: u64, now: Instant) {
+        self.cadence.reanchor(now);
+        self.sample_started = now;
+        self.sample_start_tick = tick;
+    }
+
     fn reset_sample(&mut self, tick: u64, now: Instant) {
         self.sample_started = now;
         self.sample_start_tick = tick;

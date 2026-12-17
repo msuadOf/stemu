@@ -14,7 +14,8 @@ pub(crate) struct PreparedRuntimeProgress {
     events: Vec<Event>,
     _plans: crate::plans::PlanBook,
     _calendar: crate::runtime::drive::PreparedDriverCalendar,
-    receipts: BTreeMap<AccountId, crate::experience::AppendOnlyHistory<PersonalTradeConfirmation>>,
+    /// 本拍新增个人成交确认增量（仅存本拍新条目，避免逐拍深克隆历史 Vec 造成 O(T²) 卡顿）。
+    receipts: BTreeMap<AccountId, Vec<PersonalTradeConfirmation>>,
     receipt_watermark: u64,
     retail: super::retail_lifecycle::Candidate,
     intraday_library: Option<std::sync::Arc<crate::information::PublicLibrary>>,
@@ -350,30 +351,19 @@ impl GameSession {
     pub(crate) fn prepare_runtime_receipts(
         &self,
         driver: &RuntimeDriver,
-    ) -> Result<
-        (
-            BTreeMap<AccountId, crate::experience::AppendOnlyHistory<PersonalTradeConfirmation>>,
-            u64,
-        ),
-        String,
-    > {
-        let mut receipts: BTreeMap<
-            AccountId,
-            crate::experience::AppendOnlyHistory<PersonalTradeConfirmation>,
-        > = BTreeMap::new();
+    ) -> Result<(BTreeMap<AccountId, Vec<PersonalTradeConfirmation>>, u64), String> {
+        let mut receipts: BTreeMap<AccountId, Vec<PersonalTradeConfirmation>> = BTreeMap::new();
         let mut watermark = self.state.receipt_watermark;
         for pending in driver.pending_trade_receipts() {
-            let history = receipts.entry(pending.account).or_insert_with(|| {
+            let delta = receipts.entry(pending.account).or_default();
+            let last_id = delta.last().map(|row| row.receipt_id).or_else(|| {
                 self.state
                     .personal_trade_confirmations
                     .get(&pending.account)
-                    .cloned()
-                    .unwrap_or_default()
+                    .and_then(|history| history.last())
+                    .map(|row| row.receipt_id)
             });
-            if history
-                .last()
-                .is_some_and(|last| last.receipt_id >= pending.confirmation.receipt_id)
-            {
+            if last_id.is_some_and(|last| last >= pending.confirmation.receipt_id) {
                 return Err(format!(
                     "个人确认 candidate receipt_id 回退或重复：{:?}",
                     pending.account
@@ -386,7 +376,7 @@ impl GameSession {
                     .checked_add(1)
                     .ok_or("个人确认 candidate 水位溢出")?,
             );
-            history.push(pending.confirmation.clone());
+            delta.push(pending.confirmation.clone());
         }
         Ok((receipts, watermark))
     }
@@ -431,10 +421,15 @@ impl GameSession {
                 self.state.tick = value.projection.snapshot.tick;
                 self.state.seq = value.projection.snapshot.seq;
                 self.runtime_publication_generation = value.source.generation;
-                for (account, history) in value.receipts {
-                    self.state
+                for (account, delta) in value.receipts {
+                    let history = self
+                        .state
                         .personal_trade_confirmations
-                        .insert(account, history);
+                        .entry(account)
+                        .or_default();
+                    for row in delta {
+                        history.push(row);
+                    }
                 }
                 self.state.receipt_watermark = value.receipt_watermark;
                 if let Some(library) = value.intraday_library {

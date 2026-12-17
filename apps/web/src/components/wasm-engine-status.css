@@ -1,0 +1,111 @@
+.wasm-engine-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--border, #d8dee9);
+  border-radius: 8px;
+  background: var(--surface-subtle, #f6f8fa);
+  font-size: 12px;
+  color: var(--text, #1f2328);
+  font-variant-numeric: tabular-nums;
+}
+
+.wasm-engine-bar[data-phase="ready"] {
+  border-color: rgba(22, 163, 74, 0.28);
+  background: rgba(22, 163, 74, 0.06);
+}
+
+.wasm-engine-bar[data-phase="error"] {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.06);
+}
+
+.wasm-engine-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wasm-engine-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent, #2563eb);
+}
+
+.wasm-engine-bar[data-phase="downloading"] .wasm-engine-dot,
+.wasm-engine-bar[data-phase="compiling"] .wasm-engine-dot {
+  animation: wasm-dot-pulse 1.2s ease-in-out infinite;
+}
+
+.wasm-engine-bar[data-phase="ready"] .wasm-engine-dot {
+  background: #16a34a;
+}
+
+.wasm-engine-bar[data-phase="error"] .wasm-engine-dot {
+  background: #dc2626;
+}
+
+.wasm-engine-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wasm-engine-bar[data-phase="error"] .wasm-engine-text {
+  white-space: normal;
+  color: #b91c1c;
+}
+
+.wasm-engine-retry {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 5px;
+  background: var(--card-bg, #ffffff);
+  color: var(--text, #1f2328);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.wasm-engine-retry:hover {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+}
+
+.wasm-engine-track {
+  position: relative;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+
+.wasm-engine-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #2563eb);
+  transition: width 0.18s ease-out;
+}
+
+.wasm-engine-fill.is-indeterminate {
+  width: 38%;
+  animation: wasm-bar-slide 1.3s ease-in-out infinite;
+}
+
+@keyframes wasm-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@keyframes wasm-bar-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
