@@ -143,6 +143,10 @@ pub enum ConfigError {
 /// 比率字段（`commission_rate` / `stamp_tax_rate` / `default_limit` / `st_limit`）为 `f64`，
 /// 仅作为 [`Money::apply_rate`] 的比率入参使用，绝不参与存储为金额；
 /// 金额类字段（`commission_min` / `starting_cash`）为定点 [`Money`]，遵循 money 模块铁律。
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 pub struct GameConfig {
     /// 成交额佣金率（ref 提议: 0.00025）。
@@ -161,6 +165,10 @@ pub struct GameConfig {
     pub lot_size: u32,
     /// 初始资金（默认 100 亿元 = 1_000_000_000_000 分）。
     pub starting_cash: Money,
+    /// 可选：日内 U 型活跃节律（09:30–10:15 开盘活跃、午间平稳、14:25–15:00 尾盘活跃；缺席默认 false）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub intraday_u_curve_enabled: bool,
     #[cfg(test)]
     #[serde(skip)]
     #[ts(skip)]
@@ -194,6 +202,7 @@ impl GameConfig {
             price_cage_enabled,
             lot_size,
             starting_cash,
+            intraday_u_curve_enabled: false,
             #[cfg(test)]
             fee_probe: FeeHelperProbe::default(),
         };

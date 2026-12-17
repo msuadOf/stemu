@@ -1321,7 +1321,9 @@ impl DeskState {
         // 的相位窗——旧管线 step(N) 的受理判定用 phase(N-1)（PreOpen 拒
         // 收等门禁在边界拍生效）；desk 的 begin_tick 相位推导用 N，此处
         // 与旧管线同基准取 N-1（开盘清算切换检测同用 prev_phase 式）。
-        let phase = self.setup.phase_at(tick.saturating_sub(1));
+        let phase = self
+            .setup
+            .phase_at(tick.saturating_sub(1).saturating_sub(self.day_start_tick));
         let is_market = matches!(rp, RoutedPrice::Market);
         // 相位门禁：盘前拒收；竞价阶段只收限价。
         if phase == DeskPhase::PreOpen || (phase == DeskPhase::CallAuction && self.opening_cleared)
@@ -2093,7 +2095,10 @@ impl DeskState {
         // 撮合窗基准=cur_tick−1（与 place 的受理基准同式——成交的撮合
         // 语义属上一拍的连续段；sol3r：收盘窗首拍受理的单以连续末拍
         // 基准立即撮合，归连续分钟而非 900）。
-        let basis = self.cur_tick.saturating_sub(1);
+        let basis = self
+            .cur_tick
+            .saturating_sub(1)
+            .saturating_sub(self.day_start_tick);
         match self.setup.phase_at(basis) {
             // 共用纯函数已返回 (分钟, Continuous) 键对。
             DeskPhase::Continuous => self.setup.continuous_minute_of_day(basis),
@@ -3222,15 +3227,17 @@ impl DeskState {
             }
         }
         // 最后一拍的申报仍属开盘集合竞价。各组交齐后统一清算，再发布盘口。
+        let rel_prev = tick.saturating_sub(1).saturating_sub(self.day_start_tick);
+        let rel_now = tick.saturating_sub(self.day_start_tick);
         if !self.opening_cleared
-            && self.setup.phase_at(tick.saturating_sub(1)) == DeskPhase::CallAuction
-            && self.setup.phase_at(tick) != DeskPhase::CallAuction
+            && self.setup.phase_at(rel_prev) == DeskPhase::CallAuction
+            && self.setup.phase_at(rel_now) != DeskPhase::CallAuction
         {
             self.execute_opening_clearing()?;
         }
         let continuous = match &self.calendar_tick {
             Some(context) => context.phase_before() == crate::TradingPhase::Continuous,
-            None => self.setup.phase_at(tick.saturating_sub(1)) == DeskPhase::Continuous,
+            None => self.setup.phase_at(rel_prev) == DeskPhase::Continuous,
         };
         if continuous && self.setup.history_len == 0 {
             return Err(over("连续竞价 price_history 的 history_len 必须大于 0"));
@@ -3380,7 +3387,11 @@ impl DeskState {
         // 此前按 phase_at(cur_tick)+!opening_cleared 判定使日结拍恒走
         // 强撤分支：末拍 AuctionTick/AuctionCompleted 全缺
         // （a0/a3/a6 t19 取证实证）。
-        if self.cur_tick > 0 && self.setup.phase_at(self.cur_tick - 1) == DeskPhase::ClosingAuction
+        if self.cur_tick > self.day_start_tick
+            && self
+                .setup
+                .phase_at((self.cur_tick - 1).saturating_sub(self.day_start_tick))
+                == DeskPhase::ClosingAuction
         {
             // 清算前保留真正前一交易日昨收，不能先 roll 再用当日价冒充昨收。
             let orders = self.auction_orders();
