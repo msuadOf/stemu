@@ -3,8 +3,8 @@ import { useSelector } from "react-redux";
 import type { RootState } from "../store/store.ts";
 import type { SessionSetup } from "../types/engine.ts";
 import { STOCK_NAMES } from "../config/defaults.ts";
-import { centsToYuanText, moneyToBigInt, moneyFromBigInt } from "../utils/money.ts";
-import { formatCentsAmount } from "../utils/format.ts";
+import { centsToYuanText, compareMoney, moneyToBigInt, moneyFromBigInt, subtractMoney } from "../utils/money.ts";
+import { colorClass, formatCentsAmount } from "../utils/format.ts";
 import { QuickTrading, fractionLots, type TradeSide, type PriceMode } from "./quick-trading.ts";
 import "./quick-trading.css";
 import { SplitOrderPanel } from "./SplitOrderPanel.tsx";
@@ -56,10 +56,26 @@ function TradingTicket({ trading, code, side, setup, notice }: { trading: QuickT
 }
 export function QuickTradingPanel({ trading, code, setup, side, onSideChange, onSelect, notice }: { trading: QuickTrading; code: string; setup: SessionSetup; side: TradeSide; onSideChange(side: TradeSide): void; onSelect(code: string): void; notice(message: string): void }) {
   useTradeRevision(trading);
+  const market = useSelector((state: RootState) => state.snapshot.snapshot?.markets[code]);
+  const quoteDiff = market ? subtractMoney(market.last_price, market.last_close) : null;
+  const quoteCloseNum = market ? Number(market.last_close) : 0;
+  const quotePct = market && quoteCloseNum > 0
+    ? ((Number(market.last_price) - quoteCloseNum) / quoteCloseNum) * 100
+    : null;
+  const quoteCls = quoteDiff !== null ? colorClass(compareMoney(quoteDiff, "0")) : "";
   return <div className="quick-trading" data-active-side={side}>
-    <label className="quick-trading-stock">股票<select aria-label="股票" value={code} onChange={event => onSelect(event.target.value)}>{setup.stocks.map(stock => <option key={stock.code} value={stock.code}>{STOCK_NAMES[stock.code] ?? stock.code} {stock.code}</option>)}</select></label>
+    <div className="quick-trading-stockbar">
+      <label className="quick-trading-stock">股票<select aria-label="股票" value={code} onChange={event => onSelect(event.target.value)}>{setup.stocks.map(stock => <option key={stock.code} value={stock.code}>{STOCK_NAMES[stock.code] ?? stock.code} {stock.code}</option>)}</select></label>
+      {market && (
+        <div className="quick-trading-live-quote" aria-label="当前实时报价">
+          <span>现价 <strong className={`mono ${quoteCls}`}>{centsToYuanText(market.last_price)}</strong>{quotePct !== null ? <small className={quoteCls}> ({quotePct >= 0 ? "+" : ""}{quotePct.toFixed(2)}%)</small> : null}</span>
+          <span>买一 <strong className="mono">{market.best_bid !== null ? centsToYuanText(market.best_bid) : "--"}</strong></span>
+          <span>卖一 <strong className="mono">{market.best_ask !== null ? centsToYuanText(market.best_ask) : "--"}</strong></span>
+        </div>
+      )}
+    </div>
     <div className="trade-side-tabs" role="group" aria-label="买卖方向">{(["Buy", "Sell"] as const).map(value => <button type="button" key={value} aria-pressed={side === value} onClick={() => onSideChange(value)}>{value === "Buy" ? "买入" : "卖出"}</button>)}</div>
-    <div className="trade-tickets">{(["Sell", "Buy"] as const).map(value => <TradingTicket key={`${code}:${value}`} trading={trading} code={code} side={value} setup={setup} notice={notice} />)}</div>
+    <div className="trade-tickets">{(["Buy", "Sell"] as const).map(value => <TradingTicket key={`${code}:${value}`} trading={trading} code={code} side={value} setup={setup} notice={notice} />)}</div>
     <p className="trade-timing-note">按游戏时间执行，暂停时停止。倍率表示每秒笔数，每笔按填写手数下单。1手＝100股，零股可输入小数手。</p>
     <div className="repeating-trades" aria-label="自动下单任务">{trading.jobs().filter(job => job.enabled).map(job => <div key={`${job.code}:${job.side}`}><span>{STOCK_NAMES[job.code] ?? job.code} {job.code} · 自动{job.side === "Buy" ? "买入" : "卖出"}</span><span role="status">{job.status}</span><button type="button" onClick={() => trading.toggleAuto(job.code, job.side)}>停止自动</button></div>)}</div>
     <SplitOrderPanel trading={trading} code={code} notice={notice} />

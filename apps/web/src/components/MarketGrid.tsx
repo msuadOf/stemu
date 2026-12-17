@@ -9,7 +9,7 @@ import { AgGridReact } from "ag-grid-react";
 import type { GridApi, ColDef, CellClassParams, GridReadyEvent, IRowNode, CellKeyDownEvent, FullWidthCellKeyDownEvent, SortChangedEvent } from "ag-grid-community";
 import { RowApiModule, ColumnApiModule, CellStyleModule, ClientSideRowModelApiModule, ClientSideRowModelModule, enableDevValidations, LocaleModule, ModuleRegistry, RowStyleModule } from "ag-grid-community";
 import { useMemo, useCallback, useEffect, useRef, useState } from "react";
-import type { Cents, MarketSnap } from "../types/engine";
+import type { Cents, MarketSnap, StockSpec } from "../types/engine";
 import type { KlinePoint, PricePoint } from "./PriceChart";
 import { DEFAULT_SETUP, STOCK_LIST } from "../config/defaults";
 import { formatDecimalCentsAsYuan, formatShareCount } from "../utils/format.ts";
@@ -38,6 +38,7 @@ interface Props {
   heldCodes: ReadonlySet<string>;
   priceHistoryByCode: Readonly<Record<string, readonly PricePoint[]>>;
   activeDailyCandles?: Readonly<Record<string, KlinePoint>>;
+  stocks?: readonly StockSpec[];
 }
 
 function yuan(cents: Cents): number {
@@ -48,7 +49,7 @@ function SecurityListEmptyOverlay({ message }: { readonly message: string }) {
   return <span className="security-list-empty">{message}</span>;
 }
 
-export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes, priceHistoryByCode, activeDailyCandles, browser }: Props) {
+export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes, priceHistoryByCode, activeDailyCandles, stocks, browser }: Props) {
   const { sortRules, setSortRules } = browser;
   const builtRowsRef = useRef<RowData[]>([]);
   const gridApiRef = useRef<GridApi<RowData> | null>(null);
@@ -114,20 +115,22 @@ export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes,
       {
         headerName: "代码",
         field: "code",
-        width: 110,
-        minWidth: 110,
+        width: 86,
+        minWidth: 80,
         cellClass: "grid-mono",
         pinned: "left",
       },
       {
         headerName: "名称",
         field: "name",
-        width: 90,
+        width: 124,
+        minWidth: 108,
       },
       {
         headerName: "现价",
         field: "lastPrice",
-        width: 80,
+        width: 78,
+        minWidth: 74,
         type: "numericColumn",
         valueFormatter: (p) => centsToYuanText(p.value as Cents),
         cellClass: (p: CellClassParams<RowData>) =>
@@ -136,7 +139,8 @@ export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes,
       {
         headerName: "涨跌额",
         field: "changeAbs",
-        width: 80,
+        width: 78,
+        minWidth: 74,
         type: "numericColumn",
         valueFormatter: (p) => {
           const value = p.value as Cents;
@@ -148,7 +152,8 @@ export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes,
       {
         headerName: "涨跌幅",
         field: "changePct",
-        width: 80,
+        width: 92,
+        minWidth: 88,
         type: "numericColumn",
         valueFormatter: (p) => {
           const v = p.value as number;
@@ -176,11 +181,12 @@ export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes,
         return compareSecurityRows(left.data, right.data, field);
       } };
     });
-    const specsByCode = new Map(DEFAULT_SETUP.stocks.map((spec) => [spec.code, spec]));
+    const specsByCode = new Map((stocks ?? DEFAULT_SETUP.stocks).map((spec) => [spec.code, spec]));
     const metricColumns: ColDef<RowData>[] = [
       {
         headerName: "换手率",
         colId: "turnoverRate",
+        width: 82,
         minWidth: 78,
         sortable: false,
         type: "numericColumn",
@@ -194,7 +200,8 @@ export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes,
       {
         headerName: "流通市值",
         colId: "floatMarketCap",
-        minWidth: 96,
+        width: 112,
+        minWidth: 106,
         sortable: false,
         type: "numericColumn",
         valueGetter: (p) => {
@@ -207,7 +214,8 @@ export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes,
       {
         headerName: "总市值",
         colId: "totalMarketCap",
-        minWidth: 96,
+        width: 112,
+        minWidth: 106,
         sortable: false,
         type: "numericColumn",
         valueGetter: (p) => {
@@ -220,19 +228,21 @@ export function MarketGrid({ markets, selectedCode, onSelect, onOpen, heldCodes,
       {
         headerName: "流通股本",
         colId: "floatShares",
-        minWidth: 90,
+        width: 104,
+        minWidth: 96,
         sortable: false,
         type: "numericColumn",
         valueGetter: (p) => {
           if (!p.data) return "--";
           const spec = specsByCode.get(p.data.code);
           if (!spec) return "--";
-          return `${formatShareCount(BigInt(spec.float_shares))}股`;
+          const unit = spec.category === "BroadMarketEtf" ? "份" : "股";
+          return `${formatShareCount(BigInt(spec.float_shares))}${unit}`;
         },
       },
     ];
     return [...sortableColumns, ...metricColumns];
-  }, [activeDailyCandles, colorClass]);
+  }, [activeDailyCandles, colorClass, stocks]);
 
   const defaultColDef = useMemo<ColDef>(
     () => ({

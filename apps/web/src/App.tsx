@@ -651,7 +651,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   return (
     <QuickTradingContext.Provider value={{ trading: quickTrading, notice: setNotice, open: (code, side) => { setTradeCode(code); selectChart(code); setDesktopTradeSide(side); if (orientation === "portrait") openTradeSheet(); else changeDesktopTradingOpen(true); } }}>
     <div
-      className={`app-root ${orientation === "portrait" ? "layout-mobile" : "layout-desktop"}`}
+      className={`app-root ${orientation === "portrait" ? "layout-mobile" : "layout-desktop"}${theme === "dark" ? " bp6-dark" : ""}`}
       data-theme={theme}
       data-engine-ready={ready && hostBaselineReady}
     >
@@ -718,7 +718,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         <Card className="panel market-panel" id="section-market" tabIndex={-1} aria-label="行情列表">
           <h3 className="panel-title">行情</h3>
           <ConnectedEtfStabilizationStatus />
-          <ConnectedMarketPanel browser={securityBrowser} onSelect={selectStock} onOpen={(code) => { selectStock(code); setDesktopView("stock"); }} />
+          <ConnectedMarketPanel browser={securityBrowser} stocks={activeSetup.stocks} onSelect={selectStock} onOpen={(code) => { selectStock(code); setDesktopView("stock"); }} />
         </Card>
 
         {/* 分时走势图 + 股票详情头 + 盘口 */}
@@ -728,7 +728,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
 
         <Card className="panel company-panel-shell" id="section-company">
           <h3 className="panel-title">公司信息</h3>
-          <ConnectedCompanyPanel stockContext={orientation === "landscape"} {...companyActions} />
+          <ConnectedCompanyPanel stockContext={orientation === "landscape"} etfConfig={activeSetup.etf_market} {...companyActions} />
         </Card>
 
         {/* 委托面板 + 自动单（移动端为底页弹出） */}
@@ -828,7 +828,10 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
             showRenderFps={showRenderFps}
             onShowRenderFpsChange={(value) => store.dispatch(setShowRenderFps(value))}
             currentGame={<section className="new-game-panel" aria-label={startupTarget.kind === "remote" ? "共享市场管理" : "当前局开局配置"}>
-              <p>模拟起始日期：{activeSetup.start_date} · 财报频率：{activeSetup.report_frequency === "Quarterly" ? "季度财报" : "月度财报"} · 公司系统：{activeSetup.company_system === undefined ? "关闭" : "已启用"}</p>
+              <p>模拟起始日期：{activeSetup.start_date} · 财报频率：{activeSetup.report_frequency === undefined || activeSetup.report_frequency === "Quarterly" ? "季度财报" : "月度财报"} · 公司系统：{activeSetup.company_system === undefined ? "关闭" : "已启用"}</p>
+              <p>
+                市场机制：宽基 ETF（{activeSetup.etf_market !== undefined ? `${activeSetup.etf_market.etf_code} 已启用` : "关闭"}）· 平准基金（{activeSetup.stabilization_fund !== undefined ? "已启用" : "关闭"}）· 仿真步长（{activeSetup.ticks_per_day <= 300 ? "1分钟/tick" : activeSetup.ticks_per_day <= 2000 ? "10秒/tick" : "1秒/tick"}）
+              </p>
               <p>交易税费：{formatTradingFeesSummary(activeSetup.config)}</p>
               <InitialAllocationSummary allocation={initialAllocation} />
               <MarketMonitorPanel

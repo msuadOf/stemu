@@ -4,7 +4,49 @@
 .settings-unwired { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
 .settings-unwired p { flex: 1 1 260px; margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-xs); line-height: 1.6; }
 .settings-switch { display: inline-flex; align-items: center; min-height: var(--control-h-md); cursor: pointer; }
-.settings-switch input { width: 16px; height: 16px; margin: 0; }
+.settings-switch input,
+.desktop-terminal[data-view="settings"] .settings-center .mobile-game-state input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
+  cursor: pointer;
+  flex: none;
+  transition: background var(--motion-fast);
+}
+.settings-switch input::before,
+.desktop-terminal[data-view="settings"] .settings-center .mobile-game-state input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+  transition: transform var(--motion-fast);
+}
+.settings-switch input:checked,
+.desktop-terminal[data-view="settings"] .settings-center .mobile-game-state input[type="checkbox"]:checked {
+  background: var(--color-accent);
+}
+.settings-switch input:checked::before,
+.desktop-terminal[data-view="settings"] .settings-center .mobile-game-state input[type="checkbox"]:checked::before {
+  transform: translateX(14px);
+}
+.desktop-terminal[data-view="settings"] .settings-center .mobile-game-state select {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
 
 /* 桌面：组内的旧分区去掉重复边框，统一用组卡片承载。 */
 .desktop-terminal[data-view="settings"] .settings-center .mobile-user-section,
@@ -14,7 +56,8 @@
 .desktop-terminal[data-view="settings"] .settings-center .mobile-user-overview > strong { font-size: var(--font-size-2xl); margin: var(--space-1) 0 var(--space-2); }
 .desktop-terminal[data-view="settings"] .settings-center .mobile-user-section h4 { display: none; }
 .desktop-terminal[data-view="settings"] .settings-center .mobile-user-section button { min-height: var(--control-h-md); margin: 0 var(--space-2) var(--space-2) 0; border-radius: var(--radius-sm); }
-.desktop-terminal[data-view="settings"] .settings-center .new-game-panel { margin: 0; border-radius: var(--radius-sm); }
+.desktop-terminal[data-view="settings"] .settings-center .new-game-panel { margin: 0; border-radius: var(--radius-sm); text-align: left; display: grid; gap: 6px; justify-items: start; }
+.desktop-terminal[data-view="settings"] .settings-center .new-game-panel > p { margin: 0; font-size: var(--font-size-xs); color: var(--color-text-secondary); line-height: 1.6; text-align: left; }
 .desktop-terminal[data-view="settings"] .settings-center .new-game-panel h4 { display: none; }
 
 /* 移动端：分组扁平化，保留原有白底分区与 44px 触控行。 */
