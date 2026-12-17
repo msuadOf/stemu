@@ -24,6 +24,9 @@ type PreparationResult = { module: WebAssembly.Module } | { error: unknown };
 
 let preparation: Promise<PreparationResult> | undefined;
 let preparationFailed = false;
+/** 单调递增的预热尝试代际号，与 TLA+ 规约 PagesEngineLoader.activeGen 对应，防止旧代际回调覆盖新代际状态。 */
+let activeGeneration = 0;
+let activeController: AbortController | null = null;
 let currentProgress: PagesEngineProgress = {
   phase: "idle",
   receivedBytes: 0,
@@ -36,7 +39,8 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function setProgress(next: PagesEngineProgress): void {
+function setProgressForGeneration(generation: number, next: PagesEngineProgress): void {
+  if (generation !== activeGeneration) return;
   currentProgress = next;
   for (const listener of listeners) {
     listener(next);
@@ -88,6 +92,14 @@ function concatChunks(chunks: readonly Uint8Array[], totalBytes: number): Uint8A
 export async function loadPagesEngineModule(
   options: LoadPagesEngineOptions = {},
 ): Promise<WebAssembly.Module> {
+  const generation = ++activeGeneration;
+  return loadPagesEngineModuleForGeneration(generation, options);
+}
+
+async function loadPagesEngineModuleForGeneration(
+  generation: number,
+  options: LoadPagesEngineOptions = {},
+): Promise<WebAssembly.Module> {
   const url = options.url ?? new URL("../../wasm-pkg/web_wasm_bg.wasm", import.meta.url);
   const fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis);
   const compileFn = options.compileFn ?? ((bytes: BufferSource) => WebAssembly.compile(bytes));
@@ -98,7 +110,7 @@ export async function loadPagesEngineModule(
   const log = (message: string) =>
     console.info("[游戏启动] WASM", Math.round(performance.now() - start), "ms", message);
   log("开始下载");
-  setProgress({
+  setProgressForGeneration(generation, {
     phase: "downloading",
     receivedBytes: 0,
     totalBytes: null,
@@ -106,6 +118,7 @@ export async function loadPagesEngineModule(
   });
 
   const controller = new AbortController();
+  activeController = controller;
   let response: Response;
   try {
     response = await withTimeout(
@@ -118,7 +131,7 @@ export async function loadPagesEngineModule(
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    setProgress({ phase: "error", receivedBytes: 0, totalBytes: null, message });
+    setProgressForGeneration(generation, { phase: "error", receivedBytes: 0, totalBytes: null, message });
     throw err;
   }
 
@@ -133,7 +146,7 @@ export async function loadPagesEngineModule(
   log(`HTTP ${response.status}，${contentType}`);
   if (!response.ok) {
     const err = new Error(`WASM 请求失败，HTTP ${response.status}`);
-    setProgress({ phase: "error", receivedBytes: 0, totalBytes, message: err.message });
+    setProgressForGeneration(generation, { phase: "error", receivedBytes: 0, totalBytes, message: err.message });
     throw err;
   }
 
@@ -165,7 +178,7 @@ export async function loadPagesEngineModule(
             totalBytes !== null && receivedBytes <= totalBytes
               ? ` / ${formatMb(totalBytes)} · ${Math.min(100, Math.round((receivedBytes * 100) / totalBytes))}%`
               : "";
-          setProgress({
+          setProgressForGeneration(generation, {
             phase: "downloading",
             receivedBytes,
             totalBytes,
@@ -175,7 +188,7 @@ export async function loadPagesEngineModule(
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setProgress({ phase: "error", receivedBytes, totalBytes, message });
+      setProgressForGeneration(generation, { phase: "error", receivedBytes, totalBytes, message });
       throw err;
     }
     bytes = concatChunks(chunks, receivedBytes);
@@ -188,7 +201,7 @@ export async function loadPagesEngineModule(
   }
 
   log(`下载完成（${formatMb(bytes.byteLength)}），开始编译`);
-  setProgress({
+  setProgressForGeneration(generation, {
     phase: "compiling",
     receivedBytes: bytes.byteLength,
     totalBytes: bytes.byteLength,
@@ -197,7 +210,7 @@ export async function loadPagesEngineModule(
 
   const module = await compileFn(bytes);
   log("下载和编译完成");
-  setProgress({
+  setProgressForGeneration(generation, {
     phase: "ready",
     receivedBytes: bytes.byteLength,
     totalBytes: bytes.byteLength,
@@ -207,11 +220,15 @@ export async function loadPagesEngineModule(
 }
 
 export function preparePagesEngine(options?: LoadPagesEngineOptions): void {
+  activeController?.abort();
+  const generation = ++activeGeneration;
   preparationFailed = false;
-  preparation = loadPagesEngineModule(options).then(
+  preparation = loadPagesEngineModuleForGeneration(generation, options).then(
     (module) => ({ module }),
     (error: unknown) => {
-      preparationFailed = true;
+      if (generation === activeGeneration) {
+        preparationFailed = true;
+      }
       console.error("[游戏启动] WASM 加载失败", error);
       return { error };
     },
