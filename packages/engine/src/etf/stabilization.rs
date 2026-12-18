@@ -54,8 +54,11 @@ pub struct StabilizationState {
     pub total_buy_amount: Money,
     /// 累计已执行卖出额（分，供视图展示）。
     pub total_sell_amount: Money,
-    /// 下单节拍冷却剩余 tick 数。
+    /// 下单节拍冷却剩余 tick 数（有限资金波段停顿观察窗口）。
     pub cooldown_ticks_remaining: u32,
+    /// 当前波段连续发力剩余 tick 数（有限资金模式下“护几拍停几拍”，无限资金模式下每拍直出不受限）。
+    #[serde(default)]
+    pub wave_burst_remaining: u32,
 }
 
 impl StabilizationState {
@@ -72,6 +75,7 @@ impl StabilizationState {
             total_buy_amount: Money::ZERO,
             total_sell_amount: Money::ZERO,
             cooldown_ticks_remaining: 0,
+            wave_burst_remaining: 0,
         }
     }
 
@@ -89,6 +93,7 @@ impl StabilizationState {
         self.daily_buy_spent = Money::ZERO;
         self.daily_sell_amount = Money::ZERO;
         self.cooldown_ticks_remaining = 0;
+        self.wave_burst_remaining = 0;
         self.mode = StabilizationMode::Idle;
         self.inventory_exhausted = false;
     }
@@ -250,8 +255,13 @@ pub fn evaluate_stabilization_step(
     };
     state.inventory_exhausted = inventory_exhausted;
 
-    // 2. 冷却节拍检查
-    if state.cooldown_ticks_remaining > 0 {
+    // 2. 波段式节拍控制：
+    //    - 无限资金模式（unlimited_cash）：每拍均可直接护盘/压盘，不设机械冷却停顿；
+    //    - 有限资金模式：采用自然的“波段放量 + 停顿观察”（连续发力 6 拍后停顿 obs.cooldown_ticks 拍，
+    //      若市场仍未企稳再发起下一波；回到 Idle 时自动重置波段状态）。
+    if matches!(state.mode, StabilizationMode::Idle) {
+        state.wave_burst_remaining = 0;
+    } else if !config.unlimited_cash && state.cooldown_ticks_remaining > 0 {
         state.cooldown_ticks_remaining -= 1;
         return StabilizationDecision {
             next_mode: state.mode,
@@ -260,21 +270,41 @@ pub fn evaluate_stabilization_step(
         };
     }
 
-    // 3. 按连续比例强度生成限价动作（Idle 状态绝对不发买单，杜绝高位回补）
+    const WAVE_BURST_TICKS: u32 = 6;
+    let advance_wave = |st: &mut StabilizationState, unlimited: bool, rest_ticks: u32| {
+        if unlimited || rest_ticks == 0 {
+            st.cooldown_ticks_remaining = 0;
+            st.wave_burst_remaining = 0;
+            return;
+        }
+        if st.wave_burst_remaining == 0 {
+            st.wave_burst_remaining = WAVE_BURST_TICKS.saturating_sub(1);
+        } else {
+            st.wave_burst_remaining -= 1;
+        }
+        if st.wave_burst_remaining == 0 {
+            st.cooldown_ticks_remaining = rest_ticks;
+        }
+    };
+
+    // 3. 双向对称的连续比例动作（买盘按全部可用资金、卖盘按全部可卖持仓对称缩放；
+    //    单边极端走势托不住/压不住时，达到对称努力上限或底仓保护线即自然收手，绝不死磕）。
     let action = match state.mode {
         StabilizationMode::Idle => None,
         StabilizationMode::Support => {
             let base_cash_cents = if config.unlimited_cash {
                 STABILIZATION_UNLIMITED_REFERENCE_CASH_CENTS
             } else {
-                state.day_start_cash.cents().max(0)
+                obs.available_cash
+                    .cents()
+                    .max(state.day_start_cash.cents())
+                    .max(0)
             };
             let daily_cap = (i128::from(base_cash_cents)
                 * i128::from(config.max_daily_budget_bp)
                 / i128::from(ETF_WEIGHT_TOTAL_BP)) as i64;
-            // 连续比例式单拍预算：跌得少买得少、跌得多买得多（满强度单拍最多动用参考日预算 1/16，
-            // 使平准基金在整个交易日持续分批护盘；无限资金模式不设单日总额上限，仅受可用现金约束）
-            let max_slice = (daily_cap / 16).max(1);
+            let divisor = if config.unlimited_cash { 6 } else { 12 };
+            let max_slice = (daily_cap / divisor).max(1);
             let proportional_slice = ((i128::from(max_slice) * i128::from(buy_intensity_bp))
                 / i128::from(ETF_WEIGHT_TOTAL_BP))
             .max(1) as i64;
@@ -322,7 +352,7 @@ pub fn evaluate_stabilization_step(
                         Money::from_cents(state.daily_buy_spent.cents().saturating_add(est_spend));
                     state.total_buy_amount =
                         Money::from_cents(state.total_buy_amount.cents().saturating_add(est_spend));
-                    state.cooldown_ticks_remaining = obs.cooldown_ticks;
+                    advance_wave(state, config.unlimited_cash, obs.cooldown_ticks);
                     Some(StabilizationAction {
                         side: Side::Buy,
                         price: Money::from_cents(price_cents),
@@ -334,15 +364,27 @@ pub fn evaluate_stabilization_step(
             }
         }
         StabilizationMode::CoolDown => {
-            // 连续比例式单拍减仓：涨得少卖得少、涨得多卖得多，且受单日上限与可卖库存有界约束（不排斥涨停、不裸空）
-            let daily_share_cap = ((u64::from(state.day_start_sellable.max(obs.sellable_shares))
+            // 与买盘严格对称的压盘纪律：
+            // 1. 按日初可卖持仓的 max_daily_budget_bp 设对称单日减仓上限，且保留 20% 战略底仓；
+            // 2. 按实际已卖出股数核对剩余额度，遇到极端逼空压不住时打完对称额度即自然收手。
+            let base_sellable = state.day_start_sellable.max(obs.sellable_shares);
+            let min_core_reserve = (base_sellable / 5 / lot) * lot;
+            let available_above_reserve = obs.sellable_shares.saturating_sub(min_core_reserve);
+            let daily_share_cap = ((u64::from(base_sellable)
                 * u64::from(config.max_daily_budget_bp)
                 / u64::from(ETF_WEIGHT_TOTAL_BP)) as u32)
                 .max(lot);
-            let max_slice = (daily_share_cap / 16).max(lot);
+            let actual_sold_today = state
+                .day_start_sellable
+                .saturating_sub(obs.sellable_shares);
+            let remaining_daily_shares = daily_share_cap.saturating_sub(actual_sold_today);
+            let max_slice = (daily_share_cap / 12).max(lot);
             let proportional_shares = ((u64::from(max_slice) * u64::from(sell_intensity_bp))
                 / u64::from(ETF_WEIGHT_TOTAL_BP)) as u32;
-            let slice_shares = proportional_shares.max(lot).min(obs.sellable_shares);
+            let slice_shares = proportional_shares
+                .max(lot)
+                .min(remaining_daily_shares)
+                .min(available_above_reserve);
             let qty = (slice_shares / lot) * lot;
             if qty >= lot {
                 let raw_price = obs
@@ -359,7 +401,7 @@ pub fn evaluate_stabilization_step(
                     Money::from_cents(state.daily_sell_amount.cents().saturating_add(est_proceeds));
                 state.total_sell_amount =
                     Money::from_cents(state.total_sell_amount.cents().saturating_add(est_proceeds));
-                state.cooldown_ticks_remaining = obs.cooldown_ticks;
+                advance_wave(state, config.unlimited_cash, obs.cooldown_ticks);
                 Some(StabilizationAction {
                     side: Side::Sell,
                     price: Money::from_cents(price_cents),
@@ -461,6 +503,54 @@ mod tests {
             lot_size: 100,
             cooldown_ticks: 0,
         }
+    }
+
+    #[test]
+    fn finite_wave_bursts_continuously_then_pauses_while_unlimited_acts_every_tick() {
+        // 1. 有限资金：连续发力 6 拍集中放量，随后停顿观察，避免机械“隔 2 拍打 1 下”
+        let cfg = sample_cfg();
+        let mut state = StabilizationState::new(Money::from_cents(400), cfg.initial_cash, 100_000);
+        let mut obs = base_obs(380, 400, cfg.initial_cash.cents(), 100_000);
+        obs.cooldown_ticks = 5;
+        let mut actions = Vec::new();
+        for _ in 0..8 {
+            let d = evaluate_stabilization_step(&cfg, &mut state, obs.clone());
+            actions.push(d.action.is_some());
+        }
+        assert_eq!(actions, vec![true, true, true, true, true, true, false, false]);
+
+        // 2. 无限资金：忽略冷却停顿，每拍均可直接护盘
+        let mut unlimited_cfg = sample_cfg();
+        unlimited_cfg.unlimited_cash = true;
+        let mut u_state = StabilizationState::new(
+            Money::from_cents(400),
+            Money::from_cents(crate::etf::STABILIZATION_UNLIMITED_INITIAL_CASH_CENTS),
+            100_000,
+        );
+        let mut u_obs = base_obs(
+            380,
+            400,
+            crate::etf::STABILIZATION_UNLIMITED_INITIAL_CASH_CENTS,
+            100_000,
+        );
+        u_obs.cooldown_ticks = 10;
+        for _ in 0..10 {
+            let d = evaluate_stabilization_step(&unlimited_cfg, &mut u_state, u_obs.clone());
+            assert!(d.action.is_some(), "无限资金模式每拍都应可护盘");
+        }
+    }
+
+    #[test]
+    fn cooldown_sell_respects_symmetric_daily_cap_and_core_reserve_floor() {
+        let cfg = sample_cfg();
+        let mut state = StabilizationState::new(Money::from_cents(400), cfg.initial_cash, 100_000);
+        // 已经卖掉 25,000 股（触达 Standard max_daily_budget_bp = 25% 对称上限）→ 压不住就自然收手
+        let d_capped = evaluate_stabilization_step(
+            &cfg,
+            &mut state,
+            base_obs(430, 400, cfg.initial_cash.cents(), 75_000),
+        );
+        assert!(d_capped.action.is_none(), "达到对称单日压盘上限后应自然收手");
     }
 
     #[test]

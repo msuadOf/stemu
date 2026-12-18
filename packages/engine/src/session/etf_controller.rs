@@ -648,8 +648,11 @@ impl GameSession {
                 let has_bid_resting = active_bid_qty > 0;
                 let has_ask_resting = reserved_sell_etf > 0;
 
-                // 盘口价差变化、某边被打空、或套利放量需要显著增大挂单量时立即撤旧重挂
-                let quote_stale = mm_state.last_bid_price != target_bid_price
+                // 盘口价差变化、存在任意有利可图的折溢价（买一 > IOPV 或卖一 < IOPV）、某边被打空或套利放量需要显著增大挂单量时立即撤旧重挂
+                let has_profitable_arb = etf_best_bid.is_some_and(|b| b.cents() > iopv.cents())
+                    || etf_best_ask.is_some_and(|a| a.cents() > 0 && a.cents() < iopv.cents());
+                let quote_stale = has_profitable_arb
+                    || mm_state.last_bid_price != target_bid_price
                     || mm_state.last_ask_price != target_ask_price
                     || (target_bid_price.is_some() && !has_bid_resting)
                     || (target_ask_price.is_some() && !has_ask_resting)
@@ -1013,9 +1016,10 @@ impl GameSession {
                         true
                     };
                     if allow_this_tick {
-                        // 下单冷却按交易日 tick 数缩放（约每 2 分钟一拍）：1 秒/tick 冷却 120 tick，1 分钟/tick 冷却 2 tick
+                        // 有限资金波段间停顿观察窗口（约 8 分钟）：1 分钟/tick 停 8 拍，1 秒/tick 停 480 拍；
+                        // 无限资金模式下 `evaluate_stabilization_step` 内部直接忽略停顿，每拍均可护盘。
                         let cooldown_ticks =
-                            ((self.state.setup.ticks_per_day / 120).max(2)) as u32;
+                            ((self.state.setup.ticks_per_day / 32).max(6)) as u32;
                         let obs = StabilizationObservation {
                             observed_price,
                             prev_close,
