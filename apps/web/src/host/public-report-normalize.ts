@@ -1,21 +1,17 @@
 import type { ReportRoe } from "../types/generated/ReportRoe.ts";
 import type { PublicReportPage, PublicReportSummary } from "../types/engine.ts";
+import { wireExactKeys, wireRecord, wireTrimmedText } from "./wire-codec.ts";
 
 type Validator = (value: unknown, path: string) => void;
 type Shape = Record<string, Validator>;
 
-function record(value: unknown, path: string): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new TypeError(`${path} 必须是对象`);
-  return value as Record<string, unknown>;
-}
+const record = (value: unknown, path: string) => wireRecord(value, path, TypeError);
 
 function object(shape: Shape): Validator {
+  const expectedKeys = Object.keys(shape);
   return (value, path) => {
     const fields = record(value, path);
-    const keys = Object.keys(fields);
-    if (keys.length !== Object.keys(shape).length || keys.some((key) => !Object.hasOwn(shape, key))) {
-      throw new TypeError(`${path} 字段不符合公共 DTO 契约`);
-    }
+    wireExactKeys(fields, expectedKeys, path, `${path} 字段不符合公共 DTO 契约`, TypeError);
     for (const [key, validate] of Object.entries(shape)) validate(fields[key], `${path}.${key}`);
   };
 }
@@ -32,7 +28,7 @@ function optional(validate: Validator): Validator {
 }
 
 function text(value: unknown, path: string): void {
-  if (typeof value !== "string" || value.trim().length === 0) throw new TypeError(`${path} 必须是非空字符串`);
+  wireTrimmedText(value, path, TypeError);
 }
 
 function choice(choices: readonly string[]): Validator {

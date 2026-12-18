@@ -1,6 +1,15 @@
 import { observerOrdinal } from "./observer-resync.ts";
 import { prepareBaselineUpdate, createProtocolUpdate, type HostFailure, type HostUpdate } from "./host-update.ts";
 import { parseHostFailure } from "./protocol-failure.ts";
+import {
+  wireAllowedKeys,
+  wireExactKeys,
+  wireIsoDate,
+  wireJson,
+  wireRecord,
+  wireSafeNonNegInt,
+  type WireRecord,
+} from "./wire-codec.ts";
 
 export type RemoteMessage =
   | { readonly kind: "baseline"; readonly fencing: boolean; readonly protocol: 1 | 2; readonly lease: string | null; readonly failure?: HostFailure; readonly update: Extract<HostUpdate, { type: "baseline" }> }
@@ -17,30 +26,17 @@ export type RemoteMessage =
   | { readonly kind: "queued"; readonly requestId: number }
   | { readonly kind: "gateway-error"; readonly requestId: number | null; readonly failure: HostFailure };
 
-function record(value: unknown, where: string): Readonly<Record<string, unknown>> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${where} 必须是对象`);
-  return value as Readonly<Record<string, unknown>>;
-}
+const record = (value: unknown, where: string): WireRecord => wireRecord(value, where);
+const exact = (source: WireRecord, keys: readonly string[], where: string): void =>
+  wireExactKeys(source, keys, where, `${where} 字段不符合远程协议契约`);
+const optionalExact = (source: WireRecord, required: readonly string[], optional: readonly string[], where: string): void =>
+  wireAllowedKeys(source, required, optional, where, `${where} 字段不符合远程协议契约`);
+const generation = (value: unknown, where: string): string => String(wireSafeNonNegInt(value, where));
 
-function exact(source: Readonly<Record<string, unknown>>, keys: readonly string[], where: string): void {
-  const actual = Object.keys(source);
-  if (actual.length !== keys.length || keys.some((key) => !Object.hasOwn(source, key))) throw new Error(`${where} 字段不符合远程协议契约`);
-}
-
-function optionalExact(source: Readonly<Record<string, unknown>>, required: readonly string[], optional: readonly string[], where: string): void {
-  const actual = Object.keys(source);
-  if (required.some((key) => !Object.hasOwn(source, key)) || actual.some((key) => !required.includes(key) && !optional.includes(key))) throw new Error(`${where} 字段不符合远程协议契约`);
-}
-
-function generation(value: unknown, where: string): string {
-  if (!Number.isSafeInteger(value) || Number(value) < 0) throw new Error(`${where} 必须是非负安全整数`);
-  return String(value);
-}
-
-function metadata(source: Readonly<Record<string, unknown>>, where: string): { readonly civilDate: string; readonly revision: string } {
-  if (typeof source.civil_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(source.civil_date)) throw new Error(`${where}.civil_date 必须是 ISO 日期`);
-  if (!Number.isSafeInteger(source.public_revision) || Number(source.public_revision) < 0) throw new Error(`${where}.public_revision 必须是非负安全整数`);
-  return { civilDate: source.civil_date, revision: String(source.public_revision) };
+function metadata(source: WireRecord, where: string): { readonly civilDate: string; readonly revision: string } {
+  const civilDate = wireIsoDate(source.civil_date, `${where}.civil_date`);
+  const revision = String(wireSafeNonNegInt(source.public_revision, `${where}.public_revision`));
+  return { civilDate, revision };
 }
 
 function failure(value: unknown, where: string): HostFailure {
@@ -63,12 +59,7 @@ function baseline(source: Readonly<Record<string, unknown>>): Extract<RemoteMess
 }
 
 export function parseRemoteMessage(raw: string, activeGeneration: string | null = null): RemoteMessage {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    throw new Error(`远程消息不是合法 JSON：${error instanceof Error ? error.message : String(error)}`);
-  }
+  const parsed = wireJson(raw, "远程消息");
   const envelope = record(parsed, "远程消息");
   if (Object.keys(envelope).length !== 1) throw new Error("远程消息必须且只能包含一个消息变体");
   if (Object.hasOwn(envelope, "Baseline")) return baseline(record(envelope.Baseline, "远程 Baseline"));
