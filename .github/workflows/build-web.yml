@@ -13,11 +13,10 @@ on:
 permissions:
   contents: read
 
-# 在进入共享构建前按 ref 排队，防止连续推送互相取消。
+# 同一分支有新提交时立即取消旧的在途构建，直接跑最新提交。
 concurrency:
   group: web-pages-${{ github.ref }}
-  cancel-in-progress: false
-  queue: max
+  cancel-in-progress: true
 
 jobs:
   build:
