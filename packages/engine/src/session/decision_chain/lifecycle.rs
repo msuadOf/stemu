@@ -64,6 +64,35 @@ pub(crate) fn open_position_action(
         (true, Some(score)) if score.value() <= -reverse_revision_threshold_bp => Some(Side::Sell),
         _ => None,
     }?;
+    // 机构退出后再入场冷却：刚止盈或清仓退出的机构在冷却交易日内不立刻追高买回，
+    // 从而让低目标价先止盈的机构留在场外，与高目标价仍在建仓的机构自然形成多空分歧与换手震荡。
+    if direction == Side::Buy && held_qty == 0 {
+        if let Some(last_exit) = belief
+            .experience()
+            .feedback
+            .exit_records
+            .iter_rev()
+            .find(|record| record.code == *code)
+        {
+            let cooldown_days = match style {
+                Some(
+                    crate::strategy::InstitutionStyle::DeepValue
+                    | crate::strategy::InstitutionStyle::Defensive,
+                ) => 3,
+                Some(
+                    crate::strategy::InstitutionStyle::Balanced
+                    | crate::strategy::InstitutionStyle::Growth,
+                ) => 2,
+                Some(crate::strategy::InstitutionStyle::ActiveTrader) => {
+                    u64::from(last_exit.realized_profit)
+                }
+                None => 1,
+            };
+            if trading_day < last_exit.moment.trading_day.saturating_add(cooldown_days) {
+                return None;
+            }
+        }
+    }
     let target_qty = match (score, fundamental_ready) {
         (Some(score), true) => {
             // 权益非正（零现金零市值——组内 belief 位可评估到达）时零
@@ -704,5 +733,74 @@ impl<'a> PlanLifecycleReview<'a> {
             }
         }
         actions
+    }
+}
+
+#[cfg(test)]
+mod reentry_cooldown_tests {
+    use super::*;
+    use crate::experience::{ExitRecord, ExperienceMoment};
+    use crate::plans::SignalScore;
+    use crate::strategy::{derive_analysis_profile, BeliefChainParams, InstitutionStyle, StrategyProfile};
+
+    #[test]
+    fn institution_post_exit_reentry_cooldown_blocks_immediate_rebuy_until_elapsed() {
+        let code = StockId(0);
+        let account = AccountId(7);
+        let profile = StrategyProfile::Institution(InstitutionStyle::ActiveTrader);
+        let mut rng = SplitMix64::new(123);
+        let analysis = derive_analysis_profile(&profile, account, &mut rng).unwrap();
+        let mut belief = BeliefBook::new(account, profile, analysis, &mut rng);
+        belief.experience_mut().feedback.exit_records.push(ExitRecord {
+            code,
+            order_id: Some(99),
+            cooldown_until_market_minute: None,
+            realized_profit: true,
+            moment: ExperienceMoment {
+                civil_date: crate::CivilDate::from_iso("2030-01-10").unwrap(),
+                market_minute: 1200,
+                trading_day: 5,
+            },
+        });
+        let chain_params = BeliefChainParams {
+            position_step_bp: 1_500,
+            margin: 0.05,
+            order_size: 500,
+            daily_plan_review: true,
+        };
+        let try_open = |trading_day: u64| {
+            open_position_action(
+                OpenPositionAssessment {
+                    account,
+                    code: &code,
+                    price: Money::from_cents(1_000),
+                    held_qty: 0,
+                    equity: Money::from_cents(10_000_000),
+                    score: Some(SignalScore::new(6_000).unwrap()),
+                    fundamental_ready: true,
+                },
+                OpenPositionPolicy {
+                    belief: &belief,
+                    reverse_revision_threshold_bp: 2_000,
+                    chain_params: &chain_params,
+                    style: Some(InstitutionStyle::ActiveTrader),
+                    phase_continuous: true,
+                    trading_day,
+                    lot: 100,
+                    max_holdable_shares: 100_000,
+                },
+                |_, _, _| Urgency::Normal,
+            )
+        };
+        // 止盈退出当日（day 5）处于再入场冷却期，禁止立刻重新开仓买入。
+        assert!(
+            try_open(5).is_none(),
+            "机构止盈退出当日应受再入场冷却约束，避免立刻买回拉直线"
+        );
+        // 冷却期过后恢复允许开仓。
+        assert!(
+            try_open(7).is_some(),
+            "冷却期结束后机构应恢复正常开仓能力"
+        );
     }
 }

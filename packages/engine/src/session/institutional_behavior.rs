@@ -103,14 +103,18 @@ pub(crate) fn assess_institution_behavior(
     let cost_signal = match cost {
         None => SignalContribution::unavailable(SignalUnavailableReason::MissingObservation),
         Some(reference) => {
+            let gain_bp_scaled = i128::from(price.cents() - reference.cents()) * 10_000;
+            let profit_threshold_scaled =
+                i128::from(reference.cents()) * i128::from(policy.cost_profit_threshold_bp());
             let action = if at_loss && policy.loss_response() == InstitutionLossResponse::HoldOrAdd
             {
                 crate::behavior::PositionAction::Add
             } else if at_loss {
                 crate::behavior::PositionAction::Watch
-            } else if i128::from(price.cents() - reference.cents()) * 10_000
-                >= i128::from(reference.cents()) * i128::from(policy.cost_profit_threshold_bp())
-            {
+            } else if gain_bp_scaled * 2 >= profit_threshold_scaled * 3 {
+                // 浮盈显著超出个体止盈目标（>= 1.5 倍）时，由分批减仓升级为止盈离场信号。
+                crate::behavior::PositionAction::Exit
+            } else if gain_bp_scaled >= profit_threshold_scaled {
                 crate::behavior::PositionAction::Reduce
             } else {
                 crate::behavior::PositionAction::Hold
@@ -458,5 +462,24 @@ mod tests {
             market_minute,
             trading_day: 0,
         }
+    }
+
+    #[test]
+    fn institution_staged_profit_taking_escalates_from_reduce_to_exit() {
+        // policy.cost_profit_threshold_bp = 1200 (+12%), cost = 1000:
+        // 1.0x (+12% -> 1120) 触发分批减仓 (-5000)；1.5x (+18% -> 1180) 升级为止盈离场 (-10000)。
+        let at_target = observe(InstitutionLossResponse::HoldOrAdd, 1120, 10_000, None, false);
+        assert_eq!(
+            at_target.cost_signal.score(),
+            Some(SignalScore::new(-5000).unwrap()),
+            "触及个人止盈阈值应给出分批减仓信号 (-5000)"
+        );
+        let far_above_target =
+            observe(InstitutionLossResponse::HoldOrAdd, 1180, 10_000, None, false);
+        assert_eq!(
+            far_above_target.cost_signal.score(),
+            Some(SignalScore::new(-10_000).unwrap()),
+            "显著超出个人止盈阈值（>=1.5倍）应升级为止盈离场信号 (-10000)"
+        );
     }
 }

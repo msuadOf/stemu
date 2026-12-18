@@ -68,8 +68,8 @@ pub fn draw_personal_assumptions(
 ) -> PersonalAssumptions {
     let (pe_lo, pe_hi) = pe_range_for(profile);
     PersonalAssumptions {
-        growth_deviation_bp: sample_i32_inclusive(rng, -1_000, 1_000),
-        quality_coefficient_bp: sample_i32_inclusive(rng, 8_000, 12_000),
+        growth_deviation_bp: sample_i32_inclusive(rng, -1_200, 1_200),
+        quality_coefficient_bp: sample_i32_inclusive(rng, 7_500, 12_500),
         pe_multiple: sample_i32_inclusive(rng, pe_lo, pe_hi),
         equity_cost_bp: sample_i32_inclusive(rng, 800, 1_600),
         terminal_growth_bp: sample_i32_inclusive(rng, 0, 300),
@@ -80,9 +80,9 @@ pub fn draw_personal_assumptions(
 /// PE 档位：按主导风格的能力聚类。
 fn pe_range_for(profile: &StrategyProfile) -> (i32, i32) {
     match profile {
-        StrategyProfile::Institution(InstitutionStyle::DeepValue) => (8, 16),
-        StrategyProfile::Institution(InstitutionStyle::Defensive) => (6, 12),
-        _ => (10, 24),
+        StrategyProfile::Institution(InstitutionStyle::DeepValue) => (7, 17),
+        StrategyProfile::Institution(InstitutionStyle::Defensive) => (5, 13),
+        _ => (9, 27),
     }
 }
 

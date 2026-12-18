@@ -267,11 +267,13 @@ fn retail_snapshot() -> Arc<DecisionSnapshot> {
                 last_price: Money::from_cents(1_000),
                 max_buy_price: Money::from_cents(1_100),
                 daily_upper_limit: Money::from_cents(1_100),
+                daily_lower_limit: crate::Money::ZERO,
                 min_sell_price: Money::from_cents(900),
                 recent_prices: vec![Money::from_cents(1_000)],
                 recent_market_minute_prices: Vec::new(),
                 relative_volume: 1.0,
                 order_book_imbalance: 0.0,
+                limit_seal_ratio: 0.0,
             },
         )]
         .into(),
@@ -678,6 +680,7 @@ fn multi_intent_snapshot() -> Arc<DecisionSnapshot> {
                         last_price: Money::from_cents(1_050),
                         max_buy_price: Money::from_cents(1_155),
                         daily_upper_limit: Money::from_cents(1_155),
+                        daily_lower_limit: crate::Money::ZERO,
                         min_sell_price: Money::from_cents(945),
                         recent_prices: vec![
                             Money::from_cents(1_000),
@@ -691,6 +694,7 @@ fn multi_intent_snapshot() -> Arc<DecisionSnapshot> {
                         ],
                         relative_volume: 1.0,
                         order_book_imbalance: 0.0,
+                        limit_seal_ratio: 0.0,
                     },
                 )
             })

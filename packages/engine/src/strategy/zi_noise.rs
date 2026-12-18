@@ -386,14 +386,23 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
         let intensity = sentiment.abs();
         let near_span = (9.0 - 5.0 * intensity).max(3.0);
         if decision.executable_delta_shares > 0 {
-            // 贪婪时买方积极主动吃卖一；恐慌时买方相对克制，更倾向下方挂单低吸
-            let buy_taker_prob = (0.28 + 0.36 * greed + 0.16 * fear).clamp(0.15, 0.72);
+            // 跌停封死时：想在更低价位被动接盘的买方无法挂出低于跌停价的委托，应等待次日而非被夹紧去主动吃跌停卖盘。
+            let sealed_down =
+                stock.is_sealed_lower_limit() && stock.effective_limit_seal_ratio() >= 0.15;
+            // 贪婪时买方积极主动吃卖一；恐慌或跌停封死时买方克制，不盲目主动接飞刀。
+            let buy_taker_prob = if sealed_down {
+                (0.15 * (1.0 - 0.80 * stock.effective_limit_seal_ratio().sqrt())).clamp(0.02, 0.15)
+            } else {
+                (0.28 + 0.36 * greed + 0.16 * fear).clamp(0.15, 0.72)
+            };
             if tier < buy_taker_prob {
                 stock
                     .best_ask
                     .unwrap_or_else(|| Money::from_cents(last.saturating_add(1)))
                     .min(stock.max_buy_price)
                     .max(Money::from_cents(1))
+            } else if sealed_down {
+                return Vec::new();
             } else if tier < 0.90 {
                 let anchor = stock.best_bid.map_or(last, |b| b.cents());
                 let ticks = (spread_u * (near_span + 2.0 * fear)).floor() as i64;
@@ -408,8 +417,15 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                     .max(Money::from_cents(1))
             }
         } else {
-            // 恐慌时卖方急于砸买一离场；贪婪拉升时卖方亦积极逢高主动兑现，与跟风买盘碰撞放量
-            let sell_taker_prob = (0.28 + 0.38 * fear + 0.30 * greed).clamp(0.15, 0.72);
+            // 涨停封死时：想在更高价位被动挂卖的持仓者无法挂出高于涨停价的委托，应惜售留到次日，
+            // 绝不能被 clamp 压回涨停价变成主动砸封单。
+            let sealed_up =
+                stock.is_sealed_upper_limit() && stock.effective_limit_seal_ratio() >= 0.15;
+            let sell_taker_prob = if sealed_up {
+                (0.18 * (1.0 - 0.80 * stock.effective_limit_seal_ratio().sqrt())).clamp(0.02, 0.18)
+            } else {
+                (0.28 + 0.38 * fear + 0.30 * greed).clamp(0.15, 0.72)
+            };
             if tier < sell_taker_prob {
                 if ctx.bid_depth_shares == 0 {
                     let ticks = 1 + (spread_u * 4.0).floor() as i64;
@@ -423,6 +439,8 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                         .clamp(stock.min_sell_price, stock.daily_upper_limit)
                         .max(Money::from_cents(1))
                 }
+            } else if sealed_up {
+                return Vec::new();
             } else if tier < 0.90 {
                 let anchor = stock.best_ask.map_or(last, |a| a.cents());
                 let ticks = (spread_u * near_span).floor() as i64;
@@ -693,10 +711,12 @@ fn retail_orders_distinguish_waiting_from_urgent_sales_with_and_without_quotes()
                 min_sell_price: Money::from_cents(900),
                 max_buy_price: Money::from_cents(1100),
                 daily_upper_limit: Money::from_cents(1100),
+                daily_lower_limit: crate::Money::ZERO,
                 recent_prices: vec![],
                 recent_market_minute_prices: vec![],
                 relative_volume: 0.0,
                 order_book_imbalance: 0.0,
+                limit_seal_ratio: 0.0,
             },
         )]
         .into(),
@@ -813,10 +833,12 @@ fn retail_patient_accumulation_uses_small_slices_and_joins_bid() {
                 min_sell_price: Money::from_cents(900),
                 max_buy_price: Money::from_cents(1100),
                 daily_upper_limit: Money::from_cents(1100),
+                daily_lower_limit: crate::Money::ZERO,
                 recent_prices: vec![Money::from_cents(1000)],
                 recent_market_minute_prices: vec![Money::from_cents(1000)],
                 relative_volume: 1.0,
                 order_book_imbalance: 0.0,
+                limit_seal_ratio: 0.0,
             },
         )]
         .into(),
@@ -870,10 +892,12 @@ fn retail_momentum_breakout_pulses_larger_and_pads_cushion_bid() {
                 min_sell_price: Money::from_cents(900),
                 max_buy_price: Money::from_cents(1100),
                 daily_upper_limit: Money::from_cents(1100),
+                daily_lower_limit: crate::Money::ZERO,
                 recent_prices: vec![Money::from_cents(1000)],
                 recent_market_minute_prices: vec![Money::from_cents(1000)],
                 relative_volume: 1.5,
                 order_book_imbalance: 0.2,
+                limit_seal_ratio: 0.0,
             },
         )]
         .into(),
@@ -943,10 +967,12 @@ fn retail_patient_distribution_uses_small_slices_and_joins_ask() {
                 min_sell_price: Money::from_cents(900),
                 max_buy_price: Money::from_cents(1100),
                 daily_upper_limit: Money::from_cents(1100),
+                daily_lower_limit: crate::Money::ZERO,
                 recent_prices: vec![Money::from_cents(1000)],
                 recent_market_minute_prices: vec![Money::from_cents(1000)],
                 relative_volume: 1.0,
                 order_book_imbalance: 0.0,
+                limit_seal_ratio: 0.0,
             },
         )]
         .into(),
@@ -1008,10 +1034,12 @@ fn retail_urgent_dump_pulses_larger_and_places_overhead_cap_ask() {
                 min_sell_price: Money::from_cents(900),
                 max_buy_price: Money::from_cents(1100),
                 daily_upper_limit: Money::from_cents(1100),
+                daily_lower_limit: crate::Money::ZERO,
                 recent_prices: vec![Money::from_cents(1000)],
                 recent_market_minute_prices: vec![Money::from_cents(1000)],
                 relative_volume: 1.5,
                 order_book_imbalance: -0.2,
+                limit_seal_ratio: 0.0,
             },
         )]
         .into(),
@@ -1091,10 +1119,12 @@ fn retail_layered_quotes_fill_sell5_and_cover_full_limit_range() {
                 min_sell_price: Money::from_cents(900),
                 max_buy_price: Money::from_cents(1100),
                 daily_upper_limit: Money::from_cents(1100),
+                daily_lower_limit: crate::Money::ZERO,
                 recent_prices: vec![Money::from_cents(1000)],
                 recent_market_minute_prices: vec![Money::from_cents(1000)],
                 relative_volume: 1.0,
                 order_book_imbalance: 0.0,
+                limit_seal_ratio: 0.0,
             },
         )]
         .into(),
@@ -1231,10 +1261,12 @@ fn retail_large_sell_is_capped_by_orderbook_bid_depth() {
                 min_sell_price: Money::from_cents(900),
                 max_buy_price: Money::from_cents(1100),
                 daily_upper_limit: Money::from_cents(1100),
+                daily_lower_limit: crate::Money::ZERO,
                 recent_prices: vec![Money::from_cents(1000)],
                 recent_market_minute_prices: vec![Money::from_cents(1000)],
                 relative_volume: 1.0,
                 order_book_imbalance: 0.0,
+                limit_seal_ratio: 0.0,
             },
         )]
         .into(),

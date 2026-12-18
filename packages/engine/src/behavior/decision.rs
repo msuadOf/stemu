@@ -117,7 +117,7 @@ pub(super) fn decide_retail_position_inner(
     if let Some((code, position, pnl, weight, _pressure, broad_pressure, giveback_pressure)) =
         risk_candidate
     {
-        let (action, reason) = if giveback_pressure >= 1.0 {
+        let (mut action, mut reason) = if giveback_pressure >= 1.0 {
             let action = match style {
                 RetailStyle::Panic | RetailStyle::Momentum | RetailStyle::Noise => {
                     PositionAction::Reduce
@@ -153,6 +153,26 @@ pub(super) fn decide_retail_position_inner(
                 rng,
             )
         };
+        if let Some(stock) = market.stocks.get(code) {
+            if reason == DecisionReason::TakeProfit
+                && matches!(action, PositionAction::Reduce | PositionAction::Exit)
+                && should_hold_for_sell_fly_fear(
+                    style,
+                    stock,
+                    Some(pnl),
+                    strategy.take_profit_threshold,
+                    rng,
+                )
+            {
+                action = PositionAction::Hold;
+                reason = DecisionReason::NoSignal;
+            } else if matches!(action, PositionAction::Add)
+                && should_skip_buy_for_falling_knife_fear(style, stock, rng)
+            {
+                action = PositionAction::Hold;
+                reason = DecisionReason::NoSignal;
+            }
+        }
         let context = RetailPositionDecisionContext::from_position_inputs(
             code,
             market,
@@ -314,8 +334,28 @@ pub(super) fn decide_retail_position_inner(
     let Some(short_return) = path.thirty_minute.return_ratio else {
         // 集合竞价等尚无当日 30 分钟窗口的时点仍可存在独立的基础交易需求；
         // 其理由保持为历史不足，不能把随机需求伪装成趋势判断。
+        // 若持仓已明显亏损或标的近五日深跌，恐慌/动量/噪音型持仓者在开盘竞价中卖出倾向自然抬升。
         if rng.next_f64() < strategy.arrival_rate {
-            let action = if rng.next_f64() < 0.50 {
+            let held_loss = account_risk
+                .positions
+                .get(&code)
+                .and_then(|r| r.unrealized_return)
+                .is_some_and(|ret| ret <= -strategy.stop_loss_threshold * 0.6);
+            let deep_recent_drop = path
+                .five_day
+                .return_ratio
+                .is_some_and(|ret| ret <= -0.08);
+            let buy_prob = if (held_loss || deep_recent_drop)
+                && matches!(
+                    style,
+                    RetailStyle::Panic | RetailStyle::Momentum | RetailStyle::Noise
+                )
+            {
+                0.20
+            } else {
+                0.50
+            };
+            let action = if rng.next_f64() < buy_prob {
                 if position.is_some() {
                     PositionAction::Add
                 } else {
@@ -366,7 +406,7 @@ pub(super) fn decide_retail_position_inner(
     let range_breakout = prior_range.is_some_and(|range| range.broke_above);
     let range_breakdown = prior_range.is_some_and(|range| range.broke_below);
 
-    let (action, reason) = match style {
+    let (mut action, mut reason) = match style {
         RetailStyle::Dormant => {
             if rng.next_f64() < 0.90 {
                 (
@@ -592,8 +632,93 @@ pub(super) fn decide_retail_position_inner(
             }
         }
     };
+    if let Some(stock) = market.stocks.get(&code) {
+        let pnl = account_risk
+            .positions
+            .get(&code)
+            .and_then(|r| r.unrealized_return);
+        if matches!(action, PositionAction::Reduce | PositionAction::Exit)
+            && should_hold_for_sell_fly_fear(
+                style,
+                stock,
+                pnl,
+                strategy.take_profit_threshold,
+                rng,
+            )
+        {
+            action = PositionAction::Hold;
+            reason = DecisionReason::NoSignal;
+        } else if matches!(action, PositionAction::TryBuy | PositionAction::Add)
+            && should_skip_buy_for_falling_knife_fear(style, stock, rng)
+        {
+            action = if position.is_some() {
+                PositionAction::Hold
+            } else {
+                PositionAction::Watch
+            };
+            reason = DecisionReason::NoSignal;
+        }
+    }
     let decision = context.target_for(action, reason, position_step_fraction);
     context.apply_experience_confidence(decision, experience, position_step_fraction, rng)
+}
+
+/// 涨停封板惜售（卖飞恐惧）：封单较厚且持仓浮盈尚未极端时，个体按风险偏好显著降低卖出意愿；
+/// 当封单变薄（炸板信号）或浮盈非常丰厚（多连板）时，惜售瓦解并自然涌现换手卖盘。
+fn should_hold_for_sell_fly_fear(
+    style: RetailStyle,
+    stock: &crate::strategy::StockView,
+    unrealized_return: Option<f64>,
+    take_profit_threshold: f64,
+    rng: &mut dyn Rng,
+) -> bool {
+    if !stock.is_sealed_upper_limit() {
+        return false;
+    }
+    let seal = stock.effective_limit_seal_ratio();
+    if seal < 0.15 {
+        return false;
+    }
+    let profit_pressure = unrealized_return.map_or(0.0, |pnl| {
+        let base = (take_profit_threshold * 1.4).max(0.08);
+        let extreme = (take_profit_threshold * 3.0).max(0.25);
+        ((pnl - base) / (extreme - base)).clamp(0.0, 1.0)
+    });
+    let style_hold_affinity = match style {
+        RetailStyle::Dormant | RetailStyle::LongTerm => 0.96,
+        RetailStyle::Momentum => 0.94,
+        RetailStyle::Noise => 0.90,
+        RetailStyle::DipBuyer => 0.84,
+        RetailStyle::Panic => 0.65,
+    };
+    let hold_prob =
+        (style_hold_affinity * seal.sqrt() * (1.0 - 0.85 * profit_pressure)).clamp(0.0, 0.96);
+    rng.next_f64() < hold_prob
+}
+
+/// 跌停锁仓恐惧（接飞刀恐惧）：跌停封单较厚时，场外与持仓散户害怕次日继续低开而大幅衰减买入意愿；
+/// 封单变薄或开板时恐惧消退，抄底承接自然恢复。
+fn should_skip_buy_for_falling_knife_fear(
+    style: RetailStyle,
+    stock: &crate::strategy::StockView,
+    rng: &mut dyn Rng,
+) -> bool {
+    if !stock.is_sealed_lower_limit() {
+        return false;
+    }
+    let seal = stock.effective_limit_seal_ratio();
+    if seal < 0.15 {
+        return false;
+    }
+    let style_fear = match style {
+        RetailStyle::Panic => 0.96,
+        RetailStyle::Dormant | RetailStyle::Momentum => 0.95,
+        RetailStyle::Noise => 0.90,
+        RetailStyle::LongTerm => 0.86,
+        RetailStyle::DipBuyer => 0.82,
+    };
+    let skip_prob = (style_fear * seal.sqrt()).clamp(0.0, 0.96);
+    rng.next_f64() < skip_prob
 }
 
 /// 盘中与开局前史共用个体触线后的动作分布。
@@ -659,5 +784,221 @@ pub(crate) fn threshold_action(
             }
         };
         (action, DecisionReason::TakeProfit)
+    }
+}
+
+#[cfg(test)]
+mod limit_psychology_tests {
+    use super::*;
+    use crate::observation::{
+        EqualWeightMarketObservation, HorizonReturn, PricePathObservation,
+    };
+    use crate::session::SplitMix64;
+    use crate::strategy::{PositionView, StockView};
+    use crate::Money;
+
+    fn horizon(ret: Option<f64>) -> HorizonReturn {
+        HorizonReturn {
+            requested_span: 30,
+            available_span: 30,
+            return_ratio: ret,
+        }
+    }
+
+    fn build_behavior_obs(code: StockId, short_ret: f64, intraday_ret: f64) -> BehaviorMarketObservation {
+        BehaviorMarketObservation {
+            price_paths: [(
+                code,
+                PricePathObservation {
+                    one_minute: horizon(Some(short_ret * 0.2)),
+                    thirty_minute: horizon(Some(short_ret)),
+                    intraday: horizon(Some(intraday_ret)),
+                    five_day: horizon(Some(intraday_ret)),
+                    twenty_day: horizon(None),
+                    one_hundred_twenty_day: horizon(None),
+                    two_hundred_fifty_day: horizon(None),
+                    prior_thirty_minute_range: None,
+                },
+            )]
+            .into(),
+            thirty_minute_market: EqualWeightMarketObservation {
+                total_stock_count: 1,
+                observed_stock_count: 1,
+                equal_weight_return: Some(short_ret),
+                advance_fraction: Some(if short_ret > 0.0 { 1.0 } else { 0.0 }),
+                decline_fraction: Some(if short_ret < 0.0 { 1.0 } else { 0.0 }),
+                unchanged_fraction: Some(0.0),
+            },
+        }
+    }
+
+    #[test]
+    fn sealed_upper_limit_triggers_sell_fly_fear_until_profit_or_seal_cracks() {
+        let code = StockId(0);
+        let strategy = StrategyData::retail(1.0, 200, 0.5);
+        let own = SelfView {
+            cash: Money::from_cents(100_000),
+            positions: [(
+                code,
+                PositionView {
+                    qty: 500,
+                    sellable_qty: 500,
+                    cost_price: Some(Money::from_cents(1000)),
+                },
+            )]
+            .into(),
+        };
+        let obs = build_behavior_obs(code, 0.095, 0.10);
+
+        let count_sells = |best_ask: Option<i64>, seal_ratio: f64, pnl: f64| -> usize {
+            let market = MarketView {
+                stocks: [(
+                    code,
+                    StockView {
+                        best_bid: Some(Money::from_cents(1100)),
+                        best_ask: best_ask.map(Money::from_cents),
+                        last_price: Money::from_cents(1100),
+                        max_buy_price: Money::from_cents(1100),
+                        daily_upper_limit: Money::from_cents(1100),
+                        daily_lower_limit: Money::from_cents(900),
+                        min_sell_price: Money::from_cents(900),
+                        recent_prices: vec![Money::from_cents(1000), Money::from_cents(1100)],
+                        recent_market_minute_prices: vec![Money::from_cents(1000), Money::from_cents(1100)],
+                        relative_volume: 1.2,
+                        order_book_imbalance: if best_ask.is_none() { 1.0 } else { 0.3 },
+                        limit_seal_ratio: seal_ratio,
+                    },
+                )]
+                .into(),
+                tick: 10,
+                market_minute: 40,
+            };
+            let risk = AccountRiskObservation {
+                equity: Money::from_cents(650_000),
+                return_from_reference: Some(pnl),
+                drawdown_from_peak: Some(0.0),
+                positions: [(
+                    code,
+                    crate::observation::PositionRiskObservation {
+                        market_value: Money::from_cents(550_000),
+                        unrealized_return: Some(pnl),
+                        equity_weight: Some(0.84),
+                        drawdown_from_position_peak: Some(0.0),
+                    },
+                )]
+                .into(),
+            };
+            let mut rng = SplitMix64::new(77);
+            let mut sells = 0;
+            for _ in 0..200 {
+                let d = decide_retail_position_inner(
+                    &strategy,
+                    RetailStyle::Noise,
+                    &market,
+                    &own,
+                    &obs,
+                    &risk,
+                    None,
+                    40,
+                    &mut rng,
+                );
+                if d.executable_delta_shares < 0 {
+                    sells += 1;
+                }
+            }
+            sells
+        };
+
+        let unsealed_sells = count_sells(Some(1100), 0.0, 0.10);
+        let thick_seal_sells = count_sells(None, 0.90, 0.10);
+        let thin_seal_sells = count_sells(None, 0.05, 0.10);
+        let huge_profit_seal_sells = count_sells(None, 0.90, 0.35);
+
+        assert!(
+            thick_seal_sells * 3 < unsealed_sells,
+            "涨停厚封单应显著触发卖飞恐惧惜售：thick={thick_seal_sells}, unsealed={unsealed_sells}"
+        );
+        assert!(
+            thin_seal_sells > thick_seal_sells * 2,
+            "封单变薄（炸板信号）时惜售应解除：thin={thin_seal_sells}, thick={thick_seal_sells}"
+        );
+        assert!(
+            huge_profit_seal_sells > thick_seal_sells * 2,
+            "浮盈丰厚（多连板）时惜售应瓦解并涌现换手卖盘：huge={huge_profit_seal_sells}, thick={thick_seal_sells}"
+        );
+    }
+
+    #[test]
+    fn sealed_lower_limit_triggers_falling_knife_fear_until_seal_thins() {
+        let code = StockId(0);
+        let strategy = StrategyData::retail(1.0, 200, 0.5);
+        let own = SelfView {
+            cash: Money::from_cents(2_000_000),
+            positions: BTreeMap::new(),
+        };
+        let obs = build_behavior_obs(code, -0.095, -0.10);
+        let risk = AccountRiskObservation {
+            equity: Money::from_cents(2_000_000),
+            return_from_reference: Some(0.0),
+            drawdown_from_peak: Some(0.0),
+            positions: BTreeMap::new(),
+        };
+
+        let count_buys = |best_bid: Option<i64>, seal_ratio: f64| -> usize {
+            let market = MarketView {
+                stocks: [(
+                    code,
+                    StockView {
+                        best_bid: best_bid.map(Money::from_cents),
+                        best_ask: Some(Money::from_cents(900)),
+                        last_price: Money::from_cents(900),
+                        max_buy_price: Money::from_cents(1100),
+                        daily_upper_limit: Money::from_cents(1100),
+                        daily_lower_limit: Money::from_cents(900),
+                        min_sell_price: Money::from_cents(900),
+                        recent_prices: vec![Money::from_cents(1000), Money::from_cents(900)],
+                        recent_market_minute_prices: vec![Money::from_cents(1000), Money::from_cents(900)],
+                        relative_volume: 1.2,
+                        order_book_imbalance: if best_bid.is_none() { -1.0 } else { -0.3 },
+                        limit_seal_ratio: seal_ratio,
+                    },
+                )]
+                .into(),
+                tick: 10,
+                market_minute: 40,
+            };
+            let mut rng = SplitMix64::new(88);
+            let mut buys = 0;
+            for _ in 0..200 {
+                let d = decide_retail_position_inner(
+                    &strategy,
+                    RetailStyle::DipBuyer,
+                    &market,
+                    &own,
+                    &obs,
+                    &risk,
+                    None,
+                    40,
+                    &mut rng,
+                );
+                if d.executable_delta_shares > 0 {
+                    buys += 1;
+                }
+            }
+            buys
+        };
+
+        let unsealed_buys = count_buys(Some(900), 0.0);
+        let thick_seal_buys = count_buys(None, 0.90);
+        let thin_seal_buys = count_buys(None, 0.05);
+
+        assert!(
+            thick_seal_buys * 3 < unsealed_buys,
+            "跌停厚封单应显著触发接飞刀恐惧：thick={thick_seal_buys}, unsealed={unsealed_buys}"
+        );
+        assert!(
+            thin_seal_buys > thick_seal_buys * 2,
+            "跌停封单变薄时抄底承接应恢复：thin={thin_seal_buys}, thick={thick_seal_buys}"
+        );
     }
 }

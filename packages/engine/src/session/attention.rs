@@ -383,6 +383,7 @@ mod attention_tests {
                     best_ask: Some(Money::from_cents(last + 1)),
                     last_price: Money::from_cents(last),
                     daily_upper_limit: Money::from_cents(last * 11 / 10),
+                    daily_lower_limit: crate::Money::ZERO,
                     max_buy_price: Money::from_cents(last * 11 / 10),
                     min_sell_price: Money::from_cents(last * 9 / 10),
                     recent_prices: vec![Money::from_cents(first), Money::from_cents(last)],
@@ -392,6 +393,7 @@ mod attention_tests {
                     ],
                     relative_volume,
                     order_book_imbalance: imbalance,
+                    limit_seal_ratio: 0.0,
                 },
             )]
             .into(),

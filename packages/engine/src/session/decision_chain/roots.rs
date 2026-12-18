@@ -126,7 +126,38 @@ impl RootReadContext {
                 .unwrap_or_else(|error| {
                     panic!("candidate signals failed for {id:?} {code:?}: {error}")
                 });
-            let assessment = blend_candidate(&weights, &signals);
+            // 当机构持仓浮盈已显著超出个人止盈目标（experience_cost 升至 -10000）时，
+            // 提升个人止盈纪律在混合评分中的有效权重，避免低目标价机构被顺势信号淹没而无法兑现。
+            let effective_weights = if signals
+                .experience
+                .score()
+                .is_some_and(|s| s.value() <= -10_000)
+                && weights.experience_cost_bp() > 0
+                && weights.experience_cost_bp() < 5_000
+            {
+                let boosted_exp = 5_000_i64;
+                let other_raw = [
+                    i64::from(weights.fundamental_bp()),
+                    i64::from(weights.trend_bp()),
+                    i64::from(weights.price_volume_bp()),
+                    i64::from(weights.technical_bp()),
+                ];
+                let other_sum: i64 = other_raw.iter().sum();
+                if other_sum > 0 {
+                    let remain = 10_000 - boosted_exp;
+                    let f = other_raw[0] * remain / other_sum;
+                    let t = other_raw[1] * remain / other_sum;
+                    let pv = other_raw[2] * remain / other_sum;
+                    let tech = remain - f - t - pv;
+                    crate::strategy::AnalysisWeights::new(f, t, pv, tech, boosted_exp)
+                        .unwrap_or(weights)
+                } else {
+                    weights
+                }
+            } else {
+                weights
+            };
+            let assessment = blend_candidate(&effective_weights, &signals);
             out.insert(*code, assessment);
         }
         out

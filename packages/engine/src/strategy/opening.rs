@@ -17,19 +17,46 @@ impl OpeningEstimate {
         rng: &mut dyn Rng,
     ) -> Option<Self> {
         let recent = bars.iter().rev().filter(|bar| bar.4 > 0).take(5);
-        let &(open, _, _, close, _) = recent.clone().next()?;
+        let mut recent_iter = recent.clone();
+        let &(open, _, low, close, _) = recent_iter.next()?;
+        let prev_close = recent_iter.next().map(|bar| bar.3);
         let (sum, count) = recent.fold((0.0, 0), |(sum, count), &(_, high, low, close, _)| {
             (sum + (high - low) as f64 / close as f64, count + 1)
         });
         // 用相对振幅描述分歧，避免把除权前的绝对价格带回当日。
-        let half_range = sum / (2.0 * f64::from(count));
+        let mut half_range = sum / (2.0 * f64::from(count));
         let body = (close - open) as f64 / open as f64;
-        let outlook = match style {
+        // 昨日涨跌停收盘（含一字板零振幅）：套牢盘恐慌或连板溢价会自然带入次日集合竞价。
+        let prev_day_return = prev_close
+            .filter(|&prev| prev > 0)
+            .map(|prev| (close - prev) as f64 / prev as f64);
+        let limit_down_close = prev_day_return
+            .is_some_and(|ret| ret <= -0.095 || (close == low && ret <= -0.07));
+        let limit_up_close = prev_day_return.is_some_and(|ret| ret >= 0.095);
+        let mut outlook = match style {
             RetailStyle::Momentum => body,
             RetailStyle::Panic => body.min(0.0),
             RetailStyle::DipBuyer => -body.abs(),
             RetailStyle::LongTerm | RetailStyle::Dormant | RetailStyle::Noise => 0.0,
         };
+        if limit_down_close {
+            outlook += match style {
+                RetailStyle::Panic => -0.10,
+                RetailStyle::Momentum => -0.07,
+                RetailStyle::Noise => -0.05,
+                RetailStyle::DipBuyer => -0.025,
+                RetailStyle::LongTerm | RetailStyle::Dormant => -0.015,
+            };
+            half_range = half_range.max(0.03);
+        } else if limit_up_close {
+            outlook += match style {
+                RetailStyle::Momentum => 0.05,
+                RetailStyle::Noise => 0.025,
+                RetailStyle::Panic => 0.01,
+                RetailStyle::DipBuyer | RetailStyle::LongTerm | RetailStyle::Dormant => 0.0,
+            };
+            half_range = half_range.max(0.025);
+        }
         let judgment = match assessment {
             Some(CandidateAssessment::Scored { score, .. }) => f64::from(score.value()) / 10_000.0,
             _ => 0.0,
@@ -107,10 +134,12 @@ mod tests {
             min_sell_price: Money::from_cents(450),
             max_buy_price: Money::from_cents(550),
             daily_upper_limit: Money::from_cents(550),
+            daily_lower_limit: crate::Money::ZERO,
             recent_prices: vec![],
             recent_market_minute_prices: vec![],
             relative_volume: 0.0,
             order_book_imbalance: 0.0,
+            limit_seal_ratio: 0.0,
         };
         let estimate = OpeningEstimate::observe(
             &[(1000, 1000, 1000, 1000, 100)],
@@ -133,5 +162,44 @@ mod tests {
             };
             assert_eq!(extreme.quote(&stock, side, true, 0.5), bound);
         }
+    }
+
+    #[test]
+    fn limit_down_close_induces_overnight_gap_down_quote_even_on_zero_amplitude_bar() {
+        // 昨日一字跌停（open==high==low==close=900，前日收盘 1000），盘中振幅为 0 但套牢盘恐慌。
+        let bars = [
+            (1000, 1020, 990, 1000, 500),
+            (900, 900, 900, 900, 100),
+        ];
+        let mut panic_sum = 0.0;
+        let mut noise_sum = 0.0;
+        for seed in 1..=50 {
+            panic_sum += OpeningEstimate::observe(
+                &bars,
+                RetailStyle::Panic,
+                None,
+                &mut SplitMix64::new(seed),
+            )
+            .unwrap()
+            .revision;
+            noise_sum += OpeningEstimate::observe(
+                &bars,
+                RetailStyle::Noise,
+                None,
+                &mut SplitMix64::new(seed),
+            )
+            .unwrap()
+            .revision;
+        }
+        assert!(
+            panic_sum / 50.0 <= -0.04,
+            "一字跌停次日集合竞价恐慌盘应有明显低开预期：avg={}",
+            panic_sum / 50.0
+        );
+        assert!(
+            noise_sum / 50.0 <= -0.02,
+            "一字跌停次日普通持仓者也应带有负向低开偏置：avg={}",
+            noise_sum / 50.0
+        );
     }
 }

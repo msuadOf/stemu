@@ -82,6 +82,9 @@ pub struct StockView {
     pub max_buy_price: Money,
     /// 本交易日的涨停价；符号最高买价在受理时可能高于观察到的笼子上限，买量据此预留资金。
     pub daily_upper_limit: Money,
+    /// 本交易日的跌停价；缺省零值表示旧视图未提供（辅助方法自动退回 `min_sell_price`）。
+    #[serde(default)]
+    pub daily_lower_limit: Money,
     /// 本观察版本与交易阶段允许的最低卖出限价，已取跌停价与启用的价格笼子交集。
     pub min_sell_price: Money,
     /// 最近 N 个 last_price（滚动窗口，供 tick 级观察使用）。
@@ -95,6 +98,72 @@ pub struct StockView {
     pub relative_volume: f64,
     /// 前五档买卖盘数量失衡，范围 [-1,1]；正值表示买盘更厚，负值表示卖盘更厚。
     pub order_book_imbalance: f64,
+    /// 涨跌停封单强度比，范围 [0,1]；纯公开五档盘口事实（非涨跌停封板时为 0）。
+    #[serde(default)]
+    pub limit_seal_ratio: f64,
+}
+
+impl StockView {
+    /// 有效跌停价：优先使用权威 `daily_lower_limit`，旧视图零值时退回 `min_sell_price`。
+    pub fn effective_lower_limit(&self) -> Money {
+        if self.daily_lower_limit.cents() > 0 {
+            self.daily_lower_limit
+        } else {
+            self.min_sell_price
+        }
+    }
+
+    /// 是否处于涨停封板状态（卖盘为空且买一或最新价已触及涨停价）。
+    pub fn is_sealed_upper_limit(&self) -> bool {
+        self.best_ask.is_none()
+            && self.daily_upper_limit.cents() > 0
+            && (self.best_bid == Some(self.daily_upper_limit)
+                || self.last_price >= self.daily_upper_limit)
+    }
+
+    /// 是否处于跌停封板状态（买盘为空且卖一或最新价已触及跌停价）。
+    pub fn is_sealed_lower_limit(&self) -> bool {
+        let lower = self.effective_lower_limit();
+        self.best_bid.is_none()
+            && lower.cents() > 0
+            && (self.best_ask == Some(lower) || self.last_price <= lower)
+    }
+
+    /// 归一化封单强度比，保证有限且落在 `[0, 1]`。
+    pub fn effective_limit_seal_ratio(&self) -> f64 {
+        if self.limit_seal_ratio.is_finite() && self.limit_seal_ratio > 0.0 {
+            self.limit_seal_ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// 由公开五档盘口与近期日均成交量计算涨跌停封单强度比 `[0, 1]`。
+///
+/// 纯行情事实：仅在买一/卖一封死涨跌停且对手盘为空时非零；参考基准取日均成交量的 15%
+/// （无历史成交时以 5000 股兜底，确保新股或首日即可区分薄封单与厚封单）。
+pub(crate) fn compute_limit_seal_ratio(
+    best_bid: Option<Money>,
+    best_ask: Option<Money>,
+    bid_top_qty: u64,
+    ask_top_qty: u64,
+    upper_limit: Money,
+    lower_limit: Money,
+    reference_daily_volume: f64,
+) -> f64 {
+    let ref_vol = if reference_daily_volume.is_finite() && reference_daily_volume > 0.0 {
+        (reference_daily_volume * 0.15).max(5_000.0)
+    } else {
+        5_000.0
+    };
+    if best_ask.is_none() && upper_limit.cents() > 0 && best_bid == Some(upper_limit) {
+        (bid_top_qty as f64 / ref_vol).clamp(0.0, 1.0)
+    } else if best_bid.is_none() && lower_limit.cents() > 0 && best_ask == Some(lower_limit) {
+        (ask_top_qty as f64 / ref_vol).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// 整个市场快照（多股）。
