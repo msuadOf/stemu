@@ -454,7 +454,14 @@ impl GameSession {
                                 .expect("做市商专户必须已注册在 RuntimeDriver 名册中");
                         }
                     }
-                } else if !limit_up_blocked.is_empty() && bid_premium_bp >= ARB_TRIGGER_BP {
+                } else if !limit_up_blocked.is_empty()
+                    && (bid_premium_bp > 0
+                        || self
+                            .state
+                            .accounts
+                            .get(&mm_account_id)
+                            .is_some_and(|acc| acc.position(&etf_id).map_or(0, |p| p.qty()) < target_inv))
+                {
                     let creatable_sub = match (
                         self.state.etf_custody.as_ref(),
                         self.state.accounts.get(&mm_account_id),

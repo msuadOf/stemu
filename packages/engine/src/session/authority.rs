@@ -40,73 +40,73 @@ pub struct FailureCause {
 
 pub fn failure_description(
     error: &(dyn std::error::Error + 'static),
-) -> (&'static str, &'static str) {
+) -> (&'static str, String) {
     if let Some(error) = error.downcast_ref::<SessionError>() {
         return match error {
             SessionError::ReportCorrectionDayEnd(source) => failure_description(source),
             SessionError::CivilInformation(_) => (
                 "CIVIL_INFORMATION_FAILED",
-                "自然日信息事务失败（内部详情已脱敏）",
+                format!("自然日信息事务失败：{error}"),
             ),
             SessionError::Closing(_) => (
                 "SESSION_CLOSING_FAILED",
-                "自然日日终封账失败（私有详情已脱敏）",
+                format!("自然日日终封账失败：{error}"),
             ),
             SessionError::ReportCorrectionRestore(_) => (
                 "SESSION_STATE_INVALID",
-                "更正完成事实与真实会计和公开版本不一致（原始详情已脱敏）",
+                format!("更正完成事实与真实会计和公开版本不一致：{error}"),
             ),
             SessionError::InvalidSave(fault)
                 if fault.code == crate::error::SAVE_TARGET_DAY_NOT_READY =>
             {
                 (
                     "SAVE_TARGET_DAY_NOT_READY",
-                    "目标自然日尚未完成日终，当前日存档不可用（原始详情已脱敏）",
+                    format!("目标自然日尚未完成日终，当前日存档不可用：{error}"),
                 )
             }
             SessionError::InvalidSave(_) => (
                 "SESSION_STATE_INVALID",
-                "日终存档或协议状态校验失败（原始详情已脱敏）",
+                format!("日终存档或协议状态校验失败：{error}"),
             ),
-            SessionError::Step(_) => (
+            SessionError::Step(StepFatal::InvariantViolation { description, .. }) => (
                 "INVARIANT_VIOLATION",
-                "引擎不变量校验失败（原始详情已脱敏）",
+                format!("引擎不变量校验失败：{description}"),
             ),
-            _ => ("SESSION_OPERATION_FAILED", "会话操作失败（原始详情已脱敏）"),
+            _ => ("SESSION_OPERATION_FAILED", format!("会话操作失败：{error}")),
         };
     }
     if let Some(error) = error.downcast_ref::<crate::session::ReportCorrectionDayEndError>() {
         return if error.classification() == crate::company::CompanyErrorClass::SystemState {
             (
                 "REPORT_CORRECTION_FAILED",
-                "报表更正日终准备失败（内部详情已脱敏）",
+                format!("报表更正日终准备失败：{error}"),
             )
         } else {
             (
                 "REPORT_CORRECTION_REJECTED",
-                "报表更正未满足提交条件（内部详情已脱敏）",
+                format!("报表更正未满足提交条件：{error}"),
             )
         };
     }
     if error.is::<crate::session::CivilInformationError>() {
         return (
             "CIVIL_INFORMATION_FAILED",
-            "自然日信息事务失败（内部详情已脱敏）",
+            format!("自然日信息事务失败：{error}"),
         );
     }
     if let Some(error) = error.downcast_ref::<crate::accounting::closing::ClosingError>() {
         return match error {
             crate::accounting::closing::ClosingError::Accounting(_) => (
                 "CLOSING_ACCOUNTING_FAILED",
-                "日终封账的会计处理失败（私有详情已脱敏）",
+                format!("日终封账的会计处理失败：{error}"),
             ),
             crate::accounting::closing::ClosingError::Report(_) => (
                 "CLOSING_REPORT_FAILED",
-                "日终封账的报表处理失败（私有详情已脱敏）",
+                format!("日终封账的报表处理失败：{error}"),
             ),
             _ => (
                 "CLOSING_VALIDATION_FAILED",
-                "日终封账校验失败（私有详情已脱敏）",
+                format!("日终封账校验失败：{error}"),
             ),
         };
     }
@@ -114,27 +114,29 @@ pub fn failure_description(
         return match error {
             crate::accounting::AccountingError::AmountOverflow { .. } => (
                 "ACCOUNTING_AMOUNT_OVERFLOW",
-                "公司会计金额运算溢出（操作数已脱敏）",
+                format!("公司会计金额运算溢出：{error}"),
             ),
             _ => (
                 "ACCOUNTING_VALIDATION_FAILED",
-                "公司会计校验失败（私有详情已脱敏）",
+                format!("公司会计校验失败：{error}"),
             ),
         };
     }
-    if error.is::<crate::session::StepFatal>() {
+    if let Some(StepFatal::InvariantViolation { description, .. }) =
+        error.downcast_ref::<crate::session::StepFatal>()
+    {
         return (
             "INVARIANT_VIOLATION",
-            "引擎不变量校验失败（原始详情已脱敏）",
+            format!("引擎不变量校验失败：{description}"),
         );
     }
     if error.is::<crate::session::ReportCorrectionRestoreError>() {
         return (
             "REPORT_CORRECTION_RESTORE_FAILED",
-            "报表更正存档关联校验失败（原始详情已脱敏）",
+            format!("报表更正存档关联校验失败：{error}"),
         );
     }
-    ("ERROR_DETAILS_REDACTED", "原始错误类型未识别，详情未公开")
+    ("UNKNOWN_ERROR", format!("未识别错误：{error}"))
 }
 
 pub fn save_error_message(error: SessionError) -> String {
@@ -152,7 +154,7 @@ pub fn failure_cause(error: &(dyn std::error::Error + 'static)) -> Option<Box<Fa
         let (code, message) = failure_description(source);
         Box::new(FailureCause {
             code,
-            message: message.to_owned(),
+            message,
             cause: failure_cause(source),
         })
     })
@@ -198,14 +200,14 @@ impl HostFailure {
         let crate::session::StepFatal::InvariantViolation { location, .. } = error;
         Self {
             code: "STEP_FATAL",
-            message: failure_description(error).1.to_owned(),
+            message: failure_description(error).1,
             r#where: location.clone(),
             cause: failure_cause(error),
             context: FailureContext::new("step"),
             recoverable: false,
             recovery_actions: vec![
                 "停止当前会话；重新打开上一份有效日终存档或新局",
-                "复制脱敏错误详情反馈",
+                "复制错误详情反馈",
             ],
         }
     }
@@ -216,14 +218,14 @@ impl HostFailure {
             SessionError::Step(fatal) => Self::step(fatal),
             other => Self {
                 code: "CIVIL_DAY_SETTLEMENT_FAILED",
-                message: failure_description(other).1.to_owned(),
+                message: failure_description(other).1,
                 r#where: "session.authority.civil_day".into(),
                 cause: failure_cause(other),
                 context: FailureContext::new("endCivilDay"),
                 recoverable: false,
                 recovery_actions: vec![
                     "停止当前会话；重新打开上一份有效日终存档或新局",
-                    "复制脱敏错误详情反馈",
+                    "复制错误详情反馈",
                 ],
             },
         }
@@ -236,7 +238,7 @@ impl HostFailure {
         failure.recoverable = true;
         failure.recovery_actions = vec![
             "取消或修正待处理更正后恢复推进并重试日终",
-            "复制脱敏错误详情反馈",
+            "复制错误详情反馈",
         ];
         failure
     }

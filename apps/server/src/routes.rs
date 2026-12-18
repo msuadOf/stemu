@@ -3230,10 +3230,10 @@ mod baseline_failure_tests {
         let failure: serde_json::Value = serde_json::from_str(&messages[0]).unwrap();
         assert!(failure.get("Baseline").is_none());
         assert_eq!(failure["HostFailure"]["code"], "STEP_FATAL");
-        assert_eq!(
-            failure["HostFailure"]["message"],
-            "引擎不变量校验失败（原始详情已脱敏）"
-        );
+        assert!(failure["HostFailure"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("引擎不变量校验失败："));
     }
 }
 
