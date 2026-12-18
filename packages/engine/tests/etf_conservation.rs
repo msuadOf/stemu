@@ -724,3 +724,34 @@ fn zero_cash_zero_inventory_fund_company_expands_and_shrinks_strictly_conserved(
         "巨额折价卖单应触发基金公司卖成份股回笼现金并回购注销缩容：before={issued_before_shrink}, after={issued_after_shrink}"
     );
 }
+
+#[test]
+fn next_day_tick_granularity_switch_from_1m_to_1s_rebuilds_runtime_driver_without_layout_fatal() {
+    let setup = build_conservation_setup();
+    let mut session = GameSession::new(setup.clone(), 20261219).expect("新建会话必须成功");
+    // 跑完第 1 个交易日（1 分钟/tick：255/15/3），确保常驻 RuntimeDriver 已建立
+    for _ in 0..setup.ticks_per_day {
+        session.step().expect("第 1 日推进必须成功");
+    }
+    // 预约次日切换为 1 秒/tick（15300/900/180）
+    session
+        .schedule_next_day_timing(engine::DayTickTiming {
+            ticks_per_day: 15_300,
+            auction_ticks: 900,
+            closing_auction_ticks: 180,
+        })
+        .expect("预约次日切换 1 秒/tick 必须成功");
+    // 经真实 runtime civil 日结路径进入第 2 个交易日
+    session
+        .end_civil_day()
+        .expect("第 1 日日结切换次日 tick 布局必须成功");
+    assert_eq!(session.snapshot_day_timing().ticks_per_day, 15_300);
+    assert_eq!(session.snapshot_day_timing().auction_ticks, 900);
+    assert_eq!(session.snapshot_day_timing().closing_auction_ticks, 180);
+    // 第 2 日首拍及后续推进不得触发 calendar tick layout 不一致 STEP_FATAL
+    for tick in 1..=5 {
+        session
+            .step()
+            .unwrap_or_else(|e| panic!("切换 1 秒/tick 后第 2 日第 {tick} 拍不得崩溃：{e:?}"));
+    }
+}

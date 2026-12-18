@@ -46,6 +46,10 @@ impl PreparedCivilFields {
     }
 
     /// 首 Commit 后只移动预验证五域；不接受 driver、callback 或可失败工作。
+    pub(super) fn has_applied_next_day_timing(&self) -> bool {
+        self.applied_next_day_timing.is_some()
+    }
+
     pub(super) fn install_into(
         self,
         session: &mut GameSession,

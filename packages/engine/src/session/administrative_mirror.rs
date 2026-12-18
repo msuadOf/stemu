@@ -449,7 +449,9 @@ impl GameSession {
                 }
             };
             self.install_administrative_mirror(&mut driver, prepared);
+            let mut drop_driver_for_layout_change = false;
             if let Some(fields) = civil {
+                drop_driver_for_layout_change = fields.has_applied_next_day_timing();
                 let (next_date, retained) = fields.install_into(self);
                 if let Some(retained) = retained {
                     driver.publish_prepared_retained(retained);
@@ -459,12 +461,23 @@ impl GameSession {
                 driver.adopt_session_seq(self);
             }
             driver.ack_prepared_mirror(ack);
-            Ok(value)
+            Ok((value, drop_driver_for_layout_change))
         }));
-        self.runtime_driver = Some(cell);
         match outcome {
-            Ok(value) => value,
+            Ok(Ok((value, drop_driver))) => {
+                // 若日结已切换次日 tick 粒度（如 1分钟/tick → 1秒/tick），必须丢弃旧 layout 的 RuntimeDriver，
+                // 留空给下一交易日首拍按新 SessionTickLayout 惰性重建，避免 calendar tick layout 不一致致命错。
+                if !drop_driver {
+                    self.runtime_driver = Some(cell);
+                }
+                Ok(value)
+            }
+            Ok(Err(error)) => {
+                self.runtime_driver = Some(cell);
+                Err(error)
+            }
             Err(payload) => {
+                self.runtime_driver = Some(cell);
                 self.poison_runtime_step(StepFatal::InvariantViolation {
                     location: "GameSession::apply_administrative_operations".into(),
                     description: "行政运行时panic；原payload继续重抛，driver锁保留poison".into(),

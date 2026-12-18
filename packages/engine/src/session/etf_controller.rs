@@ -297,9 +297,11 @@ impl GameSession {
             return Vec::new();
         };
 
-        // 1. 计算实时 IOPV（优先按真实 PCF 物理篮子精确计算）
+        // 1. 计算实时 IOPV 与昨日收盘 IOPV（优先按真实 PCF 物理篮子精确计算）
         let mut iopv_inputs = Vec::with_capacity(etf_cfg.constituents.len());
+        let mut prev_iopv_inputs = Vec::with_capacity(etf_cfg.constituents.len());
         let mut pcf_prices = BTreeMap::new();
+        let mut pcf_prev_close_prices = BTreeMap::new();
         let mut stock_ids: BTreeMap<StockCode, StockId> = BTreeMap::new();
         stock_ids.insert(etf_cfg.etf_code.clone(), etf_id);
 
@@ -313,32 +315,44 @@ impl GameSession {
             let Some(cpub) = views.get(cid.0 as usize) else {
                 return Vec::new();
             };
+            let prev_close_cents = cpub.last_close.max(1);
             let price_cents = if cpub.last_price > 0 {
                 cpub.last_price
             } else {
-                cpub.last_close.max(1)
+                prev_close_cents
             };
             let cur_money = Money::from_cents(price_cents);
+            let prev_money = Money::from_cents(prev_close_cents);
             stock_ids.insert(item.code.clone(), cid);
             pcf_prices.insert(item.code.clone(), cur_money);
+            pcf_prev_close_prices.insert(item.code.clone(), prev_money);
             iopv_inputs.push(IopvConstituentInput {
                 weight_bp: item.weight_bp,
                 base_price: cspec.initial_price,
                 current_price: cur_money,
             });
+            prev_iopv_inputs.push(IopvConstituentInput {
+                weight_bp: item.weight_bp,
+                base_price: cspec.initial_price,
+                current_price: prev_money,
+            });
         }
 
-        let iopv = if let Some(vault) = &self.state.etf_custody {
+        let (iopv, prev_close_iopv) = if let Some(vault) = &self.state.etf_custody {
             let Ok(v) = calculate_pcf_iopv(&vault.pcf, vault.basket_unit_shares, &pcf_prices)
             else {
                 return Vec::new();
             };
-            v
+            let prev_v =
+                calculate_pcf_iopv(&vault.pcf, vault.basket_unit_shares, &pcf_prev_close_prices)
+                    .unwrap_or(v);
+            (v, prev_v)
         } else {
             let Ok(v) = calculate_iopv(etf_spec.initial_price, &iopv_inputs) else {
                 return Vec::new();
             };
-            v
+            let prev_v = calculate_iopv(etf_spec.initial_price, &prev_iopv_inputs).unwrap_or(v);
+            (v, prev_v)
         };
         let lot_size = u64::from(self.state.setup.config.lot_size);
         let etf_max_order_qty = u64::from(etf_spec.category.max_order_qty(false));
@@ -1134,23 +1148,10 @@ impl GameSession {
                         .max(0)
                         .min(i128::from(i64::MAX)) as i64;
                     let avg_cost = pos.and_then(|p| p.cost_price());
-                    let prev_close = Money::from_cents(etf_pub.last_close.max(1));
-                    // 集合竞价期若 ETF 已有参考撮合价且与昨收偏离更大，以之作为开盘缺口观察价，及时平抑跌停/暴跌开盘；
-                    // 连续竞价期若成交价跌破 IOPV（恐慌砸盘），取两者中更低者确保立即托底。
-                    let observed_price = if matches!(phase, TradingPhase::CallAuction) {
-                        let ref_px = if etf_pub.last_price > 0 {
-                            Money::from_cents(etf_pub.last_price)
-                        } else {
-                            iopv
-                        };
-                        let ref_dev = (ref_px.cents() - prev_close.cents()).abs();
-                        let iopv_dev = (iopv.cents() - prev_close.cents()).abs();
-                        if ref_dev > iopv_dev {
-                            ref_px
-                        } else {
-                            iopv
-                        }
-                    } else if etf_pub.last_price > 0 && etf_pub.last_price < iopv.cents() {
+                    // 平准基金救的是大盘指数（实体成份股系统性暴跌），而非 ETF 二级市场高溢价炒作泡沫：
+                    // 统一以「昨日收盘 IOPV」作为基准，与「当日实时 IOPV」（或盘口折价跌破 IOPV 的成交价）同口径比较。
+                    let prev_close = prev_close_iopv;
+                    let observed_price = if etf_pub.last_price > 0 && etf_pub.last_price < iopv.cents() {
                         Money::from_cents(etf_pub.last_price)
                     } else {
                         iopv
