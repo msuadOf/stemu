@@ -76,7 +76,7 @@ export class QuickTrading {
   private epoch = 0;
   private timelineVersion = 0;
   private lastTick = -1;
-  private readonly reservations: { timelineVersion: number; tick: number; seq: string; code: string; side: TradeSide; qty: number; cash: bigint }[] = [];
+  private readonly reservations: { timelineVersion: number; tick: number; seq: number; code: string; side: TradeSide; qty: number; cash: bigint }[] = [];
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   readonly version = () => this.revision;
   private readonly options: Options;
@@ -222,7 +222,7 @@ export class QuickTrading {
       }
     }
   }
-  private pruneExpiredReservations(currentTick: number, currentSeq?: string): boolean {
+  private pruneExpiredReservations(currentTick: number, currentSeq?: number): boolean {
     let removed = false;
     for (let index = this.reservations.length - 1; index >= 0; index--) {
       const item = this.reservations[index]!;

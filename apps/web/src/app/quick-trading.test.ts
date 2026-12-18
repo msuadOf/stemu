@@ -266,7 +266,7 @@ test("tick 回退（跨会话/读档）时自动重置游标并清理旧预占",
 test("同拍快照 seq 推进时立即清理买单本地预占，避免与引擎 reserved_cash 双重扣减", async () => {
   const current = snapshot();
   current.tick = 10;
-  current.seq = "100";
+  current.seq = 100;
   current.accounts[0]!.cash = "1000000";
   const trading = new QuickTrading({
     setup: () => DEFAULT_SETUP,
@@ -281,7 +281,7 @@ test("同拍快照 seq 推进时立即清理买单本地预占，避免与引擎
   assert.notEqual(trading.availableCash(), "1000000");
 
   // 同 tick=10 但 seq 推进到 101（例如引擎已受理并刷新快照）
-  current.seq = "101";
+  current.seq = 101;
   await trading.advance(current);
   assert.equal(trading.pendingReservations("Buy").count, 0);
   assert.equal(trading.availableCash(), "1000000");
@@ -290,7 +290,7 @@ test("同拍快照 seq 推进时立即清理买单本地预占，避免与引擎
 test("暂停状态下同拍待受理买单预占可被用户显式释放，不锁死后续买单", async () => {
   const current = snapshot();
   current.tick = 10;
-  current.seq = "100";
+  current.seq = 100;
   current.accounts[0]!.cash = "1000000";
   const trading = new QuickTrading({
     setup: () => DEFAULT_SETUP,
