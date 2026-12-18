@@ -1,3 +1,5 @@
+import { wireExactKeys, wireRecord, wireSafeNonNegInt, wireTrimmedText, type WireRecord } from "./wire-codec.ts";
+
 export type WasmWorkerJoinDiagnostic =
   | { readonly kind: "native_panic" | "transport" }
   | { readonly kind: "worker_panic" | "worker_hard_trap"; readonly code: number };
@@ -32,20 +34,13 @@ export function parseRustSessionShutdown(value: unknown, outcome: "success" | "f
     completion: report.completion === undefined ? null : completion(report.completion, false) };
 }
 
-function exact(value: unknown, keys: readonly string[], where: string): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${where} 必须为对象`);
-  const source = value as Record<string, unknown>;
-  if (Object.keys(source).length !== keys.length || keys.some((key) => !Object.hasOwn(source, key))) throw new Error(`${where} 字段不完整或存在未知字段`);
+function exact(value: unknown, keys: readonly string[], where: string): WireRecord {
+  const source = wireRecord(value, where, Error, `${where} 必须为对象`);
+  wireExactKeys(source, keys, where, `${where} 字段不完整或存在未知字段`);
   return source;
 }
-function text(value: unknown, where: string): string {
-  if (typeof value !== "string" || value.trim().length === 0) throw new Error(`${where} 必须为非空字符串`);
-  return value;
-}
-function count(value: unknown, where: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new Error(`${where} 必须为非负 safe integer`);
-  return value;
-}
+const text = (value: unknown, where: string) => wireTrimmedText(value, where);
+const count = (value: unknown, where: string) => wireSafeNonNegInt(value, where);
 function worker(value: unknown): string {
   const name = text(value, "worker");
   if (!/^(group|desk)-(0|[1-9]\d*)$/.test(name)) throw new Error("shutdown worker 身份非法");

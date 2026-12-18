@@ -10,17 +10,10 @@ import type { IntradayAverageCurveInput, IntradayAverageInput, IntradayAverageRe
 import type { CatalogResolver } from "./catalog-resolver.ts";
 import { parseMoney } from "../utils/money.ts";
 import { parseTurnoverCents } from "../utils/turnover.ts";
+import { wireRecord, wireU64Decimal } from "./wire-codec.ts";
 
-function record(value: unknown, where: string): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${where} 必须是对象`);
-  return value as Record<string, unknown>;
-}
-
-function decimal(value: unknown, where: string): string {
-  if (typeof value !== "string" || value.length > 20 || !/^(0|[1-9]\d*)$/.test(value)) throw new Error(`${where} 必须是规范非负十进制字符串`);
-  if (BigInt(value) > 18_446_744_073_709_551_615n) throw new Error(`${where} 超出 u64 范围`);
-  return value;
-}
+const record = (value: unknown, where: string) => wireRecord(value, where);
+const decimal = (value: unknown, where: string) => wireU64Decimal(value, where);
 
 function money(value: unknown, where: string): string {
   const parsed = parseMoney(value, where);

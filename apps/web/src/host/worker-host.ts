@@ -55,18 +55,14 @@ import { InitializationDeadline } from "./initialization-deadline.ts";
 import { parseWasmSessionShutdown, type WasmSessionShutdown } from "./wasm-shutdown-report.ts";
 import type { WasmFinalRelease, WasmMemoryAdmissionTicket } from "./wasm-document-memory-owner.ts";
 import { parseWasmRuntimeOptions, type WasmRuntimeOptions } from "./wasm-runtime-options.ts";
+import { wireRecord, wireSafePosInt } from "./wire-codec.ts";
 
 type WorkerMessage = {
   readonly type: string;
   readonly [key: string]: unknown;
 };
 
-function record(value: unknown, where: string): Readonly<Record<string, unknown>> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${where} 必须是对象`);
-  }
-  return value as Readonly<Record<string, unknown>>;
-}
+const record = (value: unknown, where: string) => wireRecord(value, where);
 
 function message(value: unknown): WorkerMessage {
   const parsed = record(value, "Worker 消息");
@@ -74,12 +70,7 @@ function message(value: unknown): WorkerMessage {
   return parsed as WorkerMessage;
 }
 
-function generation(value: unknown, where: string): number {
-  if (!Number.isSafeInteger(value) || Number(value) < 1) {
-    throw new Error(`${where} 必须是正安全整数`);
-  }
-  return Number(value);
-}
+const generation = (value: unknown, where: string) => wireSafePosInt(value, where);
 
 function publisherToken(value: unknown): number {
   const token = generation(value, "Browser publisher token");

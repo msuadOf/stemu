@@ -30,6 +30,12 @@ import { parseInitialAllocation } from "./initial-allocation.ts";
 import { parseMarketMonitor } from "./market-monitor.ts";
 import { exact } from "./protocol/guards.ts";
 import { wireIntentOf } from "./protocol/stock-identity.ts";
+import {
+  wireAllowedKeys,
+  wireCanonicalDecimal,
+  wireNonEmptyText,
+  wireRecord,
+} from "./wire-codec.ts";
 
 type EngineEventPayload = {
   readonly session_id: string;
@@ -54,28 +60,13 @@ type EngineFailurePayload = {
   readonly recoveryActions?: readonly string[] | null;
 };
 
-function record(value: unknown, where: string): Readonly<Record<string, unknown>> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${where} 必须是对象`);
-  return value as Readonly<Record<string, unknown>>;
-}
-
-function text(value: unknown, where: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error(`${where} 必须是非空字符串`);
-  return value;
-}
-
-function generation(value: unknown, where: string): string {
-  const parsed = text(value, where);
-  if (!/^(0|[1-9]\d*)$/.test(parsed)) throw new Error(`${where} 必须是规范非负十进制整数`);
-  return parsed;
-}
+const record = (value: unknown, where: string) => wireRecord(value, where);
+const text = (value: unknown, where: string) => wireNonEmptyText(value, where);
+const generation = (value: unknown, where: string) => wireCanonicalDecimal(value, where);
 
 export function parseTauriEventPayload(value: unknown): EngineEventPayload {
   const source = record(value, "Tauri engine-event");
-  const required = ["session_id", "timeline_id", "update"];
-  if (required.some(key => !Object.hasOwn(source, key)) || Object.keys(source).some(key => !required.includes(key) && key !== "publication_ordinal" && key !== "observer_lease")) {
-    throw new Error("Tauri engine-event 字段不符合完整协议更新契约");
-  }
+  wireAllowedKeys(source, ["session_id", "timeline_id", "update"], ["publication_ordinal", "observer_lease"], "Tauri engine-event", "Tauri engine-event 字段不符合完整协议更新契约");
   const ordinal = Object.hasOwn(source, "publication_ordinal") ? generation(source.publication_ordinal, "Tauri engine-event.publication_ordinal") : undefined;
   return { session_id: text(source.session_id, "Tauri engine-event.session_id"), timeline_id: text(source.timeline_id, "Tauri engine-event.timeline_id"), update: source.update, ...(ordinal === undefined ? {} : { publication_ordinal: ordinal, observer_lease: generation(source.observer_lease, "Tauri engine-event.observer_lease") }) };
 }

@@ -11,6 +11,7 @@ import type { Side } from "../types/generated/Side.ts";
 import type { PersonalTradeHistoryRequest as WirePersonalTradeHistoryRequest } from "../types/generated/PersonalTradeHistoryRequest.ts";
 import { normalizeConfirmationCursor, normalizePersonalTradeConfirmations } from "./intraday-average.ts";
 import type { CatalogResolver } from "./catalog-resolver.ts";
+import { wireRecord, type WireRecord } from "./wire-codec.ts";
 
 /** 视图请求（代码串词表——与旧 main 视图契约一致）。 */
 export interface PersonalTradeHistoryRequest {
@@ -47,12 +48,9 @@ export function wirePersonalTradeHistoryRequest(request: PersonalTradeHistoryReq
   };
 }
 
-function record(value: unknown, path: string): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} 必须为对象`);
-  return value as Record<string, unknown>;
-}
+const record = (value: unknown, path: string): WireRecord => wireRecord(value, path, Error, `${path} 必须为对象`);
 
-function exact(value: Record<string, unknown>, fields: readonly string[], path: string): void {
+function exact(value: WireRecord, fields: readonly string[], path: string): void {
   const missing = fields.find((field) => !Object.hasOwn(value, field));
   const extra = Object.keys(value).find((field) => !fields.includes(field));
   if (missing !== undefined || extra !== undefined) throw new Error(`${path}.${missing ?? extra} 不是完整当前契约`);
