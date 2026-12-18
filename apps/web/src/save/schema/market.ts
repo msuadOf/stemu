@@ -94,7 +94,7 @@ function parseEtfMarketConfig(value: unknown, path: string): EtfMarketConfig {
     inventory_skew_bp: integer(parsed.inventory_skew_bp, `${path}.inventory_skew_bp`, 0),
     hedging_enabled: boolean(parsed.hedging_enabled, `${path}.hedging_enabled`),
     market_maker_initial_cash: money(parsed.market_maker_initial_cash, `${path}.market_maker_initial_cash`),
-    market_maker_initial_etf_shares: integer(parsed.market_maker_initial_etf_shares, `${path}.market_maker_initial_etf_shares`, 1),
+    market_maker_initial_etf_shares: integer(parsed.market_maker_initial_etf_shares, `${path}.market_maker_initial_etf_shares`, 0),
   }
 }
 
