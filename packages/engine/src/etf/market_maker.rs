@@ -106,6 +106,27 @@ pub fn compute_market_maker_quotes(
     )
 }
 
+/// 按现行大 A 连续竞价 2% 有效申报价格范围（价格笼子，兼顾 0.10 元最小跳档）计算买单最高合法价。
+fn a_share_buy_cage_ceil(ref_cents: i64, low: i64, high: i64) -> i64 {
+    let base = ref_cents.max(1);
+    let pct_ceil = (i128::from(base) * 102) / 100;
+    let abs_ceil = i128::from(base) + 10;
+    pct_ceil
+        .max(abs_ceil)
+        .clamp(i128::from(low), i128::from(high)) as i64
+}
+
+/// 按现行大 A 连续竞价 2% 有效申报价格范围（价格笼子，兼顾 0.10 元最小跳档）计算卖单最低合法价。
+fn a_share_sell_cage_floor(ref_cents: i64, low: i64, high: i64) -> i64 {
+    let base = ref_cents.max(1);
+    // 向上取整 98%（+99/100）确保严格满足 >= 基准价 * 98%
+    let pct_floor = (i128::from(base) * 98 + 99) / 100;
+    let abs_floor = (i128::from(base) - 10).max(1);
+    pct_floor
+        .min(abs_floor)
+        .clamp(i128::from(low), i128::from(high)) as i64
+}
+
 /// 计算做市商在当前 IOPV、库存、涨跌停及实时盘口买一/卖一约束下的双边报价与套利放量计划。
 ///
 /// 当 ETF 盘口买一价显著高于 IOPV（溢价 ≥ 30 bp）时，结合盘口可套利买盘深度 `arb_bid_depth` 动态放大卖单供给量；
@@ -186,20 +207,51 @@ pub fn compute_market_maker_quotes_with_book(
         })
         .unwrap_or(0);
 
+    let mut allow_bid = true;
+    let mut allow_ask = true;
+
     if bid_premium_bp >= ARB_TRIGGER_BP {
-        // 盘口买一高于 IOPV：立刻在 IOPV + 1 分（不超过涨停）挂足额卖单吃光所有溢价买盘
+        // 盘口买一高于 IOPV：立刻在 IOPV + 1 分（不超过涨停）挂足额卖单吃光所有溢价买盘。
+        // 同时严格遵守大 A 2% 卖出价格笼子（基准为买一价），避免极端溢价时卖单因超笼子被拒。
         let iopv_ask = (iopv.cents().saturating_add(1)).clamp(low, high);
-        ask_cents = iopv_ask;
-        if bid_cents >= ask_cents && ask_cents > low {
+        let cage_floor = etf_best_bid
+            .map(|b| a_share_sell_cage_floor(b.cents(), low, high))
+            .unwrap_or(low);
+        ask_cents = iopv_ask.max(cage_floor);
+        if ask_cents <= low || iopv.cents() < low {
+            allow_bid = false;
+        } else if bid_cents >= ask_cents {
             bid_cents = (ask_cents - 1).max(low);
         }
     } else if ask_discount_bp >= ARB_TRIGGER_BP {
-        // 盘口卖一低于 IOPV：立刻在 IOPV - 1 分（不低于跌停）挂足额买单吃光所有折价卖盘
+        // 盘口卖一低于 IOPV：立刻在 IOPV - 1 分（不低于跌停）挂足额买单吃光所有折价卖盘。
+        // 同时严格遵守大 A 2% 买入价格笼子（基准为卖一价），避免极端折价时买单因超笼子被拒。
         let iopv_bid = (iopv.cents().saturating_sub(1)).clamp(low, high);
-        bid_cents = iopv_bid;
-        if ask_cents <= bid_cents && bid_cents < high {
+        let cage_ceil = etf_best_ask
+            .map(|a| a_share_buy_cage_ceil(a.cents(), low, high))
+            .unwrap_or(high);
+        bid_cents = iopv_bid.min(cage_ceil);
+        if bid_cents >= high || iopv.cents() > high {
+            allow_ask = false;
+        } else if ask_cents <= bid_cents {
             ask_cents = (bid_cents + 1).min(high);
         }
+    } else if iopv.cents() < low {
+        // 常态下 IOPV 低于跌停价：仅挂跌停卖单（或笼子下沿）引导价格向净值回归，不挂高溢价买单
+        allow_bid = false;
+        let cage_floor = etf_best_bid
+            .or(etf_best_ask)
+            .map(|b| a_share_sell_cage_floor(b.cents(), low, high))
+            .unwrap_or(low);
+        ask_cents = low.max(cage_floor);
+    } else if iopv.cents() > high {
+        // 常态下 IOPV 高于涨停价：仅挂涨停买单（或笼子上沿）引导价格向净值回归，不挂深折价卖单
+        allow_ask = false;
+        let cage_ceil = etf_best_ask
+            .or(etf_best_bid)
+            .map(|a| a_share_buy_cage_ceil(a.cents(), low, high))
+            .unwrap_or(high);
+        bid_cents = high.min(cage_ceil);
     }
 
     let lot = lot_size.max(1);
@@ -230,7 +282,11 @@ pub fn compute_market_maker_quotes_with_book(
     };
 
     // 4. 按可用现金与可卖份额裁剪份数，向下取整到整手；预留 0.5% 费用缓冲避免 purse 校验失败。
-    let bid = if bid_target_qty > 0 && bid_cents > 0 && bid_cents < ask_cents {
+    let bid = if allow_bid
+        && bid_target_qty > 0
+        && bid_cents > 0
+        && (!allow_ask || bid_cents < ask_cents)
+    {
         let unit_cost_with_buffer = i128::from(bid_cents) * 1005 / 1000 + 1;
         let max_affordable_shares = if available_cash.cents() > 0 {
             (i128::from(available_cash.cents()) / unit_cost_with_buffer).min(i128::from(u32::MAX))
@@ -248,7 +304,7 @@ pub fn compute_market_maker_quotes_with_book(
         None
     };
 
-    let ask = if ask_target_qty > 0 && ask_cents > bid_cents {
+    let ask = if allow_ask && ask_target_qty > 0 && (!allow_bid || ask_cents > bid_cents) {
         let qty = (ask_target_qty.min(sellable_inventory) / lot) * lot;
         if qty >= lot {
             Some((Money::from_cents(ask_cents), qty))
@@ -395,6 +451,98 @@ pub struct ConstituentPcfSnap {
     pub held_shares: u32,
     /// 做市商当前可卖出的该成份股股数（已扣 T+1 冻结与在途卖单）。
     pub sellable_shares: u32,
+}
+
+/// 基金公司代持代管（Pass-Through）申购建仓引擎：
+/// 当投资人买入扩容 ETF 份额后，基金公司已收到买方申购款（`available_cash`）并记账待买成份股缺口
+/// `owed_by_code`；本函数将最多 95% 的代管现金严格按 `owed_by_code` 比例扫货买入所有未封涨停成份股，
+/// 买到后由控制器立刻入库锁仓并冲减待买缺口。
+pub fn compute_pass_through_constituent_buys(
+    available_cash: Money,
+    constituents: &[ConstituentPcfSnap],
+    owed_by_code: &std::collections::BTreeMap<StockCode, u32>,
+    lot_size: u32,
+) -> Vec<HedgeIntent> {
+    let buy_budget = i128::from(available_cash.cents().max(0)) * 95 / 100;
+    if buy_budget <= 0 || constituents.is_empty() {
+        return Vec::new();
+    }
+    let lot = lot_size.max(1);
+    let is_limit_up_blocked = |item: &ConstituentPcfSnap| -> bool {
+        let no_ask = item.best_ask.is_none_or(|p| p.cents() <= 0);
+        let at_limit = item.last_price.cents() >= item.upper_limit.cents()
+            || item
+                .best_bid
+                .is_some_and(|b| b.cents() >= item.upper_limit.cents());
+        no_ask && at_limit
+    };
+
+    struct PendingLeg<'a> {
+        item: &'a ConstituentPcfSnap,
+        need: u32,
+        price_cents: i64,
+    }
+
+    let mut legs = Vec::new();
+    let mut total_est_cost: i128 = 0;
+    for item in constituents {
+        if is_limit_up_blocked(item) {
+            continue;
+        }
+        let owed = owed_by_code.get(&item.code).copied().unwrap_or(0);
+        let need = (owed.saturating_sub(item.held_shares) / lot) * lot;
+        if need < lot {
+            continue;
+        }
+        // 严格按大 A 2% 买入价格笼子上沿积极扫货，确保不被 PriceCageExceeded 拒单同时快速买齐成份股拉升 IOPV
+        let ref_px = item
+            .best_ask
+            .filter(|p| p.cents() > 0)
+            .or_else(|| item.best_bid.filter(|p| p.cents() > 0))
+            .map(|p| p.cents())
+            .unwrap_or(item.last_price.cents().max(1));
+        let price_cents = a_share_buy_cage_ceil(
+            ref_px,
+            item.lower_limit.cents().max(1),
+            item.upper_limit.cents().max(1),
+        );
+        let unit = i128::from(price_cents) * 1005 / 1000 + 1;
+        let est_cost = i128::from(need) * unit;
+        total_est_cost = total_est_cost.saturating_add(est_cost);
+        legs.push(PendingLeg {
+            item,
+            need,
+            price_cents,
+        });
+    }
+
+    if legs.is_empty() || total_est_cost <= 0 {
+        return Vec::new();
+    }
+
+    let mut remaining_budget = buy_budget;
+    let mut intents = Vec::with_capacity(legs.len());
+    for leg in legs {
+        let unit = i128::from(leg.price_cents) * 1005 / 1000 + 1;
+        let scaled_need = if total_est_cost <= buy_budget {
+            leg.need
+        } else {
+            let scaled = (i128::from(leg.need) * buy_budget) / total_est_cost;
+            (scaled.min(i128::from(u32::MAX)) as u32 / lot) * lot
+        };
+        let max_aff = (remaining_budget / unit).min(i128::from(u32::MAX)) as u32;
+        let qty = (scaled_need.min(max_aff) / lot) * lot;
+        if qty >= lot {
+            remaining_budget = remaining_budget.saturating_sub(i128::from(qty) * unit);
+            intents.push(HedgeIntent {
+                code: leg.item.code.clone(),
+                side: Side::Buy,
+                price: Money::from_cents(leg.price_cents),
+                qty,
+            });
+        }
+    }
+    intents
 }
 
 /// 基于真实 PCF 篮子与实时 ETF 盘口折溢价的双向套利对冲引擎。
@@ -746,9 +894,10 @@ mod tests {
             100,
         );
         let (ask_px, ask_qty) = plan.ask.expect("溢价套利必须挂出卖单砸穿溢价买盘");
-        assert!(
-            ask_px.cents() <= 545,
-            "卖价应紧贴 IOPV+点差（<=545分）而非被低库存偏斜抬高，实际 {}",
+        assert_eq!(
+            ask_px.cents(),
+            553,
+            "卖价应严格落在买一 564 的大 A 2% 卖出价格笼子下沿（553分）以防 PriceCageExceeded 拒单并立即吃穿买一，实际 {}",
             ask_px.cents()
         );
         assert!(ask_qty >= 50_000, "卖单量应覆盖可套利买盘深度");
@@ -996,5 +1145,56 @@ mod tests {
         assert_eq!(intents[1].side, Side::Sell);
         assert_eq!(intents[1].price, Money::from_cents(1800));
         assert_eq!(intents[1].qty, 100_000);
+    }
+
+    #[test]
+    fn extreme_premium_with_iopv_below_lower_limit_still_emits_limit_down_ask() {
+        let cfg = sample_config();
+        // 复现用户实盘截图：ETF 昨收 23.60（跌停 21.24 / 涨停 25.96），IOPV = 4.45，买一 = 24.12（+442% 溢价）
+        let plan = compute_market_maker_quotes_with_book(
+            &cfg,
+            0,
+            Money::from_cents(445),
+            2_000_000,
+            2_000_000,
+            Money::ZERO,
+            Money::from_cents(2124),
+            Money::from_cents(2596),
+            Some(Money::from_cents(2412)),
+            Some(Money::from_cents(2413)),
+            500_000,
+            0,
+            100,
+        );
+        assert_eq!(plan.bid, None, "IOPV 远低于跌停价时不得在跌停价挂买单自成交");
+        let (ask_px, ask_qty) = plan.ask.expect("IOPV 低于跌停价且盘口存在巨幅溢价时必须挂合法笼子卖单砸盘套利");
+        // 严格落在大 A 2% 卖出价格笼子下沿（ceil(2412 * 0.98) = 2364），既不被拒单又能直接击穿买一 24.12
+        assert_eq!(ask_px, Money::from_cents(2364));
+        assert!(ask_qty >= 500_000, "卖单数量必须覆盖盘口溢价买盘深度，实际 {ask_qty}");
+    }
+
+    #[test]
+    fn extreme_discount_with_iopv_above_upper_limit_still_emits_limit_up_bid() {
+        let cfg = sample_config();
+        // 对称极端折价：ETF 涨停 5.50，IOPV = 8.00，卖一 = 5.40
+        let plan = compute_market_maker_quotes_with_book(
+            &cfg,
+            0,
+            Money::from_cents(800),
+            0,
+            0,
+            Money::from_cents(1_000_000_000),
+            Money::from_cents(450),
+            Money::from_cents(550),
+            Some(Money::from_cents(539)),
+            Some(Money::from_cents(540)),
+            0,
+            200_000,
+            100,
+        );
+        assert_eq!(plan.ask, None, "IOPV 远高于涨停价时不得在涨停价挂卖单自成交");
+        let (bid_px, bid_qty) = plan.bid.expect("IOPV 高于涨停价且盘口存在折价时必须挂涨停/笼子上沿买单扫货套利");
+        assert_eq!(bid_px, Money::from_cents(550));
+        assert!(bid_qty >= 200_000, "买单数量必须覆盖盘口折价卖盘深度，实际 {bid_qty}");
     }
 }

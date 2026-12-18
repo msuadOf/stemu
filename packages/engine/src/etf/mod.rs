@@ -20,8 +20,8 @@ pub use custody::{
 pub use iopv::{calculate_iopv, calculate_premium_bp, IopvConstituentInput, IopvError};
 pub use market_maker::{
     compute_hedge_intents, compute_market_maker_quotes, compute_market_maker_quotes_with_book,
-    compute_pcf_arbitrage_intents, ConstituentPcfSnap, EtfMarketMakerState, HedgeIntent,
-    MarketMakerQuotePlan, ARB_TRIGGER_BP,
+    compute_pass_through_constituent_buys, compute_pcf_arbitrage_intents, ConstituentPcfSnap,
+    EtfMarketMakerState, HedgeIntent, MarketMakerQuotePlan, ARB_TRIGGER_BP,
 };
 pub use stabilization::{
     evaluate_stabilization_step, StabilizationAction, StabilizationDecision, StabilizationMode,

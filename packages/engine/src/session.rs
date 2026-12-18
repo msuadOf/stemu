@@ -1972,8 +1972,7 @@ impl SessionSetup {
                 || etf.inventory_skew_bp > 500
                 || etf.quote_order_qty == 0
                 || etf.quote_order_qty % lot != 0
-                || etf.market_maker_initial_cash.cents() <= 0
-                || etf.market_maker_initial_etf_shares == 0
+                || etf.market_maker_initial_cash.cents() < 0
                 || etf.market_maker_initial_etf_shares % lot != 0
                 || etf.market_maker_initial_etf_shares > etf_spec.float_shares
             {

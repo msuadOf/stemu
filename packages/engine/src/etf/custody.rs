@@ -782,6 +782,181 @@ impl EtfCustodyVault {
             .saturating_add(num_baskets as u64);
         Ok((burn_qty, cash_refund_cents, transfers))
     }
+
+    /// 基金公司代持代管实时扩容铸造（Pass-Through Creation）：
+    /// 按盘口真实申购需求向基金公司通道账户铸造 `num_baskets` 篮子 ETF，并同步登记待买成份股缺口
+    /// `substituted_constituents`；零现金变动，且每只成份股的 `locked + substituted` 严格不超过市场流通盘。
+    pub fn mint_pass_through_baskets(
+        &mut self,
+        account: &mut Account,
+        num_baskets: u32,
+        stock_ids: &BTreeMap<StockCode, StockId>,
+        float_by_code: &BTreeMap<StockCode, u32>,
+    ) -> Result<(u32, Vec<(StockId, i64, i64)>), CustodyError> {
+        if num_baskets == 0 {
+            return Err(CustodyError::ZeroBaskets);
+        }
+        let etf_sid = *stock_ids
+            .get(&self.etf_code)
+            .ok_or_else(|| CustodyError::MissingConstituent(self.etf_code.clone()))?;
+        let mint_qty = num_baskets
+            .checked_mul(self.basket_unit_shares)
+            .ok_or(CustodyError::Overflow)?;
+        let next_issued = self
+            .issued_shares
+            .checked_add(mint_qty)
+            .ok_or(CustodyError::Overflow)?;
+
+        let mut next_subs = Vec::with_capacity(self.pcf.len());
+        for comp in &self.pcf {
+            let add_shares = num_baskets
+                .checked_mul(comp.shares_per_basket)
+                .ok_or(CustodyError::Overflow)?;
+            let cur_locked = self
+                .locked_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0);
+            let cur_sub = self
+                .substituted_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0);
+            let next_sub = cur_sub
+                .checked_add(add_shares)
+                .ok_or(CustodyError::Overflow)?;
+            let total_backed = cur_locked
+                .checked_add(next_sub)
+                .ok_or(CustodyError::Overflow)?;
+            if let Some(&max_float) = float_by_code.get(&comp.code) {
+                if total_backed > max_float {
+                    return Err(CustodyError::InsufficientShares);
+                }
+            }
+            next_subs.push((comp.code.clone(), next_sub));
+        }
+
+        account.in_kind_credit(etf_sid, mint_qty, 0)?;
+        for (code, next_sub) in next_subs {
+            self.substituted_constituents.insert(code, next_sub);
+        }
+        self.issued_shares = next_issued;
+        self.total_created_baskets = self
+            .total_created_baskets
+            .saturating_add(num_baskets as u64);
+        Ok((mint_qty, vec![(etf_sid, i64::from(mint_qty), 0)]))
+    }
+
+    /// 基金公司将已用申购款买回的自由成份股实时入库锁仓，等额冲减 `substituted_constituents`（零现金变动）。
+    pub fn deposit_constituents_to_vault(
+        &mut self,
+        account: &mut Account,
+        stock_ids: &BTreeMap<StockCode, StockId>,
+        reserved_sell: &BTreeMap<StockId, u32>,
+    ) -> Result<Vec<(StockId, i64, i64)>, CustodyError> {
+        let mut plan: Vec<(StockCode, StockId, u32, u32, u32)> = Vec::new();
+        for comp in &self.pcf {
+            let cur_sub = self
+                .substituted_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0);
+            if cur_sub == 0 {
+                continue;
+            }
+            let Some(&sid) = stock_ids.get(&comp.code) else {
+                continue;
+            };
+            let held = account.position(&sid).map(|p| p.qty()).unwrap_or(0);
+            let reserved = reserved_sell.get(&sid).copied().unwrap_or(0);
+            let free = held.saturating_sub(reserved);
+            let deposit = free.min(cur_sub);
+            if deposit == 0 {
+                continue;
+            }
+            let cur_locked = self
+                .locked_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0);
+            let next_locked = cur_locked
+                .checked_add(deposit)
+                .ok_or(CustodyError::Overflow)?;
+            plan.push((comp.code.clone(), sid, deposit, next_locked, cur_sub - deposit));
+        }
+        if plan.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut transfers = Vec::with_capacity(plan.len());
+        for (code, sid, deposit, next_locked, next_sub) in plan {
+            let cost = account.in_kind_deduct(sid, deposit)?;
+            self.locked_constituents.insert(code.clone(), next_locked);
+            if next_sub == 0 {
+                self.substituted_constituents.remove(&code);
+            } else {
+                self.substituted_constituents.insert(code, next_sub);
+            }
+            transfers.push((sid, -i64::from(deposit), -cost));
+        }
+        Ok(transfers)
+    }
+
+    /// 零自有现金缩容预释放：当 ETF 出现折价卖盘且基金公司账户现金不足以直接吃单时，
+    /// 先从托管专户释放 `num_baskets` 篮子锁仓成份股到基金公司通道账户供即时卖出回笼现金，
+    /// 同时等额记入 `substituted_constituents` 保持 `locked + substituted == issued_baskets * pcf` 严格守恒。
+    pub fn release_constituents_for_redemption(
+        &mut self,
+        account: &mut Account,
+        num_baskets: u32,
+        stock_ids: &BTreeMap<StockCode, StockId>,
+        current_prices: &BTreeMap<StockCode, Money>,
+    ) -> Result<Vec<(StockId, i64, i64)>, CustodyError> {
+        if num_baskets == 0 {
+            return Err(CustodyError::ZeroBaskets);
+        }
+        let mut plan: Vec<(StockCode, StockId, u32, u32, u32, i64)> =
+            Vec::with_capacity(self.pcf.len());
+        for comp in &self.pcf {
+            let sid = *stock_ids
+                .get(&comp.code)
+                .ok_or_else(|| CustodyError::MissingConstituent(comp.code.clone()))?;
+            let release = num_baskets
+                .checked_mul(comp.shares_per_basket)
+                .ok_or(CustodyError::Overflow)?;
+            let cur_locked = self
+                .locked_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0);
+            let next_locked = cur_locked
+                .checked_sub(release)
+                .ok_or(CustodyError::InsufficientShares)?;
+            let cur_sub = self
+                .substituted_constituents
+                .get(&comp.code)
+                .copied()
+                .unwrap_or(0);
+            let next_sub = cur_sub
+                .checked_add(release)
+                .ok_or(CustodyError::Overflow)?;
+            let px = current_prices
+                .get(&comp.code)
+                .map(|m| m.cents().max(1))
+                .unwrap_or(100);
+            let est_cost = i64::try_from(i128::from(release) * i128::from(px))
+                .unwrap_or(i64::MAX / 4);
+            plan.push((comp.code.clone(), sid, release, next_locked, next_sub, est_cost));
+        }
+
+        let mut transfers = Vec::with_capacity(plan.len());
+        for (code, sid, release, next_locked, next_sub, est_cost) in plan {
+            account.in_kind_credit(sid, release, est_cost)?;
+            self.locked_constituents.insert(code.clone(), next_locked);
+            self.substituted_constituents.insert(code, next_sub);
+            transfers.push((sid, i64::from(release), est_cost));
+        }
+        Ok(transfers)
+    }
 }
 
 #[cfg(test)]

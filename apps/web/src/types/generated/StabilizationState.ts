@@ -43,7 +43,11 @@ export type StabilizationState = {
    */
   total_sell_amount: Money;
   /**
-   * 下单节拍冷却剩余 tick 数。
+   * 下单节拍冷却剩余 tick 数（有限资金波段停顿观察窗口）。
    */
   cooldown_ticks_remaining: number;
+  /**
+   * 当前波段连续发力剩余 tick 数（有限资金模式下“护几拍停几拍”，无限资金模式下每拍直出不受限）。
+   */
+  wave_burst_remaining: number;
 };

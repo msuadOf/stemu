@@ -560,3 +560,167 @@ fn large_etf_limit_down_sell_drives_iopv_down_and_triggers_intraday_redemption()
         etf_after.premium_bp
     );
 }
+
+#[test]
+fn zero_cash_zero_inventory_fund_company_expands_and_shrinks_strictly_conserved() {
+    let mut setup = build_conservation_setup();
+    setup.stabilization_fund = None;
+    // 基金公司纯代持代管：0 自有现金、0 自有 ETF 持仓
+    let etf_cfg = setup.etf_market.as_mut().unwrap();
+    etf_cfg.market_maker_initial_cash = Money::ZERO;
+    etf_cfg.market_maker_initial_etf_shares = 0;
+    etf_cfg.inventory_skew_bp = 0;
+    // 玩家大额资金用于测试巨额申购扩容
+    setup.config.starting_cash = Money::from_cents(50_000_000_000); // 5 亿元
+
+    let mut session = GameSession::new(setup.clone(), 20261218).expect("零自有现金基金公司配置必须合法");
+    let sum_all_cash = |s: &GameSession| -> i128 {
+        all_account_ids(&setup)
+            .into_iter()
+            .filter_map(|id| s.account(id))
+            .map(|a| i128::from(a.cash().cents()))
+            .sum()
+    };
+    let initial_cash = sum_all_cash(&session);
+    assert_full_market_conservation(&session, &setup, initial_cash, "zero-cash tick 0");
+
+    // 推进到连续竞价
+    for tick in 1..=setup.auction_ticks + 2 {
+        session.step().expect("集合竞价推进不得失败");
+        assert_full_market_conservation(&session, &setup, initial_cash, &format!("auction tick {tick}"));
+    }
+
+    let etf_id = session
+        .runtime_stock_codes()
+        .into_iter()
+        .find(|(c, _)| c.0 == "510300")
+        .map(|(_, id)| id)
+        .expect("必须存在 510300");
+    let initial_issued = session.etf_custody().unwrap().issued_shares;
+    let initial_locked_sum: u64 = session
+        .etf_custody()
+        .unwrap()
+        .locked_constituents
+        .values()
+        .map(|&v| u64::from(v))
+        .sum();
+    // 玩家按合规最高价（Highest，自动遵守大 A 2% 价格笼子）狂买 1000 万份 ETF（远超基金公司 0 初始持仓与 0 初始现金）
+    for _ in 0..10 {
+        session
+            .enqueue_player_intent(
+                AccountId(0),
+                engine::Intent::PlaceLimit {
+                    code: etf_id,
+                    side: engine::Side::Buy,
+                    price: engine::LimitPrice::Highest,
+                    qty: 1_000_000,
+                },
+            )
+            .expect("大单买入 ETF 必须受理");
+    }
+
+    let mut rejects = Vec::new();
+    for tick in 1..=40 {
+        let out = session.step().expect("扩容推进不得失败");
+        for f in &out {
+            if let engine::Event::IntentRejected { account, reason, .. } = f {
+                if *account == AccountId(0) {
+                    rejects.push(format!("tick {tick}: {reason:?}"));
+                }
+            }
+        }
+        assert_full_market_conservation(
+            &session,
+            &setup,
+            initial_cash,
+            &format!("zero-cash expand tick {tick}"),
+        );
+    }
+
+    let vault_after_expand = session.etf_custody().unwrap();
+    let expanded_issued = vault_after_expand.issued_shares;
+    let expanded_locked_sum: u64 = vault_after_expand
+        .locked_constituents
+        .values()
+        .map(|&v| u64::from(v))
+        .sum();
+    let player_etf = session
+        .account(AccountId(0))
+        .and_then(|a| a.position(&etf_id))
+        .map_or(0, |p| p.qty());
+
+    assert!(
+        player_etf >= 5_000_000,
+        "零自有资金基金公司应直接扩容承接玩家巨额买单，实际玩家仅成交 {player_etf} (issued={expanded_issued}, initial_issued={initial_issued}, locked={expanded_locked_sum}, player_cash={:?}, rejects={rejects:?})",
+        session.account(AccountId(0)).map(|a| a.cash()),
+    );
+    assert!(
+        expanded_issued > initial_issued,
+        "巨额买单应触发 ETF 份额扩容：before={initial_issued}, after={expanded_issued}"
+    );
+    assert!(
+        expanded_locked_sum > initial_locked_sum,
+        "基金公司拿到买方申购款后应立即买入成份股入库锁仓：before={initial_locked_sum}, after={expanded_locked_sum}"
+    );
+
+    // 推进到第 1 日收盘，日结后进入第 2 日连续竞价，玩家反手按合规最低价狂砸刚刚买到的全部 ETF，验证零现金缩容
+    for tick in (setup.auction_ticks + 43)..=setup.ticks_per_day {
+        session.step().expect("第 1 日收尾推进不得失败");
+        assert_full_market_conservation(
+            &session,
+            &setup,
+            initial_cash,
+            &format!("zero-cash day1-end tick {tick}"),
+        );
+    }
+    session.end_civil_day().expect("第 1 日日结进入第 2 日必须成功");
+    for tick in 1..=setup.auction_ticks + 2 {
+        session.step().expect("第 2 日开盘推进不得失败");
+        assert_full_market_conservation(
+            &session,
+            &setup,
+            initial_cash,
+            &format!("zero-cash day2-open tick {tick}"),
+        );
+    }
+
+    let sellable_etf = session
+        .account(AccountId(0))
+        .and_then(|a| a.position(&etf_id))
+        .map_or(0, |p| p.sellable());
+    assert!(sellable_etf >= 5_000_000, "次日 ETF 应 T+1 解锁可卖");
+    let issued_before_shrink = session.etf_custody().unwrap().issued_shares;
+
+    let mut rem = sellable_etf;
+    while rem > 0 {
+        let chunk = rem.min(1_000_000);
+        session
+            .enqueue_player_intent(
+                AccountId(0),
+                engine::Intent::PlaceLimit {
+                    code: etf_id,
+                    side: engine::Side::Sell,
+                    price: engine::LimitPrice::Lowest,
+                    qty: chunk,
+                },
+            )
+            .expect("第 2 日大单卖出 ETF 必须受理");
+        rem -= chunk;
+    }
+
+    for tick in 1..=45 {
+        session.step().expect("缩容推进不得失败");
+        assert_full_market_conservation(
+            &session,
+            &setup,
+            initial_cash,
+            &format!("zero-cash shrink tick {tick}"),
+        );
+    }
+
+    let issued_after_shrink = session.etf_custody().unwrap().issued_shares;
+    assert!(
+        issued_after_shrink < issued_before_shrink,
+        "巨额折价卖单应触发基金公司卖成份股回笼现金并回购注销缩容：before={issued_before_shrink}, after={issued_after_shrink}"
+    );
+}
