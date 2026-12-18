@@ -329,6 +329,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     playerOrders, cancelingOrderIds, clearPlayerOrders, clearCancelingOrderIds, cancelPlayerOrder, addAuto, refreshPlayerOrders } = tradingCommands;
 
   const [cancelAllPending, setCancelAllPending] = useState(false);
+  const cancelAllSweepRef = useRef<{ armed: boolean; generation: number }>({ armed: false, generation: 0 });
   async function cancelAllOrders() {
     if (cancelAllPending) return;
     setCancelAllPending(true);
@@ -336,10 +337,17 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
       const host = hostRef.current;
       if (!host) throw new Error("游戏引擎尚未就绪");
       const generation = saveSelectionGenerationRef.current;
+      const hadQueued = quickTrading.pendingReservations().count > 0;
       const orders = await host.playerWorkingOrders();
       if (host !== hostRef.current || generation !== saveSelectionGenerationRef.current) throw new Error("游戏会话已发生变化，请重新核对挂单后撤单");
       await quickTrading.cancelAll(orders);
-      setNotice(orders.length ? `已提交全部 ${orders.length} 笔挂单的撤单请求；自动保持开启` : "暂无活动挂单；自动保持开启");
+      quickTrading.clearPendingReservations();
+      if (hadQueued) {
+        // 同拍已入队、尚未进入订单簿的委托会在下一拍落地为新挂单；武装一次性自动补撤，防止关自动+撤单后多出残留挂单。
+        cancelAllSweepRef.current = { armed: true, generation };
+      }
+      const sweepHint = hadQueued ? "；已同步追踪同拍在途委托并在受理时自动补撤" : "";
+      setNotice((orders.length ? `已提交全部 ${orders.length} 笔挂单的撤单请求；自动保持开启` : "暂无活动挂单；自动保持开启") + sweepHint);
     } catch (error) { setNotice(`取消所有失败：${error instanceof Error ? error.message : String(error)}`); }
     finally { setCancelAllPending(false); }
   }
@@ -424,8 +432,14 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
         const resync = checkpointGeneration === baseline.generation && baseline.continuation !== true;
         applyBaselineEffects(baseline.continuation === true, {
           replaceSession() {
-            if (quickTrading.jobs().some(job => job.enabled) || quickTrading.splitJobs().some(job => job.status === "running" || job.status === "paused")) setNotice("已重新同步游戏，定时自动下单与拆单任务已停止，请核对后重新开启");
-            quickTrading.reset();
+            if (!resync) {
+              if (quickTrading.jobs().some(job => job.enabled) || quickTrading.splitJobs().some(job => job.status === "running" || job.status === "paused")) setNotice("已切换游戏会话，定时自动下单与拆单任务已停止，请核对后重新开启");
+              quickTrading.reset();
+              cancelAllSweepRef.current = { armed: false, generation: 0 };
+            } else {
+              // 同一局内日终/基线重同步不关闭自动下单开关，仅清理过期本地预占。
+              quickTrading.clearPendingReservations();
+            }
             saveSelectionGenerationRef.current += 1;
             if (checkpointGeneration !== baseline.generation) {
               checkpointGeneration = baseline.generation;
@@ -514,6 +528,25 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
           playerWorkingOrders: reduction.state.playerWorkingOrders,
           playerOrdersReady: reduction.state.playerOrdersReady,
         }));
+        const newlyAcceptedOrders: { code: string; id: number }[] = [];
+        if (reduction.update.kind === "tick-batch") {
+          for (const frame of reduction.update.frames) {
+            for (const { event } of frame.facts) {
+              if ("OrderAccepted" in event && event.OrderAccepted.account === "0") {
+                newlyAcceptedOrders.push({ code: event.OrderAccepted.code, id: event.OrderAccepted.id });
+              }
+            }
+          }
+        }
+        if (cancelAllSweepRef.current.armed) {
+          const armedGen = cancelAllSweepRef.current.generation;
+          cancelAllSweepRef.current = { armed: false, generation: 0 };
+          if (armedGen === saveSelectionGenerationRef.current && newlyAcceptedOrders.length > 0 && hostRef.current) {
+            void quickTrading.cancelAll(newlyAcceptedOrders).catch((err: unknown) => {
+              setNotice(`补撤同拍在途挂单失败：${err instanceof Error ? err.message : String(err)}`);
+            });
+          }
+        }
         const playerOrderChanged = reduction.update.kind === "tick-batch" && reduction.update.frames.some((frame) =>
           frame.facts.some(({ event }) =>
             ("OrderAccepted" in event && event.OrderAccepted.account === "0")

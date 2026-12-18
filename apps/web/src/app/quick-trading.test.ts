@@ -262,3 +262,89 @@ test("tick 回退（跨会话/读档）时自动重置游标并清理旧预占",
   await trading.advance(current);
   assert.equal(trading.availableCash(), "1000000");
 });
+
+test("同拍快照 seq 推进时立即清理买单本地预占，避免与引擎 reserved_cash 双重扣减", async () => {
+  const current = snapshot();
+  current.tick = 10;
+  current.seq = "100";
+  current.accounts[0]!.cash = "1000000";
+  const trading = new QuickTrading({
+    setup: () => DEFAULT_SETUP,
+    snapshot: () => current,
+    autoAllowed: () => true,
+    submit: async () => {},
+  });
+  await trading.advance(current);
+  trading.edit("600101", "Buy", { priceText: "10.00", quantityText: "9" });
+  await trading.submit("600101", "Buy");
+  assert.equal(trading.pendingReservations("Buy").count, 1);
+  assert.notEqual(trading.availableCash(), "1000000");
+
+  // 同 tick=10 但 seq 推进到 101（例如引擎已受理并刷新快照）
+  current.seq = "101";
+  await trading.advance(current);
+  assert.equal(trading.pendingReservations("Buy").count, 0);
+  assert.equal(trading.availableCash(), "1000000");
+});
+
+test("暂停状态下同拍待受理买单预占可被用户显式释放，不锁死后续买单", async () => {
+  const current = snapshot();
+  current.tick = 10;
+  current.seq = "100";
+  current.accounts[0]!.cash = "1000000";
+  const trading = new QuickTrading({
+    setup: () => DEFAULT_SETUP,
+    snapshot: () => current,
+    autoAllowed: () => false,
+    submit: async () => {},
+  });
+  await trading.advance(current);
+  trading.edit("600101", "Buy", { priceText: "10.00", quantityText: "9" });
+  await trading.submit("600101", "Buy");
+  assert.equal(trading.pendingReservations("Buy").count, 1);
+  assert.equal(trading.capacity("600101", "Buy"), 0n);
+
+  const cleared = trading.clearPendingReservations("Buy");
+  assert.equal(cleared, 1);
+  assert.equal(trading.pendingReservations("Buy").count, 0);
+  assert.equal(trading.availableCash(), "1000000");
+  assert.equal(trading.error("600101", "Buy"), null);
+});
+
+test("自动单在集合竞价时段不触发，保持开关开启并在进入连续竞价后自动恢复", async () => {
+  const f = fixture();
+  f.trading.toggleAuto("600101", "Buy");
+  // 集合竞价阶段推进多个 tick，不得触发自动下单，且开关保持开启
+  const callSnap1 = { ...snapshot(1), phase: "CallAuction" as const };
+  await f.update(callSnap1);
+  const callSnap2 = { ...snapshot(5), phase: "CallAuction" as const };
+  await f.update(callSnap2);
+  assert.equal(f.submitted.length, 0);
+  assert.equal(f.trading.jobs().find(j => j.code === "600101" && j.side === "Buy")?.enabled, true);
+  assert.match(f.trading.status("600101", "Buy"), /集合竞价/);
+
+  // 进入连续竞价后立即自动恢复下单
+  const contSnap = { ...snapshot(16), phase: "Continuous" as const };
+  await f.update(contSnap);
+  assert.equal(f.submitted.length, 1);
+  assert.equal(f.trading.jobs().find(j => j.code === "600101" && j.side === "Buy")?.enabled, true);
+});
+
+test("跨日后自动单开关保持开启，次日进入连续竞价继续自动执行", async () => {
+  const f = fixture();
+  f.trading.toggleAuto("600101", "Buy");
+  // 第 1 日收盘集合竞价不下单
+  await f.update({ ...snapshot(253), day: 0, phase: "ClosingAuction" as const });
+  assert.equal(f.submitted.length, 0);
+  assert.equal(f.trading.jobs().find(j => j.code === "600101" && j.side === "Buy")?.enabled, true);
+
+  // 第 2 日集合竞价仍不下单，开关保持开启
+  await f.update({ ...snapshot(256), day: 1, phase: "CallAuction" as const });
+  assert.equal(f.submitted.length, 0);
+  assert.equal(f.trading.jobs().find(j => j.code === "600101" && j.side === "Buy")?.enabled, true);
+
+  // 第 2 日连续竞价自动恢复执行
+  await f.update({ ...snapshot(272), day: 1, phase: "Continuous" as const });
+  assert.equal(f.submitted.length, 1);
+  assert.equal(f.trading.jobs().find(j => j.code === "600101" && j.side === "Buy")?.enabled, true);
+});
