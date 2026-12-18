@@ -86,12 +86,12 @@ fn same_frame(left: &TickFrame, right: &TickFrame) -> bool {
         && same_facts(&left.facts, &right.facts)
 }
 
-fn same_frames(left: &[TickFrame], right: &[TickFrame]) -> bool {
+fn same_frames<F: std::borrow::Borrow<TickFrame>>(left: &[F], right: &[F]) -> bool {
     left.len() == right.len()
         && left
             .iter()
             .zip(right)
-            .all(|(left, right)| same_frame(left, right))
+            .all(|(left, right)| same_frame(left.borrow(), right.borrow()))
 }
 
 fn same_update(left: &EngineUpdate, right: &EngineUpdate) -> bool {

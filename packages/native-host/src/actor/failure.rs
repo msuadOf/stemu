@@ -48,8 +48,8 @@ impl<S: HostEventSink> SessionActor<S> {
         };
         let recoverable = failure.recoverable;
         let payload = EngineFailurePayload {
-            session_id: self.session_id.clone(),
-            timeline_id: self.timeline_id.clone(),
+            session_id: self.session_id.to_string(),
+            timeline_id: self.timeline_id.to_string(),
             publication_ordinal: None,
             failure,
             events: [],

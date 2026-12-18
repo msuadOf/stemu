@@ -32,7 +32,7 @@ fn frame() -> TickFrame {
 fn update(frame: TickFrame) -> EngineUpdate {
     EngineUpdate::TickBatch(
         TickBatch {
-            frames: vec![frame],
+            frames: vec![std::sync::Arc::new(frame)],
             runtime_snapshot: None,
             runtime_delta: None,
         }

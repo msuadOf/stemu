@@ -123,7 +123,7 @@ fn multi_stock_facts_keep_unique_keys_and_exact_coverage_across_ticks() {
         let mut tick_keys = BTreeSet::new();
         let frame = session.step_frame().unwrap();
         frame.validate().unwrap();
-        let mut arbitrary_arrival = frame.clone();
+        let mut arbitrary_arrival = (*frame).clone();
         arbitrary_arrival.facts.reverse();
         arbitrary_arrival.validate().unwrap();
         let mut duplicate_arrival = arbitrary_arrival;
@@ -483,9 +483,10 @@ fn real_trade_fact_retains_both_receipt_legs_and_t1_delivery() {
 #[test]
 fn prepared_projection_shares_runtime_account_and_order_storage() {
     let game = GameSession::new(two_stock_setup(), 69).unwrap();
-    let snapshot = game.runtime_snapshot();
+    let mut snapshot = game.runtime_snapshot();
     let runtime =
-        GameSession::public_runtime_from_prepared(&snapshot, game.player_working_orders()).unwrap();
+        GameSession::public_runtime_from_prepared(&mut snapshot, game.player_working_orders())
+            .unwrap();
     let mut prepared = crate::session::protocol::commit::PreparedTickProjection {
         snapshot,
         runtime,
@@ -530,7 +531,8 @@ fn prepared_projection_moves_maps_and_preserves_clone_path_parity() {
         seq_to: frame.seq_to,
     };
     let runtime =
-        GameSession::public_runtime_from_prepared(&snapshot, game.player_working_orders()).unwrap();
+        GameSession::public_runtime_from_prepared(&mut snapshot, game.player_working_orders())
+            .unwrap();
     let expected_runtime = runtime.clone();
     let metadata = (
         snapshot.tick,

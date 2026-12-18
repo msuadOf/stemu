@@ -1698,7 +1698,7 @@ struct StepFailureCapture {
     saved: Option<serde_json::Value>,
     origin: Option<engine::RuntimeMirrorOrigin>,
     business: Option<engine::session::StateHash>,
-    frames: Vec<engine::session::protocol::TickFrame>,
+    frames: Vec<Arc<engine::session::protocol::TickFrame>>,
 }
 
 struct SessionActor {
@@ -1752,7 +1752,7 @@ impl SessionActor {
 
     fn step_game(
         &mut self,
-    ) -> Result<engine::session::protocol::TickFrame, engine::session::StepFatal> {
+    ) -> Result<Arc<engine::session::protocol::TickFrame>, engine::session::StepFatal> {
         #[cfg(any(test, all(feature = "host-parity", debug_assertions)))]
         let capture = if let Some((remaining, error, capture)) = &mut self.injected_step_failure {
             if *remaining == 0 {
@@ -3150,7 +3150,7 @@ impl DrivePort for SessionActor {
 
     fn step_frame(
         &mut self,
-    ) -> Result<engine::session::protocol::TickFrame, engine::session::StepFatal> {
+    ) -> Result<Arc<engine::session::protocol::TickFrame>, engine::session::StepFatal> {
         self.step_game()
     }
 

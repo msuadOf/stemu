@@ -23,7 +23,7 @@ use actor::{SendCommandError, SessionManager};
 #[cfg(feature = "host-parity")]
 use engine::session::protocol::CivilUpdate;
 use engine::session::protocol::{
-    binary::{encode_tick_batch_envelope, TickBatchSkeleton},
+    binary::{encode_tick_batch_envelope_with_meta, TickBatchSkeleton},
     EngineUpdate,
 };
 use engine::{
@@ -66,11 +66,13 @@ struct TauriTickUpdateSkeleton<'a> {
 
 #[derive(Serialize)]
 struct TauriObservedTickSkeleton<'a> {
-    observer_lease: &'a str,
+    #[serde(serialize_with = "native_host::serialize_u64_decimal_str")]
+    observer_lease: u64,
     session_id: &'a str,
     timeline_id: &'a str,
     update: TauriTickUpdateSkeleton<'a>,
-    publication_ordinal: &'a str,
+    #[serde(serialize_with = "native_host::serialize_u64_decimal_str")]
+    publication_ordinal: u64,
 }
 
 #[derive(Serialize)]
@@ -80,7 +82,7 @@ struct TauriRawTickSkeleton<'a> {
     update: TauriTickUpdateSkeleton<'a>,
 }
 
-/// 将 `ObservedUpdate::TickBatch` 打包为 ADR-0048 `SMG1 v1` 统一二进制信封；
+/// 将 `ObservedUpdate::TickBatch` 打包为 ADR-0048 `SMG1 v1` 统一二进制信封（单缓冲直写，零中间拷贝）；
 /// 非 `TickBatch` 更新返回 `Ok(None)`，由调用方按 JSON 投递。
 pub(crate) fn encode_tauri_observed_tick_batch(
     event: &ObservedUpdate,
@@ -89,22 +91,18 @@ pub(crate) fn encode_tauri_observed_tick_batch(
         return Ok(None);
     };
     let skeleton = TauriObservedTickSkeleton {
-        observer_lease: &event.observer_lease,
+        observer_lease: event.observer_lease,
         session_id: &event.payload.session_id,
         timeline_id: &event.payload.timeline_id,
         update: TauriTickUpdateSkeleton {
             tick_batch: TickBatchSkeleton(batch),
         },
-        publication_ordinal: &event.publication_ordinal,
+        publication_ordinal: event.publication_ordinal,
     };
-    let meta_json = serde_json::to_vec(&skeleton)
-        .map_err(|error| format!("序列化 Tauri TickBatch 二进制信封元数据失败：{error}"))?;
-    encode_tick_batch_envelope(&meta_json, batch)
-        .map(Some)
-        .map_err(|error| format!("编码 Tauri TickBatch SMG1 二进制帧失败：{error}"))
+    encode_tick_batch_envelope_with_meta(&skeleton, batch).map(Some)
 }
 
-/// 将 `EngineEventPayload::TickBatch` 打包为 ADR-0048 `SMG1 v1` 统一二进制信封。
+/// 将 `EngineEventPayload::TickBatch` 打包为 ADR-0048 `SMG1 v1` 统一二进制信封（单缓冲直写，零中间拷贝）。
 pub(crate) fn encode_tauri_raw_tick_batch(
     event: &EngineEventPayload,
 ) -> Result<Option<Vec<u8>>, String> {
@@ -118,11 +116,7 @@ pub(crate) fn encode_tauri_raw_tick_batch(
             tick_batch: TickBatchSkeleton(batch),
         },
     };
-    let meta_json = serde_json::to_vec(&skeleton)
-        .map_err(|error| format!("序列化 Tauri 原始 TickBatch 二进制信封元数据失败：{error}"))?;
-    encode_tick_batch_envelope(&meta_json, batch)
-        .map(Some)
-        .map_err(|error| format!("编码 Tauri 原始 TickBatch SMG1 二进制帧失败：{error}"))
+    encode_tick_batch_envelope_with_meta(&skeleton, batch).map(Some)
 }
 
 /// Tauri 桌面壳事件输出适配器：

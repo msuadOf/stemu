@@ -731,7 +731,7 @@ impl ProtocolSession {
         *self.state.published_runtime.borrow_mut() = None;
     }
 
-    pub fn step_frame(&mut self) -> Result<TickFrame, StepFatal> {
+    pub fn step_frame(&mut self) -> Result<Arc<TickFrame>, StepFatal> {
         self.step_frame_inner(false).map(|(frame, _)| frame)
     }
 
@@ -771,7 +771,7 @@ impl ProtocolSession {
     /// Escrow 验证专用入口：证据与 frame 来自同一旧管线 candidate；不供产品宿主调用。
     pub fn step_frame_with_commit_evidence(
         &mut self,
-    ) -> Result<(TickFrame, crate::session::pipeline::TickCommitEvidence), StepFatal> {
+    ) -> Result<(Arc<TickFrame>, crate::session::pipeline::TickCommitEvidence), StepFatal> {
         let (frame, evidence) = self.step_frame_inner(true)?;
         Ok((
             frame,
@@ -784,7 +784,7 @@ impl ProtocolSession {
         capture_commit_evidence: bool,
     ) -> Result<
         (
-            TickFrame,
+            Arc<TickFrame>,
             Option<crate::session::pipeline::TickCommitEvidence>,
         ),
         StepFatal,
@@ -794,7 +794,7 @@ impl ProtocolSession {
         // 只复制数值游标；frame、runtime 和游标检查都在同版 candidate 的 precommit
         // callback 中完成。失败时从未安装 authority，不靠 install→rollback 修复。
         let mut cursor = self.state.fact_cursor.clone();
-        let ((frame, retained, runtime), evidence) = self.state.game.step_frame_and_commit(
+        let ((frame, runtime), evidence) = self.state.game.step_frame_and_commit(
             capture_commit_evidence,
             |mut projection, facts| {
                 let (frame, runtime) = projection.project_frame_and_runtime(facts)?;
@@ -803,15 +803,14 @@ impl ProtocolSession {
                 frame.validate().map_err(protocol_fatal)?;
                 cursor.begin_tick(frame.tick);
                 cursor
-                    .record_committed_facts(&frame.facts)
+                    .record_validated_facts(&frame.facts)
                     .map_err(protocol_fatal)?;
-                let retained = Arc::new(frame.clone());
-                Ok((frame, retained, runtime))
+                Ok((Arc::new(frame), runtime))
             },
         )?;
-        // 全部可失败工作已结束：只安装已验证记录与同版 runtime。
+        // 全部可失败工作已结束：只安装已验证记录与同版 runtime，intraday 与返回值共享同一 Arc<TickFrame>（零深拷贝）。
         self.state.install_fact_cursor(cursor);
-        self.state.intraday.push(retained);
+        self.state.intraday.push(Arc::clone(&frame));
         self.state.committed_runtime = Some(runtime);
         Ok((frame, evidence))
     }
@@ -915,7 +914,7 @@ impl ProtocolSession {
         Ok(update)
     }
 
-    pub fn tick_batch(&self, frames: Vec<TickFrame>) -> Result<TickBatch, StepFatal> {
+    pub fn tick_batch(&self, frames: Vec<Arc<TickFrame>>) -> Result<TickBatch, StepFatal> {
         self.state.game.require_healthy()?;
         self.freeze_committed_frames(frames)
     }
@@ -924,7 +923,7 @@ impl ProtocolSession {
     /// 也不读取 live game、不合成新状态，只复用最近一次已冻结的 runtime 和帧。
     pub(in crate::session) fn freeze_committed_frames(
         &self,
-        frames: Vec<TickFrame>,
+        frames: Vec<Arc<TickFrame>>,
     ) -> Result<TickBatch, StepFatal> {
         let mut previous = self.state.published_runtime.borrow_mut();
         let current = self

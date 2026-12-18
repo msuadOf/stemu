@@ -1083,6 +1083,7 @@ impl SessionManager {
             .await
             .insert(session_id.clone(), handles.clone());
 
+        let session_id_shared: Arc<str> = Arc::from(session_id.as_str());
         let actor = SessionActor {
             shutdown_result: Arc::clone(&shutdown_result),
             #[cfg(feature = "host-parity")]
@@ -1093,9 +1094,9 @@ impl SessionManager {
             pacing: DesktopPacing::new(self.base_ms, game.tick(), native_async::now()),
             game,
             cmd_rx,
-            session_id: session_id.clone(),
+            session_id: Arc::clone(&session_id_shared),
             delivery: Delivery::start(sink, session_id.clone(), session_id.clone(), ack_route),
-            timeline_id: session_id.clone(),
+            timeline_id: session_id_shared,
             generation: 1,
             pause_preferences: PausePreferences::default(),
             archive,
@@ -1130,7 +1131,7 @@ struct StepFailureCapture {
     saved: Option<serde_json::Value>,
     origin: Option<engine::RuntimeMirrorOrigin>,
     business: Option<engine::session::StateHash>,
-    frames: Vec<engine::session::protocol::TickFrame>,
+    frames: Vec<Arc<engine::session::protocol::TickFrame>>,
 }
 
 /// actor 独占 `ProtocolSession`；IPC 不在市场执行任务中运行。
@@ -1148,11 +1149,11 @@ struct SessionActor<S: HostEventSink> {
     pacing: DesktopPacing,
     game: ProtocolSession,
     cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
-    session_id: String,
+    session_id: Arc<str>,
     /// IPC 独立发送，actor 只向公共观察流交接。
     delivery: Delivery<S>,
     /// 每次成功读档都会更换；前端据此拒绝晚到的旧时间线 IPC。
-    timeline_id: String,
+    timeline_id: Arc<str>,
     generation: u64,
     pause_preferences: PausePreferences,
     archive: Option<(ArchiveWriter, NativeDatabase)>,
@@ -1200,9 +1201,9 @@ impl ActorHarness {
             },
             game,
             cmd_rx,
-            session_id: session_id.to_owned(),
+            session_id: Arc::from(session_id),
             delivery: Delivery::inline_test(sink.clone()),
-            timeline_id: timeline_id.to_owned(),
+            timeline_id: Arc::from(timeline_id),
             generation: 1,
             pause_preferences,
             archive: None,
@@ -1247,7 +1248,7 @@ impl ActorHarness {
 }
 
 impl<S: HostEventSink> SessionActor<S> {
-    fn step_game(&mut self) -> Result<TickFrame, engine::session::StepFatal> {
+    fn step_game(&mut self) -> Result<Arc<TickFrame>, engine::session::StepFatal> {
         #[cfg(test)]
         let capture = if let Some((remaining, error, capture)) = &mut self.injected_step_failure {
             if *remaining == 0 {
@@ -1374,8 +1375,8 @@ impl<S: HostEventSink> SessionActor<S> {
 
     fn emit_update(&mut self, update: EngineUpdate) {
         self.delivery.stage(Packet::Update(EngineEventPayload {
-            session_id: self.session_id.clone(),
-            timeline_id: self.timeline_id.clone(),
+            session_id: Arc::clone(&self.session_id),
+            timeline_id: Arc::clone(&self.timeline_id),
             update,
         }));
     }
@@ -1954,10 +1955,11 @@ impl<S: HostEventSink> SessionActor<S> {
             .expect("串行 authority 的已围栏计划不能过期");
         libos::deferred_drop::defer(retired);
         self.game.prepare_public_baseline();
-        self.timeline_id = uuid::Uuid::new_v4().to_string();
+        let next_timeline = uuid::Uuid::new_v4().to_string();
+        self.timeline_id = Arc::from(next_timeline.as_str());
         self.delivery.replace(
-            self.session_id.clone(),
-            self.timeline_id.clone(),
+            self.session_id.to_string(),
+            next_timeline,
             next_generation,
         );
         settings.install(&mut self.pacing, self.game.tick(), native_async::now());
@@ -1976,7 +1978,7 @@ impl<S: HostEventSink> SessionActor<S> {
                 BaselineError::Committed {
                     failure: Box::new(failure),
                     replacement: replacement_plan.receipt(),
-                    timeline_id: self.timeline_id.clone(),
+                    timeline_id: self.timeline_id.to_string(),
                 }
             })
     }
@@ -2041,7 +2043,7 @@ impl<S: HostEventSink> SessionActor<S> {
             stock_catalog: captured.stock_catalog,
             company_catalog: captured.company_catalog,
             civil_date: captured.civil_date,
-            timeline_id: self.timeline_id.clone(),
+            timeline_id: self.timeline_id.to_string(),
             generation: self.generation.to_string(),
             failure: self.pacing.latest_failure().cloned(),
         })
@@ -2066,7 +2068,7 @@ impl<S: HostEventSink> DrivePort for SessionActor<S> {
         self.cmd_rx.is_closed() || !self.cmd_rx.is_empty()
     }
 
-    fn step_frame(&mut self) -> Result<TickFrame, engine::session::StepFatal> {
+    fn step_frame(&mut self) -> Result<Arc<TickFrame>, engine::session::StepFatal> {
         self.step_game()
     }
 

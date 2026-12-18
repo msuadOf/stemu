@@ -48,7 +48,15 @@ pub enum BinaryWireError {
 
 /// 将 `TickTimeseriesPayload` 编码为 `SMG1 v1` 紧凑二进制帧。
 pub fn encode_tick_timeseries(payload: &TickTimeseriesPayload) -> Result<Vec<u8>, BinaryWireError> {
-    let mut enc = Encoder::new(KIND_TICK_TIMESERIES);
+    let mut enc = Encoder::with_capacity(KIND_TICK_TIMESERIES, 512);
+    encode_tick_timeseries_body(&mut enc, payload)?;
+    Ok(enc.into_bytes())
+}
+
+fn encode_tick_timeseries_body(
+    enc: &mut Encoder,
+    payload: &TickTimeseriesPayload,
+) -> Result<(), BinaryWireError> {
     enc.write_stock_map(&payload.markets, encode_market_snap_body)?;
     enc.write_stock_map(&payload.active_daily_candles, encode_daily_candle_body)?;
     enc.write_stock_map(&payload.closed_daily_candles, encode_daily_candle_body)?;
@@ -60,7 +68,7 @@ pub fn encode_tick_timeseries(payload: &TickTimeseriesPayload) -> Result<Vec<u8>
         Ok(())
     })?;
     enc.write_stock_map(&payload.continuous_points, encode_continuous_point_body)?;
-    Ok(enc.into_bytes())
+    Ok(())
 }
 
 /// 从 `SMG1 v1` 紧凑二进制帧严格解码 `TickTimeseriesPayload`。
@@ -124,27 +132,29 @@ struct BinaryTickFrame<'a> {
     seq_to: u64,
 }
 
+struct BinaryFramesSeq<'a>(&'a [std::sync::Arc<super::TickFrame>]);
+
+impl serde::Serialize for BinaryFramesSeq<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|frame| BinaryTickFrame {
+            tick: frame.tick,
+            facts: &frame.facts,
+            timeseries_payload: BinaryTimeseriesPayload(&frame.timeseries_payload),
+            seq_from: frame.seq_from,
+            seq_to: frame.seq_to,
+        }))
+    }
+}
+
 /// 跨宿主共享的 `TickBatch` 二进制序列化包装（供支持原生 `Uint8Array` 的通道直接序列化）。
 pub struct BinaryTickBatch<'a>(pub &'a TickBatch);
 
 impl serde::Serialize for BinaryTickBatch<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let frames: Vec<BinaryTickFrame<'_>> = self
-            .0
-            .frames
-            .iter()
-            .map(|frame| BinaryTickFrame {
-                tick: frame.tick,
-                facts: &frame.facts,
-                timeseries_payload: BinaryTimeseriesPayload(&frame.timeseries_payload),
-                seq_from: frame.seq_from,
-                seq_to: frame.seq_to,
-            })
-            .collect();
         let field_count = if self.0.runtime_delta.is_some() { 3 } else { 2 };
         let mut state = serializer.serialize_struct("TickBatch", field_count)?;
-        state.serialize_field("frames", &frames)?;
+        state.serialize_field("frames", &BinaryFramesSeq(&self.0.frames))?;
         state.serialize_field("runtime_snapshot", &self.0.runtime_snapshot)?;
         if let Some(delta) = &self.0.runtime_delta {
             state.serialize_field("runtime_delta", delta)?;
@@ -165,26 +175,28 @@ struct SkeletonTickFrame<'a> {
     seq_to: u64,
 }
 
+struct SkeletonFramesSeq<'a>(&'a [std::sync::Arc<super::TickFrame>]);
+
+impl serde::Serialize for SkeletonFramesSeq<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|frame| SkeletonTickFrame {
+            tick: frame.tick,
+            facts: &frame.facts,
+            timeseries_payload: (),
+            seq_from: frame.seq_from,
+            seq_to: frame.seq_to,
+        }))
+    }
+}
+
 pub struct TickBatchSkeleton<'a>(pub &'a TickBatch);
 
 impl serde::Serialize for TickBatchSkeleton<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let frames: Vec<SkeletonTickFrame<'_>> = self
-            .0
-            .frames
-            .iter()
-            .map(|frame| SkeletonTickFrame {
-                tick: frame.tick,
-                facts: &frame.facts,
-                timeseries_payload: (),
-                seq_from: frame.seq_from,
-                seq_to: frame.seq_to,
-            })
-            .collect();
         let field_count = if self.0.runtime_delta.is_some() { 3 } else { 2 };
         let mut state = serializer.serialize_struct("TickBatch", field_count)?;
-        state.serialize_field("frames", &frames)?;
+        state.serialize_field("frames", &SkeletonFramesSeq(&self.0.frames))?;
         state.serialize_field("runtime_snapshot", &self.0.runtime_snapshot)?;
         if let Some(delta) = &self.0.runtime_delta {
             state.serialize_field("runtime_delta", delta)?;
@@ -194,21 +206,58 @@ impl serde::Serialize for TickBatchSkeleton<'_> {
 }
 
 /// 将任意宿主外层信封 JSON 字节（其中 `TickBatch` 由 [`TickBatchSkeleton`] 序列化）与每帧的
-/// `SMG1 v1` 二进制 `timeseries_payload` 打包为一条跨宿主统一二进制帧（`KIND_TICK_BATCH_ENVELOPE`）。
+/// `SMG1 v1` 二进制 `timeseries_payload` 直接写入单一预分配缓冲区（零中间 Vec、零二次拷贝）。
 pub fn encode_tick_batch_envelope(
     meta_json: &[u8],
     batch: &TickBatch,
 ) -> Result<Vec<u8>, BinaryWireError> {
-    let mut enc = Encoder::new(KIND_TICK_BATCH_ENVELOPE);
+    let est = 16 + meta_json.len() + batch.frames.len() * 512;
+    let mut enc = Encoder::with_capacity(KIND_TICK_BATCH_ENVELOPE, est);
     enc.write_len(meta_json.len())?;
     enc.buf.extend_from_slice(meta_json);
+    encode_tick_batch_frames_into(&mut enc, batch)?;
+    Ok(enc.into_bytes())
+}
+
+/// 单缓冲直写版：将外层元数据 `meta` 直接以 `serde_json::to_writer` 写入总缓冲区并回填长度，
+/// 再将每帧 `SMG1 v1` 分时载荷直接写入同一缓冲区，全过程仅 1 次 `Vec` 分配、0 次中间拷贝。
+pub fn encode_tick_batch_envelope_with_meta<T: serde::Serialize>(
+    meta: &T,
+    batch: &TickBatch,
+) -> Result<Vec<u8>, String> {
+    let est = 512 + batch.frames.len() * 512;
+    let mut enc = Encoder::with_capacity(KIND_TICK_BATCH_ENVELOPE, est);
+    let len_pos = enc.buf.len();
+    enc.buf.extend_from_slice(&0u32.to_le_bytes());
+    let start = enc.buf.len();
+    serde_json::to_writer(&mut enc.buf, meta)
+        .map_err(|error| format!("序列化 TickBatch 二进制信封元数据失败：{error}"))?;
+    let meta_len = u32::try_from(enc.buf.len() - start)
+        .map_err(|_| BinaryWireError::LengthOverflow(enc.buf.len() - start).to_string())?;
+    enc.buf[len_pos..len_pos + 4].copy_from_slice(&meta_len.to_le_bytes());
+    encode_tick_batch_frames_into(&mut enc, batch)
+        .map_err(|error| format!("编码 TickBatch SMG1 二进制帧失败：{error}"))?;
+    Ok(enc.into_bytes())
+}
+
+fn encode_tick_batch_frames_into(
+    enc: &mut Encoder,
+    batch: &TickBatch,
+) -> Result<(), BinaryWireError> {
     enc.write_len(batch.frames.len())?;
     for frame in &batch.frames {
-        let payload_bytes = encode_tick_timeseries(&frame.timeseries_payload)?;
-        enc.write_len(payload_bytes.len())?;
-        enc.buf.extend_from_slice(&payload_bytes);
+        let len_pos = enc.buf.len();
+        enc.buf.extend_from_slice(&0u32.to_le_bytes());
+        let start = enc.buf.len();
+        enc.buf.extend_from_slice(&MAGIC);
+        enc.buf.push(VERSION);
+        enc.buf.push(KIND_TICK_TIMESERIES);
+        encode_tick_timeseries_body(enc, &frame.timeseries_payload)?;
+        let payload_len = u32::try_from(enc.buf.len() - start)
+            .map_err(|_| BinaryWireError::LengthOverflow(enc.buf.len() - start))?;
+        enc.buf[len_pos..len_pos + 4].copy_from_slice(&payload_len.to_le_bytes());
     }
-    Ok(enc.into_bytes())
+    Ok(())
 }
 
 /// 解包 [`encode_tick_batch_envelope`] 生成的统一二进制帧，返回 `(meta_json_bytes, frame_timeseries_slices)`。
@@ -502,7 +551,11 @@ struct Encoder {
 
 impl Encoder {
     fn new(kind: u8) -> Self {
-        let mut buf = Vec::with_capacity(256);
+        Self::with_capacity(kind, 256)
+    }
+
+    fn with_capacity(kind: u8, capacity: usize) -> Self {
+        let mut buf = Vec::with_capacity(capacity);
         buf.extend_from_slice(&MAGIC);
         buf.push(VERSION);
         buf.push(kind);
@@ -865,13 +918,13 @@ mod tests {
     fn tick_batch_envelope_roundtrip_packs_skeleton_and_binary_payloads() {
         let payload = sample_payload();
         let batch = TickBatch {
-            frames: vec![super::super::TickFrame {
+            frames: vec![std::sync::Arc::new(super::super::TickFrame {
                 tick: 42,
                 facts: vec![],
                 timeseries_payload: payload.clone(),
                 seq_from: 10,
                 seq_to: 10,
-            }],
+            })],
             runtime_snapshot: None,
             runtime_delta: None,
         };

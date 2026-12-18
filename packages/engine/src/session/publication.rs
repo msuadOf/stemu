@@ -153,18 +153,20 @@ pub const OBSERVER_FACT_LIMIT: NonZeroUsize =
 
 pub fn protocol_weight(update: &super::protocol::EngineUpdate) -> NonZeroUsize {
     use super::protocol::EngineUpdate;
-    let weights = |frames: &[super::protocol::TickFrame]| {
+    let weights_ref = |frames: &[super::protocol::TickFrame]| {
         frames.iter().fold(0usize, |sum, frame| {
             sum.saturating_add(frame.facts.len().max(1))
         })
     };
     let units = match update {
-        EngineUpdate::TickBatch(batch) => weights(&batch.frames),
+        EngineUpdate::TickBatch(batch) => batch.frames.iter().fold(0usize, |sum, frame| {
+            sum.saturating_add(frame.facts.len().max(1))
+        }),
         EngineUpdate::CivilUpdate(civil) => civil
             .facts
             .len()
             .max(1)
-            .saturating_add(weights(&civil.refresh.intraday)),
+            .saturating_add(weights_ref(&civil.refresh.intraday)),
     };
     NonZeroUsize::new(units).unwrap_or(NonZeroUsize::MIN)
 }

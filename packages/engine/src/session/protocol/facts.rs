@@ -71,6 +71,14 @@ impl SessionFactCursor {
     /// Session 发出流需要接续；整个批次验证成功后才推进游标。
     pub fn record_committed_facts(&mut self, facts: &[EventFact]) -> Result<(), ProtocolError> {
         validate_facts(facts)?;
+        self.record_validated_facts(facts)
+    }
+
+    /// 记录调用方已通过 `TickFrame::validate` / `validate_facts` 校验的事实，避免同 tick 重复构造去重集合。
+    pub(crate) fn record_validated_facts(
+        &mut self,
+        facts: &[EventFact],
+    ) -> Result<(), ProtocolError> {
         for fact in facts {
             if self.last_seq.is_some_and(|seq| fact.event.seq() <= seq) {
                 return Err(ProtocolError::FactIdentity);

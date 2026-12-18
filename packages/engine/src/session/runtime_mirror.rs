@@ -1244,7 +1244,7 @@ impl GameSession {
         });
         let origin = self.origin_from_runtime_source(source, install_sequence, phase)?;
         let (etf_market_view, stabilization_fund_view) = self.build_etf_and_stabilization_views();
-        let snapshot = Snapshot {
+        let mut snapshot = Snapshot {
             mirror_origin: origin,
             tick,
             seq,
@@ -1268,7 +1268,7 @@ impl GameSession {
                 pending_next_day: self.state.pending_day_timing,
             }),
         };
-        let runtime = GameSession::public_runtime_from_prepared(&snapshot, working_orders)
+        let runtime = GameSession::public_runtime_from_prepared(&mut snapshot, working_orders)
             .map_err(|error| error.to_string())?;
         let etf_iopv = self
             .current_etf_iopv_from_markets()

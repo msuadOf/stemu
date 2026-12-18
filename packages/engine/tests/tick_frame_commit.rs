@@ -84,7 +84,7 @@ fn frame_is_returned_after_committed_state_advances() {
     assert!(frame.validate().is_ok());
     assert_eq!(frame.timeseries_payload.auction_points.len(), 1);
     assert_eq!(
-        serde_json::to_value(frame.timeseries_payload.markets).unwrap(),
+        serde_json::to_value(&frame.timeseries_payload.markets).unwrap(),
         serde_json::to_value(game.game().snapshot().markets).unwrap()
     );
 }
@@ -147,7 +147,8 @@ fn caller_cannot_mutate_retained_authoritative_history() {
     let mut game = session();
     for _ in 0..20 {
         let mut frame = game.step_frame().unwrap();
-        frame.timeseries_payload.markets.clear();
+        // Arc<TickFrame> 与 intraday 权威历史共享不可变所有权，调用方无法原地篡改。
+        assert!(std::sync::Arc::get_mut(&mut frame).is_none());
     }
     let update = game.end_civil_day_update().unwrap();
     assert!(update

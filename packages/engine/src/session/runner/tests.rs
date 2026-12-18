@@ -99,7 +99,7 @@ impl DrivePort for Probe {
     fn now(&self) -> Instant {
         self.time
     }
-    fn step_frame(&mut self) -> Result<TickFrame, StepFatal> {
+    fn step_frame(&mut self) -> Result<std::sync::Arc<TickFrame>, StepFatal> {
         if self.fail_after == Some(self.session.tick()) {
             let failure = StepFatal::InvariantViolation {
                 location: "runner.test".to_owned(),
