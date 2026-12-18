@@ -167,7 +167,7 @@ pub struct CommittedRange {
 }
 
 impl CommittedRange {
-    fn from_frames(frames: &[TickFrame]) -> Option<Self> {
+    fn from_frames(frames: &[std::sync::Arc<TickFrame>]) -> Option<Self> {
         frames.first().zip(frames.last()).map(|(first, last)| Self {
             tick_from: first.tick,
             tick_to: last.tick,
@@ -267,7 +267,7 @@ pub trait DrivePort {
         Instant::now()
     }
 
-    fn step_frame(&mut self) -> Result<TickFrame, StepFatal> {
+    fn step_frame(&mut self) -> Result<std::sync::Arc<TickFrame>, StepFatal> {
         self.session_mut().step_frame()
     }
 
@@ -291,7 +291,7 @@ pub fn run_cycle<P: DrivePort>(
             unpublished: None,
         })?;
     let started = port.now();
-    let mut frames = Vec::new();
+    let mut frames = Vec::with_capacity(permit.limit.min(64));
     for _ in 0..permit.limit {
         if port.command_pending() {
             break;
@@ -355,7 +355,7 @@ pub fn run_cycle<P: DrivePort>(
 fn fault_with_prefix<P: DrivePort>(
     port: &mut P,
     source: SessionError,
-    frames: Vec<TickFrame>,
+    frames: Vec<std::sync::Arc<TickFrame>>,
 ) -> CycleError<P::Error> {
     let mut unpublished = CommittedRange::from_frames(&frames);
     // 封装/暂存失败仍保留原首错，适配器不会用已失效的会话重试封装。

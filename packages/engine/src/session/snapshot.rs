@@ -261,57 +261,49 @@ impl GameSession {
         }
         // 高频 protocol 只发布经济成员账户（B3 远程登录前=仅账户 0 的单人
         // 优化；多成员市场=账户 0 ∪ 市场成员账户——NPC 账户仍不发）。
-        // 直接查找，避免每帧扫描全部 NPC 账户。
+        // 直接按 ID 查找，彻底避免每帧构造 BTreeSet / Box<dyn Iterator> 与扫描全部 NPC 账户。
         let player = AccountId(0);
-        let selected_accounts: Box<dyn Iterator<Item = (&AccountId, &Account)> + '_> =
-            if include_npc_accounts {
-                Box::new(self.state.accounts.iter())
-            } else {
-                // 成员名册（BTreeMap<OpaqueSubjectId, MarketMembership>）的
-                // 账户值即发布集；单人局退化为 {local-owner→0}（与旧单人
-                // 优化等价——恰好只含账户 0）。
-                let member_accounts: std::collections::BTreeSet<AccountId> = self
-                    .state
-                    .memberships
-                    .members
-                    .values()
-                    .map(|member| member.account_id)
-                    .collect();
-                Box::new(
-                    self.state
-                        .accounts
-                        .iter()
-                        .filter(move |(id, _)| member_accounts.contains(id) || **id == player),
-                )
-            };
-        let accounts = selected_accounts
-            .map(|(id, a)| {
-                let (reserved_cash, reserved_sell_qty) = reservations.take_for(*id);
-                (
-                    *id,
-                    AccountSnap {
-                        cash: a.cash(),
-                        positions: a
-                            .positions()
-                            .iter()
-                            .map(|(c, p)| {
-                                (
-                                    *c,
-                                    PositionSnap {
-                                        qty: p.qty(),
-                                        t1_locked: p.t1_locked(),
-                                        invested_cents: p.invested_cents(),
-                                        recovered_cents: p.recovered_cents(),
-                                    },
-                                )
-                            })
-                            .collect(),
-                        reserved_cash,
-                        reserved_sell_qty,
-                    },
-                )
-            })
-            .collect();
+        let mut build_account = |id: AccountId, a: &Account| -> AccountSnap {
+            let (reserved_cash, reserved_sell_qty) = reservations.take_for(id);
+            AccountSnap {
+                cash: a.cash(),
+                positions: a
+                    .positions()
+                    .iter()
+                    .map(|(c, p)| {
+                        (
+                            *c,
+                            PositionSnap {
+                                qty: p.qty(),
+                                t1_locked: p.t1_locked(),
+                                invested_cents: p.invested_cents(),
+                                recovered_cents: p.recovered_cents(),
+                            },
+                        )
+                    })
+                    .collect(),
+                reserved_cash,
+                reserved_sell_qty,
+            }
+        };
+        let mut accounts = BTreeMap::new();
+        if include_npc_accounts {
+            for (id, a) in &self.state.accounts {
+                accounts.insert(*id, build_account(*id, a));
+            }
+        } else {
+            if let Some(a) = self.state.accounts.get(&player) {
+                accounts.insert(player, build_account(player, a));
+            }
+            for member in self.state.memberships.members.values() {
+                let id = member.account_id;
+                if !accounts.contains_key(&id) {
+                    if let Some(a) = self.state.accounts.get(&id) {
+                        accounts.insert(id, build_account(id, a));
+                    }
+                }
+            }
+        }
         Snapshot {
             seq: self.state.seq,
             tick: self.state.tick,

@@ -350,9 +350,9 @@ fn emit<S: HostEventSink>(
     match packet {
         Packet::Update(payload) => match ordinal {
             Some(ordinal) => sink.emit_observed_update(ObservedUpdate {
-                observer_lease: lease.expect("有序投递必须有 lease").to_string(),
+                observer_lease: lease.expect("有序投递必须有 lease"),
                 payload,
-                publication_ordinal: ordinal.to_string(),
+                publication_ordinal: ordinal,
             }),
             None => sink.emit_raw_update(payload),
         },

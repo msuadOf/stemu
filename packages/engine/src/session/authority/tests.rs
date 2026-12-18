@@ -72,7 +72,7 @@ struct Fixture {
     blocked: bool,
     delivered: usize,
     staged: Vec<super::super::protocol::TickBatch>,
-    staged_frames_ptr: Option<*const super::super::protocol::TickFrame>,
+    staged_frames_ptr: Option<*const std::sync::Arc<super::super::protocol::TickFrame>>,
     stage_failure: Option<HostFailure>,
 }
 impl Fixture {

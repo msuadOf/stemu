@@ -3010,28 +3010,42 @@ async fn send_publisher_frame(
 ) -> bool {
     if binary_ticks && frame.failure.is_none() {
         if let Some(engine::session::protocol::EngineUpdate::TickBatch(batch)) = &frame.update {
-            let mut body = serde_json::json!({
-                "timeline_generation": frame.timeline_generation,
-                "civil_date": frame.civil_date,
-                "public_revision": frame.public_revision,
-                "update": {
-                    "TickBatch": engine::session::protocol::binary::TickBatchSkeleton(batch),
-                },
-            });
-            if let Some((lease, ordinal)) = identity {
-                body["observer_lease"] = lease.to_string().into();
-                body["publication_ordinal"] = ordinal.to_string().into();
+            #[derive(Serialize)]
+            struct WsTickUpdateSkeleton<'a> {
+                #[serde(rename = "TickBatch")]
+                tick_batch: engine::session::protocol::binary::TickBatchSkeleton<'a>,
             }
-            let meta_bytes = match serde_json::to_vec(&serde_json::json!({ "PublisherFrame": body })) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    error!(%error, "二进制发布帧元数据编码失败");
-                    return false;
-                }
+            #[derive(Serialize)]
+            struct WsPublisherFrameSkeleton<'a> {
+                timeline_generation: u64,
+                civil_date: &'a str,
+                public_revision: u64,
+                update: WsTickUpdateSkeleton<'a>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                observer_lease: Option<String>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                publication_ordinal: Option<String>,
+            }
+            #[derive(Serialize)]
+            struct WsPublisherEnvelope<'a> {
+                #[serde(rename = "PublisherFrame")]
+                publisher_frame: WsPublisherFrameSkeleton<'a>,
+            }
+            let envelope = WsPublisherEnvelope {
+                publisher_frame: WsPublisherFrameSkeleton {
+                    timeline_generation: frame.timeline_generation,
+                    civil_date: &frame.civil_date,
+                    public_revision: frame.public_revision,
+                    update: WsTickUpdateSkeleton {
+                        tick_batch: engine::session::protocol::binary::TickBatchSkeleton(batch),
+                    },
+                    observer_lease: identity.map(|(lease, _)| lease.to_string()),
+                    publication_ordinal: identity.map(|(_, ordinal)| ordinal.to_string()),
+                },
             };
-            let binary =
-                match engine::session::protocol::binary::encode_tick_batch_envelope(&meta_bytes, batch)
-                {
+            let binary = match engine::session::protocol::binary::encode_tick_batch_envelope_with_meta(
+                &envelope, batch,
+            ) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     error!(%error, "二进制发布帧 SMG1 编码失败");
@@ -3423,13 +3437,13 @@ mod publisher_connection_tests {
             timeline_generation: 7,
             update: Some(engine::session::protocol::EngineUpdate::TickBatch(
                 Box::new(TickBatch {
-                    frames: vec![TickFrame {
+                    frames: vec![std::sync::Arc::new(TickFrame {
                         tick,
                         seq_from: 4,
                         seq_to: 4,
                         facts: Vec::new(),
                         timeseries_payload: Default::default(),
-                    }],
+                    })],
                     runtime_snapshot: None,
                     runtime_delta: None,
                 }),

@@ -640,13 +640,13 @@ mod tests {
         assert!(snapshot_json["markets"]["0"]["last_price"].is_string());
 
         let update = EngineUpdate::TickBatch(Box::new(TickBatch {
-            frames: vec![TickFrame {
+            frames: vec![std::sync::Arc::new(TickFrame {
                 tick: 0,
                 facts: Vec::new(),
                 timeseries_payload: TickTimeseriesPayload::default(),
                 seq_from: 0,
                 seq_to: 0,
-            }],
+            })],
             runtime_snapshot: Some(snapshot.clone()),
             runtime_delta: None,
         }));

@@ -610,24 +610,24 @@ fn tauri_binary_tick_batch_envelope_roundtrips_with_shared_smg1_codec() {
         continuous_points: BTreeMap::new(),
     };
     let batch = TickBatch {
-        frames: vec![TickFrame {
+        frames: vec![std::sync::Arc::new(TickFrame {
             tick: 7,
             facts: Vec::new(),
             timeseries_payload: payload.clone(),
             seq_from: 10,
             seq_to: 12,
-        }],
+        })],
         runtime_snapshot: None,
         runtime_delta: None,
     };
     let observed = ObservedUpdate {
-        observer_lease: "3".to_owned(),
+        observer_lease: 3,
         payload: EngineEventPayload {
-            session_id: "sess-1".to_owned(),
-            timeline_id: "tl-1".to_owned(),
+            session_id: std::sync::Arc::from("sess-1"),
+            timeline_id: std::sync::Arc::from("tl-1"),
             update: EngineUpdate::TickBatch(Box::new(batch)),
         },
-        publication_ordinal: "42".to_owned(),
+        publication_ordinal: 42,
     };
 
     let bytes = crate::encode_tauri_observed_tick_batch(&observed)
@@ -675,7 +675,7 @@ fn tauri_event_sink_channel_routes_tick_batch_as_raw_binary_and_gap_as_json_in_o
     let sink = crate::TauriEventSink::with_channel(app.handle().clone(), channel);
 
     let batch = TickBatch {
-        frames: vec![TickFrame {
+        frames: vec![std::sync::Arc::new(TickFrame {
             tick: 1,
             facts: Vec::new(),
             timeseries_payload: TickTimeseriesPayload {
@@ -687,18 +687,18 @@ fn tauri_event_sink_channel_routes_tick_batch_as_raw_binary_and_gap_as_json_in_o
             },
             seq_from: 1,
             seq_to: 1,
-        }],
+        })],
         runtime_snapshot: None,
         runtime_delta: None,
     };
     sink.emit_observed_update(ObservedUpdate {
-        observer_lease: "1".to_owned(),
+        observer_lease: 1,
         payload: EngineEventPayload {
-            session_id: "s1".to_owned(),
-            timeline_id: "t1".to_owned(),
+            session_id: std::sync::Arc::from("s1"),
+            timeline_id: std::sync::Arc::from("t1"),
             update: EngineUpdate::TickBatch(Box::new(batch)),
         },
-        publication_ordinal: "1".to_owned(),
+        publication_ordinal: 1,
     })
     .expect("TickBatch 应通过 Channel Raw 成功投递");
 

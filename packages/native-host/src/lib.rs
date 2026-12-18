@@ -10,6 +10,29 @@
 pub mod actor;
 
 use serde::Serialize;
+use std::sync::Arc;
+
+/// 零堆分配将 `u64` 序列化为规范十进制 JSON 字符串（保持既有 JS 安全整数线协议契约）。
+pub fn serialize_u64_decimal_str<S: serde::Serializer>(
+    value: &u64,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut buf = [0u8; 20];
+    let mut n = *value;
+    let mut pos = buf.len();
+    if n == 0 {
+        pos -= 1;
+        buf[pos] = b'0';
+    } else {
+        while n > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    }
+    let text = std::str::from_utf8(&buf[pos..]).expect("ASCII decimal digits");
+    serializer.serialize_str(text)
+}
 
 /// 公共观察流事件名（供 Tauri IPC 等事件总线适配器保持既有前端监听契约）。
 pub const ENGINE_EVENT_NAME: &str = "engine-event";
@@ -19,20 +42,22 @@ pub const ENGINE_FAILURE_NAME: &str = "engine-failure";
 /// 一次权威步进或日界更新的载荷。
 #[derive(Debug, Clone, Serialize)]
 pub struct EngineEventPayload {
-    /// 会话 ID（由 `SessionManager::new_session` 生成）。
-    pub session_id: String,
-    /// 成功读档后更换；用于丢弃另一条通道上晚到的旧时间线事件。
-    pub timeline_id: String,
+    /// 会话 ID（由 `SessionManager::new_session` 生成；`Arc<str>` 避免每批堆分配）。
+    pub session_id: Arc<str>,
+    /// 成功读档后更换；用于丢弃另一条通道上晚到的旧时间线事件（`Arc<str>` 避免每批堆分配）。
+    pub timeline_id: Arc<str>,
     pub update: engine::session::protocol::EngineUpdate,
 }
 
-/// 带发布序号与观察者租约的增量更新（与既有 Tauri IPC 序列化形态逐字节一致）。
+/// 带发布序号与观察者租约的增量更新（与既有 Tauri IPC 序列化形态逐字节一致，零每批 String 堆分配）。
 #[derive(Debug, Clone, Serialize)]
 pub struct ObservedUpdate {
-    pub observer_lease: String,
+    #[serde(serialize_with = "serialize_u64_decimal_str")]
+    pub observer_lease: u64,
     #[serde(flatten)]
     pub payload: EngineEventPayload,
-    pub publication_ordinal: String,
+    #[serde(serialize_with = "serialize_u64_decimal_str")]
+    pub publication_ordinal: u64,
 }
 
 /// 观察者缺口游标。

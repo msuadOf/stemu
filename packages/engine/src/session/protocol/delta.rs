@@ -197,16 +197,44 @@ impl GameSession {
         snapshot: &crate::Snapshot,
     ) -> Result<PublicRuntimeState, StepFatal> {
         self.require_healthy()?;
-        Self::public_runtime_from_prepared(snapshot, self.player_working_orders())
+        Self::public_runtime_from_parts(
+            snapshot.tick,
+            snapshot.seq,
+            snapshot.day,
+            snapshot.phase,
+            snapshot.mirror_origin,
+            snapshot.accounts.clone(),
+            self.player_working_orders(),
+        )
     }
 
     pub(in crate::session) fn public_runtime_from_prepared(
-        snapshot: &crate::Snapshot,
+        snapshot: &mut crate::Snapshot,
         orders: Vec<super::PlayerWorkingOrder>,
     ) -> Result<PublicRuntimeState, StepFatal> {
-        validate_accounts(&snapshot.accounts).map_err(fatal)?;
-        validate_mirror_origin(&snapshot.mirror_origin, snapshot.tick).map_err(fatal)?;
-        if !snapshot.accounts.contains_key(&AccountId(0)) {
+        Self::public_runtime_from_parts(
+            snapshot.tick,
+            snapshot.seq,
+            snapshot.day,
+            snapshot.phase,
+            snapshot.mirror_origin,
+            std::mem::take(&mut snapshot.accounts),
+            orders,
+        )
+    }
+
+    fn public_runtime_from_parts(
+        tick: u64,
+        seq: u64,
+        day: u32,
+        phase: crate::TradingPhase,
+        mirror_origin: crate::RuntimeMirrorOrigin,
+        accounts: BTreeMap<AccountId, crate::AccountSnap>,
+        orders: Vec<super::PlayerWorkingOrder>,
+    ) -> Result<PublicRuntimeState, StepFatal> {
+        validate_accounts(&accounts).map_err(fatal)?;
+        validate_mirror_origin(&mirror_origin, tick).map_err(fatal)?;
+        if !accounts.contains_key(&AccountId(0)) {
             return Err(fatal(ProtocolError::RuntimeDeltaMismatch));
         }
         let mut working_orders = BTreeMap::new();
@@ -217,19 +245,19 @@ impl GameSession {
             }
         }
         Ok(PublicRuntimeState {
-            tick: snapshot.tick,
-            seq: snapshot.seq,
-            day: snapshot.day,
-            phase: snapshot.phase,
-            mirror_origin: snapshot.mirror_origin,
-            accounts: Arc::new(snapshot.accounts.clone()),
+            tick,
+            seq,
+            day,
+            phase,
+            mirror_origin,
+            accounts: Arc::new(accounts),
             working_orders: Arc::new(working_orders),
         })
     }
 
     pub fn tick_batch_delta(
         &self,
-        frames: Vec<TickFrame>,
+        frames: Vec<Arc<TickFrame>>,
         previous: Option<&PublicRuntimeState>,
     ) -> Result<(TickBatch, PublicRuntimeState), StepFatal> {
         let current = self.public_runtime_state()?;
@@ -242,7 +270,7 @@ impl PublicRuntimeState {
     /// 发布只使用 precommit 时冻结的 runtime，不重读 live GameSession。
     pub fn tick_batch_delta(
         &self,
-        frames: Vec<TickFrame>,
+        frames: Vec<Arc<TickFrame>>,
         previous: Option<&PublicRuntimeState>,
     ) -> Result<TickBatch, StepFatal> {
         let first = frames

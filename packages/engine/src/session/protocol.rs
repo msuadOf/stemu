@@ -152,7 +152,8 @@ impl TickFrame {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct TickBatch {
-    pub frames: Vec<TickFrame>,
+    #[ts(type = "Array<TickFrame>")]
+    pub frames: Vec<std::sync::Arc<TickFrame>>,
     pub runtime_snapshot: Option<Snapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -195,10 +196,29 @@ pub fn validate_sequence(
     if u64::try_from(len).map_err(|_| invalid())? != width {
         return Err(invalid());
     }
-    let mut seen = BTreeSet::new();
+    // 快路径：绝大多数 tick 内 seq 严格按 (from+1..=to) 单调递增，零 BTreeSet 分配完成校验；
+    // 仅在乱序到达时才惰性构造 BTreeSet 验证精确覆盖。
+    let mut expected = from.saturating_add(1);
+    let mut seen: Option<BTreeSet<u64>> = None;
     for seq in events {
-        if seq <= from || seq > to || !seen.insert(seq) {
+        if seq <= from || seq > to {
             return Err(invalid());
+        }
+        if let Some(set) = &mut seen {
+            if !set.insert(seq) {
+                return Err(invalid());
+            }
+        } else if seq == expected {
+            expected += 1;
+        } else {
+            let mut set = BTreeSet::new();
+            for prev in (from + 1)..expected {
+                set.insert(prev);
+            }
+            if !set.insert(seq) {
+                return Err(invalid());
+            }
+            seen = Some(set);
         }
     }
     Ok(())
@@ -222,25 +242,30 @@ impl TickFrame {
 pub(crate) fn validate_frame_refs<'a>(
     frames: impl Iterator<Item = &'a TickFrame>,
 ) -> Result<(usize, &'a TickFrame, &'a TickFrame), ProtocolError> {
-    let frames: Vec<_> = frames.collect();
-    let first = *frames.first().ok_or(ProtocolError::EmptyBatch)?;
-    for frame in &frames {
+    let mut count = 0usize;
+    let mut first: Option<&'a TickFrame> = None;
+    let mut previous: Option<&'a TickFrame> = None;
+    for frame in frames {
         frame.validate()?;
-    }
-    for adjacent in frames.windows(2) {
-        let previous = adjacent[0];
-        let next = adjacent[1];
-        if previous.tick.checked_add(1) != Some(next.tick) {
-            return Err(ProtocolError::TickContinuity { tick: next.tick });
+        if let Some(prev) = previous {
+            if prev.tick.checked_add(1) != Some(frame.tick) {
+                return Err(ProtocolError::TickContinuity { tick: frame.tick });
+            }
+            if prev.seq_to != frame.seq_from {
+                return Err(ProtocolError::SequenceCoverage {
+                    from: prev.seq_to,
+                    to: frame.seq_from,
+                });
+            }
+        } else {
+            first = Some(frame);
         }
-        if previous.seq_to != next.seq_from {
-            return Err(ProtocolError::SequenceCoverage {
-                from: previous.seq_to,
-                to: next.seq_from,
-            });
-        }
+        previous = Some(frame);
+        count += 1;
     }
-    Ok((frames.len(), first, *frames.last().expect("非空帧集")))
+    let first = first.ok_or(ProtocolError::EmptyBatch)?;
+    let last = previous.expect("非空帧集");
+    Ok((count, first, last))
 }
 
 /// market/Civil 共用借用校验，不为检查连续性构造临时 TickBatch 或复制事实记录。
@@ -250,7 +275,8 @@ pub fn validate_frames(frames: &[TickFrame]) -> Result<&TickFrame, ProtocolError
 
 impl TickBatch {
     pub fn validate(&self) -> Result<(), ProtocolError> {
-        let last = validate_frames(&self.frames)?;
+        let last = validate_frame_refs(self.frames.iter().map(std::sync::Arc::as_ref))
+            .map(|(_, _, last)| last)?;
         if self
             .runtime_snapshot
             .as_ref()

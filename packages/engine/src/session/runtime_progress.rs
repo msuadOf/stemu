@@ -300,8 +300,9 @@ impl GameSession {
         snapshot.tick = tick;
         snapshot.seq = seq;
         snapshot.phase = self.phase_at_tick(tick);
-        let runtime = Self::public_runtime_from_prepared(&snapshot, self.player_working_orders())
-            .map_err(|error| error.to_string())?;
+        let runtime =
+            Self::public_runtime_from_prepared(&mut snapshot, self.player_working_orders())
+                .map_err(|error| error.to_string())?;
         let (receipts, receipt_watermark) = self.prepare_runtime_receipts(driver)?;
         let mut retail = super::retail_lifecycle::Candidate {
             events: Vec::new(),
