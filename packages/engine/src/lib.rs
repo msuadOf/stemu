@@ -21,6 +21,9 @@ pub mod indicators;
 pub mod money;
 pub use money::{Money, MoneyError};
 
+pub mod quantity;
+pub use quantity::{CompactZhQuantity, QuantityError, Shares};
+
 /// 中立费用域（B2：三分项共享概念，旧管线仅重导出）。
 pub mod fees;
 pub use fees::FeeComponents;
