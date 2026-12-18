@@ -39,7 +39,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let app = tauri::test::mock_app();
     let manager = SessionManager::default();
     let session_id = manager
-        .new_session(workload.setup, workload.seed, app.handle().clone())
+        .new_session(
+            workload.setup,
+            workload.seed,
+            stock_market_game_lib::TauriEventSink::new(app.handle().clone()),
+        )
         .await?;
     let handles = manager.lookup(&session_id).await.ok_or("actor is absent")?;
     let start = Instant::now();

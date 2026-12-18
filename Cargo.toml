@@ -8,6 +8,7 @@ members = [
     "apps/server",
     "apps/desktop/src-tauri",
     "packages/native-store",
+    "packages/native-host",
 ]
 
 [workspace.package]

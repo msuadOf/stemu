@@ -432,8 +432,8 @@ async fn old_lease_ack_and_release_cannot_unlock_same_generation_observer() {
 // 未运行回归：退出错误必须进入关闭收据，不能仅写stderr后伪报成功。
 #[tokio::test]
 async fn delivery_finish_reports_lane_panic() {
-    let app = tauri::test::mock_app();
-    let mut delivery = Delivery::inline_test(app.handle().clone());
+    let sink = crate::MemoryEventSink::new();
+    let mut delivery = Delivery::inline_test(sink);
     delivery
         .retired
         .push(libos::native_async::spawn_io_lane(async {

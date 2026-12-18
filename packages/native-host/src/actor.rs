@@ -33,13 +33,12 @@ use native_store::{
     archive_lane::ArchiveLane, ArchiveSelection, ArchiveWriter, NativeDatabase, StoreError,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Runtime};
 
-use crate::EngineEventPayload;
+use crate::{EngineEventPayload, HostEventSink};
 mod delivery;
 use delivery::{AckRoute, Delivery, Packet};
 mod failure;
-pub(crate) use failure::HostFailure;
+pub use failure::HostFailure;
 #[cfg(all(test, feature = "host-parity"))]
 mod authority_trace_tests;
 #[cfg(test)]
@@ -144,14 +143,14 @@ pub enum CompanyWriteHostError {
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-pub(crate) enum CompanyWriteHostFailure {
+pub enum CompanyWriteHostFailure {
     Command(engine::session::protocol::CompanyWriteFailure),
     Fatal(HostFailure),
     Session { message: String },
 }
 
 impl CompanyWriteHostError {
-    pub(crate) fn public_failure(&self) -> CompanyWriteHostFailure {
+    pub fn public_failure(&self) -> CompanyWriteHostFailure {
         match self {
             Self::Session { message } => CompanyWriteHostFailure::Session {
                 message: message.clone(),
@@ -1030,12 +1029,12 @@ impl SessionManager {
     /// 创建新 session：构造 `GameSession` → 建 mpsc → spawn actor task → 注册。
     ///
     /// 失败显式返回 `SessionError`（构造非法参数），绝不静默吞（铁律二）。
-    /// `app` 传入供 actor `emit` 事件给前端。
-    pub async fn new_session<R: Runtime>(
+    /// `sink` 传入供 actor 投递观察流事件给宿主。
+    pub async fn new_session<S: HostEventSink>(
         &self,
         setup: SessionSetup,
         seed: u64,
-        app: AppHandle<R>,
+        sink: S,
     ) -> Result<String, DesktopSessionInitError> {
         let game = ProtocolSession::new(setup, seed)?;
         let archive = if let Some(database) = self.archive_database.get().cloned() {
@@ -1095,7 +1094,7 @@ impl SessionManager {
             game,
             cmd_rx,
             session_id: session_id.clone(),
-            delivery: Delivery::start(app, session_id.clone(), session_id.clone(), ack_route),
+            delivery: Delivery::start(sink, session_id.clone(), session_id.clone(), ack_route),
             timeline_id: session_id.clone(),
             generation: 1,
             pause_preferences: PausePreferences::default(),
@@ -1135,7 +1134,7 @@ struct StepFailureCapture {
 }
 
 /// actor 独占 `ProtocolSession`；IPC 不在市场执行任务中运行。
-struct SessionActor<R: Runtime> {
+struct SessionActor<S: HostEventSink> {
     shutdown_result: Arc<std::sync::Mutex<Option<Result<(), String>>>>,
     #[cfg(feature = "host-parity")]
     contract_catalog_failure: bool,
@@ -1151,7 +1150,7 @@ struct SessionActor<R: Runtime> {
     cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
     session_id: String,
     /// IPC 独立发送，actor 只向公共观察流交接。
-    delivery: Delivery<R>,
+    delivery: Delivery<S>,
     /// 每次成功读档都会更换；前端据此拒绝晚到的旧时间线 IPC。
     timeline_id: String,
     generation: u64,
@@ -1164,8 +1163,8 @@ struct SessionActor<R: Runtime> {
 
 #[cfg(test)]
 struct ActorHarness {
-    app: tauri::App<tauri::test::MockRuntime>,
-    actor: SessionActor<tauri::test::MockRuntime>,
+    sink: crate::MemoryEventSink,
+    actor: SessionActor<crate::MemoryEventSink>,
     cmd_tx: mpsc::UnboundedSender<SessionCommand>,
     events_rx: Option<mpsc::UnboundedReceiver<String>>,
     failures_rx: Option<mpsc::UnboundedReceiver<String>>,
@@ -1180,7 +1179,7 @@ impl ActorHarness {
         session_id: &str,
         timeline_id: &str,
     ) -> Self {
-        let app = tauri::test::mock_app();
+        let sink = crate::MemoryEventSink::new();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let shutdown_result = Arc::new(std::sync::Mutex::new(None));
         let actor = SessionActor {
@@ -1202,7 +1201,7 @@ impl ActorHarness {
             game,
             cmd_rx,
             session_id: session_id.to_owned(),
-            delivery: Delivery::inline_test(app.handle().clone()),
+            delivery: Delivery::inline_test(sink.clone()),
             timeline_id: timeline_id.to_owned(),
             generation: 1,
             pause_preferences,
@@ -1212,7 +1211,7 @@ impl ActorHarness {
             archive_epoch: 1,
         };
         Self {
-            app,
+            sink,
             actor,
             cmd_tx,
             events_rx: None,
@@ -1231,7 +1230,7 @@ impl ActorHarness {
 
     fn subscribe_failures(&mut self) -> &mut mpsc::UnboundedReceiver<String> {
         if self.failures_rx.is_none() {
-            self.failures_rx = Some(self.subscribe("engine-failure"));
+            self.failures_rx = Some(self.subscribe(crate::ENGINE_FAILURE_NAME));
         }
         self.failures_rx
             .as_mut()
@@ -1239,17 +1238,15 @@ impl ActorHarness {
     }
 
     fn subscribe(&self, event_name: &str) -> mpsc::UnboundedReceiver<String> {
-        use tauri::Listener;
-
         let (sender, receiver) = mpsc::unbounded_channel();
-        self.app.listen(event_name, move |event| {
-            sender.send(event.payload().to_owned()).unwrap();
+        self.sink.listen(event_name, move |payload| {
+            sender.send(payload).unwrap();
         });
         receiver
     }
 }
 
-impl<R: Runtime> SessionActor<R> {
+impl<S: HostEventSink> SessionActor<S> {
     fn step_game(&mut self) -> Result<TickFrame, engine::session::StepFatal> {
         #[cfg(test)]
         let capture = if let Some((remaining, error, capture)) = &mut self.injected_step_failure {
@@ -2051,7 +2048,7 @@ impl<R: Runtime> SessionActor<R> {
     }
 }
 
-impl<R: Runtime> DrivePort for SessionActor<R> {
+impl<S: HostEventSink> DrivePort for SessionActor<S> {
     type Error = Box<HostFailure>;
 
     fn session(&self) -> &ProtocolSession {
@@ -2158,7 +2155,7 @@ fn compact_fastest_events(
         .collect()
 }
 
-impl<R: Runtime> AuthorityPort for SessionActor<R> {
+impl<S: HostEventSink> AuthorityPort for SessionActor<S> {
     fn authority(&mut self) -> &mut DesktopPacing {
         &mut self.pacing
     }
@@ -2268,17 +2265,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn desktop_committed_day_is_durable_without_frontend_observation() {
-        let app = tauri::test::mock_app();
+        let sink = crate::MemoryEventSink::new();
         let database = native_store::NativeDatabase::open_in_memory().unwrap();
         let manager = SessionManager::default();
         manager.initialize_archive(database.clone()).unwrap();
         let mut setup = diagnostic_setup();
         let day = engine::CivilDate::from_iso("2030-01-02").unwrap();
         setup.start_date = day;
-        let id = manager
-            .new_session(setup, 7, app.handle().clone())
-            .await
-            .unwrap();
+        let id = manager.new_session(setup, 7, sink.clone()).await.unwrap();
         let desktop = manager.lookup(&id).await.unwrap();
         desktop
             .set_pause_preferences(engine::session::protocol::PausePreferences {
@@ -2325,12 +2319,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn desktop_storage_read_does_not_hold_authority() {
-        let app = tauri::test::mock_app();
+        let sink = crate::MemoryEventSink::new();
         let database = native_store::NativeDatabase::open_in_memory().unwrap();
         let manager = SessionManager::default();
         manager.initialize_archive(database.clone()).unwrap();
         let id = manager
-            .new_session(diagnostic_setup(), 7, app.handle().clone())
+            .new_session(diagnostic_setup(), 7, sink.clone())
             .await
             .unwrap();
         let desktop = manager.lookup(&id).await.unwrap();
@@ -2367,10 +2361,10 @@ mod tests {
 
     #[tokio::test]
     async fn diagnostics_reject_stale_generation_without_private_records() {
-        let app = tauri::test::mock_app();
+        let sink = crate::MemoryEventSink::new();
         let manager = SessionManager::default();
         let session_id = manager
-            .new_session(diagnostic_setup(), 7, app.handle().clone())
+            .new_session(diagnostic_setup(), 7, sink.clone())
             .await
             .unwrap();
         let handles = manager.lookup(&session_id).await.unwrap();
@@ -2382,10 +2376,10 @@ mod tests {
 
     #[tokio::test]
     async fn initial_allocation_queries_actual_npc_holdings_before_start() {
-        let app = tauri::test::mock_app();
+        let sink = crate::MemoryEventSink::new();
         let manager = SessionManager::default();
         let session_id = manager
-            .new_session(diagnostic_setup(), 7, app.handle().clone())
+            .new_session(diagnostic_setup(), 7, sink.clone())
             .await
             .unwrap();
         let handles = manager.lookup(&session_id).await.unwrap();
@@ -2406,10 +2400,10 @@ mod tests {
     #[tokio::test]
     #[cfg(not(feature = "simulation-diagnostics"))]
     async fn release_diagnostics_returns_unsupported_without_records() {
-        let app = tauri::test::mock_app();
+        let sink = crate::MemoryEventSink::new();
         let manager = SessionManager::default();
         let session_id = manager
-            .new_session(diagnostic_setup(), 7, app.handle().clone())
+            .new_session(diagnostic_setup(), 7, sink.clone())
             .await
             .unwrap();
         let handles = manager.lookup(&session_id).await.unwrap();
@@ -2429,10 +2423,10 @@ mod tests {
     #[tokio::test]
     #[cfg(feature = "simulation-diagnostics")]
     async fn feature_diagnostics_returns_supported_records_for_current_generation() {
-        let app = tauri::test::mock_app();
+        let sink = crate::MemoryEventSink::new();
         let manager = SessionManager::default();
         let session_id = manager
-            .new_session(diagnostic_setup(), 7, app.handle().clone())
+            .new_session(diagnostic_setup(), 7, sink.clone())
             .await
             .unwrap();
         let handles = manager.lookup(&session_id).await.unwrap();

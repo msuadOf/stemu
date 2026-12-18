@@ -96,7 +96,7 @@ fn parse_checkpoint(value: Value) -> Result<CheckpointKey, String> {
 fn key_json(key: CheckpointKey) -> Value {
     json!({"generation":key.generation.to_string(),"writerEpoch":key.writer_epoch.to_string(),"tick":key.tick.to_string(),"seq":key.seq.to_string(),"day":key.day,"settledDate":key.settled_date.to_iso()})
 }
-impl<R: Runtime> SessionActor<R> {
+impl<S: HostEventSink> SessionActor<S> {
     fn contract_tick(&mut self) -> Result<(), String> {
         let outcome = authority::manual_tick(self);
         if let Some(failure) = outcome.failure {

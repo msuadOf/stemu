@@ -7,7 +7,7 @@ use engine::accounting::{
 };
 use engine::session::protocol::ReplayGuard;
 use engine::session::CompanyReportCorrection;
-include!("../../../../../packages/engine/test-support/simple_company.rs");
+include!("../../../engine/test-support/simple_company.rs");
 
 fn correction_game(start: &str) -> (ProtocolSession, CompanyReportCorrection) {
     let mut setup = super::tests::diagnostic_setup();
@@ -82,18 +82,17 @@ fn correction_harness(game: ProtocolSession) -> ActorHarness {
 }
 
 fn ordered_actor_events(harness: &ActorHarness) -> mpsc::UnboundedReceiver<&'static str> {
-    use tauri::Listener;
     let (sender, receiver) = mpsc::unbounded_channel();
-    for event_name in [crate::ENGINE_EVENT_NAME, "engine-failure"] {
+    for event_name in [crate::ENGINE_EVENT_NAME, crate::ENGINE_FAILURE_NAME] {
         let sender = sender.clone();
-        harness.app.listen(event_name, move |_| {
+        harness.sink.listen(event_name, move |_| {
             sender.send(event_name).unwrap();
         });
     }
     receiver
 }
 
-fn assert_ingress_open_without_receiving_input<R: Runtime>(actor: &mut SessionActor<R>) {
+fn assert_ingress_open_without_receiving_input<S: HostEventSink>(actor: &mut SessionActor<S>) {
     // 未知账户在开放检查后、分配 receipt 前拒绝，探测不会增加待处理玩家请求。
     assert!(matches!(
         actor.game.shared_ingress().enqueue_player_intent(

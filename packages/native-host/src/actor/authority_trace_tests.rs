@@ -48,7 +48,7 @@ impl DesktopTrace {
         harness.actor.archive = Some((writer, database.clone()));
         let ack = AckRoute::default();
         harness.actor.delivery = Delivery::start(
-            harness.app.handle().clone(),
+            harness.sink.clone(),
             "authority-contract".into(),
             "authority-contract".into(),
             ack.clone(),
@@ -212,11 +212,10 @@ impl ContractPort for DesktopTrace {
             "manual" => self.step().await?,
             "without-observer" => self.finish_day_durable().await?,
             "slow-observer" => {
-                use tauri::Listener;
-                for name in [crate::ENGINE_EVENT_NAME, "engine-failure"] {
+                for name in [crate::ENGINE_EVENT_NAME, crate::ENGINE_FAILURE_NAME] {
                     let wire = Arc::clone(&self.wire);
-                    self.harness.app.listen(name, move |event| {
-                        wire.lock().unwrap().push(json!({"event": name, "payload": serde_json::from_str::<Value>(event.payload()).unwrap()}));
+                    self.harness.sink.listen(name, move |payload| {
+                        wire.lock().unwrap().push(json!({"event": name, "payload": serde_json::from_str::<Value>(&payload).unwrap()}));
                     });
                 }
                 self.harness.subscribe_engine_events();
@@ -256,9 +255,10 @@ impl ContractPort for DesktopTrace {
                     .map_err(|error| error.to_string())?;
                 ready.await.map_err(|error| error.to_string())?;
                 for _ in 0..MAX_PENDING_CHECKPOINTS {
-                    let _ = lane
-                        .try_execute(|| Ok(()))
-                        .map_err(|error| error.to_string())?;
+                    drop(
+                        lane.try_execute(|| Ok(()))
+                            .map_err(|error| error.to_string())?,
+                    );
                 }
                 let failed = self.civil().await;
                 release.send(()).map_err(|error| error.to_string())?;

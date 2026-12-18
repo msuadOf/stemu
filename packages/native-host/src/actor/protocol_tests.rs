@@ -1,6 +1,6 @@
 use super::*;
 use engine::session::protocol::ReplayGuard;
-include!("../../../../../packages/engine/test-support/simple_company.rs");
+include!("../../../engine/test-support/simple_company.rs");
 
 #[tokio::test]
 async fn company_read_command_preserves_actual_nonempty_data_and_local_owner() {
