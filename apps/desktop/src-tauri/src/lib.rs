@@ -12,7 +12,10 @@
 //! 防御式（铁律二）：所有失败显式返回 `Result<_, String>`，绝不静默吞错。
 //! Tauri command 的 `Err(String)` 会被前端 `invoke` 的 Promise reject 接住 → 显式展示。
 
-pub mod actor;
+pub use native_host::{
+    actor, map_send_error, EngineEventPayload, GapNotice, HostEventSink, ObservedFailure,
+    ObservedUpdate, ENGINE_EVENT_NAME, ENGINE_FAILURE_NAME,
+};
 
 use std::sync::Arc;
 
@@ -25,22 +28,51 @@ use engine::{
     AccountId, Intent, NpcDecisionDiagnostics, SaveSlot, SessionError, SessionSetup, Snapshot,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
-/// 前端监听的事件名（`@tauri-apps/api/event` 的 `listen("engine-event", ...)`）。
-pub const ENGINE_EVENT_NAME: &str = "engine-event";
+/// Tauri 桌面壳事件输出适配器：将 `native-host` 观察流原样通过 Tauri IPC 发射给 WebView。
+pub struct TauriEventSink<R: Runtime> {
+    app: AppHandle<R>,
+}
 
-/// emit 给前端的 payload：一次 step 产出的全部 Event（数组，保留 seq 顺序）。
-///
-/// `Event` 自身 `serde::Serialize`（外部标签），序列化形态与 web-wasm / server 完全一致，
-/// 前端 `types/engine.ts` 的 `EngineEvent` 直接复用，无需二次适配。
-#[derive(Debug, Clone, Serialize)]
-pub struct EngineEventPayload {
-    /// 会话 ID（前端可据此区分，当前单会话恒为 create_session 返回值）。
-    pub session_id: String,
-    /// 成功读档后更换；用于丢弃另一条 IPC 路径上晚到的旧时间线事件。
-    pub timeline_id: String,
-    pub update: engine::session::protocol::EngineUpdate,
+impl<R: Runtime> Clone for TauriEventSink<R> {
+    fn clone(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+        }
+    }
+}
+
+impl<R: Runtime> TauriEventSink<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
+        Self { app }
+    }
+}
+
+impl<R: Runtime> HostEventSink for TauriEventSink<R> {
+    fn emit_observed_update(&self, event: ObservedUpdate) -> Result<(), String> {
+        self.app
+            .emit(ENGINE_EVENT_NAME, event)
+            .map_err(|error| error.to_string())
+    }
+
+    fn emit_raw_update(&self, event: EngineEventPayload) -> Result<(), String> {
+        self.app
+            .emit(ENGINE_EVENT_NAME, event)
+            .map_err(|error| error.to_string())
+    }
+
+    fn emit_failure(&self, event: ObservedFailure) -> Result<(), String> {
+        self.app
+            .emit(ENGINE_FAILURE_NAME, event)
+            .map_err(|error| error.to_string())
+    }
+
+    fn emit_gap(&self, event: GapNotice) -> Result<(), String> {
+        self.app
+            .emit(ENGINE_EVENT_NAME, event)
+            .map_err(|error| error.to_string())
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -119,7 +151,7 @@ async fn create_session<R: Runtime>(
         .map_err(|error| format!("随机种子必须是 0..=u64::MAX 的十进制整数：{error}"))?;
     let manager = state.manager.clone();
     let session_id = manager
-        .new_session(setup, seed, app)
+        .new_session(setup, seed, TauriEventSink::new(app))
         .await
         .map_err(|error| match error {
             actor::DesktopSessionInitError::Session(source) => map_session_error(source),
@@ -785,18 +817,6 @@ fn map_session_error(e: SessionError) -> String {
 }
 
 /// `SendCommandError` → 前端可读字符串。
-fn map_send_error(e: SendCommandError) -> String {
-    format!("会话指令失败：{e}")
-}
-
-/// `From<SendCommandError> for String`：让 Tauri command 内 `?` 能直接把命令投递失败
-/// 转成前端可见字符串（复用 `map_send_error` 文案），无需在每个 call-site 写 `.map_err`。
-impl From<SendCommandError> for String {
-    fn from(e: SendCommandError) -> Self {
-        map_send_error(e)
-    }
-}
-
 /// 进程级共享状态：会话注册表（Tauri `.manage` 注入）。
 #[derive(Default)]
 pub struct DesktopState {

@@ -1,23 +1,11 @@
 use super::{delivery::Packet, SessionActor};
+use crate::{EngineFailurePayload, HostEventSink};
 use engine::session::StepFatal;
-use serde::Serialize;
-use tauri::Runtime;
 
 #[cfg(test)]
 pub(super) use engine::session::authority::failure_description;
 pub(super) use engine::session::authority::save_error_message;
-pub(crate) use engine::session::authority::HostFailure;
-
-#[derive(Clone, Serialize)]
-pub(super) struct EngineFailurePayload {
-    session_id: String,
-    timeline_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) publication_ordinal: Option<String>,
-    #[serde(flatten)]
-    failure: HostFailure,
-    events: [engine::Event; 0],
-}
+pub use engine::session::authority::HostFailure;
 
 impl EngineFailurePayload {
     pub(super) fn note_missing_publications(&mut self, from: u64, through: u64) {
@@ -44,7 +32,7 @@ impl EngineFailurePayload {
     }
 }
 
-impl<R: Runtime> SessionActor<R> {
+impl<S: HostEventSink> SessionActor<S> {
     pub(super) fn stop_after_step_failure(&mut self, error: StepFatal) {
         self.stop_after_host_failure(HostFailure::step(error));
     }

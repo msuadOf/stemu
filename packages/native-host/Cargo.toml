@@ -1,0 +1,27 @@
+[package]
+name = "native-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+name = "native_host"
+crate-type = ["rlib"]
+
+[dependencies]
+# 纯 Rust 原生宿主：直连 engine / libos / native-store，不依赖 Tauri 或任何 WebView。
+engine = { path = "../engine" }
+libos = { path = "../libos", features = ["native-async"] }
+native-store = { path = "../native-store" }
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { version = "1", features = ["v4"] }
+
+[features]
+default = []
+simulation-diagnostics = ["engine/simulation-diagnostics"]
+host-parity = ["engine/verification-harness"]

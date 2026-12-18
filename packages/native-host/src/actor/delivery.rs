@@ -1,10 +1,11 @@
-//! Tauri IPC 只是公共观察流的传输出口；市场 actor 不在这里编码或发送。
-use super::failure::EngineFailurePayload;
-use crate::{EngineEventPayload, ENGINE_EVENT_NAME};
+//! 原生观察流传输出口；市场 actor 不在这里编码或发送。
+use crate::{
+    EngineEventPayload, EngineFailurePayload, GapCursor, GapNotice, HostEventSink, ObservedFailure,
+    ObservedUpdate,
+};
 use engine::session::publication::lifecycle::{ObserverLease, ObserverLifecycle, TerminalDelivery};
 use engine::session::publication::{self, Observer, Producer, PumpRead, Read};
 use libos::{native_async, wake_epoch::WakeEpoch};
-use serde::Serialize;
 use std::{
     num::NonZeroUsize,
     sync::{
@@ -12,7 +13,6 @@ use std::{
         Arc, OnceLock, RwLock,
     },
 };
-use tauri::{AppHandle, Emitter, Runtime};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -28,27 +28,6 @@ pub(super) enum Packet {
 struct Terminal {
     after: u64,
     failure: EngineFailurePayload,
-}
-
-#[derive(Clone, Serialize)]
-struct GapNotice<'a> {
-    session_id: &'a str,
-    timeline_id: &'a str,
-    gap: GapCursor,
-    observer_lease: String,
-}
-
-#[derive(Clone, Serialize)]
-struct GapCursor {
-    through: String,
-}
-
-#[derive(Clone, Serialize)]
-struct ObservedUpdate {
-    observer_lease: String,
-    #[serde(flatten)]
-    payload: EngineEventPayload,
-    publication_ordinal: String,
 }
 
 struct ResumeRequest {
@@ -362,46 +341,33 @@ where
     *final_evidence.lock().expect("观察终态锁已中毒") = Some(lifecycle.snapshot());
 }
 
-fn emit<R: Runtime>(
-    app: &AppHandle<R>,
+fn emit<S: HostEventSink>(
+    sink: &S,
     packet: Packet,
     ordinal: Option<u64>,
     lease: Option<u64>,
-) -> tauri::Result<()> {
+) -> Result<(), String> {
     match packet {
         Packet::Update(payload) => match ordinal {
-            Some(ordinal) => app.emit(
-                ENGINE_EVENT_NAME,
-                ObservedUpdate {
-                    observer_lease: lease.expect("有序投递必须有 lease").to_string(),
-                    payload,
-                    publication_ordinal: ordinal.to_string(),
-                },
-            ),
-            None => app.emit(ENGINE_EVENT_NAME, payload),
+            Some(ordinal) => sink.emit_observed_update(ObservedUpdate {
+                observer_lease: lease.expect("有序投递必须有 lease").to_string(),
+                payload,
+                publication_ordinal: ordinal.to_string(),
+            }),
+            None => sink.emit_raw_update(payload),
         },
         Packet::Failure(mut payload) => {
             payload.publication_ordinal = ordinal.map(|ordinal| ordinal.to_string());
-            #[derive(Clone, Serialize)]
-            struct ObservedFailure {
-                #[serde(flatten)]
-                payload: EngineFailurePayload,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                observer_lease: Option<String>,
-            }
-            app.emit(
-                "engine-failure",
-                ObservedFailure {
-                    payload: *payload,
-                    observer_lease: lease.map(|value| value.to_string()),
-                },
-            )
+            sink.emit_failure(ObservedFailure {
+                payload: *payload,
+                observer_lease: lease.map(|value| value.to_string()),
+            })
         }
     }
 }
 
-pub(super) struct Delivery<R: Runtime> {
-    app: AppHandle<R>,
+pub(super) struct Delivery<S: HostEventSink> {
+    sink: S,
     producer: Option<Producer<Packet>>,
     terminal: Option<Arc<OnceLock<Terminal>>>,
     lane: Option<JoinHandle<()>>,
@@ -414,15 +380,15 @@ pub(super) struct Delivery<R: Runtime> {
     inline_test: bool,
 }
 
-impl<R: Runtime> Delivery<R> {
+impl<S: HostEventSink> Delivery<S> {
     pub(super) fn start(
-        app: AppHandle<R>,
+        sink: S,
         session_id: String,
         timeline_id: String,
         ack_route: AckRoute,
     ) -> Self {
         let mut delivery = Self {
-            app,
+            sink,
             producer: None,
             terminal: None,
             lane: None,
@@ -439,9 +405,9 @@ impl<R: Runtime> Delivery<R> {
     }
 
     #[cfg(test)]
-    pub(super) fn inline_test(app: AppHandle<R>) -> Self {
+    pub(super) fn inline_test(sink: S) -> Self {
         Self {
-            app,
+            sink,
             producer: None,
             terminal: None,
             lane: None,
@@ -460,7 +426,7 @@ impl<R: Runtime> Delivery<R> {
             return;
         }
         self.close();
-        // 旧 epoch 的 IPC 结果仍携带旧 timeline_id；前端拒绝晚到的结果。
+        // 旧 epoch 的结果仍携带旧 timeline_id；前端据此拒绝晚到的结果。
         // 不等旧发送者退出，避免它把恢复或推进拖住。
         if let Some(old) = self.lane.take() {
             self.retired.retain(|lane| !lane.is_finished());
@@ -470,7 +436,7 @@ impl<R: Runtime> Delivery<R> {
         let signal = Arc::clone(observer.signal());
         let terminal = Arc::new(OnceLock::new());
         self.terminal = Some(Arc::clone(&terminal));
-        let app = self.app.clone();
+        let sink = self.sink.clone();
         let (resume, requests) = mpsc::channel(CONTROL_CAPACITY);
         self.final_evidence = Arc::new(std::sync::Mutex::new(None));
         let lease_counter = Arc::new(AtomicU64::new(1));
@@ -486,25 +452,22 @@ impl<R: Runtime> Delivery<R> {
             move |action, lease| {
                 let result = match action {
                     DeliveryAction::Item { ordinal, value } => {
-                        emit(&app, value, Some(ordinal), Some(lease))
+                        emit(&sink, value, Some(ordinal), Some(lease))
                     }
                     DeliveryAction::Terminal(failure) => {
-                        emit(&app, Packet::Failure(failure), None, Some(lease))
+                        emit(&sink, Packet::Failure(failure), None, Some(lease))
                     }
-                    DeliveryAction::Gap(through) => app.emit(
-                        ENGINE_EVENT_NAME,
-                        GapNotice {
-                            observer_lease: lease.to_string(),
-                            session_id: &session_id,
-                            timeline_id: &timeline_id,
-                            gap: GapCursor {
-                                through: through.to_string(),
-                            },
+                    DeliveryAction::Gap(through) => sink.emit_gap(GapNotice {
+                        observer_lease: lease.to_string(),
+                        session_id: session_id.clone(),
+                        timeline_id: timeline_id.clone(),
+                        gap: GapCursor {
+                            through: through.to_string(),
                         },
-                    ),
+                    }),
                 };
                 if let Err(error) = result {
-                    eprintln!("[session {session_id}] Tauri 观察通道发送失败：{error}");
+                    eprintln!("[session {session_id}] 原生观察通道发送失败：{error}");
                     return false;
                 }
                 true
@@ -525,7 +488,7 @@ impl<R: Runtime> Delivery<R> {
     pub(super) fn stage(&mut self, packet: Packet) {
         #[cfg(test)]
         if self.inline_test {
-            emit(&self.app, packet, None, None).expect("测试用 inline sink 必须成功");
+            emit(&self.sink, packet, None, None).expect("测试用 inline sink 必须成功");
             return;
         }
         // 满载由公共观察流登记和通知。市场不能等待前端读取或确认。
@@ -540,7 +503,7 @@ impl<R: Runtime> Delivery<R> {
     pub(super) fn stage_terminal(&self, failure: EngineFailurePayload) {
         #[cfg(test)]
         if self.inline_test {
-            emit(&self.app, Packet::Failure(Box::new(failure)), None, None)
+            emit(&self.sink, Packet::Failure(Box::new(failure)), None, None)
                 .expect("测试用 inline sink 必须成功");
             return;
         }
@@ -665,7 +628,7 @@ impl<R: Runtime> Delivery<R> {
     }
 }
 
-impl<R: Runtime> Drop for Delivery<R> {
+impl<S: HostEventSink> Drop for Delivery<S> {
     fn drop(&mut self) {
         self.close();
     }
