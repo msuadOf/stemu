@@ -961,13 +961,17 @@ impl GameSession {
                     let mut stab_reserved_sell: u32 = 0;
                     let mut stab_reserved_buy_cents: i128 = 0;
                     let mut stab_resting_buys: Vec<(u64, Money)> = Vec::new();
+                    let mut stab_resting_sells: Vec<(u64, Money)> = Vec::new();
                     if let Some(mirror) = self.state.desk_book_mirror.get(&etf_id) {
                         for &(owner, side, price, qty, serial, _, _) in &mirror.orders {
                             if owner != stab_id {
                                 continue;
                             }
                             match side {
-                                Side::Sell => stab_reserved_sell = stab_reserved_sell.saturating_add(qty),
+                                Side::Sell => {
+                                    stab_resting_sells.push((serial, price));
+                                    stab_reserved_sell = stab_reserved_sell.saturating_add(qty);
+                                }
                                 Side::Buy => {
                                     stab_resting_buys.push((serial, price));
                                     stab_reserved_buy_cents +=
@@ -1036,19 +1040,34 @@ impl GameSession {
                         };
                         let decision = evaluate_stabilization_step(&stab_cfg, stab_state, obs);
                         if let Some(action) = decision.action {
-                            if matches!(phase, TradingPhase::Continuous) && action.side == Side::Buy
-                            {
-                                for &(serial, price) in &stab_resting_buys {
-                                    if price.cents() < action.price.cents() {
-                                        out.push(ReceiptBearingIntent {
-                                            owner: stab_id,
-                                            intent: Intent::Cancel {
-                                                code: etf_id,
-                                                id: OrderId(serial),
-                                            },
-                                            account_ordinal: 0,
-                                            stock_ordinal: 0,
-                                        });
+                            if matches!(phase, TradingPhase::Continuous) {
+                                if action.side == Side::Buy {
+                                    for &(serial, price) in &stab_resting_buys {
+                                        if price.cents() < action.price.cents() {
+                                            out.push(ReceiptBearingIntent {
+                                                owner: stab_id,
+                                                intent: Intent::Cancel {
+                                                    code: etf_id,
+                                                    id: OrderId(serial),
+                                                },
+                                                account_ordinal: 0,
+                                                stock_ordinal: 0,
+                                            });
+                                        }
+                                    }
+                                } else {
+                                    for &(serial, price) in &stab_resting_sells {
+                                        if price.cents() > action.price.cents() {
+                                            out.push(ReceiptBearingIntent {
+                                                owner: stab_id,
+                                                intent: Intent::Cancel {
+                                                    code: etf_id,
+                                                    id: OrderId(serial),
+                                                },
+                                                account_ordinal: 0,
+                                                stock_ordinal: 0,
+                                            });
+                                        }
                                     }
                                 }
                             }
