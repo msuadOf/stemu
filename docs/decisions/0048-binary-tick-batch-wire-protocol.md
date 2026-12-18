@@ -39,9 +39,9 @@
 - `Vec<T>` / `BTreeMap<StockId, V>`：`u32` 元素计数后顺序排列；`BTreeMap` 按 `StockId` 升序编码，解码端显式校验键不重复。
 - 枚举类型（`TradingPhase`、`AuctionPointKind`、`EntityTag`、`EventSource`）：显式固定 `u8` tag，拒绝未知 tag。
 
-### 3. 零外部依赖与分阶段接入
-- **Rust 端**：在 `packages/engine/src/session/protocol/binary.rs` 使用纯标准库实现编码与解码，不引入 `postcard` 等第三方二进制库（避免 JS 侧缺少官方同步解码器及额外依赖维护）。
-- **TS 端**：在 `apps/web/src/host/protocol/binary.ts` 使用原生 `DataView` 实现解码器，产出与 JSON 路径完全一致的 `WireTickTimeseriesPayload` / `MarketSnap` 结构。
+### 3. 零外部依赖、逻辑解耦与物理就近聚合
+- **Rust 统一协议目录（`packages/engine/src/session/protocol/`）**：二进制编解码模块 `binary.rs` 与协议数据结构 `protocol.rs` 就近聚合同目录，逻辑上与引擎撮合核心彻底解耦（撮合与模拟核心零引用 `binary.rs`），供 `apps/web-wasm`、`apps/server` 及未来桌面传输适配器共享同一份编码实现，不引入 `postcard` 等第三方二进制库。
+- **TS 统一协议目录（`apps/web/src/host/protocol/`）**：二进制解码器 `binary.ts` 与统一入口 `parse.ts`、数据结构 `stock-identity.ts` 就近聚合，开发者查阅传输形态与解析后结构无需跨包跳转。
 - **分阶段落地**：
   1. **阶段 1（本 ADR 首批）**：落地 Rust 编解码器、TS `DataView` 解码器、Rust↔TS 跨端二进制 Golden 字节对拍测试与性能/体积基准，确保与既有 JSON 路径 100% 语义等价。
   2. **阶段 2**：WASM `market_publisher_take` 支持通过 Transferable `ArrayBuffer` 零拷贝投递二进制载荷；Server WebSocket 与 Tauri 2 IPC 通过显式版本协商（如 `observer_protocol = 3`）启用二进制帧。

@@ -14,6 +14,7 @@ export function remoteWsUrl(baseUrl: string, sessionId: string, delivery: Delive
   url.searchParams.set("delivery", delivery);
   url.searchParams.set("observer_fencing", "true");
   url.searchParams.set("observer_protocol", "2");
+  url.searchParams.set("binary_ticks", "true");
   return url.toString();
 }
 

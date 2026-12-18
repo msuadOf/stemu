@@ -869,6 +869,9 @@ pub struct WsQuery {
     pub observer_fencing: bool,
     #[serde(default)]
     pub observer_protocol: u8,
+    /// 显式协商 ADR-0048 二进制 TickBatch 帧（SMG1 v1 `Message::Binary`）。
+    #[serde(default)]
+    pub binary_ticks: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -2215,6 +2218,7 @@ pub async fn ws_handler(
             q.delivery,
             q.observer_fencing,
             q.observer_protocol == 2,
+            q.binary_ticks,
         )
     })
 }
@@ -2337,6 +2341,7 @@ mod heartbeat_tests {
 /// WebSocket 只驱动已注册的共享观察端，不缓存另一份行情队列。
 struct WsPublisherConnection {
     observer_protocol_v2: bool,
+    binary_ticks: bool,
     terminal: std::sync::Arc<std::sync::OnceLock<crate::actor::ObserverTerminal>>,
     terminal_delivery: engine::session::publication::lifecycle::TerminalDelivery,
     lifecycle: engine::session::publication::lifecycle::ObserverLifecycle,
@@ -2388,6 +2393,7 @@ impl WsPublisherConnection {
         lifecycle.release(lease);
         let connection = Self {
             observer_protocol_v2: false,
+            binary_ticks: false,
             terminal,
             terminal_delivery: Default::default(),
             lifecycle,
@@ -2410,6 +2416,7 @@ impl WsPublisherConnection {
     /// 换观察流保留租约计数，使同代旧 socket 完成回执不能归入新流。
     fn continue_lease_from(&mut self, previous: &mut Self) {
         self.observer_protocol_v2 = previous.observer_protocol_v2;
+        self.binary_ticks = previous.binary_ticks;
         self.lifecycle = std::mem::take(&mut previous.lifecycle);
         let lease = self.lifecycle.hold(self.timeline_generation);
         assert!(self.lifecycle.fence(lease, 0));
@@ -2565,6 +2572,7 @@ impl WsPublisherConnection {
                     sender,
                     &update,
                     self.observer_protocol_v2.then_some((lease.lease, ordinal)),
+                    self.binary_ticks,
                 )
                 .await
                 {
@@ -2698,6 +2706,7 @@ fn observer_cut_requires_current_accepted_ticket_before_release() {
 }
 
 /// WS 本身由独立 I/O 任务执行；市场推进从不等待此 socket。
+#[allow(clippy::too_many_arguments)]
 async fn run_ws(
     socket: axum::extract::ws::WebSocket,
     handles: Arc<crate::actor::SessionHandles>,
@@ -2705,6 +2714,7 @@ async fn run_ws(
     delivery: DeliveryMode,
     advertising_observer_fence: bool,
     observer_protocol_v2: bool,
+    binary_ticks: bool,
 ) {
     let (deadline_sender, mut deadline_receiver) = tokio::sync::watch::channel(None);
     let connection = run_ws_connection(
@@ -2714,6 +2724,7 @@ async fn run_ws(
         delivery,
         advertising_observer_fence,
         observer_protocol_v2,
+        binary_ticks,
         deadline_sender,
     );
     supervise_ws_connection(connection, &mut deadline_receiver).await;
@@ -2748,6 +2759,7 @@ async fn supervise_ws_connection(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_ws_connection(
     socket: axum::extract::ws::WebSocket,
     handles: Arc<crate::actor::SessionHandles>,
@@ -2755,6 +2767,7 @@ async fn run_ws_connection(
     delivery: DeliveryMode,
     advertising_observer_fence: bool,
     observer_protocol_v2: bool,
+    binary_ticks: bool,
     deadline_sender: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
 ) {
     let (mut sender, mut receiver) = socket.split();
@@ -2763,6 +2776,7 @@ async fn run_ws_connection(
         Ok(attachment) => {
             let (mut connection, baseline) = WsPublisherConnection::attach(delivery, attachment);
             connection.observer_protocol_v2 = observer_protocol_v2;
+            connection.binary_ticks = binary_ticks;
             let failed = baseline.failure.is_some();
             if !send_negotiated_baseline(
                 &mut sender,
@@ -2992,7 +3006,44 @@ async fn send_publisher_frame(
     sender: &mut WsSender,
     frame: &PublisherFrame,
     identity: Option<(u64, u64)>,
+    binary_ticks: bool,
 ) -> bool {
+    if binary_ticks && frame.failure.is_none() {
+        if let Some(engine::session::protocol::EngineUpdate::TickBatch(batch)) = &frame.update {
+            let mut body = serde_json::json!({
+                "timeline_generation": frame.timeline_generation,
+                "civil_date": frame.civil_date,
+                "public_revision": frame.public_revision,
+                "update": {
+                    "TickBatch": engine::session::protocol::binary::TickBatchSkeleton(batch),
+                },
+            });
+            if let Some((lease, ordinal)) = identity {
+                body["observer_lease"] = lease.to_string().into();
+                body["publication_ordinal"] = ordinal.to_string().into();
+            }
+            let meta_bytes = match serde_json::to_vec(&serde_json::json!({ "PublisherFrame": body })) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    error!(%error, "二进制发布帧元数据编码失败");
+                    return false;
+                }
+            };
+            let binary =
+                match engine::session::protocol::binary::encode_tick_batch_envelope(&meta_bytes, batch)
+                {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    error!(%error, "二进制发布帧 SMG1 编码失败");
+                    return false;
+                }
+            };
+            return sender
+                .send(axum::extract::ws::Message::Binary(binary))
+                .await
+                .is_ok();
+        }
+    }
     if let Some((lease, ordinal)) = identity {
         let mut value = match serde_json::to_value(frame) {
             Ok(value) => value,
@@ -3307,6 +3358,7 @@ mod publisher_connection_tests {
         let (_, observer) = channel(NonZeroUsize::MIN);
         WsPublisherConnection {
             observer_protocol_v2: false,
+            binary_ticks: false,
             terminal: Default::default(),
             terminal_delivery: Default::default(),
             lifecycle: engine::session::publication::lifecycle::ObserverLifecycle::default(),
