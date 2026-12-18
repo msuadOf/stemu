@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { createEngineSupervisor, allocateFacadeWorkerId, FacadeSpawnError } from "./engine-supervisor.ts";
+import { createEngineSupervisor, allocateFacadeWorkerId, FacadeSpawnError, resolvePoolAdapterUrl } from "./engine-supervisor.ts";
 import { BUMP, CAPACITY, GEN_BITS, FREE_HEAD, FREE_HEAD_EMPTY, FREE_LEN, HEADER_WORDS, SLOT_STRIDE, JOIN_STRIDE, SLOT_JOIN_INDEX, SLOT_ANSWER_B, H1_LOCK, AnswerField, SlotState, JoinState, encodeW, encodeJoin, slotWordOffset, slotFieldOffset, joinWordOffset } from "./facade-slot-protocol.ts";
 import type { HostFailure } from "./host-update.ts";
 import { parseHostFailure } from "./protocol-failure.ts";
@@ -801,4 +801,37 @@ test("宿主保留已知 last_committed_tick 和原始故障上下文", { timeou
   const context = { last_committed_tick: 0, phase: "startup" };
   f.supervisor.discard({ code: "TEST", message: "启动失败", where: "fixture", context });
   assert.deepEqual(f.fatal.map(failure => failure.context), [context]);
+});
+
+test("相对 base=./ 且 Worker 位于子路径 assets/ 下时，不再拼出双层 assets/assets/", { timeout: 10000 }, () => {
+  assert.equal(
+    resolvePoolAdapterUrl("./", "https://gh.02f.cc/stemu/assets/engine-control-worker-B1ViqRa9.js", false),
+    "https://gh.02f.cc/stemu/assets/libos-pool.mjs",
+  );
+  assert.equal(
+    resolvePoolAdapterUrl("./", "https://gh.02f.cc/stemu/assets/engine-control-worker-B1ViqRa9.js", true),
+    "https://gh.02f.cc/stemu/assets/libos-pool-diagnostics.mjs",
+  );
+});
+
+test("Vite 在 Worker 中将 BASE_URL 展开为绝对 assets/ 地址时，不重复拼接 assets/", { timeout: 10000 }, () => {
+  assert.equal(
+    resolvePoolAdapterUrl("https://gh.02f.cc/stemu/assets/", "https://gh.02f.cc/stemu/assets/engine-control-worker-B1ViqRa9.js", false),
+    "https://gh.02f.cc/stemu/assets/libos-pool.mjs",
+  );
+});
+
+test("根路径开发服务与固定子路径均正确指向 assets/libos-pool.mjs", { timeout: 10000 }, () => {
+  assert.equal(
+    resolvePoolAdapterUrl("/", "http://localhost:5173/src/host/engine-supervisor.ts", false),
+    "http://localhost:5173/assets/libos-pool.mjs",
+  );
+  assert.equal(
+    resolvePoolAdapterUrl("/stemu/", "https://gh.02f.cc/stemu/assets/engine-control-worker-xxx.js", false),
+    "https://gh.02f.cc/stemu/assets/libos-pool.mjs",
+  );
+  assert.equal(
+    resolvePoolAdapterUrl("./", "https://gh.02f.cc/stemu/", false),
+    "https://gh.02f.cc/stemu/assets/libos-pool.mjs",
+  );
 });
