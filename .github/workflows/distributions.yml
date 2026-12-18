@@ -97,16 +97,10 @@ jobs:
           path: apps/web/dist/
           if-no-files-found: error
           retention-days: 7
-      - name: Record Pages repository path
-        if: inputs.product == 'all' || inputs.product == 'web'
-        env:
-          REPOSITORY_NAME: ${{ github.event.repository.name }}
-          REPOSITORY_OWNER: ${{ github.repository_owner }}
-        run: node -e "const name=process.env.REPOSITORY_NAME; const owner=process.env.REPOSITORY_OWNER; if(typeof name!=='string'||typeof owner!=='string'||!/^[A-Za-z0-9_.-]+$/.test(name)||!/^[A-Za-z0-9-]+$/.test(owner)) throw Error('仓库名称或owner非法'); const base=name.toLowerCase()===owner.toLowerCase()+'.github.io'?'/':'/'+name+'/'; require('node:fs').appendFileSync(process.env.GITHUB_ENV,'PAGES_BASE='+base+'\n');"
-      - name: Build static Pages UI reusing verified WASM
+      - name: Build portable static Pages UI reusing verified WASM
         if: inputs.product == 'all' || inputs.product == 'web'
         working-directory: apps/web
-        run: node ../../scripts/run-long-validation.mjs 300000 -- node node_modules/vite/bin/vite.js build --mode pages --base "${{ env.PAGES_BASE }}" --outDir dist-pages
+        run: node ../../scripts/run-long-validation.mjs 300000 -- node node_modules/vite/bin/vite.js build --mode pages --base "./" --outDir dist-pages
       - name: Package static Web
         if: inputs.product == 'all' || inputs.product == 'web'
         env:

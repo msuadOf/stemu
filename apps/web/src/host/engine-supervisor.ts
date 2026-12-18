@@ -14,5 +14,5 @@ export function createEngineSupervisor(options: EngineSupervisorOptions) {
       options.onFatalFailure({ ...detail, context: { last_committed_tick: "unknown", ...fields } });
     },
     poolWidth: () => Math.min(4, navigator.hardwareConcurrency),
-    poolAdapter: diagnostics => new URL(import.meta.env.BASE_URL + (diagnostics ? "assets/libos-pool-diagnostics.mjs" : "assets/libos-pool.mjs"), self.location.origin).href, parseHostFailure, workerNamePrefix: "stock-game" });
+    poolAdapter: diagnostics => new URL(import.meta.env.BASE_URL + (diagnostics ? "assets/libos-pool-diagnostics.mjs" : "assets/libos-pool.mjs"), self.location.href ?? self.location.origin).href, parseHostFailure, workerNamePrefix: "stock-game" });
 }

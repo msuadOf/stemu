@@ -41,6 +41,17 @@ test("Pages registers only its repository scope and reloads once before mounting
   assert.equal(controlled.navigations[0], "https://owner.github.io/game/?user=1#chart");
 });
 
+test("Pages portable relative base (./) dynamically binds to any deployed origin or subpath", async () => {
+  const { ensurePagesIsolation } = await api();
+  const subpath = browser({ href: "https://gh.02f.cc/stemu/?user=1#chart" });
+  assert.equal(await ensurePagesIsolation("./", subpath), false);
+  assert.deepEqual(subpath.registrations, [["https://gh.02f.cc/stemu/pages-isolation.js", { scope: "/stemu/", updateViaCache: "none" }]]);
+
+  const root = browser({ href: "https://any-custom-host.example/index.html" });
+  assert.equal(await ensurePagesIsolation("./", root), false);
+  assert.deepEqual(root.registrations, [["https://any-custom-host.example/pages-isolation.js", { scope: "/", updateViaCache: "none" }]]);
+});
+
 test("unsupported browsers, failed registration, timeout and failed isolation are explicit; no reload loop", async () => {
   const { ensurePagesIsolation } = await api();
   await assert.rejects(ensurePagesIsolation("/game/", browser({ secure: false })), /HTTPS/);
