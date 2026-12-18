@@ -36,9 +36,17 @@ export function wireExactKeys(
   message = `${where} 字段不符合协议契约`,
   ErrCtor: ErrorConstructor = Error,
 ): void {
-  const actual = Object.keys(source);
-  if (actual.length !== keys.length || keys.some((key) => !Object.hasOwn(source, key))) {
+  let ownCount = 0;
+  for (const key in source) {
+    if (Object.hasOwn(source, key)) ownCount += 1;
+  }
+  if (ownCount !== keys.length) {
     throw new ErrCtor(message);
+  }
+  for (let index = 0; index < keys.length; index += 1) {
+    if (!Object.hasOwn(source, keys[index]!)) {
+      throw new ErrCtor(message);
+    }
   }
 }
 
@@ -88,12 +96,23 @@ export function wireCanonicalDecimal(value: unknown, where: string): string {
   return value;
 }
 
-export function wireU64Decimal(value: unknown, where: string): string {
+export function isWireU64Decimal(value: unknown): value is string {
+  return typeof value === "string"
+    && value.length <= 20
+    && CANONICAL_DECIMAL_RE.test(value)
+    && BigInt(value) <= MAX_U64;
+}
+
+export function wireU64Decimal(
+  value: unknown,
+  where: string,
+  message?: string,
+): string {
   if (typeof value !== "string" || value.length > 20 || !CANONICAL_DECIMAL_RE.test(value)) {
-    throw new Error(`${where} 必须是规范非负十进制字符串`);
+    throw new Error(message ?? `${where} 必须是规范非负十进制字符串`);
   }
   if (BigInt(value) > MAX_U64) {
-    throw new Error(`${where} 超出 u64 范围`);
+    throw new Error(message ?? `${where} 超出 u64 范围`);
   }
   return value;
 }

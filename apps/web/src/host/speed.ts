@@ -1,4 +1,5 @@
 import type { RequestedSpeed, SpeedMetrics } from "./engine-host.ts";
+import { isWireRecord, wireSafeNonNegInt } from "./wire-codec.ts";
 
 export function assertValidSpeedMultiplier(speed: number): void {
   if (speed === Infinity) return;
@@ -42,13 +43,9 @@ export class SpeedMetricsRequestGate {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** 校验 WASM Worker、Tauri IPC 与远程 HTTP 共用的测速响应协议。 */
 export function parseSpeedMetrics(value: unknown): SpeedMetrics {
-  if (!isRecord(value) || !isRecord(value.requested)) {
+  if (!isWireRecord(value) || !isWireRecord(value.requested)) {
     throw new TypeError("宿主倍速统计必须包含 requested 对象");
   }
   const requested = value.requested;
@@ -62,12 +59,8 @@ export function parseSpeedMetrics(value: unknown): SpeedMetrics {
   if (actual !== null && (typeof actual !== "number" || !Number.isFinite(actual) || actual < 0)) {
     throw new RangeError(`actual_multiplier 必须是非负有限数或 null，收到 ${String(actual)}`);
   }
-  if (!Number.isSafeInteger(value.sample_duration_ms) || Number(value.sample_duration_ms) < 0) {
-    throw new RangeError("sample_duration_ms 必须是非负安全整数");
-  }
-  if (!Number.isSafeInteger(value.sample_ticks) || Number(value.sample_ticks) < 0) {
-    throw new RangeError("sample_ticks 必须是非负安全整数");
-  }
+  wireSafeNonNegInt(value.sample_duration_ms, "sample_duration_ms", RangeError);
+  wireSafeNonNegInt(value.sample_ticks, "sample_ticks", RangeError);
   if (typeof value.running !== "boolean") throw new TypeError("running 必须是布尔值");
   // 普通暂停清空窗口；停止于故障则保留最后一次完整权威采样。
   if (value.sample_duration_ms === 0 && (value.sample_ticks !== 0 || (actual !== null && actual !== 0))) {

@@ -4,6 +4,7 @@ import { SharedSubstratePublisher } from "../../../../packages/libos/browser/sha
 import { parseFacadePrimarySubstrate } from "./facade-engine-protocol.ts";
 import { bindFacadeThreadEnvironment, getArenaView, installFacadeSlotLayout } from "./engine-clock-env.ts";
 import { instantiateFacadeModule, type FacadeSyncInitializer } from "./facade-wasm-module.ts";
+import { wireExactKeys, wireRecord, wireSafePosInt, type WireRecord } from "./wire-codec.ts";
 
 type PublishBindings = FacadeSyncInitializer & {
   readonly market_publisher_signal: (token: number) => number;
@@ -36,15 +37,13 @@ function report(error: unknown): void {
 
 class ObserverTransportError extends Error {}
 
-function record(value: unknown, keys: string, label: string): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value) || Object.keys(value).sort().join(",") !== keys) throw new Error(`${label} 字段无效`);
-  return value as Record<string, unknown>;
+function record(value: unknown, keys: string, label: string): WireRecord {
+  const source = wireRecord(value, label, Error, `${label} 字段无效`);
+  wireExactKeys(source, keys.split(","), label, `${label} 字段无效`);
+  return source;
 }
 
-function positive(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) throw new Error(`${label} 必须为正安全整数`);
-  return value;
-}
+const positive = (value: unknown, label: string): number => wireSafePosInt(value, label);
 
 function readOrdinal(value: unknown): bigint {
   return BigInt(observerOrdinal(value));

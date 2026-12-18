@@ -7,7 +7,7 @@ import type { SnapshotDayTiming } from "../../types/generated/SnapshotDayTiming.
 import type { EtfMarketView } from "../../types/generated/EtfMarketView.ts";
 import type { EventStableKey } from "../../types/generated/EventStableKey.ts";
 import type { StabilizationFundView } from "../../types/generated/StabilizationFundView.ts";
-import { boolean, exact, enumValue, field, mapEntries, normalizeSerdeValue, nullable, record, safeInteger, safeU8, safeU32, signedSafeInteger, text, values } from "./guards.ts";
+import { boolean, exact, enumValue, field, mapEntries, normalizeSerdeValue, nullable, record, safeInteger, safeU8, safeU32, signedSafeInteger, singleOwnKey, text, values } from "./guards.ts";
 import { ProtocolError } from "./types.ts";
 import {
   type CodedSnapshot,
@@ -56,9 +56,8 @@ function malformed(path: string, message: string): never {
 function entity(value: unknown, path: string): EntityTag {
   if (value === "Session") return "Session";
   const source = record(value, path);
-  const entries = Object.entries(source);
-  if (entries.length !== 1) malformed(path, "实体必须是单一外部标签");
-  const [kind, payload] = entries[0] ?? malformed(path, "实体缺失");
+  const kind = singleOwnKey(source, path, "实体必须是单一外部标签");
+  const payload = source[kind];
   switch (kind) {
     case "Stock":
       // wire 股票身份为数值 StockId（u32）；翻译回代码串发生在 validate 之后的
@@ -113,11 +112,11 @@ function openingBook(value: unknown, path: string) {
 
 function event(value: unknown, path: string): WireEvent {
   const source = record(value, path);
-  const entries = Object.entries(source);
-  if (entries.length !== 1 || !isEventName(entries[0]?.[0])) {
+  const kind = singleOwnKey(source, path, "事件必须是一个已知外部标签变体");
+  if (!isEventName(kind)) {
     malformed(path, "事件必须是一个已知外部标签变体");
   }
-  const [kind, raw] = entries[0] ?? malformed(path, "事件标签缺失");
+  const raw = source[kind];
   const payload = record(raw, `${path}.${kind}`);
   const seq = safeInteger(field(payload, "seq", `${path}.${kind}`), `${path}.${kind}.seq`);
   switch (kind) {
