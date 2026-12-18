@@ -520,13 +520,20 @@ impl GameSession {
                         if vault.basket_unit_shares == 0 {
                             0
                         } else if ask_discount_bp >= ARB_TRIGGER_BP {
-                            // 折价套利时仅保留基础报价底仓，其余整篮子全部赎回成份股砸盘传导卖压
-                            let keep = etf_cfg.quote_order_qty.max(lot_size);
+                            // 折价套利时分批赎回（单拍最多 10 篮子），且始终保留至少一半目标底仓，
+                            // 防止一次小幅折价把做市商全部 ETF 库存清空，导致后续溢价无货可卖。
+                            let keep = (target_inv / 2).max(etf_cfg.quote_order_qty).max(lot_size);
+                            let cap_baskets = ((ask_discount_bp / 100).clamp(1, 10) as u32)
+                                .max(1)
+                                .min(10);
                             (free_etf.saturating_sub(keep) / vault.basket_unit_shares)
+                                .min(cap_baskets)
                                 .min(vault.issued_baskets())
                         } else if free_etf >= target_inv.saturating_add(vault.basket_unit_shares) {
                             let excess = free_etf.saturating_sub(target_inv);
-                            (excess / vault.basket_unit_shares).min(vault.issued_baskets())
+                            (excess / vault.basket_unit_shares)
+                                .min(10)
+                                .min(vault.issued_baskets())
                         } else {
                             0
                         }
@@ -1006,9 +1013,9 @@ impl GameSession {
                         true
                     };
                     if allow_this_tick {
-                        // 下单冷却按交易日 tick 数缩放：1 秒/tick 冷却 20 tick，1 分钟/tick 冷却 1 tick
+                        // 下单冷却按交易日 tick 数缩放（约每 2 分钟一拍）：1 秒/tick 冷却 120 tick，1 分钟/tick 冷却 2 tick
                         let cooldown_ticks =
-                            ((self.state.setup.ticks_per_day / 750).max(1)) as u32;
+                            ((self.state.setup.ticks_per_day / 120).max(2)) as u32;
                         let obs = StabilizationObservation {
                             observed_price,
                             prev_close,

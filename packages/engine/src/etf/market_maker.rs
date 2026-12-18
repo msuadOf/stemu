@@ -169,8 +169,11 @@ pub fn compute_market_maker_quotes_with_book(
     }
 
     // 3. 检测盘口折溢价套利空间并计算动态放量倍数。
+    //    注意：折溢价判定一律以客观 IOPV 为锚（而非被库存偏斜抬高/压低后的 ask_cents/bid_cents），
+    //    当市场出现显著溢价时忽略向上偏斜、直接按 IOPV + half_spread 主动砸穿溢价买盘回归净值；
+    //    当市场出现显著折价时忽略向下偏斜、直接按 IOPV - half_spread 主动吃掉折价卖盘回归净值。
     let bid_premium_bp: i32 = etf_best_bid
-        .filter(|b| b.cents() > ask_cents)
+        .filter(|b| b.cents() > 0)
         .map(|b| {
             let diff = i128::from(b.cents()) - iopv_cents;
             if diff > 0 {
@@ -181,7 +184,7 @@ pub fn compute_market_maker_quotes_with_book(
         })
         .unwrap_or(0);
     let ask_discount_bp: i32 = etf_best_ask
-        .filter(|a| a.cents() > 0 && a.cents() < bid_cents)
+        .filter(|a| a.cents() > 0)
         .map(|a| {
             let diff = iopv_cents - i128::from(a.cents());
             if diff > 0 {
@@ -191,6 +194,30 @@ pub fn compute_market_maker_quotes_with_book(
             }
         })
         .unwrap_or(0);
+
+    if bid_premium_bp >= ARB_TRIGGER_BP {
+        let iopv_ask = ((iopv_cents * (i128::from(ETF_WEIGHT_TOTAL_BP) + spread_bp)
+            + i128::from(ETF_WEIGHT_TOTAL_BP)
+            - 1)
+            / i128::from(ETF_WEIGHT_TOTAL_BP))
+        .clamp(i128::from(low), i128::from(high)) as i64;
+        if iopv_ask < ask_cents {
+            ask_cents = iopv_ask;
+            if bid_cents >= ask_cents && ask_cents > low {
+                bid_cents = (ask_cents - 1).max(low);
+            }
+        }
+    } else if ask_discount_bp >= ARB_TRIGGER_BP {
+        let iopv_bid = ((iopv_cents * (i128::from(ETF_WEIGHT_TOTAL_BP) - spread_bp))
+            / i128::from(ETF_WEIGHT_TOTAL_BP))
+        .clamp(i128::from(low), i128::from(high)) as i64;
+        if iopv_bid > bid_cents {
+            bid_cents = iopv_bid;
+            if ask_cents <= bid_cents && bid_cents < high {
+                ask_cents = (bid_cents + 1).min(high);
+            }
+        }
+    }
 
     let lot = lot_size.max(1);
     let base_target_qty = (config.quote_order_qty / lot) * lot;
@@ -698,6 +725,34 @@ mod tests {
         assert_eq!(intents[0].code, StockCode("002156".to_string()));
         assert_eq!(intents[0].side, Side::Buy);
         assert_eq!(intents[0].qty, 5_000);
+    }
+
+    #[test]
+    fn low_inventory_premium_arbitrage_ignores_upward_skew_to_hit_overpriced_bid() {
+        let cfg = sample_config();
+        // 库存仅剩目标的一半（原本会触发 +50bp 向上偏斜抬高卖价），但盘口买一溢价 +4%
+        let plan = compute_market_maker_quotes_with_book(
+            &cfg,
+            200_000,
+            Money::from_cents(542),
+            100_000,
+            100_000,
+            Money::from_cents(100_000_000),
+            Money::from_cents(488),
+            Money::from_cents(596),
+            Some(Money::from_cents(564)), // +4.06% 溢价买一
+            Some(Money::from_cents(565)),
+            50_000,
+            0,
+            100,
+        );
+        let (ask_px, ask_qty) = plan.ask.expect("溢价套利必须挂出卖单砸穿溢价买盘");
+        assert!(
+            ask_px.cents() <= 545,
+            "卖价应紧贴 IOPV+点差（<=545分）而非被低库存偏斜抬高，实际 {}",
+            ask_px.cents()
+        );
+        assert!(ask_qty >= 50_000, "卖单量应覆盖可套利买盘深度");
     }
 
     #[test]

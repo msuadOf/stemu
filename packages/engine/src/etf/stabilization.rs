@@ -281,7 +281,13 @@ pub fn evaluate_stabilization_step(
             let slice_budget = if config.unlimited_cash {
                 proportional_slice.min(obs.available_cash.cents())
             } else {
-                let remaining_daily = daily_cap.saturating_sub(state.daily_buy_spent.cents());
+                // 按实际现金净消耗（含在途冻结）核对单日预算，避免撤单未成交的历史挂单虚耗全日额度。
+                let actual_spent = state
+                    .day_start_cash
+                    .cents()
+                    .saturating_sub(obs.available_cash.cents())
+                    .max(0);
+                let remaining_daily = daily_cap.saturating_sub(actual_spent);
                 proportional_slice
                     .min(remaining_daily)
                     .min(obs.available_cash.cents())
@@ -455,6 +461,35 @@ mod tests {
             lot_size: 100,
             cooldown_ticks: 0,
         }
+    }
+
+    #[test]
+    fn cancelled_unfilled_bids_do_not_exhaust_daily_support_budget() {
+        let cfg = sample_cfg();
+        let mut state = StabilizationState::new(Money::from_cents(572), cfg.initial_cash, 100_000);
+        // 即使历史记账 daily_buy_spent 已接近上限，但若之前挂单全部撤单未成交（available_cash 仍等于 day_start_cash），
+        // 仍应继续按实际剩余预算托底护盘，不因虚耗额度而哑火。
+        state.daily_buy_spent = Money::from_cents(cfg.initial_cash.cents());
+        let obs = StabilizationObservation {
+            observed_price: Money::from_cents(542), // -5.24%
+            prev_close: Money::from_cents(572),
+            lower_limit: Money::from_cents(515),
+            upper_limit: Money::from_cents(629),
+            best_bid: Some(Money::from_cents(542)),
+            best_ask: Some(Money::from_cents(543)),
+            available_cash: cfg.initial_cash,
+            total_shares: 100_000,
+            sellable_shares: 100_000,
+            avg_cost: Some(Money::from_cents(572)),
+            lot_size: 100,
+            cooldown_ticks: 2,
+        };
+        let decision = evaluate_stabilization_step(&cfg, &mut state, obs);
+        assert_eq!(decision.next_mode, StabilizationMode::Support);
+        assert!(
+            decision.action.is_some_and(|a| a.side == Side::Buy && a.qty >= 100),
+            "撤单未成交后现金仍在，平准基金必须继续买入护盘"
+        );
     }
 
     #[test]
