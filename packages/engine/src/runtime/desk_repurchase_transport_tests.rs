@@ -136,7 +136,7 @@ fn state_with_auction(auction_ticks: u64) -> DeskState {
     state.begin_tick(1, tick).unwrap();
     state
 }
-fn ordinary_sell(price: i64, qty: u32) -> DeskIn {
+fn ordinary_sell(price: i64, qty: u64) -> DeskIn {
     DeskIn::Place {
         player_order: false,
         motive: None,
@@ -149,7 +149,7 @@ fn ordinary_sell(price: i64, qty: u32) -> DeskIn {
         source: super::super::diagnostics::OperationSource::NonPlayerUnresolved,
     }
 }
-fn company_buy(state: &DeskState, price: i64, qty: u32) -> DeskIn {
+fn company_buy(state: &DeskState, price: i64, qty: u64) -> DeskIn {
     let purse = buy_purse_limit(&state.config, Money::from_cents(price), qty, Money::ZERO)
         .unwrap()
         .cents();
@@ -232,7 +232,7 @@ fn assert_exact_source(state: &DeskState, operation: DeskIn) -> (OrderRef, i64, 
         .map(|fill| {
             fill.validate().unwrap();
             assert_eq!(fill.side, Side::Buy);
-            fill.price * i64::from(fill.qty) + fill.commission + fill.transfer_fee
+            fill.price * i64::try_from(fill.qty).unwrap() + fill.commission + fill.transfer_fee
         })
         .sum::<i64>();
     let returned = facts

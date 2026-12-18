@@ -57,7 +57,7 @@ fn fixture(ticks_per_day: u64) -> (GameSession, RuntimeDriver) {
     (game, driver)
 }
 
-fn limit(side: Side, price: i64, qty: u32) -> Intent {
+fn limit(side: Side, price: i64, qty: u64) -> Intent {
     Intent::PlaceLimit {
         code: CODE,
         side,
@@ -88,7 +88,7 @@ fn inject(driver: &mut RuntimeDriver, intents: Vec<(AccountId, Intent)>) {
         .expect("真实 Retail 意图路由");
 }
 
-fn resting_buy(events: &[Event], remaining: u32) -> OrderId {
+fn resting_buy(events: &[Event], remaining: u64) -> OrderId {
     let ids = events
         .iter()
         .filter_map(|event| match event {
@@ -107,7 +107,7 @@ fn resting_buy(events: &[Event], remaining: u32) -> OrderId {
     ids[0]
 }
 
-fn assert_trade_legs(game: &GameSession, driver: &RuntimeDriver, events: &[Event], qty: u32) {
+fn assert_trade_legs(game: &GameSession, driver: &RuntimeDriver, events: &[Event], qty: u64) {
     let record = driver.world_report_log().last().expect("真实 TickRecord");
     assert_eq!(record.tick, game.tick());
     assert_eq!(record.desk_trades.len(), 1, "不能用零成交 fixture 通过");

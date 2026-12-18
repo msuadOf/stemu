@@ -163,7 +163,7 @@ fn take_exact(
     code: &StockId,
     side: Side,
     price: Money,
-    qty: u32,
+    qty: u64,
 ) -> bool {
     let Some(index) = desired.iter().position(|intent| matches!(intent, Intent::PlaceLimit { code: target, side: target_side, price: LimitPrice::Fixed(target_price), qty: target_qty } if target == code && *target_side == side && *target_price == price && *target_qty == qty)) else { return false; };
     desired.remove(index);

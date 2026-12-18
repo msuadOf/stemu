@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 pub(super) struct FillFactInput<'a> {
     pub index: ReceiptIndex,
     pub key: &'a EnvelopeKey,
-    pub qty_before: u32,
-    pub qty_after: u32,
+    pub qty_before: u64,
+    pub qty_after: u64,
     pub value_before: Money,
     pub value_after: Money,
     pub charged: FeeComponents,
@@ -18,7 +18,7 @@ pub(super) struct FillFactInput<'a> {
 pub(super) struct FillFact {
     index: ReceiptIndex,
     key: EnvelopeKey,
-    qty: u32,
+    qty: u64,
     gross: Money,
     charged: FeeComponents,
 }
@@ -52,7 +52,7 @@ impl FillFact {
     pub(super) const fn key(&self) -> &EnvelopeKey {
         &self.key
     }
-    pub(super) const fn qty(&self) -> u32 {
+    pub(super) const fn qty(&self) -> u64 {
         self.qty
     }
     pub(super) const fn gross(&self) -> Money {

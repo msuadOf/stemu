@@ -2310,7 +2310,7 @@ fn validate_plan_contract(context: &SaveValidationContext) -> Result<(), Session
                 }
                 // 校验必须用真实订单簿余量：序列化的腿余量在 restore 会被真实
                 // 余量覆盖，不能作为敞口依据（旧 fault2173 语义迁移）。
-                let live_quantities: Vec<u32> = save
+                let live_quantities: Vec<u64> = save
                     .resting_orders
                     .get(plan.code())
                     .into_iter()
@@ -2488,7 +2488,7 @@ pub(super) fn validate_saved_order_state(
             if !session.state.accounts.contains_key(&order.owner)
                 || order.qty == 0
                 || (order.owner != AccountId(0)
-                    && original_qty > stock.category.max_order_qty(false))
+                    && original_qty > u64::from(stock.category.max_order_qty(false)))
                 || order.filled_value.cents() < 0
                 || order
                     .filled_qty
@@ -2665,16 +2665,16 @@ struct SavedReservations {
 struct ReservationOrder {
     side: Side,
     price: Money,
-    qty: u32,
+    qty: u64,
     filled_value: Money,
 }
 
 struct SavedOrderQuantity {
     side: Side,
     limit: Money,
-    remaining_qty: u32,
-    original_qty: u32,
-    filled_qty: u32,
+    remaining_qty: u64,
+    original_qty: u64,
+    filled_qty: u64,
     filled_value: Money,
 }
 

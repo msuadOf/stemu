@@ -652,7 +652,7 @@ mod price_limit_state_tests {
         .unwrap()
     }
 
-    fn sell(id: u64, price_cents: i64, qty: u32) -> Order {
+    fn sell(id: u64, price_cents: i64, qty: u64) -> Order {
         Order {
             id: OrderId(id),
             side: Side::Sell,

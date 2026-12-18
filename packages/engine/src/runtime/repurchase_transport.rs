@@ -19,7 +19,7 @@ pub enum RepurchaseReturnKind {
 pub enum RepurchaseSourceKind {
     Accepted {
         price: i64,
-        qty: u32,
+        qty: u64,
         purse_initial: i64,
     },
     Rejected {

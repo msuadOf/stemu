@@ -29,14 +29,14 @@ pub enum Entity {
         /// 入账账户的组内名册下标。
         local: LocalIdx,
         /// 股数（非负）。
-        qty: u32,
+        qty: u64,
     },
     /// 卖单终结余股回流（恢复可卖）。
     RefundedShares {
         /// 入账账户的组内名册下标。
         local: LocalIdx,
         /// 股数（非负）。
-        qty: u32,
+        qty: u64,
     },
     /// 挂单终结标记：闭合组端在途登记（foreign_active 递减）。**零额终结也必须发**，
     /// 否则在途计数泄漏。Sol 二审修复集 3：携带终结单的 desk 序号——组端按

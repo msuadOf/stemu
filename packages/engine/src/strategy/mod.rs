@@ -119,8 +119,10 @@ pub struct SelfView {
 /// 单只股票的持仓视图。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PositionView {
-    pub qty: u32,
-    pub sellable_qty: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    pub qty: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    pub sellable_qty: u64,
     pub cost_price: Option<Money>,
 }
 
@@ -142,11 +144,19 @@ pub enum Intent {
         code: StockId,
         side: Side,
         price: LimitPrice,
-        qty: u32,
+        #[serde(with = "crate::orderbook::js_safe_u64")]
+        #[ts(type = "number")]
+        qty: u64,
     },
     /// 市价意图：以当日涨跌停价作保护，逐档即时成交，未成交余量撤销。
     /// 当前统一处理沪深市场，具体市价申报类型的差异见 docs/trading-rules.md 的游戏简化。
-    PlaceMarket { code: StockId, side: Side, qty: u32 },
+    PlaceMarket {
+        code: StockId,
+        side: Side,
+        #[serde(with = "crate::orderbook::js_safe_u64")]
+        #[ts(type = "number")]
+        qty: u64,
+    },
     /// 撤单。
     Cancel { code: StockId, id: OrderId },
 }

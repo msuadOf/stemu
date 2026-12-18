@@ -40,8 +40,8 @@ pub enum ExperienceError {
     #[error("{side:?} fill has invalid position transition {before_qty} -> {after_qty}")]
     InvalidPositionTransition {
         side: Side,
-        before_qty: u32,
-        after_qty: u32,
+        before_qty: u64,
+        after_qty: u64,
     },
     #[error("price unit change rejects {price_cents} cents × {numerator}/{denominator}")]
     InvalidPriceUnitChange {
@@ -270,8 +270,8 @@ impl RetailExperienceState {
         code: &StockId,
         side: Side,
         price: Money,
-        before_qty: u32,
-        after_qty: u32,
+        before_qty: u64,
+        after_qty: u64,
         cost_before: Option<Money>,
         market_minute: u64,
     ) -> Result<(), ExperienceError> {
@@ -294,8 +294,8 @@ impl RetailExperienceState {
         code: &StockId,
         side: Side,
         price: Money,
-        before_qty: u32,
-        after_qty: u32,
+        before_qty: u64,
+        after_qty: u64,
         cost_before: Option<Money>,
         market_minute: u64,
         order_id: Option<u64>,

@@ -267,7 +267,7 @@ fn fixture() -> GameSession {
     GameSession::new(npc_working_quote_tests::quote_setup(0), 42).unwrap()
 }
 
-fn place(game: &mut GameSession, code: &StockId, id: OrderId, qty: u32) {
+fn place(game: &mut GameSession, code: &StockId, id: OrderId, qty: u64) {
     game.state
         .markets
         .get_mut(code)

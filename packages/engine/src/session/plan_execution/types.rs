@@ -42,7 +42,7 @@ pub enum PlanExecutionDisposition {
         reason: QuoteReason,
     },
     RemainingBelowBoardLot {
-        remaining_qty: u32,
+        remaining_qty: u64,
     },
     RouteRejected {
         reason: RejectionReason,
@@ -95,8 +95,8 @@ pub enum PlanExecutionError {
     )]
     QuantityExceedsRemaining {
         plan_id: PlanId,
-        requested_qty: u32,
-        remaining_qty: u32,
+        requested_qty: u64,
+        remaining_qty: u64,
     },
     #[error("plan {plan_id:?} requested an invalid zero-sized child")]
     InvalidChildQuantity { plan_id: PlanId },
@@ -123,7 +123,7 @@ pub enum PlanExecutionError {
 #[derive(Clone, Copy)]
 pub(in crate::session) struct NewChildSpec {
     pub(super) price: Money,
-    pub(super) qty: u32,
-    pub(super) remaining: u32,
+    pub(super) qty: u64,
+    pub(super) remaining: u64,
     pub(super) reason: QuoteReason,
 }

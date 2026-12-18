@@ -395,8 +395,8 @@ fn production_market_validation_rejects_quantity_and_shares_before_allocating_id
 }
 
 fn opening_completion_fixture(
-    target_qty: u32,
-    seller_qty: u32,
+    target_qty: u64,
+    seller_qty: u64,
 ) -> (GameSession, PlanExecutionRequest) {
     let mut session = GameSession::new(
         crate::session::npc_working_quote_tests::quote_setup(900),

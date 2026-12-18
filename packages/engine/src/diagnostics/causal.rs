@@ -52,7 +52,8 @@ pub struct OrderOrigin {
     #[serde(serialize_with = "decimal::optional")]
     pub decision: Option<u64>,
     pub side: Side,
-    pub qty: u32,
+    #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
+    pub qty: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -84,7 +85,8 @@ pub enum CausalFactKind {
         order: OrderId,
         account: AccountId,
         code: StockId,
-        qty: u32,
+        #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
+        qty: u64,
         #[serde(serialize_with = "crate::money::cents_decimal::serialize")]
         value_before: i64,
         #[serde(serialize_with = "crate::money::cents_decimal::serialize")]
@@ -94,7 +96,8 @@ pub enum CausalFactKind {
         order: OrderId,
         account: AccountId,
         code: StockId,
-        qty: u32,
+        #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
+        qty: u64,
         reason: Termination,
     },
     Quote(Quote),
@@ -105,7 +108,8 @@ pub enum CausalFactKind {
         /// 买腿订单。
         taker: OrderId,
         side: Option<Side>,
-        qty: u32,
+        #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
+        qty: u64,
         #[serde(serialize_with = "crate::money::cents_decimal::serialize")]
         price_cents: i64,
         before: Quote,
@@ -244,7 +248,7 @@ impl CausalCollector {
         order: OrderId,
         account: AccountId,
         code: &StockId,
-        qty: u32,
+        qty: u64,
         gross: i64,
     ) {
         let value_before = match self.filled_values.get(order.0) {
@@ -277,7 +281,7 @@ impl CausalCollector {
         order: OrderId,
         account: AccountId,
         code: &StockId,
-        qty: u32,
+        qty: u64,
         value_before: i64,
         value_after: i64,
     ) -> Result<(), &'static str> {

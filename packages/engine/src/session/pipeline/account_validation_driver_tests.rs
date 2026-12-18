@@ -644,7 +644,7 @@ fn limit_candidate(
     account: crate::AccountId,
     code: crate::StockId,
     side: crate::Side,
-    qty: u32,
+    qty: u64,
 ) -> IntentCandidate {
     IntentCandidate::new(
         IntentCandidateKey::plan_chain(chain_generation_index),

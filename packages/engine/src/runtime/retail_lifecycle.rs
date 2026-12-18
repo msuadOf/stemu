@@ -16,7 +16,7 @@ pub enum RawFact {
         order: OrderRef,
         owner: Owner,
         side: Side,
-        qty: u32,
+        qty: u64,
     },
     TradeRef {
         ordinal: u64,
@@ -24,7 +24,7 @@ pub enum RawFact {
     Terminated {
         order: OrderRef,
         owner: Owner,
-        qty: u32,
+        qty: u64,
         end: Termination,
     },
 }
@@ -58,18 +58,18 @@ pub enum FactKind {
         order: OrderRef,
         owner: Owner,
         side: Side,
-        qty: u32,
+        qty: u64,
     },
     Filled {
         order: OrderRef,
         owner: Owner,
         side: Side,
-        qty: u32,
+        qty: u64,
     },
     Terminated {
         order: OrderRef,
         owner: Owner,
-        qty: u32,
+        qty: u64,
         end: Termination,
     },
 }

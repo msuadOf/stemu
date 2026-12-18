@@ -12,7 +12,7 @@ const SELL_ORDER: OrderId = OrderId(1);
 const FIRST_BUY_ORDER: OrderId = OrderId(2);
 const SECOND_BUY_ORDER: OrderId = OrderId(3);
 const PRICE_CENTS: i64 = 1_000;
-const LOT: u32 = 100;
+const LOT: u64 = 100;
 
 #[test]
 fn crossing_buy_commits_exact_trade_when_t1_locks_the_new_position() {
@@ -338,7 +338,7 @@ fn crossing_trade_has_a_complete_causal_chain() {
     )));
 }
 
-fn run_single_trade_acceptance(t1_enabled: bool, expected_locked: u32, expected_sellable: u32) {
+fn run_single_trade_acceptance(t1_enabled: bool, expected_locked: u64, expected_sellable: u64) {
     let (mut authority, code) = session_with_resting_sell(t1_enabled, LOT);
     enqueue_crossing_buy(&mut authority, &code);
     let authority_before = authority.business_state_hash().unwrap();
@@ -382,7 +382,7 @@ fn run_single_trade_acceptance(t1_enabled: bool, expected_locked: u32, expected_
             taker: PLAYER,
         }, Event::PriceTick { seq: 2, tick: 1, code: price_code, daily_candle, .. }]
         if traded_code == &code && *price == Money::from_cents(PRICE_CENTS)
-            && price_code == &code && daily_candle.volume == u64::from(LOT)
+            && price_code == &code && daily_candle.volume == LOT
     ));
 
     let committed = super::candidate_commit::prepare_tick_shadow_plan_commit(&mut authority, plan)
@@ -422,7 +422,7 @@ fn run_single_trade_acceptance(t1_enabled: bool, expected_locked: u32, expected_
     assert_eq!(committed.receipt.next_receipt_base(), 2);
 }
 
-fn session_with_resting_sell(t1_enabled: bool, sell_qty: u32) -> (GameSession, StockId) {
+fn session_with_resting_sell(t1_enabled: bool, sell_qty: u64) -> (GameSession, StockId) {
     let mut setup = crate::session::npc_working_quote_tests::quote_setup(0);
     setup.npcs.inst_count = 0;
     // 本用例的现金断言以 10 万元开局；不跟随产品默认开局资金变化。

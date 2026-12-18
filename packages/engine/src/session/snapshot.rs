@@ -24,8 +24,12 @@ pub struct MarketSnap {
 /// 持仓快照子结构（单只股票）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 pub struct PositionSnap {
-    pub qty: u32,
-    pub t1_locked: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub qty: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub t1_locked: u64,
     #[serde(with = "crate::money::cents_decimal")]
     #[ts(type = "string")]
     pub invested_cents: i64,
@@ -42,7 +46,8 @@ pub struct AccountSnap {
     /// 已被当日全部未成交委托占用的资金。
     pub reserved_cash: Money,
     /// 已被当日未成交卖单占用的股数，按股票汇总。
-    pub reserved_sell_qty: BTreeMap<StockId, u32>,
+    #[ts(type = "Record<number, number>")]
+    pub reserved_sell_qty: BTreeMap<StockId, u64>,
 }
 
 /// 完整玩家状态快照（首次连接/重连）。
@@ -82,7 +87,7 @@ pub struct Snapshot {
 #[derive(Default)]
 struct LiveOrderReservations {
     reserved_cash: BTreeMap<AccountId, Money>,
-    reserved_sell_qty: BTreeMap<AccountId, BTreeMap<StockId, u32>>,
+    reserved_sell_qty: BTreeMap<AccountId, BTreeMap<StockId, u64>>,
 }
 
 #[cfg(test)]
@@ -99,7 +104,7 @@ impl LiveOrderReservations {
         code: &StockId,
         side: Side,
         price: Money,
-        remaining_qty: u32,
+        remaining_qty: u64,
         filled_value: Money,
         config: &GameConfig,
     ) {
@@ -124,7 +129,7 @@ impl LiveOrderReservations {
             .expect("validated live cash reservations cannot exceed account cash");
     }
 
-    fn take_for(&mut self, account: AccountId) -> (Money, BTreeMap<StockId, u32>) {
+    fn take_for(&mut self, account: AccountId) -> (Money, BTreeMap<StockId, u64>) {
         (
             self.reserved_cash.remove(&account).unwrap_or(Money::ZERO),
             self.reserved_sell_qty.remove(&account).unwrap_or_default(),
@@ -350,10 +355,10 @@ pub(super) fn project_mirror_public_book(
                 crate::AccountId,
                 crate::Side,
                 crate::Money,
-                u32,
+                u64,
                 u64,
                 i64,
-                u32,
+                u64,
             ),
         >,
     > = match phase {
@@ -689,7 +694,7 @@ mod tests {
         let config = GameConfig::proposed_defaults();
         let code = StockId(0);
         let mut reservations = LiveOrderReservations::default();
-        for qty in [u32::MAX, 1] {
+        for qty in [u64::MAX, 1] {
             reservations.record_order(
                 AccountId(0),
                 &code,

@@ -55,7 +55,7 @@ impl GameSession {
         code: &StockId,
         side: Side,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
     ) -> Result<(), crate::plans::PlanError> {
         let stock_day = self
             .stock_calendar_day(*code)

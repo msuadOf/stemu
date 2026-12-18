@@ -40,7 +40,7 @@ fn debit(local: u32, amount: i64) -> AdminOperation {
         amount,
     }
 }
-fn shares(local: u32, qty: u32, subscription_cost: i64) -> AdminOperation {
+fn shares(local: u32, qty: u64, subscription_cost: i64) -> AdminOperation {
     AdminOperation::SharesWithCost {
         local,
         stock: 0,

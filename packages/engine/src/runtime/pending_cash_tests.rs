@@ -153,7 +153,8 @@ fn price_improvement_refund_is_counted_once_in_root_equity_across_real_ticks() {
         assert_eq!(account.shares[0], 500);
         assert_eq!(account.frozen_today[0], 100);
         assert_eq!(account.buy_purse_held_cents, order.purse);
-        let true_equity = account.cash + order.purse + i64::from(account.shares[0]) * 1_020;
+        let true_equity =
+            account.cash + order.purse + i64::try_from(account.shares[0]).unwrap() * 1_020;
         assert_eq!(true_equity, 2_007_499);
         let records = world
             .collect_open_derivations()
@@ -205,7 +206,7 @@ fn assert_complete_cash_cut(world: &mut World) -> Vec<(GroupIdx, Vec<GroupAccoun
     accounts
 }
 
-fn external_buy(stock: StockIdx, price: i64, qty: u32) -> PendingOp {
+fn external_buy(stock: StockIdx, price: i64, qty: u64) -> PendingOp {
     PendingOp {
         local: 0,
         stock,
@@ -460,7 +461,7 @@ fn multiple_external_orders_preserve_cash_through_partial_full_fill_and_cancel()
             .desk_trades
             .iter()
             .map(|trade| trade.qty)
-            .sum::<u32>(),
+            .sum::<u64>(),
         200
     );
     let low_order = buys
@@ -474,7 +475,7 @@ fn multiple_external_orders_preserve_cash_through_partial_full_fill_and_cancel()
             .iter()
             .flat_map(|record| &record.desk_trades)
             .filter(|trade| trade.taker == (1, 0))
-            .map(|trade| trade.price * i64::from(trade.qty) + trade.taker_fees_cents)
+            .map(|trade| trade.price * i64::try_from(trade.qty).unwrap() + trade.taker_fees_cents)
             .sum::<i64>()
     };
     assert_eq!(

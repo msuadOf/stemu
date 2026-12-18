@@ -28,8 +28,8 @@ struct LiveOrderProjection<'a> {
     id: OrderId,
     side: Side,
     limit: Money,
-    qty: u32,
-    filled_qty: u32,
+    qty: u64,
+    filled_qty: u64,
     filled_value: Money,
 }
 

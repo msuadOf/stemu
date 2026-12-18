@@ -105,7 +105,9 @@ impl GameSession {
                 if let Some(progress) = self.active_plan_child_feedback(&plan)? {
                     return Ok(progress);
                 }
-                if plan.direction() == Side::Buy && remaining < self.state.setup.config.lot_size {
+                if plan.direction() == Side::Buy
+                    && remaining < u64::from(self.state.setup.config.lot_size)
+                {
                     return Ok(PlanExecutionProgress::Complete(PlanExecutionReport {
                         disposition: PlanExecutionDisposition::RemainingBelowBoardLot {
                             remaining_qty: remaining,

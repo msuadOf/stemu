@@ -47,7 +47,7 @@ fn plan_request_for(
             account,
             code,
             direction: Side::Buy,
-            target: PlanTarget::ShareCount(u32::try_from(target).unwrap()),
+            target: PlanTarget::ShareCount(target),
             opinion: PlanOpinion {
                 signal_score_bp: 3_000,
                 source: crate::plans::OpinionSource::Blended,

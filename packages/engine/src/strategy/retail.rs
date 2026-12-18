@@ -44,13 +44,12 @@ pub(super) fn decide_retail(
     if rng.next_f64() >= effective_arrival {
         return Vec::new();
     }
+    let order_size_mean = u64::from(strategy.order_size_mean);
     if rng.next_f64() < strategy.chase_prob {
         let context = RetailDecisionContext::from_selected_stock(strategy, code, sv, own);
         match context.classify_chase(strategy) {
             RetailSignal::TakeProfit | RetailSignal::StopLoss => {
-                if let Some(qty) =
-                    a_share_sell_qty(strategy.order_size_mean, context.sellable_qty())
-                {
+                if let Some(qty) = a_share_sell_qty(order_size_mean, context.sellable_qty()) {
                     return vec![Intent::PlaceLimit {
                         code: context.code,
                         side: Side::Sell,
@@ -63,7 +62,7 @@ pub(super) fn decide_retail(
             }
             RetailSignal::ChaseBuy | RetailSignal::DipBuy => {
                 let Some(qty) = affordable_buy_qty(
-                    strategy.order_size_mean,
+                    order_size_mean,
                     context.stock_view.daily_upper_limit,
                     own.cash,
                     config,
@@ -113,16 +112,11 @@ pub(super) fn decide_retail(
         Side::Sell => LimitPrice::Lowest,
     };
     let qty = match side {
-        Side::Buy => affordable_buy_qty(
-            strategy.order_size_mean,
-            sv.daily_upper_limit,
-            own.cash,
-            config,
-        ),
+        Side::Buy => affordable_buy_qty(order_size_mean, sv.daily_upper_limit, own.cash, config),
         Side::Sell => own
             .positions
             .get(&code)
-            .and_then(|position| a_share_sell_qty(strategy.order_size_mean, position.sellable_qty)),
+            .and_then(|position| a_share_sell_qty(order_size_mean, position.sellable_qty)),
     };
     qty.map_or_else(Vec::new, |qty| {
         vec![Intent::PlaceLimit {
@@ -214,7 +208,7 @@ impl<'a> RetailDecisionContext<'a> {
         }
     }
 
-    fn sellable_qty(&self) -> u32 {
+    fn sellable_qty(&self) -> u64 {
         self.position.map_or(0, |position| position.sellable_qty)
     }
 }
@@ -267,7 +261,7 @@ mod decision_context_tests {
         }
     }
 
-    fn own(code: &StockId, cost: Option<i64>, sellable: u32) -> SelfView {
+    fn own(code: &StockId, cost: Option<i64>, sellable: u64) -> SelfView {
         SelfView {
             cash: Money::from_cents(1_000_000),
             positions: [(
@@ -286,9 +280,9 @@ mod decision_context_tests {
         strategy: &StrategyData,
         stock: StockView,
         cost: Option<i64>,
-        sellable: u32,
+        sellable: u64,
         floats: &[f64],
-        expected: Option<(Side, u32)>,
+        expected: Option<(Side, u64)>,
     ) {
         let code = StockId(0);
         let market = MarketView {

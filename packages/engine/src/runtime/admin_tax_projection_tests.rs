@@ -10,7 +10,7 @@ fn basic_spec(
     accounts_per_group: usize,
     script_for: Box<dyn Fn(GroupIdx) -> GroupScript>,
 ) -> WorldSpec {
-    let shares = vec![vec![vec![1_000u32; n_stocks]; accounts_per_group]; n_groups];
+    let shares = vec![vec![vec![1_000u64; n_stocks]; accounts_per_group]; n_groups];
     WorldSpec {
         initial_plan_books: Vec::new(),
         initial_repurchase_projections: Default::default(),

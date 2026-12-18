@@ -33,8 +33,10 @@ pub struct SavedLiveEnvelope {
     /// ——restore 的 runtime_shape 路径无 desk 权威可查，remaining 退 1 股
     /// 占位使续拍 desk 种子量错）。nominal 不存：由费用表+filled_value
     /// 决定性重算（runtime_step 尾重建同式）。
-    pub remaining_qty: u32,
-    pub filled_qty: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    pub remaining_qty: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    pub filled_qty: u64,
     pub filled_value: Money,
     pub limit: Money,
     /// 买侧在途 purse（desk 权威占用；卖侧恒 0）——restore 的 live 资源
@@ -555,7 +557,7 @@ impl SavedRuntimeState {
                 // runtime_step 尾重建的 EchoResting 同源；此前 1 股/1 分
                 // 占位使 restore 后 desk 种子与公开口径失真）。
                 let (cash, shares) = if key.side == Side::Buy {
-                    (saved.purse, 0u32)
+                    (saved.purse, 0u64)
                 } else {
                     (crate::money::Money::ZERO, saved.remaining_qty)
                 };

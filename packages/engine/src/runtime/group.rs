@@ -161,9 +161,9 @@ pub struct GroupAccount {
     pub cash: i64,
     /// 每股持仓聚合额（下标=StockIdx；Seal 攻顶刀 A-1'——InlineVec
     /// 内联容量 8：现役口径 P100=5 股恒内联，clone=栈拷贝零堆分配）。
-    pub shares: InlineVec<u32, 8>,
+    pub shares: InlineVec<u64, 8>,
     /// 每股当日买入冻结（T+1：日界解冻，非每 tick——批 5 DayEnd 接线）。
-    pub frozen_today: InlineVec<u32, 8>,
+    pub frozen_today: InlineVec<u64, 8>,
     /// 每股在途挂单计数（下标=StockIdx；严格所有权口径的诊断面）。
     pub foreign_active: InlineVec<u32, 8>,
     /// 每股累计买入成交额（i64 分，仅成交额——开仓派生 cost_price 消费）。
@@ -176,7 +176,7 @@ pub struct GroupAccount {
     pub ever_held: InlineVec<bool, 8>,
     /// 每股在途卖单余量（Sol 整改 3：child_in_flight 卖票的镜像——
     /// 回写/读面口径"在手+在途"对齐旧管线；挂出加、成交/终结减）。
-    pub pending_sell_qty: InlineVec<u32, 8>,
+    pub pending_sell_qty: InlineVec<u64, 8>,
     /// 在途买单 desk 占用累计（分；账户级——**全部**在途买单，不限计划
     /// 链票：挂出 +purse、买腿成交 −实付、CashRefund −退款）。Sol 五审：
     /// 公开现金=组现金+此值（挂出不减、成交实付减、终结不变——旧管线
@@ -201,7 +201,7 @@ impl GroupAccount {
     }
 
     /// 可卖（T+1 口径）：持仓 − 当日冻结。
-    pub fn sellable(&self, stock: StockIdx) -> u32 {
+    pub fn sellable(&self, stock: StockIdx) -> u64 {
         self.shares[stock as usize] - self.frozen_today[stock as usize]
     }
 
@@ -306,7 +306,7 @@ impl ObservationInputs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ChildTicket {
     /// 挂出量（完整子单数量——PendingOp.qty，adopt 的数量输入）。
-    qty: u32,
+    qty: u64,
     /// 挂出方向（Sol 整改 3：在途资产读面——卖单量加回持仓、买单
     /// purse 加回现金）。
     side: Side,
@@ -317,7 +317,7 @@ struct ChildTicket {
     order_id: Option<crate::OrderId>,
     /// 实时未成交余量（Sol 二审修复集 2：挂出=qty、fill 递减——在途
     /// 持仓/ purse 读面与 session 镜像同口径）。
-    remaining: u32,
+    remaining: u64,
     /// desk 实际扣减累计（Sol 四审修复 1：买腿 Σ(price×qty+佣金+过户费)
     /// ——live purse=挂出全额 purse−此值，价优差额不漏计；与 desk 逐笔
     /// buyer_charge 扣减同口径）。
@@ -521,7 +521,7 @@ fn equity_cents_with_pending(
 }
 
 /// 账户级总持仓 = 在手 + 在途卖单实时余量（覆盖计划票与外部/无票单）。
-fn account_held_qty(acct: &GroupAccount, stock: usize) -> u32 {
+fn account_held_qty(acct: &GroupAccount, stock: usize) -> u64 {
     acct.shares
         .get(stock)
         .copied()
@@ -563,7 +563,7 @@ fn projected_positions(
 fn for_each_held_position(
     group_account: &GroupAccount,
     market: &crate::strategy::MarketView,
-    mut visit: impl FnMut(crate::StockId, u32, crate::money::Money),
+    mut visit: impl FnMut(crate::StockId, u64, crate::money::Money),
 ) -> crate::money::Money {
     let mut equity = crate::money::Money::from_cents(cash_with_pending_at(group_account));
     for (stock, &qty_raw) in group_account.shares.iter().enumerate() {
@@ -597,12 +597,12 @@ fn for_each_held_position(
 /// 成 100 后组加回 200、session 镜像只见 100，两口径分叉）。
 #[cfg(test)]
 fn held_qty_with_pending_at(
-    shares: &[u32],
+    shares: &[u64],
     child_in_flight: &std::collections::BTreeMap<(crate::AccountId, crate::StockId), ChildTicket>,
     account_ids: &[crate::AccountId],
     local: LocalIdx,
     stock: usize,
-) -> u32 {
+) -> u64 {
     let mut qty = shares.get(stock).copied().unwrap_or(0);
     if let Some(&account_id) = account_ids.get(local as usize) {
         if let Some(ticket) = child_in_flight.get(&(account_id, crate::StockId(stock as u32))) {
@@ -655,7 +655,7 @@ enum GroupUndo {
     Shares {
         local: LocalIdx,
         stock: StockIdx,
-        delta: i64,
+        delta: i128,
     },
     /// 在途登记变动（下单 +1、Closed 落账 −1）。
     ForeignActive {
@@ -667,7 +667,7 @@ enum GroupUndo {
     Frozen {
         local: LocalIdx,
         stock: StockIdx,
-        delta: i64,
+        delta: i128,
     },
     /// attention 重排（decide 后 next_due 前移；`prev`=重排前值）。
     /// Sol 二审修复集 5：不记则失败 tick Abort 后 NPC 已被排到未来，
@@ -712,7 +712,7 @@ enum GroupUndo {
     PendingSell {
         local: LocalIdx,
         stock: StockIdx,
-        delta: i64,
+        delta: i128,
     },
     /// 在途买占用累计回滚（Sol 五审：挂出加/买腿实付减/退款减的逆增量）。
     BuyPurseHeld { local: LocalIdx, delta: i64 },
@@ -763,7 +763,7 @@ pub struct PlaceSpec {
     /// 限价（i64 分；骨架只支持 Fixed）。
     pub price: i64,
     /// 数量。
-    pub qty: u32,
+    pub qty: u64,
 }
 
 /// 决策脚本注入的对齐撤单规格。
@@ -961,8 +961,8 @@ pub struct GroupState {
     /// 本 tick 已见成交事实（计划续行的结果输入；Start 落账后清空）。
     plan_fills: Vec<FillFact>,
     /// 本拍真实成交按订单汇总；Seal 或日结时一次投影经历。
-    retail_orders: std::collections::BTreeMap<(LocalIdx, StockIdx, u8, OrderRef), (u32, i64)>,
-    retail_before: std::collections::BTreeMap<(LocalIdx, StockIdx), (u32, Option<Money>)>,
+    retail_orders: std::collections::BTreeMap<(LocalIdx, StockIdx, u8, OrderRef), (u64, i64)>,
+    retail_before: std::collections::BTreeMap<(LocalIdx, StockIdx), (u64, Option<Money>)>,
     /// 消息观察日志。
     pub observed: Vec<Observed>,
     /// 外部注入计划缓冲（玩家意图路由；run_round 消费一次即清）。
@@ -1533,13 +1533,13 @@ impl GroupState {
         for ((account, code), ticket) in &self.child_in_flight {
             h = fnv(h, account.0);
             h = fnv(h, u64::from(code.0));
-            h = fnv(h, u64::from(ticket.qty));
+            h = fnv(h, ticket.qty);
             h = fnv(h, ticket.price as u64);
             h = fnv(h, matches!(ticket.side, Side::Buy) as u64);
             h = fnv(h, ticket.order_id.map_or(0, |o| o.0));
             // Sol 二审修复集 2：实时余量/累计成交额入哈希（Abort 回滚等价
             // 判据覆盖票推进漂移）。
-            h = fnv(h, u64::from(ticket.remaining));
+            h = fnv(h, ticket.remaining);
             h = fnv(h, ticket.charged_cents as u64);
             if let Some(source) = &ticket.repurchase {
                 h = fnv(h, 0x5250_534f_5552_4345);
@@ -1578,7 +1578,7 @@ impl GroupState {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut self.accounts[local as usize])
                         .shares[stock as usize];
-                    *slot = (i64::from(*slot) - delta) as u32;
+                    *slot = (i128::from(*slot) - delta) as u64;
                 }
                 GroupUndo::ForeignActive {
                     local,
@@ -1596,7 +1596,7 @@ impl GroupState {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut self.accounts[local as usize])
                         .frozen_today[stock as usize];
-                    *slot = (i64::from(*slot) - delta) as u32;
+                    *slot = (i128::from(*slot) - delta) as u64;
                 }
                 GroupUndo::NextDue { local, prev } => {
                     // Sol 二审修复集 5：回放恢复重排前 due——重跑同 tick
@@ -1644,7 +1644,7 @@ impl GroupState {
                 } => {
                     let acct = std::sync::Arc::make_mut(&mut self.accounts[local as usize]);
                     let slot = &mut acct.pending_sell_qty[stock as usize];
-                    *slot = (*slot as i64 - delta).max(0) as u32;
+                    *slot = (i128::from(*slot) - delta).max(0) as u64;
                 }
                 GroupUndo::BuyPurseHeld { local, delta } => {
                     std::sync::Arc::make_mut(&mut self.accounts[local as usize])
@@ -1772,7 +1772,7 @@ impl GroupState {
         // F §4.3——Continue 轮"先见 fills 再续行"语义不因分域改变）。
         self.plan_fills.extend(batch.fills.iter().copied());
         // 买入股份在 fill 循环之后才由实体落账，先累计以还原逐笔持仓。
-        let mut bought = std::collections::BTreeMap::<LocalIdx, u32>::new();
+        let mut bought = std::collections::BTreeMap::<LocalIdx, u64>::new();
         let mut deferred = DeferredBatch {
             stock,
             fills: batch.fills.clone(),
@@ -1833,11 +1833,12 @@ impl GroupState {
                         detail: format!("组 {} 订单成交数量溢出", self.group),
                     }
                 })?;
-                let gross = fill.price.checked_mul(i64::from(fill.qty)).ok_or_else(|| {
-                    RuntimeError::ProtocolInvariant {
+                let gross = i64::try_from(fill.qty)
+                    .ok()
+                    .and_then(|q| fill.price.checked_mul(q))
+                    .ok_or_else(|| RuntimeError::ProtocolInvariant {
                         detail: format!("组 {} 订单成交额溢出", self.group),
-                    }
-                })?;
+                    })?;
                 order.1 =
                     order
                         .1
@@ -1861,7 +1862,12 @@ impl GroupState {
             // Sol 五审：在途镜像统一按 fill 推进（不限计划链票——
             // 外部/retail 单同口径）：卖腿余量减；买腿占用减实付
             //（gross+佣金+过户=desk buyer_charge 同式）。
-            let gross = fill.price * i64::from(fill.qty);
+            let gross = i64::try_from(fill.qty)
+                .ok()
+                .and_then(|q| fill.price.checked_mul(q))
+                .ok_or_else(|| RuntimeError::ProtocolInvariant {
+                    detail: format!("组 {} 成交额溢出", self.group),
+                })?;
             match fill.side {
                 Side::Sell => {
                     let acct = std::sync::Arc::make_mut(&mut self.accounts[fill.owner.1 as usize]);
@@ -1872,7 +1878,7 @@ impl GroupState {
                         self.push_undo(GroupUndo::PendingSell {
                             local: fill.owner.1,
                             stock,
-                            delta: -i64::from(before - after),
+                            delta: -i128::from(before - after),
                         });
                     }
                 }
@@ -2038,11 +2044,12 @@ impl GroupState {
                     self.group
                 ),
             })?;
-            let price = gross.checked_div(i64::from(qty)).ok_or_else(|| {
-                RuntimeError::ProtocolInvariant {
-                    detail: format!("组 {} 订单成交数量为零", self.group),
-                }
-            })?;
+            let price = i64::try_from(qty)
+                .ok()
+                .and_then(|q| gross.checked_div(q))
+                .ok_or_else(|| RuntimeError::ProtocolInvariant {
+                    detail: format!("组 {} 订单成交数量为零或溢出", self.group),
+                })?;
             let group = self.group;
             let snapshot = self
                 .belief_states
@@ -2567,12 +2574,12 @@ impl GroupState {
                 self.push_undo(GroupUndo::Shares {
                     local,
                     stock,
-                    delta: i64::from(qty),
+                    delta: i128::from(qty),
                 });
                 self.push_undo(GroupUndo::Frozen {
                     local,
                     stock,
-                    delta: i64::from(qty),
+                    delta: i128::from(qty),
                 });
             }
             Entity::RefundedShares { local, qty } => {
@@ -2589,7 +2596,7 @@ impl GroupState {
                         self.push_undo(GroupUndo::PendingSell {
                             local,
                             stock: stock as StockIdx,
-                            delta: -i64::from(before - after),
+                            delta: -i128::from(before - after),
                         });
                     }
                 }
@@ -2611,7 +2618,7 @@ impl GroupState {
                 self.push_undo(GroupUndo::Shares {
                     local,
                     stock,
-                    delta: i64::from(qty),
+                    delta: i128::from(qty),
                 });
             }
             Entity::Closed {
@@ -2942,7 +2949,7 @@ impl GroupState {
                     self.push_undo(GroupUndo::Frozen {
                         local,
                         stock: stock as StockIdx,
-                        delta: -i64::from(f),
+                        delta: -i128::from(f),
                     });
                 }
             }
@@ -3004,7 +3011,7 @@ impl GroupState {
                 self.push_undo(GroupUndo::Shares {
                     local,
                     stock,
-                    delta: i64::from(bonus_qty),
+                    delta: i128::from(bonus_qty),
                 });
             }
             AdminRight::WithholdingTax {
@@ -3689,7 +3696,7 @@ impl GroupState {
                 .unwrap_or_else(|| panic!("组 {group} 复审位 {local} 账户缺失"));
             // 复审持仓与风险观察同源：账户级 `pending_sell_qty` 覆盖全部
             // 在途卖单，否则满仓在途卖时 held=0 会误算目标差额。
-            let held_by_code: std::collections::BTreeMap<crate::StockId, u32> = group_account
+            let held_by_code: std::collections::BTreeMap<crate::StockId, u64> = group_account
                 .shares
                 .iter()
                 .enumerate()
@@ -4369,7 +4376,7 @@ impl GroupState {
                         plan.confidence_bp(),
                         reservation_price,
                         remaining,
-                        params.order_size,
+                        u64::from(params.order_size),
                         plan.urgency(),
                         self.config.lot_size,
                         max_order_qty,
@@ -4380,7 +4387,7 @@ impl GroupState {
                     let qty = crate::session::next_routable_sell_qty_for_urgency(
                         remaining,
                         sellable,
-                        params.order_size,
+                        u64::from(params.order_size),
                         plan.urgency(),
                         self.config.lot_size,
                         max_order_qty,
@@ -4451,7 +4458,7 @@ impl GroupState {
             StockIdx,
             crate::orderbook::Side,
             crate::money::Money,
-            u32,
+            u64,
         )> = Vec::new();
         for &plan_id in &plan_ids {
             let plan = self
@@ -4561,15 +4568,15 @@ impl GroupState {
             // （买盘为空时收缩为 1/8 小单温和挂卖），避免单笔大单砸穿盘口产生脉冲。
             let effective_order_size = if plan.direction() == Side::Sell && is_continuous {
                 let bid_depth: u64 = view.depth_bids.iter().map(|(_, qty)| *qty).sum();
-                let lot = self.config.lot_size;
+                let lot = u64::from(self.config.lot_size);
                 let cap = if bid_depth > 0 {
-                    u32::try_from(bid_depth / 4).unwrap_or(u32::MAX).max(lot)
+                    (bid_depth / 4).max(lot)
                 } else {
-                    (params.order_size / 8).max(lot)
+                    (u64::from(params.order_size) / 8).max(lot)
                 };
-                params.order_size.min(cap)
+                u64::from(params.order_size).min(cap)
             } else {
-                params.order_size
+                u64::from(params.order_size)
             };
             let decision = crate::session::decide_plan_quote(crate::session::PlanQuoteInputs {
                 account,
@@ -5401,7 +5408,7 @@ impl GroupState {
                     buffered += 1;
                 }
                 Side::Sell => {
-                    let lot = self.lot;
+                    let lot = u64::from(self.lot);
                     let acct = self.acct_mut(p.local)?;
                     let sellable = acct.sellable(p.stock);
                     if p.qty > sellable {
@@ -5447,7 +5454,7 @@ impl GroupState {
                     self.push_undo(GroupUndo::Shares {
                         local: p.local,
                         stock: p.stock,
-                        delta: -i64::from(p.qty),
+                        delta: -i128::from(p.qty),
                     });
                     self.push_undo(GroupUndo::ForeignActive {
                         local: p.local,
@@ -5457,7 +5464,7 @@ impl GroupState {
                     self.push_undo(GroupUndo::PendingSell {
                         local: p.local,
                         stock: p.stock,
-                        delta: i64::from(p.qty),
+                        delta: i128::from(p.qty),
                     });
                     if let Some(prev) = ever_flip {
                         self.push_undo(GroupUndo::EverHeld {
@@ -6054,7 +6061,7 @@ fn group_review_acquired(
         .expect("publication ids fit in u32")
 }
 
-/// 当前总股本保持 u64；仅策略执行数量上限沿用 u32 边界。
+/// 当前总股本保持 u64（ADR-0049 Phase 2b：策略执行数量上限同步升级至 u64）。
 fn group_max_holdable_shares(
     facts: &crate::company::CompanyReadFacts,
     code: &crate::StockId,
@@ -6065,7 +6072,7 @@ fn group_max_holdable_shares(
     let (_, shares) = facts
         .company_spec(&issuer)
         .unwrap_or_else(|error| panic!("组内持仓上限缺公司 {issuer:?}: {error:?}"));
-    shares.min(u64::from(u32::MAX))
+    shares
 }
 
 /// 组簿反手阈值（D3b 件 3 辅助——plan_book.policy() 的只读便捷）。
@@ -6111,7 +6118,7 @@ impl GroupState {
             .as_ref()
             .and_then(|p| p.account_ids.get(self.roster_offset + local as usize))
             .copied();
-        let lot = self.lot.max(1);
+        let lot = u64::from(self.lot.max(1));
         let mut ops = Vec::new();
         let mut remaining_cash = acct.cash.max(0);
         for (stock_idx, view) in snapshot.stocks.iter().enumerate() {
@@ -6163,7 +6170,7 @@ impl GroupState {
             // 1. 高抛做 T（急涨或高于日内锚）：主动卖 + 贴卖一弹性卖单
             if sellable >= lot && (dev_bp >= 40 || vel_bp >= 35) {
                 let intensity = ((dev_bp.max(vel_bp * 2) - 35) as f64 / 350.0).clamp(0.15, 1.0);
-                let raw_qty = ((sellable as f64) * (0.002 + 0.008 * intensity)) as u32;
+                let raw_qty = ((sellable as f64) * (0.002 + 0.008 * intensity)) as u64;
                 let qty = ((raw_qty.clamp(lot, 40_000).min(sellable)) / lot) * lot;
                 if qty >= lot {
                     let active_sell = (vel_bp >= 35 || dev_bp >= 120)
@@ -6209,9 +6216,9 @@ impl GroupState {
                 };
                 let cash_budget = remaining_cash / 25;
                 let unit_cost = i128::from(price) * 1005 / 1000 + 1;
-                let max_affordable = ((i128::from(cash_budget) / unit_cost).min(40_000) as u32 / lot)
+                let max_affordable = ((i128::from(cash_budget) / unit_cost).min(40_000) as u64 / lot)
                     * lot;
-                let raw_qty = ((held as f64) * (0.002 + 0.008 * intensity)) as u32;
+                let raw_qty = ((held as f64) * (0.002 + 0.008 * intensity)) as u64;
                 let qty = ((raw_qty.clamp(lot, 40_000).min(max_affordable)) / lot) * lot;
                 if qty >= lot {
                     remaining_cash = remaining_cash
@@ -6227,7 +6234,7 @@ impl GroupState {
                 }
             } else if qrng.next_f64() < 0.35 {
                 // 3. 窄幅震荡期：双边近端温和挂单，自然形成厚五档流动性
-                let small_qty = (((held as f64 * 0.0015) as u32).clamp(lot, 10_000) / lot) * lot;
+                let small_qty = (((held as f64 * 0.0015) as u64).clamp(lot, 10_000) / lot) * lot;
                 if sellable >= small_qty && small_qty >= lot {
                     let ask_offset = (qrng.next_f64() * 4.0).floor() as i64;
                     let ask_p = view
@@ -6253,7 +6260,7 @@ impl GroupState {
                         .clamp(min_p, max_buy_p);
                     let unit_cost = i128::from(bid_p) * 1005 / 1000 + 1;
                     let max_aff =
-                        ((i128::from(remaining_cash / 40) / unit_cost).min(10_000) as u32 / lot)
+                        ((i128::from(remaining_cash / 40) / unit_cost).min(10_000) as u64 / lot)
                             * lot;
                     let bq = small_qty.min(max_aff);
                     if bq >= lot {
@@ -6871,14 +6878,14 @@ pub(crate) fn group_main(
                             continue;
                         }
                         if qty_delta < 0 {
-                            let deduct = (-qty_delta) as u32;
+                            let deduct = (-qty_delta) as u64;
                             acct.shares[idx] = acct.shares[idx].saturating_sub(deduct);
                             acct.frozen_today[idx] = acct.frozen_today[idx].min(acct.shares[idx]);
                             let cost_out = (-cost_delta).max(0);
                             acct.invested_cents[idx] =
                                 acct.invested_cents[idx].saturating_sub(cost_out);
                         } else if qty_delta > 0 {
-                            let credit = qty_delta as u32;
+                            let credit = qty_delta as u64;
                             acct.shares[idx] = acct.shares[idx].saturating_add(credit);
                             acct.invested_cents[idx] =
                                 acct.invested_cents[idx].saturating_add(cost_delta.max(0));
@@ -8313,20 +8320,20 @@ mod sol_recheck3_tests {
 
     /// 同 chain_harness，但计划目标/执行腿/子单量可变（terminal fixture
     /// 用小目标 100——全额成交即 Completed，不依赖巨量成交）。
-    fn chain_harness_target(side: Side, target: u32) -> GroupState {
+    fn chain_harness_target(side: Side, target: u64) -> GroupState {
         chain_harness_stocks(side, target, 1)
     }
 
     /// 多股变体（风险观察多股/权重断言）：只把股票数与目录扩到
     /// `n_stocks`，计划与在途票仍在 StockId(0)。
-    pub(super) fn chain_harness_stocks(side: Side, target: u32, n_stocks: usize) -> GroupState {
+    pub(super) fn chain_harness_stocks(side: Side, target: u64, n_stocks: usize) -> GroupState {
         chain_harness_roster(side, target, n_stocks, vec![crate::AccountId(9)])
     }
 
     /// 名册可替换变体（非零 roster_offset / 多账户隔离断言）。
     pub(super) fn chain_harness_roster(
         side: Side,
-        target: u32,
+        target: u64,
         n_stocks: usize,
         account_ids: Vec<crate::AccountId>,
     ) -> GroupState {
@@ -9325,7 +9332,7 @@ mod eager_domain_tests {
     }
 
     /// 卖腿成交事实（owner=组 0 位 0；经历转移/成本基的 Sell 路径素材）。
-    fn sell_fill(qty: u32) -> FillFact {
+    fn sell_fill(qty: u64) -> FillFact {
         FillFact {
             order: (0, 7),
             owner: (0, 0),
@@ -9755,7 +9762,7 @@ mod eager_domain_tests {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
                         .shares[*stock as usize];
-                    *slot = (i64::from(*slot) + *delta) as u32;
+                    *slot = (i128::from(*slot) + *delta) as u64;
                 }
                 GroupUndo::ForeignActive {
                     local,
@@ -9773,7 +9780,7 @@ mod eager_domain_tests {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
                         .frozen_today[*stock as usize];
-                    *slot = (i64::from(*slot) + *delta) as u32;
+                    *slot = (i128::from(*slot) + *delta) as u64;
                 }
                 GroupUndo::CostBasis {
                     local,
@@ -9792,7 +9799,7 @@ mod eager_domain_tests {
                 } => {
                     let slot = &mut std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
                         .pending_sell_qty[*stock as usize];
-                    *slot = (*slot as i64 + delta) as u32;
+                    *slot = (i128::from(*slot) + *delta) as u64;
                 }
                 GroupUndo::BuyPurseHeld { local, delta } => {
                     std::sync::Arc::make_mut(&mut state.accounts[*local as usize])
@@ -10639,16 +10646,16 @@ mod pending_sell_risk_tests {
         observed: &crate::observation::AccountRiskObservation,
         stock: u32,
         price_cents: i64,
-    ) -> u32 {
+    ) -> u64 {
         let value = observed
             .positions
             .get(&crate::StockId(stock))
             .unwrap_or_else(|| panic!("风险观察缺股 {stock}"));
-        u32::try_from(value.market_value.cents() / price_cents).expect("qty 必为正")
+        u64::try_from(value.market_value.cents() / price_cents).expect("qty 必为正")
     }
 
     /// 生产状态同时维护在途票余量与账户级 `pending_sell_qty` 镜像。
-    fn set_sell_remaining(state: &mut GroupState, remaining: u32) {
+    fn set_sell_remaining(state: &mut GroupState, remaining: u64) {
         state
             .child_in_flight
             .get_mut(&(ACCOUNT, crate::StockId(0)))
@@ -10673,11 +10680,11 @@ mod pending_sell_risk_tests {
     ///   峰值 400_000 ⇒ 5000bp；旧口径 6500bp，按原挂出量重算则 1500bp。
     /// - 并存：在手 60 + 在途 140 = 200 股、现金 0 ⇒ 同一权益/回撤。
     fn assert_sell_case(
-        shares: u32,
-        remaining: u32,
+        shares: u64,
+        remaining: u64,
         cash: i64,
         peak: i64,
-        expected: (i64, u32, f64, u32, crate::plans::Urgency),
+        expected: (i64, u64, f64, u32, crate::plans::Urgency),
     ) {
         let (equity, held, dd, bp, urgency) = expected;
         let mut state = chain_harness(Side::Sell);
@@ -10696,7 +10703,7 @@ mod pending_sell_risk_tests {
         let weight = observed.positions[&crate::StockId(0)]
             .equity_weight
             .unwrap();
-        let expected_weight = (i64::from(held) * PRICE) as f64 / equity as f64;
+        let expected_weight = (held as f64 * PRICE as f64) / equity as f64;
         assert!(
             (weight - expected_weight).abs() < 1e-12,
             "仓位权重应为 {expected_weight}，实际 {weight}"

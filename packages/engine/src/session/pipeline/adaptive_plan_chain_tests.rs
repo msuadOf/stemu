@@ -608,7 +608,7 @@ fn adaptive_cancel_release_never_refills_account_validation_cash_for_the_followu
     assert_eq!(session.state.accounts[&AccountId(1)].cash(), cash);
 }
 
-fn fill_case(resting_sell_qty: u32) {
+fn fill_case(resting_sell_qty: u64) {
     let (mut session, mut request) = fixture();
     let plan_id = request.plan_id;
     let code = request.allocation.code;

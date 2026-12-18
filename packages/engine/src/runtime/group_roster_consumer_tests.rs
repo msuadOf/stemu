@@ -10,7 +10,7 @@ use crate::{AccountId, GameSession, Money, StockId};
 use std::collections::BTreeMap;
 
 const OWNERS: [AccountId; 2] = [AccountId(1), AccountId(2)];
-const REMAINING: [u32; 2] = [100, 300];
+const REMAINING: [u64; 2] = [100, 300];
 
 fn world() -> World {
     world_with_stocks(1)
@@ -201,9 +201,9 @@ fn pending_world_with_stocks(n_stocks: usize) -> World {
     pending_world_with_targets(n_stocks, REMAINING)
 }
 
-fn pending_world_with_targets(n_stocks: usize, remaining: [u32; 2]) -> World {
+fn pending_world_with_targets(n_stocks: usize, remaining: [u64; 2]) -> World {
     // 权益测试要求把指定数量整笔挂入盘口，显式提供相应的单笔规模。
-    let mut world = world_with_stocks_and_counterparty(n_stocks, false, remaining[1]);
+    let mut world = world_with_stocks_and_counterparty(n_stocks, false, remaining[1] as u32);
     submit_sell_targets(&mut world, remaining);
     assert_pending(&mut world, remaining);
     world
@@ -217,7 +217,7 @@ fn roster_sell_children_use_own_size_and_preserve_unrouted_inventory() {
     world.shutdown().expect("释放在途子单");
 }
 
-fn submit_sell_targets(world: &mut World, remaining: [u32; 2]) {
+fn submit_sell_targets(world: &mut World, remaining: [u64; 2]) {
     for (group, tx) in world.group_txs.iter().enumerate() {
         tx.send(GroupIn::MutatePlanBookForTest {
             owner: OWNERS[group],
@@ -245,7 +245,7 @@ fn submit_sell_targets(world: &mut World, remaining: [u32; 2]) {
     world.run_ticks(1).expect("真实首拍报价、实扣卖股并受理");
 }
 
-fn assert_pending(world: &mut World, remaining: [u32; 2]) {
+fn assert_pending(world: &mut World, remaining: [u64; 2]) {
     let accounts = world.snapshot_accounts().expect("实际组账户");
     let plans = world.collect_plans().expect("实际计划簿");
     let (resting, _) = world.collect_desk_resting().expect("真实交易部在途单");
@@ -287,7 +287,9 @@ fn roster_root_equity_adds_only_own_pending_sell_across_real_start() {
         let account = &accounts[group].1[0];
         let owned = account.shares[0] + remaining[group];
         assert_eq!(owned, [500, 1_000][group]);
-        let equity = account.cash + account.buy_purse_held_cents + i64::from(owned) * 1_000;
+        let equity = account.cash
+            + account.buy_purse_held_cents
+            + i64::try_from(owned).unwrap() * 1_000;
         assert_eq!(equity, [1_500_000, 2_000_000][group]);
         let record = &records[group].3[0];
         assert_eq!(record.account, OWNERS[group]);
@@ -558,9 +560,11 @@ fn roster_urgency_after_own_observation_absorbs_missing_pending_in_peak_max() {
     let books = world.collect_plans().expect("生产复审记录");
     for group in 0..2 {
         let account = &accounts[group].1[0];
-        let equity_without_pending =
-            account.cash + account.buy_purse_held_cents + i64::from(account.shares[0]) * 1_000;
-        let correct_equity = equity_without_pending + i64::from(remaining[group]) * 1_000;
+        let equity_without_pending = account.cash
+            + account.buy_purse_held_cents
+            + i64::try_from(account.shares[0]).unwrap() * 1_000;
+        let correct_equity =
+            equity_without_pending + i64::try_from(remaining[group]).unwrap() * 1_000;
         let peak = records[group].3[0]
             .personal_in
             .belief

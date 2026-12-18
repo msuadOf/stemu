@@ -114,7 +114,7 @@ pub struct EnvelopeDraft {
     kind: PlaceKind,
     requested_price: Option<LimitPrice>,
     limit: Money,
-    qty: u32,
+    qty: u64,
     required: ResVec,
 }
 
@@ -763,9 +763,10 @@ impl AccountValidationState {
         stock: StockValidation,
         place: &UnkeyedEnvelopeDraft,
     ) -> Result<Result<PreparedReservation, RejectionReason>, StepFatal> {
+        let lot_u64 = u64::from(self.config.lot_size);
         if place.qty == 0
             || (place.account != AccountId(0)
-                && place.qty > stock.category.max_order_qty(place.is_market()))
+                && place.qty > u64::from(stock.category.max_order_qty(place.is_market())))
         {
             return Ok(Err(RejectionReason::InvalidQuantity));
         }
@@ -774,7 +775,7 @@ impl AccountValidationState {
             .get(&place.account)
             .ok_or_else(|| invariant("AccountValidation 校验上下文缺少账户预算"))?;
         let current_cash = existing_budget.cash;
-        if place.side == Side::Buy && !place.qty.is_multiple_of(self.config.lot_size) {
+        if place.side == Side::Buy && !place.qty.is_multiple_of(lot_u64) {
             return Ok(Err(RejectionReason::InvalidQuantity));
         }
         let mut available_sell = None;
@@ -787,9 +788,7 @@ impl AccountValidationState {
             if place.qty > available {
                 return Ok(Err(RejectionReason::InsufficientShares));
             }
-            if !place.qty.is_multiple_of(self.config.lot_size)
-                && place.qty % self.config.lot_size != available % self.config.lot_size
-            {
+            if !place.qty.is_multiple_of(lot_u64) && place.qty % lot_u64 != available % lot_u64 {
                 return Ok(Err(RejectionReason::InvalidQuantity));
             }
             available_sell = Some(available);
@@ -868,7 +867,7 @@ impl AccountValidationState {
             .collect()
     }
 
-    pub(super) fn remaining_sellable(&self) -> BTreeMap<(AccountId, StockId), u32> {
+    pub(super) fn remaining_sellable(&self) -> BTreeMap<(AccountId, StockId), u64> {
         self.budgets
             .iter()
             .flat_map(|(account, budget)| {
@@ -894,7 +893,7 @@ struct PlaceRequest<'candidate> {
     kind: PlaceKind,
     requested_price: Option<LimitPrice>,
     limit: Money,
-    qty: u32,
+    qty: u64,
 }
 
 fn rejected(key: IntentCandidateKey, sealed_index: u64, reason: RejectionReason) -> ValidatedStep {
@@ -1010,7 +1009,7 @@ impl EnvelopeDraft {
         self.limit
     }
 
-    pub const fn qty(&self) -> u32 {
+    pub const fn qty(&self) -> u64 {
         self.qty
     }
 
@@ -1157,7 +1156,7 @@ struct UnkeyedEnvelopeDraft {
     kind: PlaceKind,
     requested_price: Option<LimitPrice>,
     limit: Money,
-    qty: u32,
+    qty: u64,
 }
 
 impl UnkeyedEnvelopeDraft {
@@ -1187,7 +1186,7 @@ impl UnkeyedEnvelopeDraft {
 #[derive(Clone, Debug)]
 struct AccountBudget {
     cash: Money,
-    sellable: BTreeMap<StockId, u32>,
+    sellable: BTreeMap<StockId, u64>,
 }
 
 impl AccountBudget {
@@ -1227,7 +1226,7 @@ impl AccountBudget {
         self.cash = lane.cash;
     }
 
-    fn adopt_shares_lane(&mut self, code: StockId, shares: u32) {
+    fn adopt_shares_lane(&mut self, code: StockId, shares: u64) {
         self.sellable.insert(code, shares);
     }
 }
@@ -1239,7 +1238,7 @@ struct PreparedReservation {
 
 enum BudgetUpdate {
     Cash { cash_after: Money },
-    Shares { code: StockId, shares_after: u32 },
+    Shares { code: StockId, shares_after: u64 },
 }
 
 fn money(error: crate::MoneyError) -> StepFatal {

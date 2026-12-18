@@ -488,19 +488,21 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             }
         }
     };
+    let order_size_mean = u64::from(strategy.order_size_mean);
+    let lot = u64::from(config.lot_size);
     if decision.executable_delta_shares > 0 {
-        let total_desired = u32::try_from(decision.executable_delta_shares).unwrap_or(u32::MAX);
+        let total_desired = decision.executable_delta_shares as u64;
         // 收集筹码拆成 1/4 小单慢慢买；追涨突破脉冲放宽至 2 倍基准规模；开盘集合竞价沿用个人规模。
         let slice_cap = if opening.is_some() {
-            strategy.order_size_mean
+            order_size_mean
         } else if patient {
-            super::sizing::a_share_scaled_buy_qty(strategy.order_size_mean, 1, 4, config.lot_size)
-                .unwrap_or(strategy.order_size_mean)
+            super::sizing::a_share_scaled_buy_qty(order_size_mean, 1, 4, config.lot_size)
+                .unwrap_or(order_size_mean)
         } else if is_momentum_buy {
-            super::sizing::a_share_scaled_buy_qty(strategy.order_size_mean, 2, 1, config.lot_size)
-                .unwrap_or(strategy.order_size_mean)
+            super::sizing::a_share_scaled_buy_qty(order_size_mean, 2, 1, config.lot_size)
+                .unwrap_or(order_size_mean)
         } else {
-            strategy.order_size_mean
+            order_size_mean
         };
         let desired = total_desired.min(slice_cap);
         let Some(qty) = affordable_buy_qty(desired, limit, own.cash, config) else {
@@ -514,7 +516,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
         }];
         // 连续竞价追涨突破且仍有剩余目标仓位时，在脉冲价下方垫一笔小买单托盘，防止空簿快速回落。
         let remaining_target = total_desired.saturating_sub(qty);
-        if opening.is_none() && is_momentum_buy && remaining_target >= config.lot_size {
+        if opening.is_none() && is_momentum_buy && remaining_target >= lot {
             let remaining_cash =
                 super::sizing::remaining_cash_after_buy(own.cash, limit, qty, config);
             let cushion_price = Money::from_cents(limit.cents().saturating_sub(2))
@@ -525,7 +527,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                 .min(stock.max_buy_price);
             if cushion_price < limit {
                 if let Some(cushion_cap) = super::sizing::a_share_scaled_buy_qty(
-                    strategy.order_size_mean,
+                    order_size_mean,
                     1,
                     2,
                     config.lot_size,
@@ -547,33 +549,30 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
         return intents;
     }
     if decision.executable_delta_shares < 0 {
-        let total_desired =
-            u32::try_from(-i128::from(decision.executable_delta_shares)).unwrap_or(u32::MAX);
+        let total_desired = decision.executable_delta_shares.unsigned_abs();
         // 耐心派发拆成 1/4 小单慢慢出货；当存在盘口深度上下文时，大资金卖出严格受盘口买方深度约束，
         // 拆成连续小单温和出货，避免单笔大单猛砸造成股价大幅脉冲；开盘集合竞价沿用个人规模。
         let mut slice_cap = if opening.is_some() {
-            strategy.order_size_mean
+            order_size_mean
         } else if patient {
-            super::sizing::a_share_scaled_buy_qty(strategy.order_size_mean, 1, 4, config.lot_size)
-                .unwrap_or(strategy.order_size_mean)
+            super::sizing::a_share_scaled_buy_qty(order_size_mean, 1, 4, config.lot_size)
+                .unwrap_or(order_size_mean)
         } else if is_urgent_sell && quote_ctx.is_none() {
-            super::sizing::a_share_scaled_buy_qty(strategy.order_size_mean, 2, 1, config.lot_size)
-                .unwrap_or(strategy.order_size_mean)
+            super::sizing::a_share_scaled_buy_qty(order_size_mean, 2, 1, config.lot_size)
+                .unwrap_or(order_size_mean)
         } else if quote_ctx.is_some() {
-            super::sizing::a_share_scaled_buy_qty(strategy.order_size_mean, 1, 2, config.lot_size)
-                .unwrap_or(strategy.order_size_mean)
+            super::sizing::a_share_scaled_buy_qty(order_size_mean, 1, 2, config.lot_size)
+                .unwrap_or(order_size_mean)
         } else {
-            strategy.order_size_mean
+            order_size_mean
         };
         if let Some(ctx) = quote_ctx {
             if opening.is_none() {
                 // 单笔出货不超过买方前五档总挂单量的 12.5%（买盘为空时收缩为 1 手），拆成连续小单防止砸穿盘口。
                 let depth_cap = if ctx.bid_depth_shares > 0 {
-                    u32::try_from(ctx.bid_depth_shares / 8)
-                        .unwrap_or(u32::MAX)
-                        .max(config.lot_size)
+                    (ctx.bid_depth_shares / 8).max(lot)
                 } else {
-                    config.lot_size
+                    lot
                 };
                 slice_cap = slice_cap.min(depth_cap);
             }
@@ -583,8 +582,8 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             .positions
             .get(code)
             .map_or(0, |value| value.sellable_qty);
-        let primary_qty = if sellable > desired && desired >= config.lot_size {
-            let lots_only = desired - desired % config.lot_size;
+        let primary_qty = if sellable > desired && desired >= lot {
+            let lots_only = desired - desired % lot;
             (lots_only > 0).then_some(lots_only)
         } else {
             a_share_sell_qty(desired, sellable)
@@ -615,7 +614,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                 .max(stock.min_sell_price);
             if cap_price > limit && cap_price <= stock.daily_upper_limit {
                 if let Some(cap_limit) = super::sizing::a_share_scaled_buy_qty(
-                    strategy.order_size_mean,
+                    order_size_mean,
                     1,
                     2,
                     config.lot_size,

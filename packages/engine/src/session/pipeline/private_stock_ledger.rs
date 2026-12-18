@@ -454,7 +454,7 @@ mod tests {
             Envelope::tick_start_existing(
                 ledger_tests::second_key(),
                 Money::ZERO,
-                u32::MAX,
+                u64::MAX,
                 ledger_tests::audit(),
             ),
             Envelope::tick_start_existing(

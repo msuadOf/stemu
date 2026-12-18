@@ -185,7 +185,7 @@ mod tests {
         serde_json::from_str(r#"{"owner":"9007199254740993","sequence":"7"}"#).expect("合法 PlanId")
     }
 
-    fn execution_leg(active_child_remaining_qty: Option<u32>) -> PlanExecutionLeg {
+    fn execution_leg(active_child_remaining_qty: Option<u64>) -> PlanExecutionLeg {
         serde_json::from_str(&format!(
             r#"{{"child_qty":100,"limit_price":"1234","expires_market_minute":30,"active_child_remaining_qty":{}}}"#,
             active_child_remaining_qty.map_or_else(|| "null".to_owned(), |qty| qty.to_string())
@@ -193,7 +193,7 @@ mod tests {
         .expect("合法 PlanExecutionLeg")
     }
 
-    fn wire(status: &str, active_child_remaining_qty: Option<u32>) -> String {
+    fn wire(status: &str, active_child_remaining_qty: Option<u64>) -> String {
         let execution = active_child_remaining_qty.map(|qty| {
             format!(
                 r#"{{"child_qty":100,"limit_price":"1234","expires_market_minute":30,"active_child_remaining_qty":{qty}}}"#

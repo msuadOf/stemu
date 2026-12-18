@@ -32,8 +32,8 @@ pub struct EnvelopeReceipt {
     pub local_key: ReceiptLocalKey,
     pub envelope: EnvelopeKey,
     pub kind: ReceiptKind,
-    pub qty_before: u32,
-    pub qty_after: u32,
+    pub qty_before: u64,
+    pub qty_after: u64,
     pub value_before: crate::Money,
     pub value_after: crate::Money,
     pub delta: ReceiptDelta,
@@ -41,7 +41,7 @@ pub struct EnvelopeReceipt {
     pub charged: FeeComponents,
     pub charged_before: FeeComponents,
     pub charged_after: FeeComponents,
-    pub deliver_qty: u32,
+    pub deliver_qty: u64,
     pub deliver_cash: crate::Money,
 }
 

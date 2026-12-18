@@ -122,7 +122,7 @@ impl BookState {
         &mut self,
         side: Side,
         maker: &Order,
-        fill_qty: u32,
+        fill_qty: u64,
         maker_filled_value_after: Money,
     ) -> Result<(), OrderError> {
         match side {
@@ -284,7 +284,7 @@ mod tests {
                 price: Money::from_cents(100),
                 qty: 2,
                 original_qty: 2,
-                filled_qty: u32::MAX,
+                filled_qty: u64::MAX,
                 filled_value: Money::ZERO,
                 seq: 3,
             };
@@ -298,7 +298,7 @@ mod tests {
                 error,
                 OrderError::InvalidQuantityProgress {
                     remaining_qty: 1,
-                    filled_qty: u32::MAX,
+                    filled_qty: u64::MAX,
                     ..
                 }
             ));

@@ -139,7 +139,7 @@ impl TradingPlan {
     pub(super) fn record_real_fill(
         &mut self,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
         child_complete: bool,
         trading_day: u64,
     ) -> Result<(), PlanError> {
@@ -202,7 +202,7 @@ impl TradingPlan {
     pub(super) fn record_excess_fill(
         &mut self,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
         trading_day: u64,
     ) -> Result<(), PlanError> {
         self.ensure_event_allowed("excess-fill", trading_day, false)?;
@@ -250,7 +250,7 @@ impl TradingPlan {
     /// 反向修订、终止、到期与日终都会整体结束执行腿（置 `None`）。
     pub(in crate::plans) fn install_execution_leg(
         &mut self,
-        child_qty: u32,
+        child_qty: u64,
         limit_price: crate::Money,
         expires_market_minute: u64,
     ) -> Result<(), PlanError> {
@@ -285,7 +285,7 @@ impl TradingPlan {
     pub(in crate::plans) fn adopt_child_facts(
         &mut self,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
         trading_day: u64,
     ) -> Result<(), PlanError> {
         self.ensure_event_allowed("child-order-accepted", trading_day, false)?;
@@ -311,7 +311,7 @@ impl TradingPlan {
         if matches!(self.target, crate::plans::PlanTarget::ShareCount(_) if qty
         > match self.target {
             crate::plans::PlanTarget::ShareCount(target) => target.saturating_sub(self.filled_qty),
-            crate::plans::PlanTarget::PositionFractionBp(_) => u32::MAX,
+            crate::plans::PlanTarget::PositionFractionBp(_) => u64::MAX,
         }) {
             return Err(PlanError::AdoptionExceedsRemaining {
                 plan_id: self.plan_id,

@@ -326,7 +326,7 @@ fn d3a2c_cost_basis_ledger_tracks_fills_and_clears_on_flat() {
     spec.n_groups = 1;
     spec.accounts_per_group = 2;
     spec.initial_cash = 1_000_000;
-    spec.initial_shares = vec![vec![vec![200u32, 0], vec![0, 0]]];
+    spec.initial_shares = vec![vec![vec![200u64, 0], vec![0, 0]]];
     // 全天连续形态（auction=0）：tick1 挂单即撮合——脚本时序按连续相位
     // 断言（竞价窗内挂单要等竞价点才成交）。
     spec.auction_ticks = 0;
@@ -470,7 +470,7 @@ fn d3a2c_cost_basis_writes_back_to_session_positions() {
                 continue;
             }
             if fact.taker == (0, buyer_local) {
-                expect_invested += fact.price * i64::from(fact.qty);
+                expect_invested += fact.price * i64::try_from(fact.qty).unwrap();
             }
         }
     }
@@ -737,7 +737,7 @@ fn d3a3_group_first_child_quote_matches_shared_decide_plan_quote() {
         super::StockIdx,
         crate::orderbook::Side,
         i64,
-        u32,
+        u64,
     )> = Vec::new();
     for fact in &rec.desk_lifecycle {
         if matches!(fact.kind, super::protocol::LifecycleKind::Accepted) {
@@ -1043,13 +1043,13 @@ fn solmid_execution_leg_lifecycle_matches_independent_fills() {
     let mut driver = RuntimeDriver::from_session(&mut session).expect("驱动器构造");
     driver.adopt_session_seq(&session);
     // 独立源：belief 位（local>=2）按 (账户, 买卖方向) 的成交股数累计。
-    let mut expect: std::collections::BTreeMap<(crate::AccountId, u8), u32> = Default::default();
+    let mut expect: std::collections::BTreeMap<(crate::AccountId, u8), u64> = Default::default();
     // 玩家提供买一，散户提供卖一。机构在买一排队后，散户吃掉玩家的
     // 100 股和机构子单的 100 股。买卖分属不同账户，不依赖自成交。
     for step in 0..4 {
         let views = driver.world_public_views().to_vec();
         let mut intents = Vec::new();
-        let quotes: &[(u64, Side, i64, u32)] = match step {
+        let quotes: &[(u64, Side, i64, u64)] = match step {
             0 => &[(0, Side::Buy, -1, 100), (1, Side::Sell, 1, 100)],
             3 => &[(1, Side::Sell, -1, 200)],
             _ => &[],
@@ -1107,7 +1107,7 @@ fn solmid_execution_leg_lifecycle_matches_independent_fills() {
     // adopt；漂移即红）。零成交计划不入聚合（复审 Paused 等合法生命
     // 周期形态可长期零成交——键存在性差异不构成推进分歧，D3b 件 4
     // 复审接线后 P0 暂停卡死为该形态首例）。
-    let mut filled: std::collections::BTreeMap<(crate::AccountId, u8), u32> = Default::default();
+    let mut filled: std::collections::BTreeMap<(crate::AccountId, u8), u64> = Default::default();
     for pid in plans.active_plan_ids() {
         let Ok(plan) = plans.plan(pid) else { continue };
         let side_code = match plan.direction() {
@@ -1137,8 +1137,8 @@ fn solmid_execution_leg_lifecycle_matches_independent_fills() {
         crate::AccountId,
         crate::StockId,
         crate::orderbook::Side,
-        u32,
-        u32,
+        u64,
+        u64,
     )> = None;
     for pid in plans.active_plan_ids() {
         let Ok(plan) = plans.plan(pid) else { continue };
@@ -1167,7 +1167,7 @@ fn solmid_execution_leg_lifecycle_matches_independent_fills() {
     // 聚合为下界（含该账户同股同方向其他子单的成交——当前子单的已成交
     // 部分必然包含在内）；Sol 四审修复 1：此前只按 owner.1>=2 全 belief
     // 账户同方向累加、目标键只进报错文案——非同键统计。
-    let mut traded: u32 = 0;
+    let mut traded: u64 = 0;
     for rec in driver.world_report_log() {
         for tr in &rec.desk_trades {
             let owner = match partial_direction {
@@ -1637,7 +1637,7 @@ fn sol6th_same_tick_abort_leaks_nothing() {
         .expect("买方注入");
     // 成交前提锚（Sol 六审附带）：被拒 evidence 必须确有成交——空成交的
     // 拒绝不能证明"投影不泄漏"。
-    let traded_qty = std::sync::Arc::new(std::sync::Mutex::new(0u32));
+    let traded_qty = std::sync::Arc::new(std::sync::Mutex::new(0u64));
     let probe = std::sync::Arc::clone(&traded_qty);
     driver.set_world_validator_for_test(Box::new(move |e| {
         *probe.lock().unwrap() = e.desk_trades.iter().map(|t| t.qty).sum();
@@ -2693,7 +2693,7 @@ fn p2_2b_account_undo_records_and_clears() {
     let rejected_before = account_state(&rejected);
     let rejected_hash = rejected.business_state_hash().expect("拒绝前状态 hash");
     inject_cross(&mut rejected_driver);
-    let rejected_trade_qty = std::sync::Arc::new(std::sync::Mutex::new(0u32));
+    let rejected_trade_qty = std::sync::Arc::new(std::sync::Mutex::new(0u64));
     let trade_probe = std::sync::Arc::clone(&rejected_trade_qty);
     rejected_driver.set_world_validator_for_test(Box::new(move |evidence| {
         *trade_probe.lock().expect("成交证据锁") =
@@ -2732,7 +2732,7 @@ fn p2_2b_account_undo_records_and_clears() {
     driver.adopt_session_seq(&committed);
     let committed_before = account_state(&committed);
     inject_cross(&mut driver);
-    let committed_trade_qty = std::sync::Arc::new(std::sync::Mutex::new(0u32));
+    let committed_trade_qty = std::sync::Arc::new(std::sync::Mutex::new(0u64));
     let trade_probe = std::sync::Arc::clone(&committed_trade_qty);
     driver.set_world_validator_for_test(Box::new(move |evidence| {
         *trade_probe.lock().expect("成交证据锁") =
@@ -3373,7 +3373,7 @@ fn p2_4b_run() -> (crate::session::StateHash, Vec<String>) {
         .iter()
         .position(|id| *id == resting_owner)
         .expect("挂单腿账户在名册");
-    let stock0_resting: Vec<u32> = facts[0]
+    let stock0_resting: Vec<u64> = facts[0]
         .iter()
         .filter(|f| f.owner == (0u16, local as u32))
         .map(|f| f.qty)
@@ -3384,7 +3384,7 @@ fn p2_4b_run() -> (crate::session::StateHash, Vec<String>) {
     );
     drop(driver);
     // 派生投影 == 发布快照集合对照。
-    let mut published_keys: Vec<(crate::AccountId, u32, u64, u8, u32)> = Vec::new();
+    let mut published_keys: Vec<(crate::AccountId, u32, u64, u8, u64)> = Vec::new();
     {
         let mut driver = game
             .runtime_driver_for_test()
@@ -3412,7 +3412,7 @@ fn p2_4b_run() -> (crate::session::StateHash, Vec<String>) {
         }
     }
     published_keys.sort();
-    let mut projected_keys: Vec<(crate::AccountId, u32, u64, u8, u32)> = game
+    let mut projected_keys: Vec<(crate::AccountId, u32, u64, u8, u64)> = game
         .project_live_envelopes()
         .expect("派生投影")
         .into_iter()
@@ -3485,7 +3485,7 @@ fn prereq1_continue_early_round_fills_settle_exactly_once() {
         crate::AccountId(1)
     };
     let code = crate::StockId(0);
-    fn qty_of(session: &GameSession, code: &crate::StockId, id: crate::AccountId) -> u32 {
+    fn qty_of(session: &GameSession, code: &crate::StockId, id: crate::AccountId) -> u64 {
         session
             .account(id)
             .and_then(|a| a.positions().get(code))
@@ -3556,7 +3556,7 @@ fn prereq1_continue_early_round_fills_settle_exactly_once() {
     );
     // 独立期望值（恰一次）：双腿费用分项来自 desk 事实（maker≡卖方
     // fees 恒卖腿、taker≡买方——desk 产出侧归一化）。
-    let gross = trades[0].price * i64::from(trades[0].qty);
+    let gross = trades[0].price * i64::try_from(trades[0].qty).unwrap();
     let seller_net = gross - trades[0].maker_fees_cents;
     let buyer_paid = gross + trades[0].taker_fees_cents;
     // 判别面：持仓恰一次（双计形态=买方 +200/卖方 −200）。

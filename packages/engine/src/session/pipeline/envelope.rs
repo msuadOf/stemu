@@ -12,8 +12,8 @@ pub enum EnvelopeOrigin {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct EnvelopeAudit {
     pub limit: Money,
-    pub remaining_qty: u32,
-    pub filled_qty: u32,
+    pub remaining_qty: u64,
+    pub filled_qty: u64,
     pub filled_value: Money,
     pub nominal: FeeComponents,
     pub charged: FeeComponents,
@@ -168,7 +168,7 @@ impl Envelope {
     pub fn tick_start_existing(
         key: EnvelopeKey,
         cash: Money,
-        shares: u32,
+        shares: u64,
         audit: EnvelopeAudit,
     ) -> Self {
         let live = ResVec::new(cash, shares);
@@ -188,7 +188,7 @@ impl Envelope {
     pub fn created_at_validation(
         key: EnvelopeKey,
         cash: Money,
-        shares: u32,
+        shares: u64,
         audit: EnvelopeAudit,
     ) -> Self {
         let live = ResVec::new(cash, shares);
@@ -208,7 +208,7 @@ impl Envelope {
     pub fn created_at_validation_with_pending_price(
         key: EnvelopeKey,
         cash: Money,
-        shares: u32,
+        shares: u64,
         audit: EnvelopeAudit,
         pending_price: Option<LimitPrice>,
     ) -> Self {

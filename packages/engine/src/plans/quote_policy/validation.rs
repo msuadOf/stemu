@@ -57,15 +57,15 @@ pub(super) fn validate_routed_quote(
             });
         }
     }
+    let lot = u64::from(inputs.lot_size);
     let valid_qty = inputs.desired_qty > 0
         && inputs.desired_qty <= inputs.max_order_qty
         && match inputs.side {
-            Side::Buy => inputs.desired_qty.is_multiple_of(inputs.lot_size),
+            Side::Buy => inputs.desired_qty.is_multiple_of(lot),
             Side::Sell => {
                 inputs.desired_qty <= inputs.available_sell_qty
-                    && (inputs.desired_qty.is_multiple_of(inputs.lot_size)
-                        || inputs.desired_qty % inputs.lot_size
-                            == inputs.available_sell_qty % inputs.lot_size)
+                    && (inputs.desired_qty.is_multiple_of(lot)
+                        || inputs.desired_qty % lot == inputs.available_sell_qty % lot)
             }
         };
     if !valid_qty {

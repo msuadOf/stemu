@@ -5,8 +5,8 @@ use crate::{session::buy_order_reservation, session::fee_delta, GameConfig, Mone
 pub struct BuyFillInput<'a> {
     pub config: &'a GameConfig,
     pub limit: Money,
-    pub fill_qty: u32,
-    pub remaining_qty_after: u32,
+    pub fill_qty: u64,
+    pub remaining_qty_after: u64,
     pub filled_value_before: Money,
     pub gross_delta: Money,
     pub live_before: ResVec,
@@ -15,8 +15,8 @@ pub struct BuyFillInput<'a> {
 #[derive(Clone, Copy)]
 pub struct SellFillInput<'a> {
     pub config: &'a GameConfig,
-    pub fill_qty: u32,
-    pub remaining_qty_after: u32,
+    pub fill_qty: u64,
+    pub remaining_qty_after: u64,
     pub filled_value_before: Money,
     pub gross_delta: Money,
     pub nominal_before: FeeComponents,
@@ -30,7 +30,7 @@ pub struct FillTransition {
     pub nominal_after: FeeComponents,
     pub charged: FeeComponents,
     pub charged_after: FeeComponents,
-    pub deliver_qty: u32,
+    pub deliver_qty: u64,
     pub deliver_cash: Money,
 }
 
@@ -268,7 +268,7 @@ fn require_positive(value: Money, description: &str) -> Result<(), super::super:
     Ok(())
 }
 
-fn require_positive_qty(value: u32, description: &str) -> Result<(), super::super::StepFatal> {
+fn require_positive_qty(value: u64, description: &str) -> Result<(), super::super::StepFatal> {
     if value == 0 {
         return Err(invariant_message(description));
     }

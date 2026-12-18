@@ -910,7 +910,7 @@ fn limit(
     account: crate::AccountId,
     code: crate::StockId,
     side: crate::Side,
-    qty: u32,
+    qty: u64,
 ) -> IntentCandidate {
     IntentCandidate::new(
         IntentCandidateKey::player(player_queue_index),

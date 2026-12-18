@@ -1106,7 +1106,7 @@ fn validate_parent_acceptance(
     code: &StockId,
     side: Side,
     order_id: OrderId,
-    qty: u32,
+    qty: u64,
 ) -> Result<(), StepFatal> {
     if let Some(plan) = plans.active_investor_plan(account, code) {
         if plan.active_child_order_id() == Some(order_id) {
@@ -1186,7 +1186,7 @@ pub(super) fn project_aggregated_fill(
 fn project_fill_values(
     domain: &mut PlanContinuationDomain<'_>,
     key: &super::EnvelopeKey,
-    qty: u32,
+    qty: u64,
     _gross: crate::Money,
     terminal: bool,
 ) -> Result<(), StepFatal> {
@@ -1200,7 +1200,7 @@ fn project_fill_values(
                     filled
                         > match plan.target() {
                             crate::plans::PlanTarget::ShareCount(target) => target,
-                            crate::plans::PlanTarget::PositionFractionBp(_) => u32::MAX,
+                            crate::plans::PlanTarget::PositionFractionBp(_) => u64::MAX,
                         }
                 }))
         {

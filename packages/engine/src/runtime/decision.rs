@@ -68,7 +68,7 @@ pub struct PendingOp {
     /// purse 最坏情况参考价（符号价/市价 = 日涨停；F §1.5）。
     pub purse_reference: i64,
     /// 数量。
-    pub qty: u32,
+    pub qty: u64,
 }
 
 /// 到期检查 + 决策 + 意图转换（单 NPC）。

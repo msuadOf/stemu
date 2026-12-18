@@ -134,7 +134,7 @@ pub fn buyer_charge(
 pub fn buy_purse_limit(
     config: &GameConfig,
     limit: Money,
-    qty: u32,
+    qty: u64,
     filled_value: Money,
 ) -> Result<Money, MoneyError> {
     let remaining_gross = limit.mul_shares(qty)?;

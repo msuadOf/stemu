@@ -241,7 +241,7 @@ fn solfinal2_real_trade_parity_cash_position_t1_cost() {
     let _ = seller_invested;
 }
 
-fn sell_limit(code: &crate::StockId, price: i64, qty: u32) -> crate::Intent {
+fn sell_limit(code: &crate::StockId, price: i64, qty: u64) -> crate::Intent {
     crate::Intent::PlaceLimit {
         code: *code,
         side: crate::Side::Sell,

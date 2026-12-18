@@ -305,7 +305,7 @@ pub struct RuntimeDriver {
     /// 构造时固定，所有组的计划 policy 必须一致。
     plan_policy: crate::plans::PlanPolicy,
     /// D5 #4：首买经历 init 待办（回写/投影段收集、个人态回写后执行）。
-    pending_hold_inits: Vec<(crate::AccountId, crate::StockId, u32, i64)>,
+    pending_hold_inits: Vec<(crate::AccountId, crate::StockId, u64, i64)>,
     /// 已投递的库版本（Belief-1b·下：稀疏判据）。
     last_library_version: Option<u32>,
     /// P2-4b：上一拍在途单快照基线（信封账本增量维护的差分源——
@@ -607,10 +607,10 @@ impl RuntimeDriver {
         }
         // 尾组零位：Vec 行按股数定长（world 的 copy_from_slice 要求）。
         let mut cash = split_rows(cash_raw, n_groups, per_group, 0i64);
-        let mut shares = split_rows(shares_raw, n_groups, per_group, vec![0u32; n_stocks]);
+        let mut shares = split_rows(shares_raw, n_groups, per_group, vec![0u64; n_stocks]);
         let invested = split_rows(invested_raw, n_groups, per_group, vec![0i64; n_stocks]);
         let recovered = split_rows(recovered_raw, n_groups, per_group, vec![0i64; n_stocks]);
-        let frozen = split_rows(frozen_raw, n_groups, per_group, vec![0u32; n_stocks]);
+        let frozen = split_rows(frozen_raw, n_groups, per_group, vec![0u64; n_stocks]);
         let ever_held = split_rows(ever_held_raw, n_groups, per_group, vec![false; n_stocks]);
         let profiles = Self::profiles_from_session(session, &setup, &ids);
         let decision = DecisionSetup {
@@ -715,7 +715,7 @@ impl RuntimeDriver {
             resting_order_seeds_from_session(session, &ids, per_group, static_handover)?;
         {
             let mut purse_by_group = vec![vec![0i64; per_group]; n_groups];
-            let mut pending_sell_by_group = vec![vec![vec![0u32; n_stocks]; per_group]; n_groups];
+            let mut pending_sell_by_group = vec![vec![vec![0u64; n_stocks]; per_group]; n_groups];
             for (stock, seeds) in desk_order_seeds.iter().enumerate() {
                 if stock >= n_stocks {
                     return Err(format!(
@@ -1027,7 +1027,7 @@ impl RuntimeDriver {
                     if is_buy {
                         let slot = sums.entry((g, local, fact.stock)).or_default();
                         slot.0 += i128::from(fact.price) * i128::from(fact.qty);
-                        slot.1 += u64::from(fact.qty);
+                        slot.1 += fact.qty;
                     }
                 }
             }
@@ -1493,7 +1493,7 @@ impl RuntimeDriver {
                 .account(id)
                 .map(|a| a.positions().clone())
                 .unwrap_or_default();
-            let mut pending_hold_inits: Vec<(crate::AccountId, crate::StockId, u32, i64)> =
+            let mut pending_hold_inits: Vec<(crate::AccountId, crate::StockId, u64, i64)> =
                 Vec::new();
             for (idx, &qty_raw) in acct.shares.iter().enumerate() {
                 // Sol 整改 3：qty 含在途卖余量（旧管线口径=在手+在途
@@ -1573,7 +1573,7 @@ impl RuntimeDriver {
                 .entry((fact.taker.0, fact.taker.1, fact.stock))
                 .or_default();
             entry.0 += i128::from(fact.price) * i128::from(fact.qty);
-            entry.1 += u64::from(fact.qty);
+            entry.1 += fact.qty;
         }
         let buy_vwap = sums
             .into_iter()

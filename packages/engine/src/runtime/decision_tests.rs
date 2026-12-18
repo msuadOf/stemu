@@ -270,7 +270,7 @@ fn inline_decision_drives_orders_and_conservation_holds() {
         Box::new(|_g: GroupIdx| -> GroupScript { Box::new(|_t, _r| TickPlan::default()) }),
     );
     // 初始零持仓：与种子搜索的单元上下文一致（持仓影响策略分类）。
-    spec.initial_shares = vec![vec![vec![0u32]]];
+    spec.initial_shares = vec![vec![vec![0u64]]];
     spec.decision = Some(setup);
     let mut world = World::spawn(
         spec,
@@ -301,7 +301,7 @@ fn inline_decision_drives_orders_and_conservation_holds() {
 const SHARED_VIEW_GOLDEN_CASH: i64 = 1_000_000;
 const SHARED_VIEW_GOLDEN_FEES: i64 = 0;
 const SHARED_VIEW_GOLDEN_VOLUME: u64 = 0;
-const SHARED_VIEW_GOLDEN_SHARES: u32 = 0;
+const SHARED_VIEW_GOLDEN_SHARES: u64 = 0;
 /// 每 tick 挂簿余量节奏（决策订单流的逐 tick 痕迹——RNG/视图漂移即变）。
 const SHARED_VIEW_GOLDEN_RESTING: &[(u16, u64)] = &[(0, 1), (0, 2), (0, 2), (0, 3), (0, 3)];
 
@@ -326,7 +326,7 @@ fn shared_view_decision_sequence_golden() {
         1,
         Box::new(|_g: GroupIdx| -> GroupScript { Box::new(|_t, _r| TickPlan::default()) }),
     );
-    spec.initial_shares = vec![vec![vec![0u32; 1]; 1]; 1];
+    spec.initial_shares = vec![vec![vec![0u64; 1]; 1]; 1];
     spec.decision = Some(setup);
     let mut world = World::spawn(
         spec,
@@ -478,7 +478,7 @@ fn t1_frozen_unfreezes_at_day_boundary_in_group_thread() {
         })
     };
     let mut spec = basic_spec(1, 1, 2, Box::new(script));
-    spec.initial_shares = vec![vec![vec![0u32], vec![1_000u32]]];
+    spec.initial_shares = vec![vec![vec![0u64], vec![1_000u64]]];
     spec.ticks_per_day = 4;
     spec.auction_ticks = 0;
     spec.closing_auction_ticks = 0;

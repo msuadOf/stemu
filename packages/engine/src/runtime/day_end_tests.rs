@@ -23,7 +23,7 @@ fn day_spec(script: Box<dyn Fn(GroupIdx) -> GroupScript>) -> super::world::World
     spec
 }
 
-fn buy(local: u32, price: i64, qty: u32) -> PlaceSpec {
+fn buy(local: u32, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock: 0,
@@ -33,7 +33,7 @@ fn buy(local: u32, price: i64, qty: u32) -> PlaceSpec {
     }
 }
 
-fn sell(local: u32, price: i64, qty: u32) -> PlaceSpec {
+fn sell(local: u32, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock: 0,

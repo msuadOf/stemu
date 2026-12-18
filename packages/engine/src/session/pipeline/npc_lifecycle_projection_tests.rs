@@ -176,7 +176,7 @@ fn npc_parent_child_uses_parent_horizon_instead_of_quote_lifecycle() {
     assert!(session.state.npc_order_lifecycles.is_empty());
 }
 
-fn project_npc_limit_against_player_ask(qty: u32) -> (GameSession, OrderId) {
+fn project_npc_limit_against_player_ask(qty: u64) -> (GameSession, OrderId) {
     let (mut session, npc, code) = npc_session();
     let player = AccountId(0);
     session

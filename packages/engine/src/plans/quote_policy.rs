@@ -18,7 +18,7 @@ pub struct BookTop {
 pub struct ActiveQuote {
     pub order_id: OrderId,
     pub price: Money,
-    pub qty: u32,
+    pub qty: u64,
 }
 
 /// Router-owned guardrails are passed as values so this module stays pure and cannot bypass routing.
@@ -34,10 +34,10 @@ pub struct QuoteDecisionInputs {
     pub tick: Money,
     /// Current continuous-auction cage bound: buy upper bound or sell lower bound.
     pub cage_bound: Option<Money>,
-    pub desired_qty: u32,
+    pub desired_qty: u64,
     pub lot_size: u32,
-    pub max_order_qty: u32,
-    pub available_sell_qty: u32,
+    pub max_order_qty: u64,
+    pub available_sell_qty: u64,
     pub active_order: Option<ActiveQuote>,
     pub cancellable_now: bool,
 }
@@ -54,11 +54,11 @@ pub enum QuoteAction {
     Replace {
         order_id: OrderId,
         price: Money,
-        qty: u32,
+        qty: u64,
     },
     Submit {
         price: Money,
-        qty: u32,
+        qty: u64,
     },
 }
 
@@ -102,7 +102,7 @@ pub enum QuoteError {
         bound: Money,
     },
     #[error("invalid routed quote quantity {qty}")]
-    InvalidQuantity { qty: u32 },
+    InvalidQuantity { qty: u64 },
 }
 
 pub fn decide_quote(inputs: &QuoteDecisionInputs) -> Result<QuoteDecision, QuoteError> {

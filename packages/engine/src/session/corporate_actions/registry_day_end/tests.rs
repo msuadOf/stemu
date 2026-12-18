@@ -35,7 +35,7 @@ fn foundation() -> SessionCorporateActions {
         ..SessionCorporateActions::default()
     }
 }
-fn confirmation(receipt_id: u64, side: Side, quantity_shares: u32) -> PersonalTradeConfirmation {
+fn confirmation(receipt_id: u64, side: Side, quantity_shares: u64) -> PersonalTradeConfirmation {
     PersonalTradeConfirmation {
         receipt_id,
         civil_date: date(23),
@@ -43,7 +43,7 @@ fn confirmation(receipt_id: u64, side: Side, quantity_shares: u32) -> PersonalTr
         side,
         price_cents: 100,
         quantity_shares,
-        gross_cents: i64::from(quantity_shares) * 100,
+        gross_cents: i64::try_from(quantity_shares).unwrap() * 100,
         actual_fees: FeeComponents::ZERO,
     }
 }
@@ -408,7 +408,7 @@ fn runtime_closing_final_facts_reconcile_with_tail_group_confirmations() {
             .iter()
             .filter(|r| r.side == Side::Buy)
             .map(|r| r.quantity_shares)
-            .sum::<u32>(),
+            .sum::<u64>(),
         200
     );
     assert_eq!(

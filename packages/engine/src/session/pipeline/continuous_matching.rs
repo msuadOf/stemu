@@ -59,7 +59,7 @@ pub(super) enum ContinuousCancelFact {
         code: StockId,
         order_id: OrderId,
         side: Side,
-        remaining_qty: u32,
+        remaining_qty: u64,
     },
     Rejected {
         sealed_index: u64,
@@ -111,7 +111,7 @@ pub(super) enum ContinuousPlaceFact {
         order_id: OrderId,
         side: Side,
         price: Money,
-        remaining_qty: u32,
+        remaining_qty: u64,
     },
     Filled {
         sealed_index: u64,
@@ -119,7 +119,7 @@ pub(super) enum ContinuousPlaceFact {
         code: StockId,
         order_id: OrderId,
         side: Side,
-        filled_qty: u32,
+        filled_qty: u64,
     },
     Rejected {
         sealed_index: u64,
@@ -144,7 +144,7 @@ pub(super) struct ContinuousExecutionFact {
 pub(super) enum ContinuousExecutionOutcome {
     Place {
         fact: ContinuousPlaceFact,
-        original_qty: u32,
+        original_qty: u64,
     },
     Cancel(ContinuousCancelFact),
 }
@@ -626,7 +626,7 @@ impl ContinuousStockRoundProcessor {
                             continue;
                         }
                     }
-                    let filled_qty = trades.iter().try_fold(0_u32, |total, trade| {
+                    let filled_qty = trades.iter().try_fold(0_u64, |total, trade| {
                         total
                             .checked_add(trade.qty)
                             .ok_or_else(|| invariant("incoming filled quantity overflow"))
@@ -1183,7 +1183,7 @@ impl<'a> ContinuousFillReceiptProjection<'a> {
         &mut self,
         key: EnvelopeKey,
         filled_value_before: Money,
-        fill_qty: u32,
+        fill_qty: u64,
         gross: Money,
     ) -> Result<EnvelopeReceipt, StepFatal> {
         if !self.states.contains_key(&key) {

@@ -10,7 +10,7 @@ use super::world::World;
 use super::{FillFact, GroupIdx, Owner};
 use crate::orderbook::Side;
 
-fn sell(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
+fn sell(local: u32, stock: u16, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock,
@@ -20,7 +20,7 @@ fn sell(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
     }
 }
 
-fn pending_buy(local: u32, stock: u16, price: i64, qty: u32) -> PendingOp {
+fn pending_buy(local: u32, stock: u16, price: i64, qty: u64) -> PendingOp {
     PendingOp {
         local,
         stock,

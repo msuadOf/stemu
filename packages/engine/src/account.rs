@@ -66,15 +66,15 @@ pub enum AccountError {
     #[error("insufficient shares for {code:?}: needed {needed}, sellable {have}")]
     InsufficientShares {
         code: StockId,
-        needed: u32,
-        have: u32,
+        needed: u64,
+        have: u64,
     },
     /// 卖出/查询时无持仓。
     #[error("no position for {0:?}")]
     NoPosition(StockId),
     /// 结算边界只接受正股数和正成交价。
     #[error("invalid trade: price {price:?}, qty {qty} (both must be positive)")]
-    InvalidTrade { price: Money, qty: u32 },
+    InvalidTrade { price: Money, qty: u64 },
     /// 撮合后剩余挂单不再有足额资产覆盖；整批结算必须回滚。
     #[error("reservation invariant violated: {reason}")]
     ReservationInvariant { reason: String },
@@ -93,7 +93,7 @@ pub(crate) struct SettlementTotals {
     pub commission: Money,
     pub stamp_tax: Money,
     pub transfer_fee: Money,
-    pub qty: u32,
+    pub qty: u64,
 }
 
 /// 统一账户（ADR-0005 §2）：NPC 与玩家同构，区别仅在 `strategy`（NPC=算法、玩家=None）。
@@ -268,7 +268,7 @@ impl Account {
     }
 
     /// 可卖股数（持仓 − T+1 锁定）；无持仓返回 0。
-    pub fn sellable_qty(&self, code: &StockId) -> u32 {
+    pub fn sellable_qty(&self, code: &StockId) -> u64 {
         self.state
             .positions
             .get(code)
@@ -287,7 +287,7 @@ impl Account {
     pub fn grant_position(
         &mut self,
         code: StockId,
-        qty: u32,
+        qty: u64,
         cost_price: Money,
     ) -> Result<(), AccountError> {
         let invested = cost_price.mul_shares(qty)?.cents();
@@ -311,7 +311,7 @@ impl Account {
     pub(crate) fn in_kind_deduct(
         &mut self,
         code: StockId,
-        deduct_qty: u32,
+        deduct_qty: u64,
     ) -> Result<i64, AccountError> {
         if deduct_qty == 0 {
             return Ok(0);
@@ -349,7 +349,7 @@ impl Account {
     pub(crate) fn in_kind_credit(
         &mut self,
         code: StockId,
-        credit_qty: u32,
+        credit_qty: u64,
         cost_cents: i64,
     ) -> Result<(), AccountError> {
         if credit_qty == 0 {
@@ -428,7 +428,7 @@ impl Account {
         config: &GameConfig,
         code: StockId,
         price: Money,
-        qty: u32,
+        qty: u64,
         t1_enabled: bool,
     ) -> Result<(), AccountError> {
         config.validate()?;
@@ -444,7 +444,7 @@ impl Account {
         config: &GameConfig,
         code: StockId,
         cost: Money,
-        qty: u32,
+        qty: u64,
         t1_enabled: bool,
     ) -> Result<(), AccountError> {
         let commission = config.commission(cost)?;
@@ -538,7 +538,7 @@ impl Account {
         config: &GameConfig,
         code: StockId,
         price: Money,
-        qty: u32,
+        qty: u64,
     ) -> Result<(), AccountError> {
         config.validate()?;
         if qty == 0 || price.cents() <= 0 {
@@ -553,7 +553,7 @@ impl Account {
         config: &GameConfig,
         code: StockId,
         proceeds: Money,
-        qty: u32,
+        qty: u64,
     ) -> Result<(), AccountError> {
         let commission = config.commission(proceeds)?;
         let stamp_tax = config.stamp_tax(proceeds)?;
@@ -660,7 +660,7 @@ impl Account {
         side: Side,
         code: StockId,
         price: Money,
-        qty: u32,
+        qty: u64,
         t1_enabled: bool,
     ) -> Result<(), AccountError> {
         match side {
@@ -676,7 +676,7 @@ impl Account {
         config: &GameConfig,
         side: Side,
         code: StockId,
-        fills: &[(Money, u32)],
+        fills: &[(Money, u64)],
         t1_enabled: bool,
     ) -> Result<(), AccountError> {
         config.validate()?;
@@ -687,7 +687,7 @@ impl Account {
             });
         }
         let mut total = Money::ZERO;
-        let mut total_qty = 0_u32;
+        let mut total_qty = 0_u64;
         for (price, qty) in fills {
             if *qty == 0 || price.cents() <= 0 {
                 return Err(AccountError::InvalidTrade {
@@ -740,9 +740,11 @@ impl Account {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Position {
     /// 总持仓股数（含 t1_locked）。
-    qty: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    qty: u64,
     /// 当日买入锁定（T+1 日终解锁；T+0 时始终 0）。
-    t1_locked: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    t1_locked: u64,
     /// 总买入成交额（分）。仅成交额，不含费用。
     #[serde(with = "crate::money::cents_decimal")]
     invested_cents: i64,
@@ -754,8 +756,8 @@ pub struct Position {
 impl Position {
     /// 重建不可变账务事实。合法性由完整 save slot 校验统一判定，serde 接受集保持原样。
     pub fn from_restored_parts(
-        qty: u32,
-        t1_locked: u32,
+        qty: u64,
+        t1_locked: u64,
         invested_cents: i64,
         recovered_cents: i64,
     ) -> Self {
@@ -767,10 +769,10 @@ impl Position {
         }
     }
 
-    pub fn qty(&self) -> u32 {
+    pub fn qty(&self) -> u64 {
         self.qty
     }
-    pub fn t1_locked(&self) -> u32 {
+    pub fn t1_locked(&self) -> u64 {
         self.t1_locked
     }
     pub fn invested_cents(&self) -> i64 {
@@ -781,7 +783,7 @@ impl Position {
     }
 
     /// 可卖股数 = 总持仓 − T+1 锁定。
-    pub fn sellable(&self) -> u32 {
+    pub fn sellable(&self) -> u64 {
         self.qty
             .checked_sub(self.t1_locked)
             .expect("Position invariant violated: t1_locked exceeds qty")
@@ -803,12 +805,13 @@ impl Position {
 }
 
 /// 纯整数银行家舍入（round-half-to-even）的 n / d，支持负分子。
-/// 用 div_euclidean/rem_euclidean 保证负数对称；半值（2*rem == d）时取偶数商。
-fn round_half_to_even_i64(n: i64, d: u32) -> i64 {
-    let d = d as i64;
-    let floor = n.div_euclid(d); // 向下取整商（负数也正确）
-    let rem = n.rem_euclid(d); // 非负余数 [0, d)
-    match (2 * rem).cmp(&d) {
+/// 用 i128 的 div_euclidean/rem_euclidean 保证负数对称且大股数分母不溢出；半值（2*rem == d）时取偶数商。
+fn round_half_to_even_i64(n: i64, d: u64) -> i64 {
+    let n128 = i128::from(n);
+    let d128 = i128::from(d);
+    let floor = n128.div_euclid(d128); // 向下取整商（负数也正确）
+    let rem = n128.rem_euclid(d128); // 非负余数 [0, d)
+    let rounded = match (2 * rem).cmp(&d128) {
         std::cmp::Ordering::Less => floor,
         std::cmp::Ordering::Greater => floor + 1,
         std::cmp::Ordering::Equal => {
@@ -819,7 +822,8 @@ fn round_half_to_even_i64(n: i64, d: u32) -> i64 {
                 floor + 1
             }
         }
-    }
+    };
+    rounded as i64
 }
 
 #[cfg(test)]
@@ -893,5 +897,36 @@ mod shadow_tests {
         assert!(Arc::ptr_eq(&authority.state, &shadow.state));
         assert_eq!(shadow.cash(), Money::from_cents(1));
         assert!(shadow.positions().is_empty());
+    }
+
+    #[test]
+    fn account_and_position_support_quantities_above_u32_max() {
+        let five_billion: u64 = 5_000_000_000;
+        let code = StockId(0);
+        let cfg = GameConfig::proposed_defaults();
+        let mut acc = Account::new(
+            AccountId(7),
+            AccountKind::Player,
+            Money::from_cents(1_000_000_000_000_000),
+        );
+        acc.apply_buy(&cfg, code, Money::from_cents(100), five_billion, true)
+            .expect("超 u32::MAX 股买入应成功结算");
+        let pos = acc.position(&code).unwrap();
+        assert_eq!(pos.qty(), five_billion);
+        assert_eq!(pos.t1_locked(), five_billion);
+        assert_eq!(pos.sellable(), 0);
+        assert_eq!(pos.cost_price(), Some(Money::from_cents(100)));
+
+        // JSON 往返保持完整 64 位精度
+        let json = serde_json::to_string(pos).unwrap();
+        let restored: Position = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.qty(), five_billion);
+        assert_eq!(restored.cost_price(), Some(Money::from_cents(100)));
+
+        acc.unlock_t1_positions();
+        assert_eq!(acc.sellable_qty(&code), five_billion);
+        acc.apply_sell(&cfg, code, Money::from_cents(110), 1_000_000_000)
+            .expect("部分卖出 10 亿股应成功结算");
+        assert_eq!(acc.position(&code).unwrap().qty(), 4_000_000_000);
     }
 }

@@ -13,7 +13,7 @@ pub(crate) struct OpenPositionAssessment<'a> {
     pub(crate) account: AccountId,
     pub(crate) code: &'a StockId,
     pub(crate) price: Money,
-    pub(crate) held_qty: u32,
+    pub(crate) held_qty: u64,
     pub(crate) equity: Money,
     pub(crate) score: Option<crate::plans::SignalScore>,
     pub(crate) fundamental_ready: bool,
@@ -189,7 +189,7 @@ pub(crate) struct PlanLifecycleReview<'a> {
     pub(crate) account: AccountId,
     pub(crate) market: &'a MarketView,
     pub(crate) plans: &'a PlanBook,
-    pub(crate) held_by_code: BTreeMap<StockId, u32>,
+    pub(crate) held_by_code: BTreeMap<StockId, u64>,
     pub(crate) equity: Money,
     pub(crate) belief: &'a BeliefBook,
     pub(crate) chain_params: crate::strategy::BeliefChainParams,
@@ -262,7 +262,7 @@ impl<'a> PlanLifecycleReview<'a> {
         current_weight_bp: u32,
         score: crate::plans::SignalScore,
         price: Money,
-    ) -> u32 {
+    ) -> u64 {
         crate::plans::CandidateTargetProposal::from_score(
             current_weight_bp,
             score,

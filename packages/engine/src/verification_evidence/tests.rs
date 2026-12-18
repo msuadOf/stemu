@@ -133,7 +133,7 @@ fn key(side: Side, order: u64) -> EnvelopeKey {
     }
 }
 
-fn audit(limit: i64, remaining_qty: u32, filled_qty: u32, filled_value: i64) -> EnvelopeAudit {
+fn audit(limit: i64, remaining_qty: u64, filled_qty: u64, filled_value: i64) -> EnvelopeAudit {
     EnvelopeAudit {
         limit: Money::from_cents(limit),
         remaining_qty,
@@ -1222,7 +1222,7 @@ fn every_runtime_integer_projection_uses_canonical_decimal_strings() {
             seq: u64::MAX,
             code,
             price: Money::from_cents(i64::MAX),
-            qty: u32::MAX,
+            qty: u64::MAX,
             maker: AccountId(u64::MAX),
             taker: AccountId(u64::MAX - 1),
         },
@@ -1290,7 +1290,7 @@ fn every_runtime_integer_projection_uses_canonical_decimal_strings() {
             account: AccountId(u64::MAX),
             code,
             id: OrderId(u64::MAX),
-            remaining_qty: u32::MAX,
+            remaining_qty: u64::MAX,
         },
         Event::OrderAccepted {
             seq: u64::MAX,
@@ -1299,7 +1299,7 @@ fn every_runtime_integer_projection_uses_canonical_decimal_strings() {
             id: OrderId(u64::MAX),
             side: Side::Buy,
             price: Money::from_cents(i64::MAX),
-            remaining_qty: u32::MAX,
+            remaining_qty: u64::MAX,
         },
     ];
     for event in &events {
@@ -1414,7 +1414,7 @@ fn coverage_snapshot(
     tick: u64,
     code: u32,
     order: u64,
-    fill_quantities: &[u32],
+    fill_quantities: &[u64],
 ) -> ConservationSnapshot {
     let stock = StockId(code);
     let envelope_key = EnvelopeKey {
@@ -1423,9 +1423,9 @@ fn coverage_snapshot(
         order: OrderId(order),
         side: Side::Sell,
     };
-    let mut live = 100u32;
+    let mut live = 100u64;
     let mut receipts = Vec::new();
-    let mut filled = 0u32;
+    let mut filled = 0u64;
     for (ordinal, qty) in fill_quantities.iter().copied().enumerate() {
         live = live.checked_sub(qty).unwrap();
         filled = filled.checked_add(qty).unwrap();
@@ -1459,7 +1459,7 @@ fn coverage_snapshot(
         envelope
             .apply(
                 row.delta,
-                audit(100, live, filled, i64::from(filled) * 100),
+                audit(100, live, filled, i64::try_from(filled).unwrap() * 100),
                 false,
             )
             .unwrap();

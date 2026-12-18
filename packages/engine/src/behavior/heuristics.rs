@@ -58,8 +58,8 @@ pub(super) struct RetailPositionDecisionContext<'a> {
     market: &'a MarketView,
     account_risk: &'a AccountRiskObservation,
     pub(super) current_fraction: f64,
-    current_qty: u32,
-    sellable_qty: u32,
+    current_qty: u64,
+    sellable_qty: u64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -203,8 +203,8 @@ impl<'a> RetailPositionDecisionContext<'a> {
         market: &'a MarketView,
         account_risk: &'a AccountRiskObservation,
         current_fraction: f64,
-        current_qty: u32,
-        sellable_qty: u32,
+        current_qty: u64,
+        sellable_qty: u64,
     ) -> Self {
         Self {
             code,
@@ -279,7 +279,9 @@ impl<'a> RetailPositionDecisionContext<'a> {
         let raw_target_qty = if stock.last_price.cents() > 0 && account_risk.equity.cents() > 0 {
             let target_value = account_risk.equity.cents() as f64 * target_fraction;
             let raw_qty = (target_value / stock.last_price.cents() as f64).floor();
-            raw_qty.max(0.0).min(u32::MAX as f64) as u32
+            raw_qty
+                .max(0.0)
+                .min(crate::orderbook::js_safe_u64::MAX as f64) as u64
         } else {
             0
         };
@@ -311,7 +313,12 @@ impl<'a> RetailPositionDecisionContext<'a> {
             target_fraction = target_qty as f64 * stock.last_price.cents() as f64
                 / account_risk.equity.cents() as f64;
         }
-        let mut desired_delta = i64::from(target_qty) - i64::from(current_qty);
+        let delta_i128 = i128::from(target_qty) - i128::from(current_qty);
+        let mut desired_delta = i64::try_from(delta_i128).unwrap_or(if delta_i128 >= 0 {
+            i64::MAX
+        } else {
+            i64::MIN
+        });
         let mut executable_delta = desired_delta;
         match action {
             PositionAction::Hold | PositionAction::Watch => {
@@ -335,7 +342,10 @@ impl<'a> RetailPositionDecisionContext<'a> {
                 executable_delta = 0;
             }
             PositionAction::Reduce | PositionAction::Exit => {
-                executable_delta = -((-desired_delta).min(i64::from(sellable_qty)));
+                executable_delta = -(desired_delta
+                    .unsigned_abs()
+                    .min(sellable_qty)
+                    .min(i64::MAX as u64) as i64);
             }
             _ => {}
         }

@@ -32,7 +32,7 @@ impl DeskState {
                         purse_initial,
                     } => hash_values(
                         hash,
-                        &[1, price as u64, u64::from(qty), purse_initial as u64],
+                        &[1, price as u64, qty, purse_initial as u64],
                     ),
                     RepurchaseSourceKind::Rejected { reason } => {
                         hash_values(hash, &[2, reason as u64])
@@ -50,7 +50,7 @@ impl DeskState {
                                 Side::Sell => 2,
                             },
                             fill.price as u64,
-                            u64::from(fill.qty),
+                            fill.qty,
                             fill.commission as u64,
                             fill.stamp_tax as u64,
                             fill.transfer_fee as u64,

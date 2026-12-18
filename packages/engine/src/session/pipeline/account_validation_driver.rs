@@ -17,7 +17,7 @@ pub struct AccountValidationCheckpoint {
     operation_count: usize,
     draft_count: usize,
     remaining_cash: BTreeMap<AccountId, Money>,
-    remaining_sellable: BTreeMap<(AccountId, StockId), u32>,
+    remaining_sellable: BTreeMap<(AccountId, StockId), u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -215,7 +215,7 @@ impl AccountValidationCheckpoint {
             .or_else(|| self.resources.available_cash(account).ok())
     }
 
-    pub fn remaining_sellable(&self, account: AccountId, code: &StockId) -> Option<u32> {
+    pub fn remaining_sellable(&self, account: AccountId, code: &StockId) -> Option<u64> {
         self.remaining_sellable.get(&(account, *code)).copied()
     }
 }

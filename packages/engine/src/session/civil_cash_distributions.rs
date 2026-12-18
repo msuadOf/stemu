@@ -118,23 +118,26 @@ fn operation(intent: &DistributionIntent, local: LocalIdx) -> Result<AdminOperat
                 AdminOperation::ShareSplit {
                     local,
                     stock,
-                    bonus_qty: qty,
+                    bonus_qty: u64::from(qty),
                 }
             } else {
-                AdminOperation::ShareReduction { local, stock, qty }
+                AdminOperation::ShareReduction {
+                    local,
+                    stock,
+                    qty: u64::from(qty),
+                }
             });
         }
         DistributionIntent::DividendGrossCredit { stock, amount, .. } => (*stock, *amount, false),
         DistributionIntent::DividendWithholding { stock, amount, .. } => (*stock, *amount, true),
         DistributionIntent::StockDistributionCredit { stock, shares, .. } => {
-            if *shares == 0 || *shares > i32::MAX as u64 {
+            if *shares == 0 || *shares > crate::orderbook::js_safe_u64::MAX {
                 return Err(invalid("送转股份必须为正且在行政可回滚数量范围内"));
             }
             return Ok(AdminOperation::ShareSplit {
                 local,
                 stock: StockIdx::try_from(stock.0).map_err(|_| invalid("送转证券坐标溢出"))?,
-                bonus_qty: u32::try_from(*shares)
-                    .map_err(|_| invalid("送转股份超出账户数量范围"))?,
+                bonus_qty: *shares,
             });
         }
     };
@@ -184,7 +187,7 @@ fn rights_payment_operation(
         } if *shares > 0 && paid_amount.cents() > 0 => Ok(AdminOperation::SharesWithCost {
             local,
             stock,
-            qty: u32::try_from(*shares).map_err(|_| invalid("配股新股超出账户股数范围"))?,
+            qty: *shares,
             subscription_cost: paid_amount.cents(),
         }),
         _ => Err(invalid("配股资金或新股操作数无效")),

@@ -45,7 +45,7 @@ pub(in crate::session) enum PlanRouteCommand {
         code: StockId,
         side: Side,
         price: Money,
-        qty: u32,
+        qty: u64,
     },
 }
 

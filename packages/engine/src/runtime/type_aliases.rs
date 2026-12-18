@@ -18,10 +18,10 @@ pub(crate) type GroupAccountShards = Vec<GroupAccountShard>;
 /// Session 到 runtime 的账户矩阵投影，顺序为现金、持仓、投入、回收、冻结、曾持有、账户身份。
 pub type SessionAccountProjection = (
     Vec<i64>,
-    Vec<Vec<u32>>,
+    Vec<Vec<u64>>,
     Vec<Vec<i64>>,
     Vec<Vec<i64>>,
-    Vec<Vec<u32>>,
+    Vec<Vec<u64>>,
     Vec<Vec<bool>>,
     Vec<crate::AccountId>,
 );

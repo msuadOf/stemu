@@ -25,7 +25,7 @@ fn real_parallel_ledger_reports_early_total_overflow_before_later_row_failure() 
                 },
                 if shares {
                     if index == 0 {
-                        u32::MAX
+                        u64::MAX
                     } else {
                         1
                     }

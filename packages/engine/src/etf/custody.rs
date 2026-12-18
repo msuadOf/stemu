@@ -537,9 +537,7 @@ impl EtfCustodyVault {
         let mut transfers = Vec::with_capacity(plan.len() + 1);
         for item in plan {
             if item.phys_deduct > 0 {
-                let deduct_u32 =
-                    u32::try_from(item.phys_deduct).map_err(|_| CustodyError::Overflow)?;
-                let cost = account.in_kind_deduct(item.sid, deduct_u32)?;
+                let cost = account.in_kind_deduct(item.sid, item.phys_deduct)?;
                 total_cost_cents = total_cost_cents.saturating_add(cost);
                 let deduct_i64 =
                     i64::try_from(item.phys_deduct).map_err(|_| CustodyError::Overflow)?;
@@ -552,8 +550,7 @@ impl EtfCustodyVault {
                     .insert(item.code, item.next_sub);
             }
         }
-        let mint_u32 = u32::try_from(mint_qty).map_err(|_| CustodyError::Overflow)?;
-        account.in_kind_credit(etf_sid, mint_u32, total_cost_cents)?;
+        account.in_kind_credit(etf_sid, mint_qty, total_cost_cents)?;
         let mint_i64 = i64::try_from(mint_qty).map_err(|_| CustodyError::Overflow)?;
         transfers.push((etf_sid, mint_i64, total_cost_cents));
         self.issued_shares = next_issued;
@@ -626,15 +623,13 @@ impl EtfCustodyVault {
         let mut total_cost_cents: i64 = 0;
         let mut transfers = Vec::with_capacity(plan.len() + 1);
         for (code, sid, need, next_locked) in plan {
-            let need_u32 = u32::try_from(need).map_err(|_| CustodyError::Overflow)?;
-            let cost = account.in_kind_deduct(sid, need_u32)?;
+            let cost = account.in_kind_deduct(sid, need)?;
             total_cost_cents = total_cost_cents.saturating_add(cost);
             self.locked_constituents.insert(code, next_locked);
             let need_i64 = i64::try_from(need).map_err(|_| CustodyError::Overflow)?;
             transfers.push((sid, -need_i64, -cost));
         }
-        let mint_u32 = u32::try_from(mint_qty).map_err(|_| CustodyError::Overflow)?;
-        account.in_kind_credit(etf_sid, mint_u32, total_cost_cents)?;
+        account.in_kind_credit(etf_sid, mint_qty, total_cost_cents)?;
         let mint_i64 = i64::try_from(mint_qty).map_err(|_| CustodyError::Overflow)?;
         transfers.push((etf_sid, mint_i64, total_cost_cents));
         self.issued_shares = next_issued;
@@ -757,8 +752,7 @@ impl EtfCustodyVault {
         };
 
         // 2. 原子划转：注销 ETF -> 退还现金替代 -> 释放实物成份股
-        let burn_u32 = u32::try_from(burn_qty).map_err(|_| CustodyError::Overflow)?;
-        let etf_cost = account.in_kind_deduct(etf_sid, burn_u32)?;
+        let etf_cost = account.in_kind_deduct(etf_sid, burn_qty)?;
         self.issued_shares -= burn_qty;
         if cash_refund_cents > 0 {
             account.in_kind_cash_credit(cash_refund_cents)?;
@@ -794,9 +788,7 @@ impl EtfCustodyVault {
                     remaining_cost = remaining_cost.saturating_sub(share);
                     share
                 };
-                let phys_u32 =
-                    u32::try_from(item.phys_release).map_err(|_| CustodyError::Overflow)?;
-                account.in_kind_credit(item.sid, phys_u32, alloc_cost)?;
+                account.in_kind_credit(item.sid, item.phys_release, alloc_cost)?;
                 let phys_i64 =
                     i64::try_from(item.phys_release).map_err(|_| CustodyError::Overflow)?;
                 transfers.push((item.sid, phys_i64, alloc_cost));
@@ -860,8 +852,7 @@ impl EtfCustodyVault {
             next_subs.push((comp.code.clone(), next_sub));
         }
 
-        let mint_u32 = u32::try_from(mint_qty).map_err(|_| CustodyError::Overflow)?;
-        account.in_kind_credit(etf_sid, mint_u32, 0)?;
+        account.in_kind_credit(etf_sid, mint_qty, 0)?;
         for (code, next_sub) in next_subs {
             self.substituted_constituents.insert(code, next_sub);
         }
@@ -919,8 +910,7 @@ impl EtfCustodyVault {
         }
         let mut transfers = Vec::with_capacity(plan.len());
         for (code, sid, deposit, next_locked, next_sub) in plan {
-            let deposit_u32 = u32::try_from(deposit).map_err(|_| CustodyError::Overflow)?;
-            let cost = account.in_kind_deduct(sid, deposit_u32)?;
+            let cost = account.in_kind_deduct(sid, deposit)?;
             self.locked_constituents.insert(code.clone(), next_locked);
             if next_sub == 0 {
                 self.substituted_constituents.remove(&code);
@@ -987,8 +977,7 @@ impl EtfCustodyVault {
 
         let mut transfers = Vec::with_capacity(plan.len());
         for (code, sid, release, next_locked, next_sub, est_cost) in plan {
-            let release_u32 = u32::try_from(release).map_err(|_| CustodyError::Overflow)?;
-            account.in_kind_credit(sid, release_u32, est_cost)?;
+            account.in_kind_credit(sid, release, est_cost)?;
             self.locked_constituents.insert(code.clone(), next_locked);
             self.substituted_constituents.insert(code, next_sub);
             let release_i64 = i64::try_from(release).map_err(|_| CustodyError::Overflow)?;

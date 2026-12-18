@@ -13,7 +13,7 @@ fn fixture() -> (
 }
 
 fn fixture_with_target(
-    target_qty: u32,
+    target_qty: u64,
 ) -> (
     GameSession,
     PlanBook,
@@ -53,7 +53,7 @@ fn fixture_with_target(
     )
 }
 
-fn smaller_target_revision(target_qty: u32) -> PlanRevision {
+fn smaller_target_revision(target_qty: u64) -> PlanRevision {
     PlanRevision {
         reason: RevisionReason::SignalShift,
         trading_day: 0,

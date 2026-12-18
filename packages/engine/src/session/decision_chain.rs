@@ -396,11 +396,11 @@ pub(crate) struct PlanQuoteInputs<'a> {
     pub per_share: Option<&'a crate::strategy::PerShareRange>,
     pub urgency: Urgency,
     pub pause: PauseAssessment,
-    pub remaining: u32,
-    pub order_size: u32,
+    pub remaining: u64,
+    pub order_size: u64,
     pub lot: u32,
     pub max_order_qty: u32,
-    pub sellable: u32,
+    pub sellable: u64,
     pub active_child: Option<ActiveQuote>,
     pub cancellable_now: bool,
     pub tick_size: Money,
@@ -518,7 +518,7 @@ pub(crate) fn decide_plan_quote(
         cage_bound,
         desired_qty,
         lot_size: lot,
-        max_order_qty,
+        max_order_qty: u64::from(max_order_qty),
         available_sell_qty: sellable,
         active_order: active_child,
         cancellable_now,
@@ -639,16 +639,17 @@ impl lifecycle::PlanReviewHost for SessionReviewHost<'_> {
 
 pub(crate) fn desired_delta_shares(
     direction: Side,
-    target_qty: u32,
-    held_qty: u32,
+    target_qty: u64,
+    held_qty: u64,
     lot: u32,
-) -> Option<u32> {
+) -> Option<u64> {
+    let lot_u64 = u64::from(lot.max(1));
     let delta = match direction {
         Side::Buy => target_qty.saturating_sub(held_qty),
         Side::Sell => held_qty.saturating_sub(target_qty),
     };
     let delta = match direction {
-        Side::Buy => delta - delta % lot.max(1),
+        Side::Buy => delta - delta % lot_u64,
         Side::Sell => delta,
     };
     (delta > 0).then_some(delta)
@@ -1467,7 +1468,7 @@ impl GameSession {
         let chain_params = self.chain_strategy_params(id);
         // 账户事实先取局部值，供此账户的预算与报价游标共用。
         let account_cash = self.state.accounts[&id].cash();
-        let sellable_by_code: BTreeMap<StockId, u32> = self.state.accounts[&id]
+        let sellable_by_code: BTreeMap<StockId, u64> = self.state.accounts[&id]
             .positions()
             .keys()
             .map(|code| (*code, self.state.accounts[&id].sellable_qty(code)))
@@ -1522,7 +1523,7 @@ impl GameSession {
                             plan.confidence_bp(),
                             reservation_price,
                             remaining,
-                            chain_params.order_size,
+                            u64::from(chain_params.order_size),
                             plan.urgency(),
                             self.state.setup.config.lot_size,
                             stock.category.max_order_qty(false),
@@ -1547,7 +1548,7 @@ impl GameSession {
                         let qty = next_routable_sell_qty_for_urgency(
                             remaining,
                             sellable,
-                            chain_params.order_size,
+                            u64::from(chain_params.order_size),
                             plan.urgency(),
                             self.state.setup.config.lot_size,
                             stock.category.max_order_qty(false),
@@ -1627,7 +1628,7 @@ impl GameSession {
     }
 
     /// 集合竞价委托快照（诊断/测试）：(side, price_cents, qty, owner) 列表。
-    pub fn auction_orders_debug(&self, code: &StockId) -> Vec<(Side, i64, u32, AccountId)> {
+    pub fn auction_orders_debug(&self, code: &StockId) -> Vec<(Side, i64, u64, AccountId)> {
         self.state
             .markets
             .get(code)
@@ -1721,7 +1722,7 @@ impl GameSession {
     }
 
     /// 个人计划概览（诊断/测试）：公司条目通过 plan_entries_debug 查询。
-    pub fn investor_plans_debug(&self) -> Vec<(AccountId, StockId, Side, u32, u32, String)> {
+    pub fn investor_plans_debug(&self) -> Vec<(AccountId, StockId, Side, u64, u64, String)> {
         self.state
             .plans
             .investor_plans()
@@ -1823,8 +1824,8 @@ pub(crate) fn buy_allocation_request(
     code: StockId,
     confidence_bp: u32,
     reservation_price: Money,
-    remaining: u32,
-    order_size: u32,
+    remaining: u64,
+    order_size: u64,
     urgency: Urgency,
     lot_size: u32,
     max_order_qty: u32,
@@ -1860,41 +1861,43 @@ pub(crate) fn buy_allocation_request(
 ///
 /// 显式不足一手的策略规模始终返回 `None`，绝不静默放大。
 pub(crate) fn next_routable_buy_qty_for_urgency(
-    remaining: u32,
-    order_size: u32,
+    remaining: u64,
+    order_size: u64,
     urgency: Urgency,
     lot_size: u32,
     max_order_qty: u32,
-) -> Option<u32> {
+) -> Option<u64> {
     assert!(
         lot_size > 0,
         "session configuration requires a positive lot size"
     );
-    if order_size < lot_size {
+    let lot_u64 = u64::from(lot_size);
+    if order_size < lot_u64 {
         return None;
     }
     let effective_size = match urgency {
-        Urgency::Patient => (order_size / 4).max(lot_size),
-        Urgency::Normal => (order_size / 2).max(lot_size),
+        Urgency::Patient => (order_size / 4).max(lot_u64),
+        Urgency::Normal => (order_size / 2).max(lot_u64),
         Urgency::Urgent => order_size,
     };
     next_routable_buy_qty(remaining, effective_size, lot_size, max_order_qty)
 }
 
 pub(crate) fn next_routable_buy_qty(
-    remaining: u32,
-    order_size: u32,
+    remaining: u64,
+    order_size: u64,
     lot_size: u32,
     max_order_qty: u32,
-) -> Option<u32> {
+) -> Option<u64> {
     assert!(
         lot_size > 0,
         "session configuration requires a positive lot size"
     );
     // An explicit sub-board-lot strategy size cannot be silently enlarged into an
     // executable A-share order. It instead has no routable child this tick.
-    let capped = remaining.min(order_size).min(max_order_qty);
-    let qty = capped - capped % lot_size;
+    let lot_u64 = u64::from(lot_size);
+    let capped = remaining.min(order_size).min(u64::from(max_order_qty));
+    let qty = capped - capped % lot_u64;
     (qty > 0).then_some(qty)
 }
 
@@ -1905,30 +1908,31 @@ pub(crate) fn next_routable_buy_qty(
 ///
 /// 仍严格遵守可卖股数、T+1 与 A 股清仓零股规则。
 pub(crate) fn next_routable_sell_qty_for_urgency(
-    remaining: u32,
-    sellable: u32,
-    order_size: u32,
+    remaining: u64,
+    sellable: u64,
+    order_size: u64,
     urgency: Urgency,
     lot_size: u32,
     max_order_qty: u32,
-) -> Option<u32> {
+) -> Option<u64> {
     assert!(
         lot_size > 0,
         "session configuration requires a positive lot size"
     );
+    let lot_u64 = u64::from(lot_size);
     let effective_size = match urgency {
         Urgency::Patient => {
-            if order_size < lot_size {
+            if order_size < lot_u64 {
                 order_size
             } else {
-                (order_size / 4).max(lot_size)
+                (order_size / 4).max(lot_u64)
             }
         }
         Urgency::Normal => {
-            if order_size < lot_size {
+            if order_size < lot_u64 {
                 order_size
             } else {
-                (order_size / 2).max(lot_size)
+                (order_size / 2).max(lot_u64)
             }
         }
         Urgency::Urgent => order_size,
@@ -1940,21 +1944,25 @@ pub(crate) fn next_routable_sell_qty_for_urgency(
 /// odd-lot remainder; the sole exception is an order that disposes of the entire available
 /// sellable balance, which may carry its odd lot exactly once.
 pub(crate) fn next_routable_sell_qty(
-    remaining: u32,
-    sellable: u32,
-    order_size: u32,
+    remaining: u64,
+    sellable: u64,
+    order_size: u64,
     lot_size: u32,
     max_order_qty: u32,
-) -> Option<u32> {
+) -> Option<u64> {
     assert!(
         lot_size > 0,
         "session configuration requires a positive lot size"
     );
-    let capped = remaining.min(sellable).min(order_size).min(max_order_qty);
+    let lot_u64 = u64::from(lot_size);
+    let capped = remaining
+        .min(sellable)
+        .min(order_size)
+        .min(u64::from(max_order_qty));
     if capped == sellable {
         return (capped > 0).then_some(capped);
     }
-    let qty = capped - capped % lot_size;
+    let qty = capped - capped % lot_u64;
     (qty > 0).then_some(qty)
 }
 
@@ -3803,7 +3811,7 @@ mod chain_restructure_tests {
                 account,
                 code,
                 direction: Side::Buy,
-                target: PlanTarget::ShareCount(order_size),
+                target: PlanTarget::ShareCount(u64::from(order_size)),
                 opinion: PlanOpinion {
                     signal_score_bp: 8000,
                     source: OpinionSource::Blended,
@@ -4575,7 +4583,7 @@ mod chain_restructure_tests {
         let expected_patient_qty = next_routable_sell_qty_for_urgency(
             60_000,
             80_000,
-            personal_size,
+            u64::from(personal_size),
             Urgency::Patient,
             session.state.setup.config.lot_size,
             1_000_000,
@@ -4926,7 +4934,7 @@ mod chain_restructure_tests {
         // AccountId(1) 为 DeepValue 机构，评估紧迫度为 Patient，收集筹码拆为 1/4 小单。
         let child_qty = next_routable_buy_qty_for_urgency(
             parent_qty,
-            session.chain_strategy_params(owner).order_size,
+            u64::from(session.chain_strategy_params(owner).order_size),
             Urgency::Patient,
             session.state.setup.config.lot_size,
             stock.category.max_order_qty(false),
@@ -5407,7 +5415,7 @@ mod chain_restructure_tests {
             session
                 .fixture_account_mut(&AccountId(0))
                 .unwrap()
-                .grant_position(code, player_shares, Money::from_cents(285))
+                .grant_position(code, u64::from(player_shares), Money::from_cents(285))
                 .unwrap();
         }
         let mut seed_events = Vec::new();
@@ -5955,7 +5963,7 @@ mod chain_restructure_tests {
         .unwrap();
     }
 
-    fn plan_summary(session: &GameSession) -> (Side, u32, u32, String) {
+    fn plan_summary(session: &GameSession) -> (Side, u64, u64, String) {
         session
             .investor_plans_debug()
             .into_iter()
@@ -6276,7 +6284,7 @@ mod chain_restructure_tests {
             .fixture_insert_position(
                 code,
                 crate::Position::from_restored_parts(
-                    holding_qty,
+                    u64::from(holding_qty),
                     0,
                     i64::from(holding_qty) * 285,
                     0,
@@ -6289,7 +6297,7 @@ mod chain_restructure_tests {
                 account: owner,
                 code,
                 direction: Side::Sell,
-                target: PlanTarget::ShareCount(target_qty),
+                target: PlanTarget::ShareCount(u64::from(target_qty)),
                 opinion: PlanOpinion {
                     signal_score_bp: -8_000,
                     source: OpinionSource::Blended,

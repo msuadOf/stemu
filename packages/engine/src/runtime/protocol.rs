@@ -33,7 +33,7 @@ pub enum DeskIn {
         owner: Owner,
         request: super::RepurchaseRequestKey,
         price: i64,
-        qty: u32,
+        qty: u64,
         purse: i64,
     },
     /// 下单。买单 `purse` = 现金实体（最坏情况对价 + 佣金上限 + 过户费上限，已从组
@@ -49,7 +49,7 @@ pub enum DeskIn {
         /// 价格符号（交易部受理时解析为具体分价）。
         price: RoutedPrice,
         /// 申报数量（买入须整手；卖出零股须一次性——组端校验、交易部防御复核）。
-        qty: u32,
+        qty: u64,
         /// 随单现金实体（i64 分）。卖单恒为 0。
         purse: i64,
         /// 只读诊断来源，不参与路由、排序或资源判断。
@@ -304,7 +304,7 @@ pub fn minute_bar_apply(
     minute_of_day: u16,
     phase: MinuteBarPhase,
     price: crate::money::Money,
-    qty: u32,
+    qty: u64,
 ) -> Result<(), RuntimeError> {
     // 价恒非负（Money 语义）；负值/转换溢出均为事实链破坏——显式报错
     // （复核修复：不静默钳 0 兜底）。
@@ -322,7 +322,7 @@ pub fn minute_bar_apply(
         bar.close = price;
         bar.volume_shares = bar
             .volume_shares
-            .checked_add(u64::from(qty))
+            .checked_add(qty)
             .ok_or_else(|| over("分钟桶成交量溢出 u64"))?;
         bar.turnover_cents = bar
             .turnover_cents
@@ -352,7 +352,7 @@ pub fn minute_bar_apply(
             high: price,
             low: price,
             close: price,
-            volume_shares: u64::from(qty),
+            volume_shares: qty,
             turnover_cents: turnover,
             trade_count: 1,
         });
@@ -530,7 +530,7 @@ pub enum AdminRight {
         /// 来源股。
         stock: StockIdx,
         /// 送转股数（正）。
-        bonus_qty: u32,
+        bonus_qty: u64,
     },
     /// 权益扣税（现金扣减，如送转个税差别化扣缴）。
     WithholdingTax {
@@ -710,7 +710,7 @@ pub enum AdminOperation {
     SharesWithCost {
         local: LocalIdx,
         stock: StockIdx,
-        qty: u32,
+        qty: u64,
         subscription_cost: i64,
     },
     CashDividend {
@@ -721,7 +721,7 @@ pub enum AdminOperation {
     ShareSplit {
         local: LocalIdx,
         stock: StockIdx,
-        bonus_qty: u32,
+        bonus_qty: u64,
     },
     WithholdingTax {
         local: LocalIdx,
@@ -731,7 +731,7 @@ pub enum AdminOperation {
     ShareReduction {
         local: LocalIdx,
         stock: StockIdx,
-        qty: u32,
+        qty: u64,
     },
 }
 
@@ -1303,13 +1303,13 @@ pub struct RestingFact {
     pub owner: Owner,
     pub side: Side,
     pub price: i64,
-    pub qty: u32,
+    pub qty: u64,
     /// 买腿 purse（卖恒 0）。
     pub purse: i64,
     pub filled_value: i64,
     /// 累计成交数量（Sol 五审件 1：真实数量贯穿——价优下不可由
     /// filled_value 反推）。
-    pub filled_qty: u32,
+    pub filled_qty: u64,
     pub charged_commission: i64,
     pub charged_stamp_tax: i64,
     pub charged_transfer_fee: i64,
@@ -1880,7 +1880,7 @@ pub struct DeskTradeFact {
     /// 成交价（分）。
     pub price: i64,
     /// 成交量（股）。
-    pub qty: u32,
+    pub qty: u64,
     /// 卖腿（maker）所有者（ADR-0042 腿方向语义——与到簿先后无关）。
     pub maker: Owner,
     /// 买腿（taker）所有者。
@@ -1957,7 +1957,7 @@ pub struct DeskLifecycleFact {
     /// 本地序号（OrderRef.1）。
     pub order_serial: u64,
     /// 剩余量。
-    pub remaining: u32,
+    pub remaining: u64,
     /// 方向（Accepted 用）。
     pub side: Side,
     /// 限价（Accepted 用）。

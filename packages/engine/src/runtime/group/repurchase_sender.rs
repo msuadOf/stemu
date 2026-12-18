@@ -160,19 +160,20 @@ impl GroupState {
                 .max_shares
                 .checked_sub(p.inventory_shares)
                 .ok_or_else(|| fail("回购库存超过上限"))?;
+            let lot = u64::from(self.lot);
             let mut qty = remaining
                 .min(u64::from(cap))
-                .min((budget.max(0) / price) as u64) as u32
-                / self.lot
-                * self.lot;
+                .min((budget.max(0) / price) as u64)
+                / lot
+                * lot;
             // 二分搜索含最低佣金与过户费的最大整手数量，避免每手线性回退。
-            let (mut lo, mut hi) = (0, qty / self.lot);
+            let (mut lo, mut hi) = (0u64, qty / lot);
             while lo < hi {
                 let mid = lo + (hi - lo).div_ceil(2);
                 let purse = buy_purse_limit(
                     &self.config,
                     Money::from_cents(price),
-                    mid * self.lot,
+                    mid * lot,
                     Money::ZERO,
                 )
                 .map_err(|_| fail("回购 purse 计算失败"))?
@@ -183,7 +184,7 @@ impl GroupState {
                     hi = mid - 1;
                 }
             }
-            qty = lo * self.lot;
+            qty = lo * lot;
             if qty == 0 {
                 continue;
             }

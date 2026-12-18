@@ -4,7 +4,7 @@ use crate::Money;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct ResVec {
     pub cash: Money,
-    pub shares: u32,
+    pub shares: u64,
 }
 
 impl ResVec {
@@ -13,7 +13,7 @@ impl ResVec {
         shares: 0,
     };
 
-    pub const fn new(cash: Money, shares: u32) -> Self {
+    pub const fn new(cash: Money, shares: u64) -> Self {
         Self { cash, shares }
     }
 

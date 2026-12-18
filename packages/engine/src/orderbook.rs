@@ -269,15 +269,15 @@ pub enum OrderError {
     },
     /// 数量非法：qty == 0。
     #[error("invalid qty: {0} (must be > 0)")]
-    InvalidQty(u32),
+    InvalidQty(u64),
     /// 委托数量进度不自洽：原始申报量必须等于已成交量加剩余量。
     #[error(
         "invalid order quantity progress: original={original_qty}, filled={filled_qty}, remaining={remaining_qty}"
     )]
     InvalidQuantityProgress {
-        original_qty: u32,
-        filled_qty: u32,
-        remaining_qty: u32,
+        original_qty: u64,
+        filled_qty: u64,
+        remaining_qty: u64,
     },
     /// 已成交金额非法：只能是非负累计值。
     #[error("invalid filled value: {0:?} (must be >= 0)")]
@@ -344,11 +344,17 @@ pub struct Order {
     /// 限价（愿意成交的价格）。
     pub price: Money,
     /// 剩余数量（股）。
-    pub qty: u32,
+    #[serde(with = "js_safe_u64")]
+    #[ts(type = "number")]
+    pub qty: u64,
     /// 原始申报数量（股）。
-    pub original_qty: u32,
+    #[serde(with = "js_safe_u64")]
+    #[ts(type = "number")]
+    pub original_qty: u64,
     /// 本委托此前已成交的累计数量（股）。
-    pub filled_qty: u32,
+    #[serde(with = "js_safe_u64")]
+    #[ts(type = "number")]
+    pub filled_qty: u64,
     /// 本委托此前已成交的累计金额；用于跨多次撮合按委托累计费用。
     pub filled_value: Money,
     /// 挂单所属账户。
@@ -390,7 +396,7 @@ impl Order {
         Ok(self.filled_value.add(fill_value)?)
     }
 
-    fn filled_qty_after(&self, fill_qty: u32) -> Result<u32, OrderError> {
+    fn filled_qty_after(&self, fill_qty: u64) -> Result<u64, OrderError> {
         self.filled_qty
             .checked_add(fill_qty)
             .ok_or_else(|| self.quantity_progress_error())
@@ -412,7 +418,8 @@ pub struct Trade {
     /// 成交价（连续撮合=resting 挂单价；集合竞价=清算价）。
     pub price: Money,
     /// 本次成交数量（股）。
-    pub qty: u32,
+    #[serde(with = "js_safe_u64")]
+    pub qty: u64,
     /// 卖腿账户（卖出方——与到簿先后无关，见结构体契约注记）。
     pub maker: AccountId,
     /// 买腿账户（买入方）。
@@ -1089,7 +1096,7 @@ impl OrderBook {
 mod matching_mode_tests {
     use super::*;
 
-    fn make_order(id: u64, side: Side, price: i64, qty: u32, owner: u64) -> Order {
+    fn make_order(id: u64, side: Side, price: i64, qty: u64, owner: u64) -> Order {
         Order {
             id: OrderId(id),
             side,
@@ -1403,5 +1410,21 @@ mod matching_mode_tests {
         // 上海规则应选某个有效价格（可能是 10.01 中间价或 10.00/10.02 之一）
         assert!(result.price.is_some());
         assert!(result.matched_volume > 0);
+    }
+
+    #[test]
+    fn orderbook_matches_single_order_above_u32_max() {
+        let five_billion: u64 = 5_000_000_000;
+        let mut book = OrderBook::new(Money::from_cents(1)).unwrap();
+        let sell = book
+            .place(make_order(1, Side::Sell, 100, five_billion, 10))
+            .unwrap();
+        assert_eq!(sell.resting.unwrap().qty, five_billion);
+        let buy = book
+            .place(make_order(2, Side::Buy, 100, five_billion, 20))
+            .unwrap();
+        assert!(buy.resting.is_none());
+        assert_eq!(buy.trades.len(), 1);
+        assert_eq!(buy.trades[0].qty, five_billion);
     }
 }

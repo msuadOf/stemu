@@ -38,7 +38,7 @@ fn config_no_cage() -> Arc<GameConfig> {
     )
 }
 
-fn sell(local: u32, price: i64, qty: u32) -> PlaceSpec {
+fn sell(local: u32, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock: 0,
@@ -48,7 +48,7 @@ fn sell(local: u32, price: i64, qty: u32) -> PlaceSpec {
     }
 }
 
-fn buy(local: u32, price: i64, qty: u32) -> PlaceSpec {
+fn buy(local: u32, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock: 0,

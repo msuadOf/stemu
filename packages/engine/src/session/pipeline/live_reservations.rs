@@ -12,7 +12,7 @@ pub(in crate::session) const RESERVATION_PAGE_SHIFT: u32 = 5;
 pub(in crate::session) struct AccountReservation {
     pub(in crate::session) account: AccountId,
     pub(in crate::session) cash: Money,
-    pub(in crate::session) sell: BTreeMap<StockId, u32>,
+    pub(in crate::session) sell: BTreeMap<StockId, u64>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -29,7 +29,7 @@ impl LiveReservations {
     #[cfg(test)]
     pub(in crate::session) fn fixture(
         cash: &BTreeMap<AccountId, Money>,
-        sell: &BTreeMap<AccountId, BTreeMap<StockId, u32>>,
+        sell: &BTreeMap<AccountId, BTreeMap<StockId, u64>>,
     ) -> Self {
         let ids = cash
             .keys()
@@ -354,7 +354,7 @@ mod tests {
         );
 
         let mut shares_source = LedgerPagedMap::default();
-        for (order, shares) in [(1, u32::MAX), (2, 1)] {
+        for (order, shares) in [(1, u64::MAX), (2, 1)] {
             let key = EnvelopeKey {
                 account: AccountId(3),
                 stock: StockId(0),
@@ -376,7 +376,7 @@ mod tests {
         for (account, order, cash, shares, side) in [
             (3, 1, i64::MAX, 0, Side::Buy),
             (3, 2, 1, 0, Side::Buy),
-            (64, 3, 0, u32::MAX, Side::Sell),
+            (64, 3, 0, u64::MAX, Side::Sell),
             (64, 4, 0, 1, Side::Sell),
         ] {
             let key = EnvelopeKey {
@@ -424,7 +424,7 @@ mod tests {
         }
 
         let mut separate_accounts = LedgerPagedMap::default();
-        for (account, shares) in [(3, u32::MAX), (4, 1)] {
+        for (account, shares) in [(3, u64::MAX), (4, 1)] {
             let key = EnvelopeKey {
                 account: AccountId(account),
                 stock: StockId(0),
@@ -446,8 +446,8 @@ mod tests {
                 .sell
                 .values()
                 .copied()
-                .sum::<u32>(),
-            u32::MAX
+                .sum::<u64>(),
+            u64::MAX
         );
         assert_eq!(
             separate_projection
@@ -456,7 +456,7 @@ mod tests {
                 .sell
                 .values()
                 .copied()
-                .sum::<u32>(),
+                .sum::<u64>(),
             1
         );
     }

@@ -134,7 +134,7 @@ fn key(side: Side) -> EnvelopeKey {
         side,
     }
 }
-fn audit(remaining_qty: u32) -> EnvelopeAudit {
+fn audit(remaining_qty: u64) -> EnvelopeAudit {
     EnvelopeAudit {
         limit: Money::ZERO,
         remaining_qty,

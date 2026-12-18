@@ -14,9 +14,9 @@ include!("../../../../test-support/simple_company.rs");
 
 const TARGET: AccountId = AccountId(30106);
 const STOCK: StockId = StockId(0);
-const INITIAL_QTY: u32 = 1200;
-const ORDINARY_QTY: u32 = 100;
-const CLOSING_QTY: u32 = 300;
+const INITIAL_QTY: u64 = 1200;
+const ORDINARY_QTY: u64 = 100;
+const CLOSING_QTY: u64 = 300;
 const PRICE_CENTS: i64 = 1000;
 const IDS: [AccountId; 5] = [
     AccountId(0),
@@ -34,8 +34,8 @@ fn fixture() -> (GameSession, SessionCorporateActions) {
     setup.npcs.inst_count = 0;
     setup.ticks_per_day = 6;
     setup.closing_auction_ticks = 2;
-    setup.stocks[0].total_shares = u64::from(INITIAL_QTY) * IDS.len() as u64;
-    setup.stocks[0].float_shares = INITIAL_QTY * IDS.len() as u32;
+    setup.stocks[0].total_shares = INITIAL_QTY * IDS.len() as u64;
+    setup.stocks[0].float_shares = INITIAL_QTY * IDS.len() as u64;
     let mut session = GameSession::new_with_runtime_groups(setup, 119, 3).unwrap();
     // 临时上界只引导现有生产装配器生成稀疏 ID，不创建三万个空账户。
     let sentinel = AccountId(TARGET.0 - 1);
@@ -116,14 +116,14 @@ fn fixture() -> (GameSession, SessionCorporateActions) {
     let registry = ShareRegistry::new(
         StockCode(session.stock_catalog().code(STOCK).unwrap().to_owned()),
         CompanyId(0),
-        u64::from(INITIAL_QTY) * IDS.len() as u64,
+        INITIAL_QTY * IDS.len() as u64,
         settled_on,
         IDS.into_iter()
             .map(|id| ShareHolding {
                 holder: HolderId::Account(id),
                 lots: vec![ShareLot {
                     id: format!("initial:{}", id.0),
-                    qty: u64::from(INITIAL_QTY),
+                    qty: INITIAL_QTY,
                     acquired_on: settled_on,
                     source: AcquisitionSource::InitialAllocation {
                         evidence: "#119 短 fixture 开局分配".into(),
@@ -143,7 +143,7 @@ fn fixture() -> (GameSession, SessionCorporateActions) {
     )
 }
 
-fn inject_pair(session: &GameSession, seller: AccountId, buyer: AccountId, qty: u32) {
+fn inject_pair(session: &GameSession, seller: AccountId, buyer: AccountId, qty: u64) {
     let handle = session.runtime_driver_for_test().unwrap();
     let mut driver = handle.lock().unwrap();
     let upper: Vec<_> = driver
@@ -200,7 +200,7 @@ fn confirmations(session: &GameSession) -> Confirmations {
         .collect()
 }
 
-fn assert_trade(events: &[Event], seller: AccountId, buyer: AccountId, qty: u32) -> u64 {
+fn assert_trade(events: &[Event], seller: AccountId, buyer: AccountId, qty: u64) -> u64 {
     // Event::Trade 的 maker/taker 已是按生产 id_map 投影出的真实 AccountId；
     // 稀疏名册断言直接核对真实卖方与买方，防止把 Owner 编码当账户身份。
     let matches: Vec<_> = events
@@ -236,7 +236,7 @@ fn assert_confirmation(
     session: &GameSession,
     owner: AccountId,
     side: Side,
-    qty: u32,
+    qty: u64,
     seq: u64,
     day: CivilDate,
 ) {
@@ -249,7 +249,7 @@ fn assert_confirmation(
     assert_eq!(row.side, side);
     assert_eq!(row.quantity_shares, qty);
     assert_eq!(row.price_cents, PRICE_CENTS);
-    assert_eq!(row.gross_cents, i64::from(qty) * PRICE_CENTS);
+    assert_eq!(row.gross_cents, i64::try_from(qty).unwrap() * PRICE_CENTS);
 }
 
 fn assert_final_accounts(session: &GameSession, candidate: &DayEndCandidate) {

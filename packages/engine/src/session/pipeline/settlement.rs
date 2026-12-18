@@ -195,7 +195,7 @@ impl ReceiptSettlementPlan {
 fn add_receipt(
     totals: &mut SettlementTotals,
     gross: Money,
-    qty: u32,
+    qty: u64,
     charged: FeeComponents,
 ) -> Result<(), StepFatal> {
     totals.gross = totals

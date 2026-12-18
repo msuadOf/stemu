@@ -184,9 +184,13 @@ impl Money {
     }
 
     /// 乘以整数股数（checked，溢出 → Err）。纯整数，无 f64。
-    pub fn mul_shares(self, shares: u32) -> Result<Money, MoneyError> {
+    pub fn mul_shares(self, shares: u64) -> Result<Money, MoneyError> {
+        let shares_i64 = i64::try_from(shares).map_err(|_| MoneyError::Overflow {
+            op: MoneyOp::MulShares,
+            operand: self.0,
+        })?;
         self.0
-            .checked_mul(i64::from(shares))
+            .checked_mul(shares_i64)
             .map(Money)
             .ok_or(MoneyError::Overflow {
                 op: MoneyOp::MulShares,

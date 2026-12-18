@@ -198,7 +198,7 @@ impl<'a> PlanContinuationDomain<'a> {
         code: &StockId,
         side: Side,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
     ) -> Result<(), crate::plans::PlanError> {
         self.session
             .record_parent_order_submission(account, code, side, order_id, qty)
@@ -334,7 +334,7 @@ impl<'a> PlanContinuationDomain<'a> {
         order_id: OrderId,
         code: &StockId,
         side: Side,
-        qty: u32,
+        qty: u64,
         quote: crate::diagnostics::causal::Quote,
     ) -> Result<(), StepFatal> {
         self.session
@@ -345,7 +345,7 @@ impl<'a> PlanContinuationDomain<'a> {
     #[cfg(feature = "simulation-diagnostics")]
     pub(in crate::session) fn causal_terminated(
         &mut self,
-        order: (AccountId, OrderId, u32),
+        order: (AccountId, OrderId, u64),
         code: &StockId,
         reason: crate::diagnostics::causal::Termination,
     ) -> Result<(), StepFatal> {

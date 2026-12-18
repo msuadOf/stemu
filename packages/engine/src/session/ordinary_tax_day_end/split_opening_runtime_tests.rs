@@ -377,7 +377,7 @@ fn native_consolidation_zero_holders_and_projection_abort_are_atomic() {
             .values()
             .filter_map(|account| account.positions.get(&StockId(0)))
             .map(|position| position.qty)
-            .sum::<u32>(),
+            .sum::<u64>(),
         1
     );
 }

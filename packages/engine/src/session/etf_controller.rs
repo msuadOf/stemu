@@ -40,14 +40,14 @@ fn push_chunked_limit_orders(
     let max_chunk = ((max_single_qty.max(lot)) / lot) * lot;
     let mut remaining = (total_qty / lot) * lot;
     while remaining >= lot {
-        let chunk = remaining.min(max_chunk).min(u64::from(u32::MAX));
+        let chunk = remaining.min(max_chunk);
         out.push(ReceiptBearingIntent {
             owner,
             intent: Intent::PlaceLimit {
                 code,
                 side,
                 price: LimitPrice::Fixed(price),
-                qty: chunk as u32,
+                qty: chunk,
             },
             account_ordinal: 0,
             stock_ordinal: 0,

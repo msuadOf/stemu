@@ -94,7 +94,7 @@ pub struct EqualWeightMarketObservation {
 /// 账户中一个真实持仓的风险计算输入。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RiskPositionInput {
-    pub qty: u32,
+    pub qty: u64,
     /// 剩余持仓的净成本，已回收投入时允许为零或负数；不是市场报价。
     pub cost_price: Option<Money>,
     pub last_price: Money,

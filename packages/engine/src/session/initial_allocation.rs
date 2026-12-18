@@ -17,12 +17,14 @@ pub enum InitialAllocationKind {
 #[ts(export)]
 pub struct InitialAllocationCategory {
     pub kind: InitialAllocationKind,
-    pub shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub shares: u64,
     pub account_count: u32,
     pub zero_holders: u32,
 }
 
-fn is_zero_u32(v: &u32) -> bool {
+fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
 
@@ -31,12 +33,20 @@ fn is_zero_u32(v: &u32) -> bool {
 #[ts(export)]
 pub struct InitialStockAllocation {
     pub code: StockId,
-    pub float_shares: u32,
-    pub unallocated_shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub float_shares: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub unallocated_shares: u64,
     /// 定向分配给 ETF 做市商和平准基金专户的初始底仓份额（非 ETF 股为 0 省略）。
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    #[ts(as = "Option<u32>")]
-    pub special_account_shares: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "is_zero_u64",
+        with = "crate::orderbook::js_safe_u64"
+    )]
+    #[ts(optional, type = "number")]
+    pub special_account_shares: u64,
     pub categories: Vec<InitialAllocationCategory>,
 }
 
@@ -69,7 +79,7 @@ impl GameSession {
                 account_count: 0,
                 zero_holders: 0,
             });
-            let mut special_allocated: u32 = 0;
+            let mut special_allocated: u64 = 0;
             for account in self.state.accounts.values() {
                 let position_code = self
                     .state
@@ -122,10 +132,8 @@ impl GameSession {
             // 成份股划转进 ETF 基金托管专户锁仓的股数计入专户分配，保证全市场流通盘严格守恒。
             if let Some(vault) = &self.state.etf_custody {
                 if let Some(&locked) = vault.locked_constituents.get(&spec.code) {
-                    let locked_u32 = u32::try_from(locked)
-                        .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(1104)))?;
                     special_allocated = special_allocated
-                        .checked_add(locked_u32)
+                        .checked_add(locked)
                         .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(1104)))?;
                 }
             }
@@ -186,7 +194,7 @@ impl OpeningCosts {
     pub(super) fn sample(
         &self,
         strategy: &crate::strategy::StrategyState,
-        qty: u32,
+        qty: u64,
         ticks_per_day: u64,
         rng: &mut super::SplitMix64,
     ) -> crate::Money {
@@ -231,7 +239,7 @@ impl OpeningCosts {
         entry: usize,
         style: crate::strategy::RetailStyle,
         data: &crate::strategy::StrategyData,
-        qty: u32,
+        qty: u64,
         daily_observation: f64,
         rng: &mut super::SplitMix64,
     ) -> crate::Money {

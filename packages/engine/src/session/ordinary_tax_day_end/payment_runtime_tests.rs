@@ -1710,7 +1710,7 @@ fn serial_rights_registration_payment_and_restore() {
         .unwrap();
     assert_eq!(
         after_position.qty(),
-        before_position.qty() + u32::try_from(player_entitlement).unwrap()
+        before_position.qty() + player_entitlement
     );
     assert_eq!(
         after_position.invested_cents(),

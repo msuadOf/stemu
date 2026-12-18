@@ -137,8 +137,8 @@ struct OrderFixture {
     id: OrderId,
     side: Side,
     price: Money,
-    qty: u32,
-    filled_qty: u32,
+    qty: u64,
+    filled_qty: u64,
     filled_value: Money,
 }
 impl OrderFixture {
@@ -197,8 +197,8 @@ struct ExpectedEnvelope {
     side: Side,
     resources: ResVec,
     limit: Money,
-    remaining_qty: u32,
-    filled_qty: u32,
+    remaining_qty: u64,
+    filled_qty: u64,
     filled_value: Money,
 }
 impl ExpectedEnvelope {

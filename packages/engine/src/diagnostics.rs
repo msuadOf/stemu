@@ -387,7 +387,7 @@ struct StockSummaryInput {
     candles: Vec<DailyCandle>,
     trade_event_volume: u64,
     trade_event_turnover_cents: u64,
-    float_shares: u32,
+    float_shares: u64,
     market_diagnostics: MarketDiagnosticsAccumulator,
     seed: u64,
     code: StockId,
@@ -480,7 +480,7 @@ pub fn run_combined_diagnostics(
                             seed,
                             counter: "combined causal execution count",
                         })?;
-                execution_shares = execution_shares.checked_add(u64::from(*qty)).ok_or(
+                execution_shares = execution_shares.checked_add(*qty).ok_or(
                     BaselineError::CounterOverflow {
                         seed,
                         counter: "combined causal execution shares",
@@ -488,7 +488,7 @@ pub fn run_combined_diagnostics(
                 )?;
                 let gross = u64::try_from(*price_cents)
                     .ok()
-                    .and_then(|price| price.checked_mul(u64::from(*qty)))
+                    .and_then(|price| price.checked_mul(*qty))
                     .ok_or(BaselineError::CounterOverflow {
                         seed,
                         counter: "combined causal execution turnover",
@@ -735,11 +735,11 @@ impl SeedDiagnostics {
                     })?;
                     stock.trade_event_volume = stock
                         .trade_event_volume
-                        .checked_add(u64::from(qty))
+                        .checked_add(qty)
                         .ok_or_else(|| BaselineError::VolumeOverflow { seed, code })?;
                     let turnover = u64::try_from(price.cents())
                         .ok()
-                        .and_then(|price_cents| price_cents.checked_mul(u64::from(qty)))
+                        .and_then(|price_cents| price_cents.checked_mul(qty))
                         .and_then(|fill_turnover| {
                             stock.trade_event_turnover.checked_add(fill_turnover)
                         })
@@ -750,7 +750,7 @@ impl SeedDiagnostics {
                         TradingPhase::CallAuction | TradingPhase::ClosingAuction => {
                             diagnostics.auction_volume = diagnostics
                                 .auction_volume
-                                .checked_add(u64::from(qty))
+                                .checked_add(qty)
                                 .ok_or_else(|| BaselineError::VolumeOverflow { seed, code })?;
                             let phase_volume = match phase {
                                 TradingPhase::CallAuction => {
@@ -762,13 +762,13 @@ impl SeedDiagnostics {
                                 TradingPhase::PreOpen | TradingPhase::Continuous => unreachable!(),
                             };
                             *phase_volume = phase_volume
-                                .checked_add(u64::from(qty))
+                                .checked_add(qty)
                                 .ok_or_else(|| BaselineError::VolumeOverflow { seed, code })?;
                         }
                         TradingPhase::Continuous => {
                             diagnostics.continuous_volume = diagnostics
                                 .continuous_volume
-                                .checked_add(u64::from(qty))
+                                .checked_add(qty)
                                 .ok_or_else(|| BaselineError::VolumeOverflow { seed, code })?;
                             let continuous_ticks = setup
                                 .ticks_per_day
@@ -779,7 +779,7 @@ impl SeedDiagnostics {
                                 ((continuous_tick * 10) / continuous_ticks).min(9) as usize;
                             diagnostics.continuous_volume_by_decile[decile] = diagnostics
                                 .continuous_volume_by_decile[decile]
-                                .checked_add(u64::from(qty))
+                                .checked_add(qty)
                                 .ok_or_else(|| BaselineError::VolumeOverflow { seed, code })?;
                         }
                         TradingPhase::PreOpen => {
@@ -1019,14 +1019,13 @@ impl ParticipantExecutionAccumulator {
         &mut self,
         profiles: &BTreeMap<AccountId, &'static str>,
         account: AccountId,
-        qty: u32,
+        qty: u64,
         seed: u64,
     ) -> Result<(), BaselineError> {
         let report = self;
         let profile = profiles
             .get(&account)
             .ok_or(BaselineError::UnknownTradeParticipant { seed, account })?;
-        let qty = u64::from(qty);
         report.two_sided_participant_shares = report
             .two_sided_participant_shares
             .checked_add(qty)
@@ -1150,7 +1149,7 @@ impl RetailOrderLedger {
                     checked_increment(report.submitted_orders, seed, "retail submitted orders")?;
                 report.submitted_shares = report
                     .submitted_shares
-                    .checked_add(u64::from(*qty))
+                    .checked_add(*qty)
                     .ok_or(BaselineError::CounterOverflow {
                         seed,
                         counter: "retail submitted shares",
@@ -1159,7 +1158,7 @@ impl RetailOrderLedger {
                     .insert(
                         order_id.0,
                         RetailOrderOutcome {
-                            requested_qty: u64::from(*qty),
+                            requested_qty: *qty,
                             ..RetailOrderOutcome::default()
                         },
                     )
@@ -1178,7 +1177,7 @@ impl RetailOrderLedger {
                         seed,
                         counter: "retail fill without submitted order",
                     })?;
-                order.filled_qty = order.filled_qty.checked_add(u64::from(*qty)).ok_or(
+                order.filled_qty = order.filled_qty.checked_add(*qty).ok_or(
                     BaselineError::CounterOverflow {
                         seed,
                         counter: "retail filled order shares",
@@ -1190,7 +1189,7 @@ impl RetailOrderLedger {
                         counter: "retail fill exceeds submitted order",
                     });
                 }
-                report.filled_shares = report.filled_shares.checked_add(u64::from(*qty)).ok_or(
+                report.filled_shares = report.filled_shares.checked_add(*qty).ok_or(
                     BaselineError::CounterOverflow {
                         seed,
                         counter: "retail filled shares",
@@ -1208,7 +1207,7 @@ impl RetailOrderLedger {
                         seed,
                         counter: "retail cancellation without submitted order",
                     })?;
-                let remaining = u64::from(*remaining_qty);
+                let remaining = *remaining_qty;
                 if order.filled_qty.checked_add(remaining) != Some(order.requested_qty) {
                     return Err(BaselineError::CounterOverflow {
                         seed,
@@ -1239,7 +1238,7 @@ impl RetailOrderLedger {
                         seed,
                         counter: "retail abort without submitted order",
                     })?;
-                let remaining = u64::from(*remaining_qty);
+                let remaining = *remaining_qty;
                 if order.filled_qty.checked_add(remaining) != Some(order.requested_qty) {
                     return Err(BaselineError::CounterOverflow {
                         seed,
@@ -1876,7 +1875,7 @@ mod tests {
         }
     }
 
-    fn retail_event(order: u64, qty: u32, kind: &str) -> super::RetailOrderDiagnosticEvent {
+    fn retail_event(order: u64, qty: u64, kind: &str) -> super::RetailOrderDiagnosticEvent {
         use crate::{AccountId, OrderId, Side};
         let account = AccountId(1);
         let code = StockId(0);

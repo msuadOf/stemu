@@ -45,8 +45,8 @@ pub(super) enum AdminFundsCostFailure {
         value: i64,
     },
     FrozenExceedsShares {
-        frozen: u32,
-        shares: u32,
+        frozen: u64,
+        shares: u64,
     },
     DirtyFlatCost {
         invested: i64,
@@ -291,7 +291,7 @@ pub(super) fn subscription_refund(
 pub(super) fn shares_with_cost(
     account: &mut GroupAccount,
     stock: StockIdx,
-    qty: u32,
+    qty: u64,
     subscription_cost: i64,
 ) -> Result<(), AdminFundsCostError> {
     let operation = AdminFundsCostKind::SharesWithCost;
@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn shares_beyond_i32_are_supported_without_signed_delta_truncation() {
         let mut account = GroupAccount::new(0, 1);
-        let qty = i32::MAX as u32 + 1;
+        let qty = i32::MAX as u64 + 1;
         shares_with_cost(&mut account, 0, qty, 1).unwrap();
         assert_eq!(account.shares[0], qty);
         assert_eq!(account.invested_cents[0], 1);
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn raw_and_public_share_overflows_leave_the_entire_account_unchanged() {
-        for (shares, pending) in [(u32::MAX, 0), (u32::MAX - 1, 1)] {
+        for (shares, pending) in [(u64::MAX, 0), (u64::MAX - 1, 1)] {
             let mut account = account();
             account.shares[0] = shares;
             account.pending_sell_qty[0] = pending;

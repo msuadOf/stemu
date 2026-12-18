@@ -160,7 +160,7 @@ fn add_resting_at(
     owner: AccountId,
     order_id: OrderId,
     price: Money,
-    qty: u32,
+    qty: u64,
 ) -> ContinuousEnvelopeSnapshot {
     use crate::session::pipeline::{Envelope, EnvelopeAudit, EnvelopeKey, FeeComponents, ResVec};
     let order = crate::Order {

@@ -1,6 +1,6 @@
 use super::*;
 
-fn order(id: u64, side: Side, price: i64, qty: u32) -> Order {
+fn order(id: u64, side: Side, price: i64, qty: u64) -> Order {
     Order {
         id: OrderId(id),
         side,
@@ -177,17 +177,17 @@ fn valid_fill_progress_reaches_u32_boundary_on_both_sides() {
         };
         let mut book = OrderBook::new(Money::from_cents(1)).unwrap();
         let mut maker = order(1, maker_side, 1, 2);
-        maker.original_qty = u32::MAX;
-        maker.filled_qty = u32::MAX - 2;
+        maker.original_qty = u64::MAX;
+        maker.filled_qty = u64::MAX - 2;
         book.place(maker).unwrap();
         let mut taker = order(2, side, 1, 1);
-        taker.original_qty = u32::MAX;
-        taker.filled_qty = u32::MAX - 1;
+        taker.original_qty = u64::MAX;
+        taker.filled_qty = u64::MAX - 1;
         let result = book.place(taker).unwrap();
         assert!(result.resting.is_none());
         assert_eq!(book.filled_order_owner(OrderId(2)), Some(AccountId(102)));
         let remaining = book.resting_order_by_id(OrderId(1)).unwrap();
-        assert_eq!((remaining.qty, remaining.filled_qty), (1, u32::MAX - 1));
+        assert_eq!((remaining.qty, remaining.filled_qty), (1, u64::MAX - 1));
         book.place(order(3, side, 1, 1)).unwrap();
         assert_eq!(book.filled_order_owner(OrderId(1)), Some(AccountId(101)));
         assert!(book.resting_order_by_id(OrderId(1)).is_none());

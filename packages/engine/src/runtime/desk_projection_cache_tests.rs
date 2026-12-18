@@ -18,7 +18,7 @@ use super::world::{World, WorldSpec};
 use super::GroupIdx;
 use crate::orderbook::Side;
 
-fn buy(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
+fn buy(local: u32, stock: u16, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock,
@@ -28,7 +28,7 @@ fn buy(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
     }
 }
 
-fn sell(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
+fn sell(local: u32, stock: u16, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock,

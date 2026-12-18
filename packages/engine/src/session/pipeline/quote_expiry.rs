@@ -357,7 +357,7 @@ mod ownership_tests {
         NpcOrderLifecycleBook::new(&mut values).ensure_order_absent(crate::OrderId(1));
     }
 
-    fn release(account: u64, shares: u32, cash: i64) -> ExpiryRelease {
+    fn release(account: u64, shares: u64, cash: i64) -> ExpiryRelease {
         ExpiryRelease {
             receipt_index: 0,
             account: crate::AccountId(account),
@@ -371,7 +371,7 @@ mod ownership_tests {
     #[test]
     fn expiry_release_aggregation_keeps_resource_units_and_failed_append_boundary() {
         let mut output = ExpiryOutput::default();
-        output.record_release(release(1, u32::MAX, 4)).unwrap();
+        output.record_release(release(1, u64::MAX, 4)).unwrap();
         let error = output.record_release(release(1, 1, 5)).unwrap_err();
         assert_eq!(
             error,
@@ -383,7 +383,7 @@ mod ownership_tests {
         assert_eq!(output.releases.len(), 1);
         assert_eq!(
             output.released_by_account[&crate::AccountId(1)],
-            ResVec::new(crate::Money::from_cents(4), u32::MAX)
+            ResVec::new(crate::Money::from_cents(4), u64::MAX)
         );
         output.record_release(release(2, 1, 9)).unwrap();
         assert_eq!(output.releases.len(), 2);

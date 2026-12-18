@@ -70,8 +70,8 @@ pub enum EvidenceError {
     T1Overflow {
         account_id: String,
         stock_code: StockId,
-        qty: u32,
-        locked: u32,
+        qty: u64,
+        locked: u64,
     },
     #[error("runtime update is invalid: {detail}")]
     InvalidUpdate { detail: String },
@@ -510,7 +510,7 @@ impl ResourceTotal {
 fn resource_total(value: ResVec, field: &'static str) -> Result<ResourceTotal, EvidenceError> {
     Ok(ResourceTotal {
         cash: nonnegative_money(value.cash, field)?,
-        shares: u64::from(value.shares),
+        shares: value.shares,
     })
 }
 
