@@ -1011,6 +1011,10 @@ pub struct GroupState {
     /// 身份=FillFact.order 的确定性合成（不另造计数器）；部分成交推进、
     /// 全成/终结（Closed/到期/日终清簿/拒收）清除。
     child_in_flight: std::collections::BTreeMap<(crate::AccountId, crate::StockId), ChildTicket>,
+    /// 非计划链委托（如机构日内做 T 挂单）的在途订单号集合：
+    /// 防止前几拍挂在盘口的做 T 委托在新一轮计划子单尚未 adopt order_id 的 1 拍窗口内
+    /// 先行成交并被 `apply_fill_to_plan` 误认为计划子单，导致计划余量下穿 panic。
+    non_plan_orders: std::collections::HashSet<u64>,
     /// 构造期冻结的实际专户身份，不从 INFO 公开事实猜账户角色。
     pub(crate) admin_treasury_bindings: Vec<super::protocol::AdminTreasuryBinding>,
     /// Sol 整改 1：簿快照已保存标志（本 tick 内首个簿变更前保存一次；
@@ -1342,6 +1346,7 @@ impl GroupState {
             inherited_calendar: None,
             root_projection,
             child_in_flight: Default::default(),
+            non_plan_orders: Default::default(),
             admin_treasury_bindings: Vec::new(),
             plan_undo_saved: false,
             pending_force_due: Vec::new(),
@@ -1421,6 +1426,7 @@ impl GroupState {
     pub(crate) fn install_plan_seed(&mut self, seed: PreparedPlanSeed) {
         self.plan_book = seed.book;
         self.child_in_flight = seed.tickets;
+        self.non_plan_orders.clear();
         self.plan_book_dirty = true;
     }
 
@@ -2157,8 +2163,13 @@ impl GroupState {
             return Ok(());
         };
         let code = crate::StockId(u32::from(stock));
-        // 在途票（本 (账户, 股) 唯一）——无票=非计划链子单（retail/注入）。
+        let fill_order_id = order_id_of(&fill.order);
+        if self.non_plan_orders.contains(&fill_order_id.0) {
+            return Ok(());
+        }
+        // 在途票（本 (账户, 股) 唯一）——无票=非计划链子单（retail/做T/注入）。
         let Some(mut ticket) = self.child_in_flight.get(&(account, code)).cloned() else {
+            self.non_plan_orders.insert(fill_order_id.0);
             return Ok(());
         };
         match self.plan_book.active_entry(account, &code) {
@@ -2214,6 +2225,7 @@ impl GroupState {
         // 不误挂（与 release 的身份关联语义一致；原"显式失败"形态会
         // 杀死合法外来单的拍——sol7th_foreign 红证实测）。
         if order_id_of(&fill.order) != order_id {
+            self.non_plan_orders.insert(order_id_of(&fill.order).0);
             return Ok(());
         }
         let remaining = {
@@ -2356,10 +2368,17 @@ impl GroupState {
             return Ok(());
         };
         let code = crate::StockId(u32::from(stock));
+        if self.non_plan_orders.contains(&order_serial) {
+            return Ok(());
+        }
         let Some(mut ticket) = self.child_in_flight.get(&(account, code)).cloned() else {
+            self.non_plan_orders.insert(order_serial);
             return Ok(());
         };
         if ticket.order_id.is_some() {
+            if ticket.order_id != Some(crate::OrderId(order_serial)) {
+                self.non_plan_orders.insert(order_serial);
+            }
             return Ok(());
         }
         let side = ticket.side;
@@ -2406,6 +2425,7 @@ impl GroupState {
         local: LocalIdx,
         order_serial: u64,
     ) -> Result<(), RuntimeError> {
+        self.non_plan_orders.remove(&order_serial);
         if self.company_child_at(local, stock) {
             return Ok(());
         }
@@ -2900,6 +2920,7 @@ impl GroupState {
         self.belief_dirty.iter_mut().for_each(|f| *f = false);
         self.attention_evolved.clear();
         self.plan_undo_saved = false;
+        self.non_plan_orders.clear();
         self.committed_tick = self.cur_tick;
         // ① Drain 回流落账（清空在途——即时相已在到达时应用，此处
         // 补延迟相 F4/F5/F6 重放；与原 apply_staging 全族落账等价）。

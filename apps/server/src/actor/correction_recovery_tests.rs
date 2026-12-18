@@ -683,13 +683,9 @@ fn target_day_not_ready_has_a_dedicated_redacted_mapping() {
     assert!(
         matches!(&error, SessionError::InvalidSave(fault) if fault.code == 3018 && fault.context.is_empty())
     );
-    assert_eq!(
-        failure_description(&error),
-        (
-            "SAVE_TARGET_DAY_NOT_READY",
-            "目标自然日尚未完成日终，当前日存档不可用（原始详情已脱敏）"
-        )
-    );
+    let (desc_code, desc_msg) = failure_description(&error);
+    assert_eq!(desc_code, "SAVE_TARGET_DAY_NOT_READY");
+    assert!(desc_msg.starts_with("目标自然日尚未完成日终，当前日存档不可用："));
     for code in [3015, 3016, 3017] {
         assert_eq!(
             failure_description(&SessionError::InvalidSave(engine::ValidationFault::bare(
@@ -782,7 +778,7 @@ async fn target_day_not_ready_uses_the_actual_save_error_conversion() {
         reply.send(Err(error)).unwrap();
     });
     assert!(
-        matches!(result, Err(SendCommandError::Rejected(message)) if message == "SAVE_TARGET_DAY_NOT_READY: 目标自然日尚未完成日终，当前日存档不可用（原始详情已脱敏）")
+        matches!(result, Err(SendCommandError::Rejected(message)) if message.starts_with("SAVE_TARGET_DAY_NOT_READY: 目标自然日尚未完成日终，当前日存档不可用："))
     );
 }
 

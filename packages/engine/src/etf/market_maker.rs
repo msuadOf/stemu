@@ -485,6 +485,23 @@ pub fn compute_pcf_arbitrage_intents(
             return Vec::new();
         }
 
+        // 识别已封死涨停（无卖盘且价格达涨停板）的成份股：
+        // - 若全部成份股都已封死涨停，无可买标的，直接返回空；
+        // - 若仅部分成份股封死涨停，绝不向封板股挂无效买单（避免冻结现金挤占申购替代资金），
+        //   而是先为封板股预留等额现金替代预算，仅买入未涨停成份股凑齐实物部分，交由托管库现金替代申购。
+        let is_limit_up_blocked = |item: &ConstituentPcfSnap| -> bool {
+            let no_ask = item.best_ask.is_none_or(|p| p.cents() <= 0);
+            let at_limit = item.last_price.cents() >= item.upper_limit.cents()
+                || item
+                    .best_bid
+                    .is_some_and(|b| b.cents() >= item.upper_limit.cents());
+            no_ask && at_limit
+        };
+        let blocked_flags: Vec<bool> = constituents.iter().map(is_limit_up_blocked).collect();
+        if blocked_flags.iter().all(|&b| b) {
+            return Vec::new();
+        }
+
         // 预先算出每只成份股的买入限价
         let buy_prices: Vec<i64> = constituents
             .iter()
@@ -502,27 +519,47 @@ pub fn compute_pcf_arbitrage_intents(
             })
             .collect();
 
-        // 若全额 target_baskets 超出预算，同步向下缩减篮子数，保证各成份股同比例买齐完整篮子
-        let cost_for_baskets = |baskets: u32| -> i128 {
+        // 若全额 target_baskets 超出预算，同步向下缩减篮子数（同时计入未封板股买单成本 + 封板股现金替代预留）
+        let cash_sub_for_baskets = |baskets: u32| -> i128 {
             constituents
                 .iter()
+                .zip(blocked_flags.iter())
+                .filter(|(_, &blocked)| blocked)
+                .map(|(item, _)| {
+                    let target_shares = baskets.saturating_mul(item.shares_per_basket);
+                    let gap = target_shares.saturating_sub(item.held_shares);
+                    i128::from(gap) * i128::from(item.upper_limit.cents().max(1))
+                })
+                .sum()
+        };
+        let cost_for_baskets = |baskets: u32| -> i128 {
+            let unblocked_cost: i128 = constituents
+                .iter()
                 .zip(buy_prices.iter())
-                .map(|(item, &px)| {
+                .zip(blocked_flags.iter())
+                .filter(|(_, &blocked)| !blocked)
+                .map(|((item, &px), _)| {
                     let target_shares = baskets.saturating_mul(item.shares_per_basket);
                     let gap = target_shares.saturating_sub(item.held_shares);
                     let unit = i128::from(px) * 1005 / 1000 + 1;
                     i128::from(gap) * unit
                 })
-                .sum()
+                .sum();
+            unblocked_cost.saturating_add(cash_sub_for_baskets(baskets))
         };
         while target_baskets > 1 && cost_for_baskets(target_baskets) > buy_budget {
             target_baskets -= 1;
         }
 
-        let mut remaining_budget = buy_budget;
+        // 先为封板成份股预留现金替代资金，避免买单把做市商可用现金吃光导致无法触发盘中现金替代申购
+        let mut remaining_budget = buy_budget.saturating_sub(cash_sub_for_baskets(target_baskets));
         let mut intents = Vec::new();
-        for (item, &px) in constituents.iter().zip(buy_prices.iter()) {
-            if item.shares_per_basket == 0 || px <= 0 {
+        for ((item, &px), &blocked) in constituents
+            .iter()
+            .zip(buy_prices.iter())
+            .zip(blocked_flags.iter())
+        {
+            if blocked || item.shares_per_basket == 0 || px <= 0 {
                 continue;
             }
             let target_shares = target_baskets.saturating_mul(item.shares_per_basket);
@@ -611,6 +648,56 @@ mod tests {
             market_maker_initial_cash: Money::from_cents(100_000_000),
             market_maker_initial_etf_shares: 100_000,
         }
+    }
+
+    #[test]
+    fn pcf_arbitrage_skips_limit_up_constituent_and_reserves_cash_for_substitution() {
+        let cfg = sample_config();
+        let constituents = vec![
+            // 600101 已封死涨停（无卖盘且价格达涨停）
+            ConstituentPcfSnap {
+                code: StockCode("600101".to_string()),
+                shares_per_basket: 10_000,
+                last_price: Money::from_cents(1100),
+                best_bid: Some(Money::from_cents(1100)),
+                best_ask: None,
+                lower_limit: Money::from_cents(900),
+                upper_limit: Money::from_cents(1100),
+                held_shares: 0,
+                sellable_shares: 0,
+            },
+            // 002156 正常交易中
+            ConstituentPcfSnap {
+                code: StockCode("002156".to_string()),
+                shares_per_basket: 5_000,
+                last_price: Money::from_cents(2000),
+                best_bid: Some(Money::from_cents(1999)),
+                best_ask: Some(Money::from_cents(2000)),
+                lower_limit: Money::from_cents(1800),
+                upper_limit: Money::from_cents(2200),
+                held_shares: 0,
+                sellable_shares: 0,
+            },
+        ];
+
+        let intents = compute_pcf_arbitrage_intents(
+            &cfg,
+            100_000,
+            100_000,
+            Money::from_cents(400),
+            Some(Money::from_cents(420)), // +5% 显著溢价
+            Some(Money::from_cents(421)),
+            1_000_000,
+            Money::from_cents(50_000_000), // 50万元可用现金，足够买 1 篮子（约21万元）
+            1_000_000,
+            &constituents,
+            100,
+        );
+
+        assert_eq!(intents.len(), 1, "只应买入未封板的 002156，不应向涨停封死的 600101 挂买单");
+        assert_eq!(intents[0].code, StockCode("002156".to_string()));
+        assert_eq!(intents[0].side, Side::Buy);
+        assert_eq!(intents[0].qty, 5_000);
     }
 
     #[test]

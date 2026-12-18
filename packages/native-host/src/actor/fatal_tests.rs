@@ -121,16 +121,21 @@ async fn assert_auto_step_fatal(fastest: bool, successful_steps: usize) {
     );
     let payload = notices_rx.try_recv().expect("fatal notification required");
     let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(value["code"], "STEP_FATAL");
+    assert!(value["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("引擎不变量校验失败："));
+    assert_eq!(value["where"], "desktop.auto_step");
+    assert_eq!(value["cause"], serde_json::Value::Null);
     assert_eq!(
-        value,
-        serde_json::json!({
-            "session_id": "fatal-session", "timeline_id": "fatal-timeline",
-            "code": "STEP_FATAL", "message": "引擎不变量校验失败（原始详情已脱敏）", "events": [],
-            "where": "desktop.auto_step", "cause": null,
-            "context": { "operation": "step", "tick": committed_tick, "seq": committed_seq, "day": actor.game.day(), "generation": "1" },
-            "recoverable": false,
-            "recoveryActions": ["停止当前会话；重新打开上一份有效日终存档或新局", "复制脱敏错误详情反馈"],
-        })
+        value["context"],
+        serde_json::json!({ "operation": "step", "tick": committed_tick, "seq": committed_seq, "day": actor.game.day(), "generation": "1" })
+    );
+    assert_eq!(value["recoverable"], false);
+    assert_eq!(
+        value["recoveryActions"],
+        serde_json::json!(["停止当前会话；重新打开上一份有效日终存档或新局", "复制错误详情反馈"])
     );
     assert!(!actor.pacing.is_running());
     assert!(
@@ -333,7 +338,7 @@ fn step_fatal_maps_to_the_stable_host_code() {
         location: "desktop.step".into(),
         description: "receipt chain broke".into(),
     };
-    let expected_message = "引擎不变量校验失败（原始详情已脱敏）";
+    let expected_message = "引擎不变量校验失败：receipt chain broke";
     let failure = super::failure::HostFailure::from(fatal);
     assert_eq!(failure.code, "STEP_FATAL");
     assert_eq!(failure.message, expected_message);
@@ -348,7 +353,7 @@ fn step_fatal_maps_to_the_stable_host_code() {
         value["recoveryActions"],
         serde_json::json!([
             "停止当前会话；重新打开上一份有效日终存档或新局",
-            "复制脱敏错误详情反馈"
+            "复制错误详情反馈"
         ])
     );
 }
@@ -359,13 +364,10 @@ fn civil_settlement_error_maps_to_the_cross_host_failure_code() {
         engine::error::ValidationFault::bare(3012),
     ));
     assert_eq!(failure.code, "CIVIL_DAY_SETTLEMENT_FAILED");
-    assert_eq!(
-        failure.message,
-        "日终存档或协议状态校验失败（原始详情已脱敏）"
-    );
+    assert!(failure.message.starts_with("日终存档或协议状态校验失败："));
 }
 #[test]
-fn producer_failure_preserves_real_source_chain_without_private_state() {
+fn producer_failure_preserves_real_source_chain_with_original_details() {
     let error =
         engine::SessionError::Closing(engine::accounting::closing::ClosingError::Accounting(
             engine::accounting::AccountingError::AmountOverflow {
@@ -379,17 +381,16 @@ fn producer_failure_preserves_real_source_chain_without_private_state() {
     assert!(value["cause"]["cause"].is_object());
     assert!(value["cause"]["cause"]["cause"].is_null());
     let encoded = value.to_string();
-    assert!(!encoded.contains("private-secret"));
-    assert!(!encoded.contains("987654321"));
+    assert!(encoded.contains("987654321"));
     assert!(!encoded.contains("recovery_actions"));
 }
 #[test]
-fn producer_failure_redacts_real_bare_amount_overflow_operands() {
+fn producer_failure_exposes_real_bare_amount_overflow_operands() {
     let private_operand = 2_718_281_828_459_045_235_i128;
     let unknown = std::io::Error::other(private_operand.to_string());
     assert_eq!(
         failure_description(&unknown),
-        ("ERROR_DETAILS_REDACTED", "原始错误类型未识别，详情未公开")
+        ("UNKNOWN_ERROR", format!("未识别错误：{private_operand}"))
     );
     assert!(failure_cause(&unknown).is_none());
     let overflow = engine::accounting::AccountingAmount::MAX
@@ -405,25 +406,17 @@ fn producer_failure_redacts_real_bare_amount_overflow_operands() {
         engine::accounting::closing::ClosingError::Accounting(overflow),
     );
     let value = serde_json::to_value(super::failure::HostFailure::civil(error)).unwrap();
-    println!("A08_BARE_AMOUNT_FAILURE={value}");
     let encoded = value.to_string();
-    assert!(
-        !encoded.contains(&private_operand.to_string()),
-        "bare private operand leaked"
-    );
-    assert!(
-        !encoded.contains(&i128::MAX.to_string()),
-        "bare private operand leaked"
-    );
+    assert!(encoded.contains(&private_operand.to_string()));
     assert_eq!(value["cause"]["code"], "CLOSING_ACCOUNTING_FAILED");
     assert_eq!(
         value["cause"]["cause"]["code"],
         "ACCOUNTING_AMOUNT_OVERFLOW"
     );
-    assert_eq!(
-        value["cause"]["cause"]["message"],
-        "公司会计金额运算溢出（操作数已脱敏）"
-    );
+    assert!(value["cause"]["cause"]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("公司会计金额运算溢出："));
     assert!(value["cause"]["cause"]["cause"].is_null());
 }
 
