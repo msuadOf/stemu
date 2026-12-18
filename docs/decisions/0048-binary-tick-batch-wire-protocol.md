@@ -59,8 +59,8 @@
   - 100% 保持 ADR-0031 金额分精度与 ADR-0041 数值股票身份语义。
 - **负面：**
   - 调整 `TickTimeseriesPayload` / `MarketSnap` 字段时需同步更新 Rust `binary.rs` 与 TS `binary.ts`（通过跨端 Golden 字节测试在 CI 强制守门）。
-- **后续需要做的：**
-  - 阶段 2 在 `apps/web-wasm`、`apps/server`、`apps/desktop/src-tauri` 接入版本协商与二进制传输通道。
+- **落地状态：**
+  - 阶段 2 已在三端全部接入：`apps/web-wasm`（Worker `Uint8Array` Transferable 零拷贝）、`apps/server`（WebSocket `binary_ticks=true` + `Message::Binary`）、`apps/desktop/src-tauri`（`tauri::ipc::Channel<InvokeResponseBody>` 单通道有序传输，`TickBatch` 走 `InvokeResponseBody::Raw`、日终与缺口走 `InvokeResponseBody::Json`）。
 
 ## 关联 (Related)
 

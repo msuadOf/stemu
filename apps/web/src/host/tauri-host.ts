@@ -9,7 +9,7 @@ import { normalizePersonalTradeHistoryRequest, normalizePersonalTradeHistoryPage
 import { normalizeConfirmationCursor, normalizePersonalTradeConfirmations } from "./intraday-average.ts";
 import { normalizeIntradayAverageInput, normalizeIntradayAverageCurveInput, normalizeIntradayAverageCurveResult } from "./intraday-average.ts";
 import { isReportCorrectionPrepareRejection, parseHostFailure } from "./protocol-failure.ts";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { HistoricalStockData, PublicReportPage, PublicReportQuery, PublicReportSummary, SaveSlot, SessionSetup, StockCode } from "../types/engine.ts";
 import type { PausePreferences } from "../types/generated/PausePreferences.ts";
@@ -28,6 +28,7 @@ import { normalizeIndicatorInput, normalizeIndicatorResults } from "./indicator-
 import { parseHistoricalStockData } from "./stock-history.ts";
 import { parseInitialAllocation } from "./initial-allocation.ts";
 import { parseMarketMonitor } from "./market-monitor.ts";
+import { decodeTickBatchEnvelope } from "./protocol/binary.ts";
 import { exact } from "./protocol/guards.ts";
 import { wireIntentOf } from "./protocol/stock-identity.ts";
 import {
@@ -156,6 +157,8 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
   let disposed = false;
   let eventUnlisten: UnlistenFn | null = null;
   let failureUnlisten: UnlistenFn | null = null;
+  let eventChannel: Channel<unknown> | null = null;
+  let channelActive = false;
   let npcDiagnosticsEnabled = false;
   let newGameFeatures: NewGameFeatureSupport | undefined;
   let deliveredGeneration: string | null = null;
@@ -260,67 +263,71 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
     }
   };
 
-  async function bindObserverListeners(): Promise<void> {
-    eventUnlisten = await listen<unknown>("engine-event", (event) => {
-      try {
-        const envelope = record(event.payload, "Tauri engine-event");
-        if (Object.hasOwn(envelope, "gap")) {
-          exact(envelope, ["session_id", "timeline_id", "gap", "observer_lease"], "Tauri 观察流缺口");
-          if (generation(envelope.observer_lease, "Tauri gap observer_lease") !== transportLease.toString()) return;
-          const sid = text(envelope.session_id, "Tauri 观察流 session_id");
-          const tid = text(envelope.timeline_id, "Tauri 观察流 timeline_id");
-          if (sid !== sessionId || !timeline.matchesTimeline(tid) || disposed || observationGap) return;
-          const gap = record(envelope.gap, "Tauri 观察流缺口");
-          exact(gap, ["through"], "Tauri 观察流缺口");
-          const through = generation(gap.through, "Tauri 观察流缺口序号");
-          observationGap = true;
-          void requestObserverResync().catch((error: unknown) => {
-            if (disposed || !timeline.matchesTimeline(tid)) return;
-            fatalCallback?.({
-              code: "OBSERVER_RESYNC_REQUIRED",
-              where: "tauri-host.engine-event",
-              message: `观察流至少到 ${through} 存在缺口，恢复失败：${error instanceof Error ? error.message : String(error)}。权威市场未因此暂停。`,
-              recoverable: true,
-              recoveryActions: ["重新建立观察会话"],
-            });
-          });
-          return;
-        }
-        const payload = parseTauriEventPayload(event.payload);
-        if (payload.session_id !== sessionId || !timeline.matchesTimeline(payload.timeline_id) || disposed || observationGap) return;
-        if (payload.observer_lease !== undefined && payload.observer_lease !== transportLease.toString()) {
-          if (contractOwners !== null) staleContractDeliveries += 1;
-          return;
-        }
-        const ordinal = payload.publication_ordinal === undefined ? null : BigInt(payload.publication_ordinal);
-        if (payload.publication_ordinal !== undefined && !isNewObserverDelivery(payload.publication_ordinal, publicationFloor?.toString() ?? null)) {
-          acknowledgeObserver(payload.session_id, payload.timeline_id, payload.publication_ordinal, payload.observer_lease!);
-          return;
-        }
-        if (callback === null) return;
-        let accepted = false;
-        try { accepted = callback(createProtocolUpdate(timeline.currentGeneration(), payload.update)) !== false; }
-        catch { /* Renderer exceptions are observer failures, not engine failures. */ }
-        if (!accepted) {
-          observationGap = true;
-          callback = null;
-          deliveredGeneration = null;
+  function handleEngineEvent(rawPayload: unknown): void {
+    try {
+      const envelope = record(rawPayload, "Tauri engine-event");
+      if (Object.hasOwn(envelope, "gap")) {
+        exact(envelope, ["session_id", "timeline_id", "gap", "observer_lease"], "Tauri 观察流缺口");
+        if (generation(envelope.observer_lease, "Tauri gap observer_lease") !== transportLease.toString()) return;
+        const sid = text(envelope.session_id, "Tauri 观察流 session_id");
+        const tid = text(envelope.timeline_id, "Tauri 观察流 timeline_id");
+        if (sid !== sessionId || !timeline.matchesTimeline(tid) || disposed || observationGap) return;
+        const gap = record(envelope.gap, "Tauri 观察流缺口");
+        exact(gap, ["through"], "Tauri 观察流缺口");
+        const through = generation(gap.through, "Tauri 观察流缺口序号");
+        observationGap = true;
+        void requestObserverResync().catch((error: unknown) => {
+          if (disposed || !timeline.matchesTimeline(tid)) return;
           fatalCallback?.({
-            code: "OBSERVER_DELIVERY_REJECTED",
+            code: "OBSERVER_RESYNC_REQUIRED",
             where: "tauri-host.engine-event",
-            message: "观察者拒绝增量；权威市场未暂停。",
+            message: `观察流至少到 ${through} 存在缺口，恢复失败：${error instanceof Error ? error.message : String(error)}。权威市场未因此暂停。`,
             recoverable: true,
             recoveryActions: ["重新建立观察会话"],
           });
-          return;
-        }
-        if (payload.publication_ordinal !== undefined && ordinal !== null) {
-          publicationFloor = ordinal;
-          acknowledgeObserver(payload.session_id, payload.timeline_id, payload.publication_ordinal, payload.observer_lease!);
-        }
-      } catch (error) {
-        fail({ code: "TAURI_EVENT_PROTOCOL", where: "tauri-host.engine-event", cause: error, message: error instanceof Error ? error.message : String(error) });
+        });
+        return;
       }
+      const payload = parseTauriEventPayload(rawPayload);
+      if (payload.session_id !== sessionId || !timeline.matchesTimeline(payload.timeline_id) || disposed || observationGap) return;
+      if (payload.observer_lease !== undefined && payload.observer_lease !== transportLease.toString()) {
+        if (contractOwners !== null) staleContractDeliveries += 1;
+        return;
+      }
+      const ordinal = payload.publication_ordinal === undefined ? null : BigInt(payload.publication_ordinal);
+      if (payload.publication_ordinal !== undefined && !isNewObserverDelivery(payload.publication_ordinal, publicationFloor?.toString() ?? null)) {
+        acknowledgeObserver(payload.session_id, payload.timeline_id, payload.publication_ordinal, payload.observer_lease!);
+        return;
+      }
+      if (callback === null) return;
+      let accepted = false;
+      try { accepted = callback(createProtocolUpdate(timeline.currentGeneration(), payload.update)) !== false; }
+      catch { /* Renderer exceptions are observer failures, not engine failures. */ }
+      if (!accepted) {
+        observationGap = true;
+        callback = null;
+        deliveredGeneration = null;
+        fatalCallback?.({
+          code: "OBSERVER_DELIVERY_REJECTED",
+          where: "tauri-host.engine-event",
+          message: "观察者拒绝增量；权威市场未暂停。",
+          recoverable: true,
+          recoveryActions: ["重新建立观察会话"],
+        });
+        return;
+      }
+      if (payload.publication_ordinal !== undefined && ordinal !== null) {
+        publicationFloor = ordinal;
+        acknowledgeObserver(payload.session_id, payload.timeline_id, payload.publication_ordinal, payload.observer_lease!);
+      }
+    } catch (error) {
+      fail({ code: "TAURI_EVENT_PROTOCOL", where: "tauri-host.engine-event", cause: error, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  async function bindObserverListeners(): Promise<void> {
+    eventUnlisten = await listen<unknown>("engine-event", (event) => {
+      handleEngineEvent(event.payload);
     });
     failureUnlisten = await listen<unknown>("engine-failure", (event) => {
       try {
@@ -331,12 +338,24 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
         fail({ code: "TAURI_FAILURE_PROTOCOL", where: "tauri-host.engine-failure", cause: error, message: error instanceof Error ? error.message : String(error) });
       }
     });
-
+    channelActive = true;
   }
 
   try {
     await bindObserverListeners();
-    sessionId = text(await invoke<unknown>("create_session", { setup, seed: seed.toString() }), "Tauri create_session.session_id");
+    eventChannel = new Channel<unknown>((rawMessage) => {
+      if (!channelActive) return;
+      try {
+        if (rawMessage instanceof ArrayBuffer || rawMessage instanceof Uint8Array) {
+          handleEngineEvent(decodeTickBatchEnvelope(rawMessage, "Tauri Channel engine-event"));
+        } else {
+          handleEngineEvent(rawMessage);
+        }
+      } catch (error) {
+        fail({ code: "TAURI_EVENT_PROTOCOL", where: "tauri-host.engine-event", cause: error, message: error instanceof Error ? error.message : String(error) });
+      }
+    });
+    sessionId = text(await invoke<unknown>("create_session", { setup, seed: seed.toString(), onEvent: eventChannel }), "Tauri create_session.session_id");
     timeline.setInitialTimeline(sessionId);
     const initialBaseline = parseRestore(await invokeBaseline("engine_baseline", { sessionId, generation: timeline.currentGeneration() }));
     timeline.installInitialBaseline(initialBaseline);
@@ -348,6 +367,11 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
     newGameFeatures = hostCapabilities.newGameFeatures;
   } catch (error) {
     disposed = true;
+    channelActive = false;
+    if (eventChannel !== null) {
+      eventChannel.onmessage = () => {};
+      eventChannel = null;
+    }
     const ownedSessionId = sessionId;
     sessionId = null;
     timeline.clearForDispose();
@@ -587,6 +611,11 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
     async dispose() {
       if (disposed) return;
       disposed = true;
+      channelActive = false;
+      if (eventChannel !== null) {
+        eventChannel.onmessage = () => {};
+        eventChannel = null;
+      }
       const id = sessionId;
       sessionId = null;
       callback = null;
@@ -809,6 +838,7 @@ export async function createTauriHost(setup: SessionSetup, seed: bigint): Promis
       sessionId: requireSession(), generation: () => timeline.currentGeneration(), observerLease: () => transportLease.toString(), acknowledgementsSettled: () => ackChain,
       disconnectObserver() {
         if (disposed) throw new Error("已销毁Tauri owner不能断开观察");
+        channelActive = false;
         eventUnlisten?.(); eventUnlisten = null;
         failureUnlisten?.(); failureUnlisten = null;
         observationGap = true;

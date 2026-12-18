@@ -22,41 +22,180 @@ use std::sync::Arc;
 use actor::{SendCommandError, SessionManager};
 #[cfg(feature = "host-parity")]
 use engine::session::protocol::CivilUpdate;
+use engine::session::protocol::{
+    binary::{encode_tick_batch_envelope, TickBatchSkeleton},
+    EngineUpdate,
+};
 use engine::{
     calendar::CivilDate,
     company::{PublicReportPage, PublicReportQuery, PublicReportSummary},
     AccountId, Intent, NpcDecisionDiagnostics, SaveSlot, SessionError, SessionSetup, Snapshot,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use tauri::{
+    ipc::{Channel, CommandArg, CommandItem, InvokeBody, InvokeError, InvokeResponseBody},
+    AppHandle, Emitter, Manager, Runtime, State,
+};
 
-/// Tauri 桌面壳事件输出适配器：将 `native-host` 观察流原样通过 Tauri IPC 发射给 WebView。
+/// 可选的 Tauri 2 `Channel<InvokeResponseBody>` 命令参数包装：
+/// `Channel` 仅实现 `CommandArg` 而非 `serde::Deserialize`，直接写 `Option<Channel>` 无法通过宏展开；
+/// 通过显式 `CommandArg` 实现，允许前端传入 `onEvent: Channel` 启用 `SMG1 v1` 二进制通道，
+/// 同时兼容未传入 `onEvent` 的既有测试与调用方。
+struct OptionalEventChannel(Option<Channel<InvokeResponseBody>>);
+
+impl<'de, R: Runtime> CommandArg<'de, R> for OptionalEventChannel {
+    fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        let missing_or_null = match command.message.payload() {
+            InvokeBody::Json(serde_json::Value::Object(map)) => {
+                matches!(map.get(command.key), None | Some(serde_json::Value::Null))
+            }
+            _ => false,
+        };
+        if missing_or_null {
+            return Ok(Self(None));
+        }
+        Channel::<InvokeResponseBody>::from_command(command).map(|ch| Self(Some(ch)))
+    }
+}
+
+#[derive(Serialize)]
+struct TauriTickUpdateSkeleton<'a> {
+    #[serde(rename = "TickBatch")]
+    tick_batch: TickBatchSkeleton<'a>,
+}
+
+#[derive(Serialize)]
+struct TauriObservedTickSkeleton<'a> {
+    observer_lease: &'a str,
+    session_id: &'a str,
+    timeline_id: &'a str,
+    update: TauriTickUpdateSkeleton<'a>,
+    publication_ordinal: &'a str,
+}
+
+#[derive(Serialize)]
+struct TauriRawTickSkeleton<'a> {
+    session_id: &'a str,
+    timeline_id: &'a str,
+    update: TauriTickUpdateSkeleton<'a>,
+}
+
+/// 将 `ObservedUpdate::TickBatch` 打包为 ADR-0048 `SMG1 v1` 统一二进制信封；
+/// 非 `TickBatch` 更新返回 `Ok(None)`，由调用方按 JSON 投递。
+pub(crate) fn encode_tauri_observed_tick_batch(
+    event: &ObservedUpdate,
+) -> Result<Option<Vec<u8>>, String> {
+    let EngineUpdate::TickBatch(batch) = &event.payload.update else {
+        return Ok(None);
+    };
+    let skeleton = TauriObservedTickSkeleton {
+        observer_lease: &event.observer_lease,
+        session_id: &event.payload.session_id,
+        timeline_id: &event.payload.timeline_id,
+        update: TauriTickUpdateSkeleton {
+            tick_batch: TickBatchSkeleton(batch),
+        },
+        publication_ordinal: &event.publication_ordinal,
+    };
+    let meta_json = serde_json::to_vec(&skeleton)
+        .map_err(|error| format!("序列化 Tauri TickBatch 二进制信封元数据失败：{error}"))?;
+    encode_tick_batch_envelope(&meta_json, batch)
+        .map(Some)
+        .map_err(|error| format!("编码 Tauri TickBatch SMG1 二进制帧失败：{error}"))
+}
+
+/// 将 `EngineEventPayload::TickBatch` 打包为 ADR-0048 `SMG1 v1` 统一二进制信封。
+pub(crate) fn encode_tauri_raw_tick_batch(
+    event: &EngineEventPayload,
+) -> Result<Option<Vec<u8>>, String> {
+    let EngineUpdate::TickBatch(batch) = &event.update else {
+        return Ok(None);
+    };
+    let skeleton = TauriRawTickSkeleton {
+        session_id: &event.session_id,
+        timeline_id: &event.timeline_id,
+        update: TauriTickUpdateSkeleton {
+            tick_batch: TickBatchSkeleton(batch),
+        },
+    };
+    let meta_json = serde_json::to_vec(&skeleton)
+        .map_err(|error| format!("序列化 Tauri 原始 TickBatch 二进制信封元数据失败：{error}"))?;
+    encode_tick_batch_envelope(&meta_json, batch)
+        .map(Some)
+        .map_err(|error| format!("编码 Tauri 原始 TickBatch SMG1 二进制帧失败：{error}"))
+}
+
+/// Tauri 桌面壳事件输出适配器：
+/// - 若前端传入 `tauri::ipc::Channel<InvokeResponseBody>`，则在同一有序通道上以
+///   `InvokeResponseBody::Raw` 投递 `SMG1 v1` 二进制 `TickBatch`，以 `InvokeResponseBody::Json`
+///   投递日终与缺口通知，保证严格 FIFO 顺序且零 Base64 膨胀；
+/// - 未传入通道时兼容既有 `AppHandle::emit("engine-event", ...)` JSON 路径。
 pub struct TauriEventSink<R: Runtime> {
     app: AppHandle<R>,
+    event_channel: Option<Channel<InvokeResponseBody>>,
 }
 
 impl<R: Runtime> Clone for TauriEventSink<R> {
     fn clone(&self) -> Self {
         Self {
             app: self.app.clone(),
+            event_channel: self.event_channel.clone(),
         }
     }
 }
 
 impl<R: Runtime> TauriEventSink<R> {
     pub fn new(app: AppHandle<R>) -> Self {
-        Self { app }
+        Self {
+            app,
+            event_channel: None,
+        }
+    }
+
+    pub fn with_channel(app: AppHandle<R>, channel: Channel<InvokeResponseBody>) -> Self {
+        Self {
+            app,
+            event_channel: Some(channel),
+        }
+    }
+
+    fn send_channel_json<T: Serialize>(
+        channel: &Channel<InvokeResponseBody>,
+        payload: &T,
+        label: &str,
+    ) -> Result<(), String> {
+        let json = serde_json::to_string(payload)
+            .map_err(|error| format!("序列化 Tauri Channel {label} 失败：{error}"))?;
+        channel
+            .send(InvokeResponseBody::Json(json))
+            .map_err(|error| error.to_string())
     }
 }
 
 impl<R: Runtime> HostEventSink for TauriEventSink<R> {
     fn emit_observed_update(&self, event: ObservedUpdate) -> Result<(), String> {
+        if let Some(channel) = &self.event_channel {
+            if let Some(bytes) = encode_tauri_observed_tick_batch(&event)? {
+                return channel
+                    .send(InvokeResponseBody::Raw(bytes))
+                    .map_err(|error| error.to_string());
+            }
+            return Self::send_channel_json(channel, &event, "observed_update");
+        }
         self.app
             .emit(ENGINE_EVENT_NAME, event)
             .map_err(|error| error.to_string())
     }
 
     fn emit_raw_update(&self, event: EngineEventPayload) -> Result<(), String> {
+        if let Some(channel) = &self.event_channel {
+            if let Some(bytes) = encode_tauri_raw_tick_batch(&event)? {
+                return channel
+                    .send(InvokeResponseBody::Raw(bytes))
+                    .map_err(|error| error.to_string());
+            }
+            return Self::send_channel_json(channel, &event, "raw_update");
+        }
         self.app
             .emit(ENGINE_EVENT_NAME, event)
             .map_err(|error| error.to_string())
@@ -69,6 +208,9 @@ impl<R: Runtime> HostEventSink for TauriEventSink<R> {
     }
 
     fn emit_gap(&self, event: GapNotice) -> Result<(), String> {
+        if let Some(channel) = &self.event_channel {
+            return Self::send_channel_json(channel, &event, "gap_notice");
+        }
         self.app
             .emit(ENGINE_EVENT_NAME, event)
             .map_err(|error| error.to_string())
@@ -145,13 +287,18 @@ async fn create_session<R: Runtime>(
     state: State<'_, DesktopState>,
     setup: SessionSetup,
     seed: String,
+    on_event: OptionalEventChannel,
 ) -> Result<String, String> {
     let seed = seed
         .parse::<u64>()
         .map_err(|error| format!("随机种子必须是 0..=u64::MAX 的十进制整数：{error}"))?;
     let manager = state.manager.clone();
+    let sink = match on_event.0 {
+        Some(channel) => TauriEventSink::with_channel(app, channel),
+        None => TauriEventSink::new(app),
+    };
     let session_id = manager
-        .new_session(setup, seed, TauriEventSink::new(app))
+        .new_session(setup, seed, sink)
         .await
         .map_err(|error| match error {
             actor::DesktopSessionInitError::Session(source) => map_session_error(source),

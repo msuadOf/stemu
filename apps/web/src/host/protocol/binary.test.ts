@@ -187,6 +187,58 @@ describe("ADR-0048 二进制行情线协议（SMG1 v1）", () => {
     }));
   });
 
+  it("decodeTickBatchEnvelope 统一解包 Tauri Channel 二进制信封", () => {
+    const binPayload = hexToBytes(RUST_GOLDEN_HEX);
+    const metaJson = new TextEncoder().encode(JSON.stringify({
+      observer_lease: "2",
+      session_id: "sess-tauri",
+      timeline_id: "tl-tauri",
+      publication_ordinal: "9",
+      update: {
+        TickBatch: {
+          frames: [{ tick: 42, facts: [], timeseries_payload: null, seq_from: 10, seq_to: 10 }],
+          runtime_snapshot: null,
+        },
+      },
+    }));
+    const frameBuf = new ArrayBuffer(6 + 4 + metaJson.byteLength + 4 + 4 + binPayload.byteLength);
+    const view = new DataView(frameBuf);
+    const out = new Uint8Array(frameBuf);
+    out.set(BINARY_MAGIC, 0);
+    view.setUint8(4, BINARY_VERSION);
+    view.setUint8(5, BINARY_KIND_TICK_BATCH_ENVELOPE);
+    let pos = 6;
+    view.setUint32(pos, metaJson.byteLength, true); pos += 4;
+    out.set(metaJson, pos); pos += metaJson.byteLength;
+    view.setUint32(pos, 1, true); pos += 4;
+    view.setUint32(pos, binPayload.byteLength, true); pos += 4;
+    out.set(binPayload, pos);
+
+    const decoded = decodeTickBatchEnvelope(frameBuf) as {
+      observer_lease: string;
+      session_id: string;
+      timeline_id: string;
+      publication_ordinal: string;
+      update: unknown;
+    };
+    expect(decoded.observer_lease).toBe("2");
+    expect(decoded.session_id).toBe("sess-tauri");
+    expect(decoded.timeline_id).toBe("tl-tauri");
+    expect(decoded.publication_ordinal).toBe("9");
+    expect(parseEngineUpdate(decoded.update)).toEqual(parseEngineUpdate({
+      TickBatch: {
+        frames: [{
+          tick: 42,
+          facts: [],
+          timeseries_payload: JSON.parse(RUST_GOLDEN_JSON),
+          seq_from: 10,
+          seq_to: 10,
+        }],
+        runtime_snapshot: null,
+      },
+    }));
+  });
+
   it("实测 1000 次二进制解码与 JSON.parse 性能基准", () => {
     const bytes = hexToBytes(RUST_GOLDEN_HEX);
     const iterations = 1000;

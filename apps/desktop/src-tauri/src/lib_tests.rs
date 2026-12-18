@@ -579,3 +579,158 @@ fn committed_baseline_failure_keeps_the_shared_receipt_and_new_generation() {
     assert_eq!(wire["failure"]["context"]["generation"], "2");
     assert_eq!(wire["timeline_id"], "new-timeline");
 }
+
+#[test]
+fn tauri_binary_tick_batch_envelope_roundtrips_with_shared_smg1_codec() {
+    use engine::session::protocol::{
+        binary::{decode_tick_batch_envelope, decode_tick_timeseries},
+        EngineUpdate, TickBatch, TickFrame, TickTimeseriesPayload,
+    };
+    use engine::{MarketSnap, Money, StockId};
+    use native_host::{EngineEventPayload, ObservedUpdate};
+    use std::collections::BTreeMap;
+
+    let mut markets = BTreeMap::new();
+    markets.insert(
+        StockId(1),
+        MarketSnap {
+            last_price: Money::from_cents(1234),
+            last_close: Money::from_cents(1200),
+            best_bid: Some(Money::from_cents(1233)),
+            best_ask: Some(Money::from_cents(1235)),
+            bids: vec![(Money::from_cents(1233), 500)],
+            asks: vec![(Money::from_cents(1235), 400)],
+        },
+    );
+    let payload = TickTimeseriesPayload {
+        markets,
+        active_daily_candles: BTreeMap::new(),
+        closed_daily_candles: BTreeMap::new(),
+        auction_points: BTreeMap::new(),
+        continuous_points: BTreeMap::new(),
+    };
+    let batch = TickBatch {
+        frames: vec![TickFrame {
+            tick: 7,
+            facts: Vec::new(),
+            timeseries_payload: payload.clone(),
+            seq_from: 10,
+            seq_to: 12,
+        }],
+        runtime_snapshot: None,
+        runtime_delta: None,
+    };
+    let observed = ObservedUpdate {
+        observer_lease: "3".to_owned(),
+        payload: EngineEventPayload {
+            session_id: "sess-1".to_owned(),
+            timeline_id: "tl-1".to_owned(),
+            update: EngineUpdate::TickBatch(Box::new(batch)),
+        },
+        publication_ordinal: "42".to_owned(),
+    };
+
+    let bytes = crate::encode_tauri_observed_tick_batch(&observed)
+        .expect("encode_tauri_observed_tick_batch 应成功编码")
+        .expect("TickBatch 应走二进制信封编码");
+    let (meta_json, frame_payloads) =
+        decode_tick_batch_envelope(&bytes).expect("SMG1 v1 信封应能无损解码");
+    let meta: Value = serde_json::from_slice(&meta_json).expect("元数据应为合法 JSON");
+    assert_eq!(meta["observer_lease"], "3");
+    assert_eq!(meta["session_id"], "sess-1");
+    assert_eq!(meta["timeline_id"], "tl-1");
+    assert_eq!(meta["publication_ordinal"], "42");
+    assert_eq!(
+        meta["update"]["TickBatch"]["frames"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(frame_payloads.len(), 1);
+    let decoded = decode_tick_timeseries(&frame_payloads[0]).expect("分时载荷应无损解码");
+    assert_eq!(decoded, payload);
+}
+
+#[test]
+fn tauri_event_sink_channel_routes_tick_batch_as_raw_binary_and_gap_as_json_in_order() {
+    use engine::session::protocol::{
+        binary::{decode_tick_batch_envelope, KIND_TICK_BATCH_ENVELOPE, MAGIC, VERSION},
+        EngineUpdate, TickBatch, TickFrame, TickTimeseriesPayload,
+    };
+    use native_host::{EngineEventPayload, GapCursor, GapNotice, HostEventSink, ObservedUpdate};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use tauri::ipc::{Channel, InvokeResponseBody};
+
+    let app = command_builder(mock_builder())
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let received: Arc<Mutex<Vec<InvokeResponseBody>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_log = Arc::clone(&received);
+    let channel = Channel::new(move |body: InvokeResponseBody| {
+        sink_log.lock().unwrap().push(body);
+        Ok(())
+    });
+    let sink = crate::TauriEventSink::with_channel(app.handle().clone(), channel);
+
+    let batch = TickBatch {
+        frames: vec![TickFrame {
+            tick: 1,
+            facts: Vec::new(),
+            timeseries_payload: TickTimeseriesPayload {
+                markets: BTreeMap::new(),
+                active_daily_candles: BTreeMap::new(),
+                closed_daily_candles: BTreeMap::new(),
+                auction_points: BTreeMap::new(),
+                continuous_points: BTreeMap::new(),
+            },
+            seq_from: 1,
+            seq_to: 1,
+        }],
+        runtime_snapshot: None,
+        runtime_delta: None,
+    };
+    sink.emit_observed_update(ObservedUpdate {
+        observer_lease: "1".to_owned(),
+        payload: EngineEventPayload {
+            session_id: "s1".to_owned(),
+            timeline_id: "t1".to_owned(),
+            update: EngineUpdate::TickBatch(Box::new(batch)),
+        },
+        publication_ordinal: "1".to_owned(),
+    })
+    .expect("TickBatch 应通过 Channel Raw 成功投递");
+
+    sink.emit_gap(GapNotice {
+        session_id: "s1".to_owned(),
+        timeline_id: "t1".to_owned(),
+        gap: GapCursor {
+            through: "2".to_owned(),
+        },
+        observer_lease: "1".to_owned(),
+    })
+    .expect("GapNotice 应通过同一 Channel Json 顺序投递");
+
+    let items = received.lock().unwrap();
+    assert_eq!(items.len(), 2, "两条消息应按 FIFO 顺序进入同一 Channel");
+    match &items[0] {
+        InvokeResponseBody::Raw(bytes) => {
+            assert_eq!(&bytes[0..4], &MAGIC);
+            assert_eq!(bytes[4], VERSION);
+            assert_eq!(bytes[5], KIND_TICK_BATCH_ENVELOPE);
+            let (meta, payloads) = decode_tick_batch_envelope(bytes).unwrap();
+            let v: Value = serde_json::from_slice(&meta).unwrap();
+            assert_eq!(v["publication_ordinal"], "1");
+            assert_eq!(payloads.len(), 1);
+        }
+        other => panic!("TickBatch 必须为 InvokeResponseBody::Raw，实际为 {other:?}"),
+    }
+    match &items[1] {
+        InvokeResponseBody::Json(json_str) => {
+            let v: Value = serde_json::from_str(json_str).unwrap();
+            assert_eq!(v["gap"]["through"], "2");
+        }
+        other => panic!("GapNotice 必须为 InvokeResponseBody::Json，实际为 {other:?}"),
+    }
+}

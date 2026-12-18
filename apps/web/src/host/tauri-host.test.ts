@@ -851,3 +851,77 @@ test("Tauri 公开报告分页与详情在读档后使用新 generation", async 
     }
   });
 });
+
+test("Tauri Channel 接收 SMG1 v1 二进制 TickBatch 帧并严格报告损坏帧", { timeout: 10000 }, async () => {
+  const { BINARY_KIND_TICK_BATCH_ENVELOPE, BINARY_KIND_TICK_TIMESERIES, BINARY_MAGIC, BINARY_VERSION } = await import("./protocol/binary.ts");
+  let capturedChannelToken: string | null = null;
+  const acks: unknown[] = [];
+
+  // 构造最小合法的 SMG1 v1 TickTimeseriesPayload（5 个空 map，每个 map count = 0）
+  const emptyTs = new Uint8Array(6 + 5 * 4);
+  emptyTs.set(BINARY_MAGIC, 0);
+  emptyTs[4] = BINARY_VERSION;
+  emptyTs[5] = BINARY_KIND_TICK_TIMESERIES;
+
+  const metaJson = new TextEncoder().encode(JSON.stringify({
+    observer_lease: "1",
+    session_id: "session-1",
+    timeline_id: "timeline-1",
+    publication_ordinal: "1",
+    update: {
+      TickBatch: {
+        frames: [{ tick: 1, facts: [], timeseries_payload: null, seq_from: 42, seq_to: 42 }],
+        runtime_snapshot: null,
+      },
+    },
+  }));
+  const frameBuf = new ArrayBuffer(6 + 4 + metaJson.byteLength + 4 + 4 + emptyTs.byteLength);
+  const view = new DataView(frameBuf);
+  const out = new Uint8Array(frameBuf);
+  out.set(BINARY_MAGIC, 0);
+  view.setUint8(4, BINARY_VERSION);
+  view.setUint8(5, BINARY_KIND_TICK_BATCH_ENVELOPE);
+  let pos = 6;
+  view.setUint32(pos, metaJson.byteLength, true); pos += 4;
+  out.set(metaJson, pos); pos += metaJson.byteLength;
+  view.setUint32(pos, 1, true); pos += 4;
+  view.setUint32(pos, emptyTs.byteLength, true); pos += 4;
+  out.set(emptyTs, pos);
+
+  await withTauriHost(async (host) => {
+    assert.ok(capturedChannelToken !== null && capturedChannelToken.startsWith("__CHANNEL__:"), "create_session 必须携带 onEvent Channel 令牌");
+    const callbackId = Number(capturedChannelToken.slice("__CHANNEL__:".length));
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void } }).__TAURI_INTERNALS__;
+
+    const updates: unknown[] = [];
+    const failures: { code: string }[] = [];
+    await host.start((u) => { updates.push(u); return true; }, (f) => { failures.push(f); });
+    updates.length = 0;
+
+    // 投递合法二进制 TickBatch 帧
+    internals.runCallback(callbackId, { index: 0, message: frameBuf });
+    await setImmediate();
+    assert.equal(failures.length, 0);
+    assert.equal(updates.length, 1);
+    assert.equal(acks.length, 1);
+
+    // 投递魔数损坏的二进制帧，必须显式上报 TAURI_EVENT_PROTOCOL
+    const corrupted = new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04, 0x05]).buffer;
+    internals.runCallback(callbackId, { index: 1, message: corrupted });
+    await setImmediate();
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0]!.code, "TAURI_EVENT_PROTOCOL");
+  }, (command, args) => {
+    if (command === "create_session") {
+      const recordArgs = args as Record<string, unknown>;
+      capturedChannelToken = typeof recordArgs.onEvent === "string"
+        ? recordArgs.onEvent
+        : (recordArgs.onEvent as { toJSON?: () => string } | undefined)?.toJSON?.() ?? null;
+      return "session-1";
+    }
+    if (command === "engine_ack_observer") {
+      acks.push(args);
+      return null;
+    }
+  });
+});
