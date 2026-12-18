@@ -170,4 +170,19 @@ impl EventStableKey {
         self.local_event_index = index;
         self
     }
+
+    /// 供同模块二进制线协议解码器还原已校验字段的稳定键。
+    pub(in crate::session) const fn from_parts(
+        phase_rank: u8,
+        entity: EntityTag,
+        source: EventSourceIndex,
+        local_event_index: u64,
+    ) -> Self {
+        Self {
+            phase_rank,
+            entity,
+            source,
+            local_event_index,
+        }
+    }
 }

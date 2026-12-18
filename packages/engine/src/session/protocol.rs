@@ -3,6 +3,7 @@
 
 use super::{DailyCandle, Event, Snapshot, StockId, TradingPhase};
 use std::collections::{BTreeMap, BTreeSet};
+pub mod binary;
 mod civil;
 mod commit;
 mod company_reads;
