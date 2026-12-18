@@ -122,8 +122,10 @@ impl GameSession {
             // 成份股划转进 ETF 基金托管专户锁仓的股数计入专户分配，保证全市场流通盘严格守恒。
             if let Some(vault) = &self.state.etf_custody {
                 if let Some(&locked) = vault.locked_constituents.get(&spec.code) {
+                    let locked_u32 = u32::try_from(locked)
+                        .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(1104)))?;
                     special_allocated = special_allocated
-                        .checked_add(locked)
+                        .checked_add(locked_u32)
                         .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(1104)))?;
                 }
             }

@@ -262,7 +262,7 @@ function readContinuousPointBody(reader: BinaryReader, path: string): Continuous
   const iopv = reader.readOptMoney(`${path}.iopv`);
   const sharesTag = reader.readU8(`${path}.etf_issued_shares`);
   let etfIssuedShares: number | null = null;
-  if (sharesTag === 1) etfIssuedShares = reader.readU32(`${path}.etf_issued_shares`);
+  if (sharesTag === 1) etfIssuedShares = reader.readSafeU64(`${path}.etf_issued_shares`);
   else if (sharesTag !== 0) malformed(`${path}.etf_issued_shares`, `未知 ContinuousPoint.etf_issued_shares 标签：${sharesTag}`);
   return {
     tick,

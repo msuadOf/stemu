@@ -38,17 +38,21 @@ pub struct EtfCustodyVault {
     pub basket_unit_shares: u32,
     /// 申购赎回清单（PCF），按成份股代码有序。
     pub pcf: Vec<PcfComponent>,
-    /// 当前已发行并流通在外的 ETF 总份数（恒等于 `issued_baskets * basket_unit_shares`）。
-    pub issued_shares: u32,
+    /// 当前已发行并流通在外的 ETF 总份数（恒等于 `issued_baskets * basket_unit_shares`；u64 解除 42.94 亿份硬顶）。
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub issued_shares: u64,
     /// 托管专户当前真实锁仓的各成份股股数（恒等于 `issued_baskets * pcf[i].shares_per_basket - substituted[i]`）。
-    pub locked_constituents: BTreeMap<StockCode, u32>,
+    #[ts(type = "Record<string, number>")]
+    pub locked_constituents: BTreeMap<StockCode, u64>,
     /// 托管专户当前锁定的涨停股现金替代池（分）；仅当成份股封死涨停无卖盘时实缴入池，
     /// 与交易账户现金之和严格守恒。
     #[serde(default)]
     pub cash_substitute: Money,
     /// 各成份股当前因封涨停而以等额现金替代锁定的缺口股数（恒满足 `locked + substituted == issued_baskets * pcf`）。
     #[serde(default)]
-    pub substituted_constituents: BTreeMap<StockCode, u32>,
+    #[ts(type = "Record<string, number>")]
+    pub substituted_constituents: BTreeMap<StockCode, u64>,
     /// 累计一级市场申购篮子数（不含开局初始创设）。
     pub total_created_baskets: u64,
     /// 累计一级市场赎回篮子数。
@@ -67,7 +71,7 @@ pub enum CustodyError {
     #[error("缺少成份股 {0:?} 的有效参考价或 StockId 映射")]
     MissingConstituent(StockCode),
     #[error("赎回篮子数 {requested} 超过当前已发行篮子数 {issued}")]
-    InsufficientIssuedBaskets { requested: u32, issued: u32 },
+    InsufficientIssuedBaskets { requested: u64, issued: u64 },
     #[error("托管专户算术溢出")]
     Overflow,
     #[error("持仓不足，无法完成实物申赎")]
@@ -278,13 +282,14 @@ impl EtfCustodyVault {
         if pcf.is_empty() {
             return Err(CustodyError::InvalidPcfWeights(0));
         }
-        let issued_shares = initial_baskets
-            .checked_mul(basket_unit_shares)
+        let issued_shares = u64::from(initial_baskets)
+            .checked_mul(u64::from(basket_unit_shares))
+            .filter(|&v| v <= crate::orderbook::js_safe_u64::MAX)
             .ok_or(CustodyError::Overflow)?;
         let mut locked_constituents = BTreeMap::new();
         for comp in &pcf {
-            let locked = initial_baskets
-                .checked_mul(comp.shares_per_basket)
+            let locked = u64::from(initial_baskets)
+                .checked_mul(u64::from(comp.shares_per_basket))
                 .ok_or(CustodyError::Overflow)?;
             locked_constituents.insert(comp.code.clone(), locked);
         }
@@ -302,11 +307,11 @@ impl EtfCustodyVault {
     }
 
     /// 当前已发行的完整篮子数。
-    pub fn issued_baskets(&self) -> u32 {
+    pub fn issued_baskets(&self) -> u64 {
         if self.basket_unit_shares == 0 {
             0
         } else {
-            self.issued_shares / self.basket_unit_shares
+            self.issued_shares / u64::from(self.basket_unit_shares)
         }
     }
 
@@ -430,7 +435,8 @@ impl EtfCustodyVault {
             .ok_or(CustodyError::Overflow)?;
         let next_issued = self
             .issued_shares
-            .checked_add(mint_qty)
+            .checked_add(u64::from(mint_qty))
+            .filter(|&v| v <= crate::orderbook::js_safe_u64::MAX)
             .ok_or(CustodyError::Overflow)?;
 
         // 1. 全量预检：未涨停成份股实物足额、涨停成份股缺口现金足额、全部算术无溢出
@@ -438,9 +444,9 @@ impl EtfCustodyVault {
             code: StockCode,
             sid: StockId,
             phys_deduct: u32,
-            next_locked: u32,
+            next_locked: u64,
             sub_shares: u32,
-            next_sub: u32,
+            next_sub: u64,
         }
         let mut plan = Vec::with_capacity(self.pcf.len());
         let mut total_sub_cash: i64 = 0;
@@ -483,7 +489,7 @@ impl EtfCustodyVault {
                 .copied()
                 .unwrap_or(0);
             let next_locked = cur_locked
-                .checked_add(phys_deduct)
+                .checked_add(u64::from(phys_deduct))
                 .ok_or(CustodyError::Overflow)?;
             let cur_sub = self
                 .substituted_constituents
@@ -491,7 +497,7 @@ impl EtfCustodyVault {
                 .copied()
                 .unwrap_or(0);
             let next_sub = cur_sub
-                .checked_add(sub_shares)
+                .checked_add(u64::from(sub_shares))
                 .ok_or(CustodyError::Overflow)?;
             plan.push(CompPlan {
                 code: comp.code.clone(),
@@ -576,11 +582,12 @@ impl EtfCustodyVault {
             .ok_or(CustodyError::Overflow)?;
         let next_issued = self
             .issued_shares
-            .checked_add(mint_qty)
+            .checked_add(u64::from(mint_qty))
+            .filter(|&v| v <= crate::orderbook::js_safe_u64::MAX)
             .ok_or(CustodyError::Overflow)?;
 
         // 1. 全量预检：账户持仓充足且专户锁仓不溢出
-        let mut plan: Vec<(StockCode, StockId, u32, u32)> = Vec::with_capacity(self.pcf.len());
+        let mut plan: Vec<(StockCode, StockId, u32, u64)> = Vec::with_capacity(self.pcf.len());
         for comp in &self.pcf {
             let sid = *stock_ids
                 .get(&comp.code)
@@ -600,7 +607,9 @@ impl EtfCustodyVault {
                 .get(&comp.code)
                 .copied()
                 .unwrap_or(0);
-            let next_locked = cur_locked.checked_add(need).ok_or(CustodyError::Overflow)?;
+            let next_locked = cur_locked
+                .checked_add(u64::from(need))
+                .ok_or(CustodyError::Overflow)?;
             plan.push((comp.code.clone(), sid, need, next_locked));
         }
 
@@ -649,9 +658,9 @@ impl EtfCustodyVault {
             return Err(CustodyError::ZeroBaskets);
         }
         let issued_baskets = self.issued_baskets();
-        if num_baskets > issued_baskets {
+        if u64::from(num_baskets) > issued_baskets {
             return Err(CustodyError::InsufficientIssuedBaskets {
-                requested: num_baskets,
+                requested: u64::from(num_baskets),
                 issued: issued_baskets,
             });
         }
@@ -674,8 +683,8 @@ impl EtfCustodyVault {
             code: StockCode,
             sid: StockId,
             phys_release: u32,
-            next_locked: u32,
-            next_sub: u32,
+            next_locked: u64,
+            next_sub: u64,
             phys_val: i128,
         }
         let mut release_plan = Vec::with_capacity(self.pcf.len());
@@ -694,28 +703,27 @@ impl EtfCustodyVault {
                 .get(&comp.code)
                 .copied()
                 .unwrap_or(0);
-            let sub_release = cur_sub.min(release);
-            let phys_release = release - sub_release;
+            let sub_release = cur_sub.min(u64::from(release));
+            let phys_release = (u64::from(release) - sub_release) as u32;
             let cur_locked = self
                 .locked_constituents
                 .get(&comp.code)
                 .copied()
                 .unwrap_or(0);
-            let next_locked =
-                cur_locked
-                    .checked_sub(phys_release)
-                    .ok_or(CustodyError::InsufficientIssuedBaskets {
-                        requested: num_baskets,
-                        issued: issued_baskets,
-                    })?;
+            let next_locked = cur_locked
+                .checked_sub(u64::from(phys_release))
+                .ok_or(CustodyError::InsufficientIssuedBaskets {
+                    requested: u64::from(num_baskets),
+                    issued: issued_baskets,
+                })?;
             let px = current_prices
                 .get(&comp.code)
                 .map(|m| m.cents().max(1) as i128)
                 .unwrap_or(100);
             let phys_val = (phys_release as i128).saturating_mul(px);
             total_phys_value = total_phys_value.saturating_add(phys_val);
-            total_sub_before = total_sub_before.saturating_add(u64::from(cur_sub));
-            total_sub_released = total_sub_released.saturating_add(u64::from(sub_release));
+            total_sub_before = total_sub_before.saturating_add(cur_sub);
+            total_sub_released = total_sub_released.saturating_add(sub_release);
             release_plan.push(ReleaseItem {
                 code: comp.code.clone(),
                 sid,
@@ -739,7 +747,7 @@ impl EtfCustodyVault {
 
         // 2. 原子划转：注销 ETF -> 退还现金替代 -> 释放实物成份股
         let etf_cost = account.in_kind_deduct(etf_sid, burn_qty)?;
-        self.issued_shares -= burn_qty;
+        self.issued_shares -= u64::from(burn_qty);
         if cash_refund_cents > 0 {
             account.in_kind_cash_credit(cash_refund_cents)?;
             self.cash_substitute = Money::from_cents(
@@ -804,13 +812,14 @@ impl EtfCustodyVault {
             .ok_or(CustodyError::Overflow)?;
         let next_issued = self
             .issued_shares
-            .checked_add(mint_qty)
+            .checked_add(u64::from(mint_qty))
+            .filter(|&v| v <= crate::orderbook::js_safe_u64::MAX)
             .ok_or(CustodyError::Overflow)?;
 
         let mut next_subs = Vec::with_capacity(self.pcf.len());
         for comp in &self.pcf {
-            let add_shares = num_baskets
-                .checked_mul(comp.shares_per_basket)
+            let add_shares = u64::from(num_baskets)
+                .checked_mul(u64::from(comp.shares_per_basket))
                 .ok_or(CustodyError::Overflow)?;
             let cur_locked = self
                 .locked_constituents
@@ -829,7 +838,7 @@ impl EtfCustodyVault {
                 .checked_add(next_sub)
                 .ok_or(CustodyError::Overflow)?;
             if let Some(&max_float) = float_by_code.get(&comp.code) {
-                if total_backed > max_float {
+                if total_backed > u64::from(max_float) {
                     return Err(CustodyError::InsufficientShares);
                 }
             }
@@ -854,7 +863,7 @@ impl EtfCustodyVault {
         stock_ids: &BTreeMap<StockCode, StockId>,
         reserved_sell: &BTreeMap<StockId, u32>,
     ) -> Result<Vec<(StockId, i64, i64)>, CustodyError> {
-        let mut plan: Vec<(StockCode, StockId, u32, u32, u32)> = Vec::new();
+        let mut plan: Vec<(StockCode, StockId, u32, u64, u64)> = Vec::new();
         for comp in &self.pcf {
             let cur_sub = self
                 .substituted_constituents
@@ -870,7 +879,7 @@ impl EtfCustodyVault {
             let held = account.position(&sid).map(|p| p.qty()).unwrap_or(0);
             let reserved = reserved_sell.get(&sid).copied().unwrap_or(0);
             let free = held.saturating_sub(reserved);
-            let deposit = free.min(cur_sub);
+            let deposit = u64::from(free).min(cur_sub) as u32;
             if deposit == 0 {
                 continue;
             }
@@ -880,9 +889,15 @@ impl EtfCustodyVault {
                 .copied()
                 .unwrap_or(0);
             let next_locked = cur_locked
-                .checked_add(deposit)
+                .checked_add(u64::from(deposit))
                 .ok_or(CustodyError::Overflow)?;
-            plan.push((comp.code.clone(), sid, deposit, next_locked, cur_sub - deposit));
+            plan.push((
+                comp.code.clone(),
+                sid,
+                deposit,
+                next_locked,
+                cur_sub - u64::from(deposit),
+            ));
         }
         if plan.is_empty() {
             return Ok(Vec::new());
@@ -914,7 +929,7 @@ impl EtfCustodyVault {
         if num_baskets == 0 {
             return Err(CustodyError::ZeroBaskets);
         }
-        let mut plan: Vec<(StockCode, StockId, u32, u32, u32, i64)> =
+        let mut plan: Vec<(StockCode, StockId, u32, u64, u64, i64)> =
             Vec::with_capacity(self.pcf.len());
         for comp in &self.pcf {
             let sid = *stock_ids
@@ -929,7 +944,7 @@ impl EtfCustodyVault {
                 .copied()
                 .unwrap_or(0);
             let next_locked = cur_locked
-                .checked_sub(release)
+                .checked_sub(u64::from(release))
                 .ok_or(CustodyError::InsufficientShares)?;
             let cur_sub = self
                 .substituted_constituents
@@ -937,7 +952,7 @@ impl EtfCustodyVault {
                 .copied()
                 .unwrap_or(0);
             let next_sub = cur_sub
-                .checked_add(release)
+                .checked_add(u64::from(release))
                 .ok_or(CustodyError::Overflow)?;
             let px = current_prices
                 .get(&comp.code)
@@ -1065,12 +1080,12 @@ mod tests {
         assert_eq!(ap.position(&StockId(0)).unwrap().qty(), 200_000);
         assert_eq!(ap.position(&StockId(1)).unwrap().qty(), 100_000);
         assert_eq!(
-            ap.position(&StockId(0)).unwrap().qty()
+            u64::from(ap.position(&StockId(0)).unwrap().qty())
                 + vault.locked_constituents[&StockCode("600101".into())],
             total_s0
         );
         assert_eq!(
-            ap.position(&StockId(1)).unwrap().qty()
+            u64::from(ap.position(&StockId(1)).unwrap().qty())
                 + vault.locked_constituents[&StockCode("002156".into())],
             total_s1
         );
@@ -1156,6 +1171,42 @@ mod tests {
         assert!(vault.substituted_constituents.is_empty());
         assert_eq!(ap.cash().cents(), initial_cash);
         assert_eq!(ap.position(&StockId(0)).unwrap().qty(), 200_000);
+    }
+
+    #[test]
+    fn issued_shares_exceeds_u32_max_without_capping_market_maker() {
+        let pcf = vec![PcfComponent {
+            code: StockCode("600101".into()),
+            shares_per_basket: 100,
+        }];
+        let mut vault = EtfCustodyVault::from_initial_baskets(
+            StockCode("510300".into()),
+            1_000_000,
+            pcf,
+            4_290, // 42.90 亿份（接近 u32::MAX）
+        )
+        .unwrap();
+        assert_eq!(vault.issued_shares, 4_290_000_000);
+
+        let mut mm = Account::new(
+            crate::orderbook::AccountId(9),
+            AccountKind::EtfMarketMaker,
+            Money::from_cents(100_000_000),
+        );
+        let ids = BTreeMap::from([
+            (StockCode("600101".into()), StockId(0)),
+            (StockCode("510300".into()), StockId(1)),
+        ]);
+        let floats = BTreeMap::from([(StockCode("600101".into()), u32::MAX)]);
+
+        // 继续实时扩容 100 篮子（+1 亿份），总份额跨过 u32::MAX 达到 43.90 亿份
+        let (minted, _) = vault
+            .mint_pass_through_baskets(&mut mm, 100, &ids, &floats)
+            .expect("总份额跨过 u32::MAX 时不得再被 42.94 亿硬顶卡死");
+        assert_eq!(minted, 100_000_000);
+        assert_eq!(vault.issued_shares, 4_390_000_000);
+        assert_eq!(vault.issued_baskets(), 4_390);
+        assert!(vault.issued_shares > u64::from(u32::MAX));
     }
 }
 

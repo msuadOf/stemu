@@ -225,10 +225,10 @@ pub struct EtfMarketView {
     pub market_maker_inventory: u32,
     /// 是否开启成份股联动对冲（向后兼容保留字段；实物申赎架构下恒为 true）。
     pub hedging_enabled: bool,
-    /// 当前已发行并由托管专户 100% 足额抵押的 ETF 总份数。
+    /// 当前已发行并由托管专户 100% 足额抵押的 ETF 总份数（u64，解除 42.94 亿份硬顶）。
     #[serde(default)]
-    #[ts(optional)]
-    pub issued_shares: Option<u32>,
+    #[ts(optional, type = "number")]
+    pub issued_shares: Option<u64>,
     /// 1 个标准申赎篮子对应的 ETF 份数。
     #[serde(default)]
     #[ts(optional)]
