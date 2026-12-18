@@ -3141,7 +3141,7 @@ impl GameSession {
                     .find(|s| &s.code == c_code)
                     .map(|s| s.float_shares)
                     .unwrap_or(0);
-                if locked > c_float {
+                if locked > u64::from(c_float) {
                     return Err(SessionError::InvalidSave(ValidationFault::bare(3024)));
                 }
             }
@@ -3764,16 +3764,15 @@ impl GameSession {
                 .filter_map(|acc| acc.position(&code))
                 .map(|pos| pos.qty())
                 .sum();
-            let reserved_custody: u32 = self
+            let reserved_custody: u64 = self
                 .state
                 .etf_custody
                 .as_ref()
                 .and_then(|v| v.locked_constituents.get(&spec.code).copied())
                 .unwrap_or(0);
-            let remaining_float = spec
-                .float_shares
-                .saturating_sub(reserved_special)
-                .saturating_sub(reserved_custody);
+            let remaining_float = u64::from(spec.float_shares)
+                .saturating_sub(u64::from(reserved_special))
+                .saturating_sub(reserved_custody) as u32;
             if remaining_float == 0 {
                 continue;
             }
@@ -5493,14 +5492,15 @@ impl GameSession {
             return Err(SessionError::InvalidSave(ValidationFault::bare(3025)));
         }
         if let Some(vault) = &save.etf_custody {
-            if vault.basket_unit_shares == 0 || vault.issued_shares % vault.basket_unit_shares != 0
+            if vault.basket_unit_shares == 0
+                || vault.issued_shares % u64::from(vault.basket_unit_shares) != 0
             {
                 return Err(SessionError::InvalidSave(ValidationFault::bare(3025)));
             }
             let baskets = vault.issued_baskets();
             for comp in &vault.pcf {
                 let expected = baskets
-                    .checked_mul(comp.shares_per_basket)
+                    .checked_mul(u64::from(comp.shares_per_basket))
                     .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(3025)))?;
                 let locked = vault.locked_constituents.get(&comp.code).copied().unwrap_or(0);
                 let substituted = vault

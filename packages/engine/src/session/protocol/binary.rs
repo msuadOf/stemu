@@ -433,7 +433,7 @@ fn encode_continuous_point_body(
         None => enc.write_u8(0),
         Some(shares) => {
             enc.write_u8(1);
-            enc.write_u32(shares);
+            enc.write_u64(shares);
         }
     }
     Ok(())
@@ -449,7 +449,7 @@ fn decode_continuous_point_body(dec: &mut Decoder<'_>) -> Result<ContinuousPoint
     let iopv = dec.read_opt_money("ContinuousPoint.iopv")?;
     let etf_issued_shares = match dec.read_u8()? {
         0 => None,
-        1 => Some(dec.read_u32()?),
+        1 => Some(dec.read_u64()?),
         tag => {
             return Err(BinaryWireError::InvalidTag {
                 field: "ContinuousPoint.etf_issued_shares",

@@ -90,8 +90,8 @@ pub struct ContinuousPoint {
     pub iopv: Option<crate::Money>,
     /// 宽基 ETF 托管专户当前实时已发行流通总份额（随一级市场实时扩容/缩容动态变化）；非 ETF 证券缺席。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub etf_issued_shares: Option<u32>,
+    #[ts(optional, type = "number")]
+    pub etf_issued_shares: Option<u64>,
 }
 
 /// 一个已提交 tick 的发布帧。事件只随 `facts` 记录出现一次（架构项 #6）；

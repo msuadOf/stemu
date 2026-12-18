@@ -6,17 +6,18 @@ function mockContext(href: string) {
   const registrations: Array<[string, RegistrationOptions | undefined]> = [];
   const navigations: string[] = [];
   const listeners = new Set<() => void>();
-  const serviceWorker = {
+  const mockSw = {
     controller: null as ServiceWorker | null,
     addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
     removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
     register: async (url: string, options?: RegistrationOptions) => {
       registrations.push([url, options]);
-      serviceWorker.controller = {} as ServiceWorker;
+      mockSw.controller = {} as ServiceWorker;
       for (const listener of listeners) listener();
       return {} as ServiceWorkerRegistration;
     },
-  } as unknown as ServiceWorkerContainer;
+  };
+  const serviceWorker = mockSw as unknown as ServiceWorkerContainer;
   return {
     isolated: false,
     secure: true,

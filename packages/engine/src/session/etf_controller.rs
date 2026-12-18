@@ -520,10 +520,11 @@ impl GameSession {
                             if avail_sell < desired_sell {
                                 let shortfall = desired_sell - avail_sell;
                                 let need = shortfall.div_ceil(vault.basket_unit_shares).min(100);
-                                let mut max_headroom = u32::MAX;
+                                let mut max_headroom: u64 = u64::MAX;
                                 for comp in &vault.pcf {
-                                    let max_float =
-                                        float_by_code.get(&comp.code).copied().unwrap_or(0);
+                                    let max_float = u64::from(
+                                        float_by_code.get(&comp.code).copied().unwrap_or(0),
+                                    );
                                     let locked = vault
                                         .locked_constituents
                                         .get(&comp.code)
@@ -536,13 +537,15 @@ impl GameSession {
                                         .unwrap_or(0);
                                     let remain = max_float
                                         .saturating_sub(locked.saturating_add(sub));
-                                    max_headroom =
-                                        max_headroom.min(remain / comp.shares_per_basket.max(1));
+                                    max_headroom = max_headroom
+                                        .min(remain / u64::from(comp.shares_per_basket.max(1)));
                                 }
-                                let max_u32_headroom = (u32::MAX
+                                let max_js_safe_headroom = (crate::orderbook::js_safe_u64::MAX
                                     .saturating_sub(vault.issued_shares))
-                                    / vault.basket_unit_shares;
-                                need.min(max_headroom).min(max_u32_headroom)
+                                    / u64::from(vault.basket_unit_shares);
+                                u64::from(need)
+                                    .min(max_headroom)
+                                    .min(max_js_safe_headroom) as u32
                             } else {
                                 0
                             }
@@ -579,7 +582,10 @@ impl GameSession {
                         let mm_etf_qty = acc.position(&etf_id).map_or(0, |p| p.qty());
                         let reserved_etf = mm_reserved_sell.get(&etf_id).copied().unwrap_or(0);
                         let free_etf = mm_etf_qty.saturating_sub(reserved_etf);
-                        let max_burnable = vault.issued_baskets().saturating_sub(1);
+                        let max_burnable = vault
+                            .issued_baskets()
+                            .saturating_sub(1)
+                            .min(u64::from(u32::MAX)) as u32;
                         if vault.basket_unit_shares == 0 || max_burnable == 0 {
                             0
                         } else if ask_discount_bp >= ARB_TRIGGER_BP {
@@ -635,7 +641,7 @@ impl GameSession {
                                 - mm_reserved_buy_cents)
                                 .max(0);
                             let mut held_comp_val: i128 = 0;
-                            let mut max_locked_baskets = vault.issued_baskets().saturating_sub(1);
+                            let mut max_locked_baskets: u64 = vault.issued_baskets().saturating_sub(1);
                             for comp in &vault.pcf {
                                 if let Some(&cid) = stock_ids.get(&comp.code) {
                                     let sellable_c =
@@ -652,7 +658,7 @@ impl GameSession {
                                     .copied()
                                     .unwrap_or(0);
                                 max_locked_baskets = max_locked_baskets
-                                    .min(locked / comp.shares_per_basket.max(1));
+                                    .min(locked / u64::from(comp.shares_per_basket.max(1)));
                             }
                             let need_cash = i128::from(arb_ask_depth) * iopv_cents;
                             let shortfall =
@@ -661,8 +667,8 @@ impl GameSession {
                                 (i128::from(vault.basket_unit_shares) * iopv_cents).max(1);
                             if shortfall > 0 && max_locked_baskets > 0 {
                                 let raw = ((shortfall + basket_val - 1) / basket_val)
-                                    .min(20) as u32;
-                                raw.min(max_locked_baskets)
+                                    .min(20) as u64;
+                                raw.min(max_locked_baskets) as u32
                             } else {
                                 0
                             }
@@ -914,12 +920,15 @@ impl GameSession {
                                 let unsold_equiv = if vault.basket_unit_shares > 0 {
                                     ((u128::from(mm_qty) * u128::from(comp.shares_per_basket))
                                         / u128::from(vault.basket_unit_shares))
-                                        .min(u128::from(u32::MAX))
-                                        as u32
+                                        .min(u128::from(u64::MAX))
+                                        as u64
                                 } else {
                                     0
                                 };
-                                let net_owed = sub.saturating_sub(unsold_equiv);
+                                let net_owed = sub
+                                    .saturating_sub(unsold_equiv)
+                                    .min(u64::from(u32::MAX))
+                                    as u32;
                                 if net_owed > 0 {
                                     owed_by_code.insert(comp.code.clone(), net_owed);
                                 }

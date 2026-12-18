@@ -22,7 +22,7 @@ pub(in crate::session) struct PreparedTickProjection {
     /// 当前 tick 宽基 ETF 的 `(StockId, 实时 IOPV)`，用于逐拍填入 `ContinuousPoint.iopv`。
     pub etf_iopv: Option<(crate::StockId, crate::Money)>,
     /// 当前 tick 宽基 ETF 托管专户实时已发行份额（随扩容/缩容动态更新）。
-    pub etf_issued_shares: Option<u32>,
+    pub etf_issued_shares: Option<u64>,
 }
 
 impl<'candidate> TickCandidateProjection<'candidate> {
@@ -188,7 +188,7 @@ fn project_timeseries_with_maps(
     markets: std::collections::BTreeMap<crate::StockId, crate::session::MarketSnap>,
     active_daily_candles: std::collections::BTreeMap<crate::StockId, crate::session::DailyCandle>,
     etf_iopv: Option<(crate::StockId, crate::Money)>,
-    etf_issued_shares: Option<u32>,
+    etf_issued_shares: Option<u64>,
 ) -> TickTimeseriesPayload {
     let mut timeseries_payload = TickTimeseriesPayload {
         markets,
