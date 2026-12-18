@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { EtfMarketView, StabilizationFundView, StabilizationMode } from "../types/engine.ts";
 import { formatDecimalCentsAsYuan } from "../utils/format.ts";
+import { formatCompactZhInteger } from "../utils/format-compact-zh.ts";
 import { centsToYuanText } from "../utils/money.ts";
 
 export interface EtfStabilizationStatusProps {
@@ -78,8 +79,8 @@ export function EtfStabilizationStatus({
           <div>
             <dt>当前持仓 / 可卖</dt>
             <dd>
-              {stabilizationFund.shares.toLocaleString()} 份 /{" "}
-              {stabilizationFund.sellable_shares.toLocaleString()} 份
+              {formatCompactZhInteger(stabilizationFund.shares, "份")} /{" "}
+              {formatCompactZhInteger(stabilizationFund.sellable_shares, "份")}
             </dd>
           </div>
           <div>

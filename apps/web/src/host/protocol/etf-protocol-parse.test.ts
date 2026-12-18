@@ -33,7 +33,7 @@ function makeBaseRawSnapshot() {
       code: "510300",
       iopv: "400",
       premium_bp: -125,
-      market_maker_inventory: 200_000_000,
+      market_maker_inventory: 5_200_000_000,
       hedging_enabled: true,
       issued_shares: 5_000_000_000,
       basket_unit_shares: 1_000_000,
@@ -47,8 +47,8 @@ function makeBaseRawSnapshot() {
       inventory_exhausted: false,
       anchor_price: "400",
       cash: "1000000000000",
-      shares: 100_000_000,
-      sellable_shares: 100_000_000,
+      shares: 6_000_000_000,
+      sellable_shares: 6_000_000_000,
       avg_cost: "400",
       daily_buy_amount: "0",
       daily_sell_amount: "0",
@@ -73,8 +73,11 @@ test("协议 Snapshot 解析允许 ETF 折价（负 premium_bp）与超过 u32 �
   };
   const parsed = parseSnapshotRaw(protocolSnapshot, "EngineUpdate.CivilSettlement.refresh.snapshot");
   assert.equal(parsed.etf_market?.premium_bp, -125);
+  assert.equal(parsed.etf_market?.market_maker_inventory, 5_200_000_000);
   assert.equal(parsed.etf_market?.issued_shares, 5_000_000_000);
   assert.equal(parsed.stabilization_fund?.target_code, "510300");
+  assert.equal(parsed.stabilization_fund?.shares, 6_000_000_000);
+  assert.equal(parsed.stabilization_fund?.sellable_shares, 6_000_000_000);
 });
 
 test("存档 Snapshot schema 允许携带 etf_market（含负 premium_bp）与 stabilization_fund", { timeout: 10000 }, () => {

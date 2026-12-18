@@ -1971,10 +1971,10 @@ impl SessionSetup {
                 || etf.half_spread_bp > 500
                 || etf.inventory_skew_bp > 500
                 || etf.quote_order_qty == 0
-                || etf.quote_order_qty % lot != 0
+                || etf.quote_order_qty % u64::from(lot) != 0
                 || etf.market_maker_initial_cash.cents() < 0
-                || etf.market_maker_initial_etf_shares % lot != 0
-                || etf.market_maker_initial_etf_shares > etf_spec.float_shares
+                || etf.market_maker_initial_etf_shares % u64::from(lot) != 0
+                || etf.market_maker_initial_etf_shares > u64::from(etf_spec.float_shares)
             {
                 // fault1067: ETF 做市商参数非法或初始底仓超过 ETF 流通盘。
                 return Err(SessionError::InvalidSetup(ValidationFault::bare(1067)));
@@ -1996,13 +1996,14 @@ impl SessionSetup {
                 .iter()
                 .find(|s| s.code == stab.target_code)
                 .ok_or_else(|| SessionError::InvalidSetup(ValidationFault::bare(1060)))?;
-            let total_reserved_etf =
-                u64::from(etf.market_maker_initial_etf_shares) + u64::from(stab.initial_shares);
+            let total_reserved_etf = etf
+                .market_maker_initial_etf_shares
+                .saturating_add(stab.initial_shares);
             let exit_bp = i32::try_from(stab.hysteresis_exit_bp).unwrap_or(i32::MAX);
             if stab.initial_cash.cents() <= 0
-                || stab.initial_shares % lot != 0
-                || stab.target_shares % lot != 0
-                || stab.target_shares > etf_spec.float_shares
+                || stab.initial_shares % u64::from(lot) != 0
+                || stab.target_shares % u64::from(lot) != 0
+                || stab.target_shares > u64::from(etf_spec.float_shares)
                 || (stab.inventory_policy
                     == crate::etf::StabilizationInventoryPolicy::RebalanceToTarget
                     && stab.target_shares == 0)
@@ -3106,17 +3107,17 @@ impl GameSession {
                 .iter()
                 .map(|s| (s.code.clone(), s.initial_price))
                 .collect();
-            let basket_unit_shares = if etf_spec.float_shares
-                >= crate::etf::DEFAULT_BASKET_UNIT_SHARES
-                && etf_spec.float_shares % crate::etf::DEFAULT_BASKET_UNIT_SHARES == 0
+            let etf_float_u64 = u64::from(etf_spec.float_shares);
+            let basket_unit_shares = if etf_float_u64 >= crate::etf::DEFAULT_BASKET_UNIT_SHARES
+                && etf_float_u64 % crate::etf::DEFAULT_BASKET_UNIT_SHARES == 0
             {
                 crate::etf::DEFAULT_BASKET_UNIT_SHARES
-            } else if etf_spec.float_shares >= 10_000 && etf_spec.float_shares % 10_000 == 0 {
+            } else if etf_float_u64 >= 10_000 && etf_float_u64 % 10_000 == 0 {
                 10_000
             } else {
                 100
             };
-            let initial_baskets = etf_spec.float_shares / basket_unit_shares;
+            let initial_baskets = etf_float_u64 / basket_unit_shares;
             let pcf = crate::etf::derive_pcf_from_weights(
                 &etf_cfg.constituents,
                 &initial_prices,
@@ -3155,11 +3156,9 @@ impl GameSession {
                 etf_cfg.market_maker_initial_cash,
             );
             if etf_cfg.market_maker_initial_etf_shares > 0 {
-                mm_acc.grant_position(
-                    etf_id,
-                    etf_cfg.market_maker_initial_etf_shares,
-                    etf_initial_price,
-                )?;
+                let mm_init_u32 = u32::try_from(etf_cfg.market_maker_initial_etf_shares)
+                    .map_err(|_| SessionError::InvalidSetup(ValidationFault::bare(1067)))?;
+                mm_acc.grant_position(etf_id, mm_init_u32, etf_initial_price)?;
             }
             sess.accounts_insert_with_history_reads(mm_id, mm_acc);
             sess.state.etf_market_maker = Some(crate::etf::EtfMarketMakerState::new(
@@ -3187,11 +3186,9 @@ impl GameSession {
                 stab_cfg.initial_cash,
             );
             if stab_cfg.initial_shares > 0 {
-                stab_acc.grant_position(
-                    target_id,
-                    stab_cfg.initial_shares,
-                    target_initial_price,
-                )?;
+                let stab_init_u32 = u32::try_from(stab_cfg.initial_shares)
+                    .map_err(|_| SessionError::InvalidSetup(ValidationFault::bare(1070)))?;
+                stab_acc.grant_position(target_id, stab_init_u32, target_initial_price)?;
             }
             sess.accounts_insert_with_history_reads(stab_id, stab_acc);
             sess.state.stabilization_state = Some(crate::etf::StabilizationState::new(

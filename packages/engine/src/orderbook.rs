@@ -120,6 +120,43 @@ pub(crate) mod js_safe_u64 {
     }
 }
 
+pub(crate) mod js_safe_opt_u64 {
+    use super::js_safe_u64;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(value: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(v) => {
+                if *v > js_safe_u64::MAX {
+                    return Err(serde::ser::Error::custom(format!(
+                        "u64 value {v} exceeds JavaScript's safe integer range"
+                    )));
+                }
+                serializer.serialize_some(v)
+            }
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = Option::<u64>::deserialize(deserializer)?;
+        if let Some(v) = value {
+            if v > js_safe_u64::MAX {
+                return Err(serde::de::Error::custom(format!(
+                    "u64 value {v} exceeds JavaScript's safe integer range"
+                )));
+            }
+        }
+        Ok(value)
+    }
+}
+
 /// u128 的 canonical 十进制字符串 serde 助手：只接受 `0` 或非零开头的
 /// 纯数字串（拒绝 `00`/`+1`/`-1`），序列化恒为字符串。既供日内均价 wire
 /// 面复用（B2 补面——按 18725d07 基线恢复；合法成交额可超 u64，字符串承载），
