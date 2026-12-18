@@ -1,6 +1,7 @@
 import { observerOrdinal } from "./observer-resync.ts";
 import { prepareBaselineUpdate, createProtocolUpdate, type HostFailure, type HostUpdate } from "./host-update.ts";
 import { parseHostFailure } from "./protocol-failure.ts";
+import { decodeTickBatchEnvelope } from "./protocol/binary.ts";
 import {
   wireAllowedKeys,
   wireExactKeys,
@@ -58,8 +59,12 @@ function baseline(source: Readonly<Record<string, unknown>>): Extract<RemoteMess
   };
 }
 
-export function parseRemoteMessage(raw: string, activeGeneration: string | null = null): RemoteMessage {
-  const parsed = wireJson(raw, "远程消息");
+export type RemoteWireInput = string | Uint8Array | ArrayBuffer;
+
+export function parseRemoteMessage(raw: RemoteWireInput, activeGeneration: string | null = null): RemoteMessage {
+  const parsed = typeof raw === "string"
+    ? wireJson(raw, "远程消息")
+    : decodeTickBatchEnvelope(raw instanceof Uint8Array ? raw : new Uint8Array(raw), "远程二进制消息");
   const envelope = record(parsed, "远程消息");
   if (Object.keys(envelope).length !== 1) throw new Error("远程消息必须且只能包含一个消息变体");
   if (Object.hasOwn(envelope, "Baseline")) return baseline(record(envelope.Baseline, "远程 Baseline"));

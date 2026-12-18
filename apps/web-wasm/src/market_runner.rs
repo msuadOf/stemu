@@ -29,55 +29,6 @@ enum WorkerOutput {
 }
 
 // 实时订阅已逐帧交付分时。收盘只发日结快照和事件，完整 CivilUpdate 仍供历史协议使用。
-/// ADR-0048：`TickFrame.timeseries_payload` 在 WASM 出版热路径走 SMG1 v1 紧凑二进制字节，
-/// 由 `js_serde` 直接生成 `Uint8Array` 并经 `Transferable ArrayBuffer` 零拷贝移交主线程。
-struct BinaryTimeseriesPayload<'a>(&'a engine::session::protocol::TickTimeseriesPayload);
-
-impl Serialize for BinaryTimeseriesPayload<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let bytes = engine::session::protocol::binary::encode_tick_timeseries(self.0)
-            .map_err(serde::ser::Error::custom)?;
-        serializer.serialize_bytes(&bytes)
-    }
-}
-
-#[derive(Serialize)]
-struct BinaryTickFrame<'a> {
-    tick: u64,
-    facts: &'a [engine::session::protocol::EventFact],
-    timeseries_payload: BinaryTimeseriesPayload<'a>,
-    seq_from: u64,
-    seq_to: u64,
-}
-
-struct BinaryTickBatch<'a>(&'a TickBatch);
-
-impl Serialize for BinaryTickBatch<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let frames: Vec<BinaryTickFrame<'_>> = self
-            .0
-            .frames
-            .iter()
-            .map(|frame| BinaryTickFrame {
-                tick: frame.tick,
-                facts: &frame.facts,
-                timeseries_payload: BinaryTimeseriesPayload(&frame.timeseries_payload),
-                seq_from: frame.seq_from,
-                seq_to: frame.seq_to,
-            })
-            .collect();
-        let field_count = if self.0.runtime_delta.is_some() { 3 } else { 2 };
-        let mut state = serializer.serialize_struct("TickBatch", field_count)?;
-        state.serialize_field("frames", &frames)?;
-        state.serialize_field("runtime_snapshot", &self.0.runtime_snapshot)?;
-        if let Some(delta) = &self.0.runtime_delta {
-            state.serialize_field("runtime_delta", delta)?;
-        }
-        state.end()
-    }
-}
-
 enum PublishedUpdate {
     TickBatch(Box<TickBatch>),
     CivilSettlement(Box<CivilUpdate>),
@@ -90,7 +41,7 @@ impl Serialize for PublishedUpdate {
                 "PublishedUpdate",
                 0,
                 "TickBatch",
-                &BinaryTickBatch(batch),
+                &engine::session::protocol::binary::BinaryTickBatch(batch),
             ),
             Self::CivilSettlement(civil) => {
                 serializer.serialize_newtype_variant("PublishedUpdate", 1, "CivilSettlement", civil)

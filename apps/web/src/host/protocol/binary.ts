@@ -21,6 +21,9 @@ export const BINARY_MAGIC = [0x53, 0x4d, 0x47, 0x31] as const; // "SMG1"
 export const BINARY_VERSION = 1;
 export const BINARY_KIND_TICK_TIMESERIES = 1;
 export const BINARY_KIND_MARKET_SNAP = 2;
+export const BINARY_KIND_TICK_BATCH_ENVELOPE = 3;
+
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const TRADING_PHASES: readonly TradingPhase[] = [
@@ -81,6 +84,13 @@ class BinaryReader {
     if (remaining < needed) {
       malformed(path, `二进制载荷被截断，需要 ${needed} 字节但仅剩 ${remaining} 字节`);
     }
+  }
+
+  readSlice(bytes: Uint8Array, len: number, path: string): Uint8Array {
+    this.require(len, path);
+    const slice = bytes.subarray(this.pos, this.pos + len);
+    this.pos += len;
+    return slice;
   }
 
   readU8(path: string): number {
@@ -300,4 +310,83 @@ export function decodeMarketSnap(
   const snap = readMarketSnapBody(reader, path);
   reader.finish(path);
   return snap;
+}
+
+/**
+ * 解包跨宿主统一 `KIND_TICK_BATCH_ENVELOPE` 二进制帧（Server WS `Message::Binary` 等）：
+ * 解析外层 JSON 元数据并将每帧的 `SMG1 v1` 字节切片零拷贝挂载回 `frames[i].timeseries_payload`，
+ * 供下游 `parseRemoteMessage` / `parseEngineUpdate` 走同一套严格校验与解码。
+ */
+export function decodeTickBatchEnvelope(
+  bytes: Uint8Array,
+  path = "BinaryTickBatchEnvelope",
+): unknown {
+  const reader = new BinaryReader(bytes, BINARY_KIND_TICK_BATCH_ENVELOPE, path);
+  const metaLen = reader.readU32(`${path}.meta_len`);
+  const metaBytes = reader.readSlice(bytes, metaLen, `${path}.meta_json`);
+  let metaText: string;
+  try {
+    metaText = UTF8_DECODER.decode(metaBytes);
+  } catch (error) {
+    malformed(path, `二进制信封元数据不是合法 UTF-8：${error instanceof Error ? error.message : String(error)}`);
+  }
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(metaText);
+  } catch (error) {
+    malformed(path, `二进制信封元数据不是合法 JSON：${error instanceof Error ? error.message : String(error)}`);
+  }
+  const frameCount = reader.readU32(`${path}.frame_count`);
+  const payloads: Uint8Array[] = new Array(frameCount);
+  for (let i = 0; i < frameCount; i += 1) {
+    const len = reader.readU32(`${path}.payloads[${i}].len`);
+    payloads[i] = reader.readSlice(bytes, len, `${path}.payloads[${i}]`);
+  }
+  reader.finish(path);
+
+  attachBinaryPayloads(envelope, payloads, path);
+  return envelope;
+}
+
+function attachBinaryPayloads(
+  envelope: unknown,
+  payloads: readonly Uint8Array[],
+  path: string,
+): void {
+  if (envelope === null || typeof envelope !== "object" || Array.isArray(envelope)) {
+    malformed(path, "二进制信封元数据根必须是对象");
+  }
+  const root = envelope as Record<string, unknown>;
+  // 兼容 Remote WS (`PublisherFrame.update.TickBatch`) 与直接 `TickBatch` 两种顶层信封形态。
+  const updateObj = Object.hasOwn(root, "PublisherFrame")
+    ? (root.PublisherFrame as Record<string, unknown> | null | undefined)?.update
+    : root;
+  if (
+    updateObj === null
+    || typeof updateObj !== "object"
+    || Array.isArray(updateObj)
+    || !Object.hasOwn(updateObj, "TickBatch")
+  ) {
+    malformed(path, "二进制信封元数据缺少 TickBatch");
+  }
+  const batch = (updateObj as Record<string, unknown>).TickBatch;
+  if (
+    batch === null
+    || typeof batch !== "object"
+    || Array.isArray(batch)
+    || !Array.isArray((batch as Record<string, unknown>).frames)
+  ) {
+    malformed(path, "二进制信封元数据缺少 TickBatch.frames");
+  }
+  const frames = (batch as { frames: unknown[] }).frames;
+  if (frames.length !== payloads.length) {
+    malformed(path, `二进制信封帧数不匹配：元数据 ${frames.length} 帧，载荷 ${payloads.length} 帧`);
+  }
+  for (let i = 0; i < frames.length; i += 1) {
+    const frame = frames[i];
+    if (frame === null || typeof frame !== "object" || Array.isArray(frame)) {
+      malformed(`${path}.frames[${i}]`, "二进制信封帧必须是对象");
+    }
+    (frame as Record<string, unknown>).timeseries_payload = payloads[i]!;
+  }
 }

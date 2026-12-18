@@ -27,7 +27,7 @@ import type { HostFailure, HostUpdate } from "./host-update.ts";
 import { UI_TARGET_HZ } from "./host-update.ts";
 import { remoteBaseUrl, remoteJson, remotePausePreferencePayload, remotePost, remoteSession, remoteWsUrl, remoteWsProtocols } from "./remote-request.ts";
 import { RemoteRequestScope } from "./remote-request-scope.ts";
-import { parseRemoteMessage, type RemoteMessage } from "./remote-wire.ts";
+import { parseRemoteMessage, type RemoteMessage, type RemoteWireInput } from "./remote-wire.ts";
 import { ReportQueryContext } from "./report-query-context.ts";
 import { RemoteCommandRegistry } from "./remote-command-registry.ts";
 import { RemotePublisherState } from "./remote-publisher-state.ts";
@@ -406,7 +406,7 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
     return waiter.promise;
   }
 
-  const handle = (raw: string, identity: number) => {
+  const handle = (raw: RemoteWireInput, identity: number) => {
     if (!publisher.isCurrentConnection(identity) || disposed) return;
     const parsed = parseRemoteMessage(raw, publisher.baselineForRead()?.generation ?? null);
     if (parsed.kind === "empty" || parsed.kind === "protocol" || parsed.kind === "baseline" || parsed.kind === "resync") {
@@ -547,7 +547,7 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
     }
   };
 
-  function receiveMessage(raw: string, identity: number): void {
+  function receiveMessage(raw: RemoteWireInput, identity: number): void {
     if (disposed || !publisher.isCurrentConnection(identity)) return;
     try { handle(raw, identity); }
     catch (error) {
@@ -583,8 +583,18 @@ async function connectRemoteHost(baseUrl: string, token: string, sessionId: stri
     fencingSupported = false;
     publisher.beginResync();
     const next = socketFactory(remoteWsUrl(baseUrl, sessionId, delivery), remoteWsProtocols(token));
+    if ("binaryType" in next) {
+      (next as { binaryType: string }).binaryType = "arraybuffer";
+    }
     publisher.attachSocket(next);
-    next.onmessage = (event) => receiveMessage(String(event.data), identity);
+    next.onmessage = (event) => {
+      const data = event.data;
+      if (data instanceof ArrayBuffer || data instanceof Uint8Array) {
+        receiveMessage(data, identity);
+      } else {
+        receiveMessage(String(data), identity);
+      }
+    };
     next.onerror = () => recover("远程 WebSocket 连接发生错误", identity);
     next.onclose = () => {
       recover("远程 WebSocket 意外断开", identity);

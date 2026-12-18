@@ -7,7 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{AuctionPoint, AuctionPointKind, ContinuousPoint, TickTimeseriesPayload};
+use super::{
+    AuctionPoint, AuctionPointKind, ContinuousPoint, EventFact, TickBatch, TickTimeseriesPayload,
+};
 use crate::session::pipeline::{EntityTag, EventSourceIndex, EventStableKey};
 use crate::session::{DailyCandle, DailyTradeStats, MarketSnap, TradingPhase};
 use crate::{AccountId, Money, StockId};
@@ -20,6 +22,8 @@ pub const VERSION: u8 = 1;
 pub const KIND_TICK_TIMESERIES: u8 = 1;
 /// 载荷类型：单个 `MarketSnap`（含五档盘口）。
 pub const KIND_MARKET_SNAP: u8 = 2;
+/// 载荷类型：跨宿主通用 `TickBatch` 复合二进制信封（元数据 UTF-8 JSON + 每帧 SMG1 二进制分时载荷）。
+pub const KIND_TICK_BATCH_ENVELOPE: u8 = 3;
 
 /// 二进制线协议编解码错误（显式报告，绝不静默吞错）。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -97,6 +101,131 @@ pub fn decode_market_snap(bytes: &[u8]) -> Result<MarketSnap, BinaryWireError> {
     let snap = decode_market_snap_body(&mut dec)?;
     dec.finish()?;
     Ok(snap)
+}
+
+// ── 跨宿主统一 TickBatch 二进制编码（WASM / Server WS / Tauri 共用）────────
+
+/// 将 `TickTimeseriesPayload` 编码为 `serialize_bytes` 的统一序列化包装（供 WASM `js_serde` 输出原生 `Uint8Array`）。
+pub struct BinaryTimeseriesPayload<'a>(pub &'a TickTimeseriesPayload);
+
+impl serde::Serialize for BinaryTimeseriesPayload<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let bytes = encode_tick_timeseries(self.0).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_bytes(&bytes)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct BinaryTickFrame<'a> {
+    tick: u64,
+    facts: &'a [EventFact],
+    timeseries_payload: BinaryTimeseriesPayload<'a>,
+    seq_from: u64,
+    seq_to: u64,
+}
+
+/// 跨宿主共享的 `TickBatch` 二进制序列化包装（供支持原生 `Uint8Array` 的通道直接序列化）。
+pub struct BinaryTickBatch<'a>(pub &'a TickBatch);
+
+impl serde::Serialize for BinaryTickBatch<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let frames: Vec<BinaryTickFrame<'_>> = self
+            .0
+            .frames
+            .iter()
+            .map(|frame| BinaryTickFrame {
+                tick: frame.tick,
+                facts: &frame.facts,
+                timeseries_payload: BinaryTimeseriesPayload(&frame.timeseries_payload),
+                seq_from: frame.seq_from,
+                seq_to: frame.seq_to,
+            })
+            .collect();
+        let field_count = if self.0.runtime_delta.is_some() { 3 } else { 2 };
+        let mut state = serializer.serialize_struct("TickBatch", field_count)?;
+        state.serialize_field("frames", &frames)?;
+        state.serialize_field("runtime_snapshot", &self.0.runtime_snapshot)?;
+        if let Some(delta) = &self.0.runtime_delta {
+            state.serialize_field("runtime_delta", delta)?;
+        }
+        state.end()
+    }
+}
+
+/// 纯字节流通道（Server WebSocket `Message::Binary` / Tauri 原始字节流）用的 `TickBatch` 轻量骨架：
+/// 保留 `facts`、`runtime_snapshot`、`runtime_delta` 与帧游标，`timeseries_payload` 留空占位，
+/// 实际分时载荷紧随其后作为纯 `SMG1 v1` 字节切片附着（零 Base64 膨胀）。
+#[derive(serde::Serialize)]
+struct SkeletonTickFrame<'a> {
+    tick: u64,
+    facts: &'a [EventFact],
+    timeseries_payload: (),
+    seq_from: u64,
+    seq_to: u64,
+}
+
+pub struct TickBatchSkeleton<'a>(pub &'a TickBatch);
+
+impl serde::Serialize for TickBatchSkeleton<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let frames: Vec<SkeletonTickFrame<'_>> = self
+            .0
+            .frames
+            .iter()
+            .map(|frame| SkeletonTickFrame {
+                tick: frame.tick,
+                facts: &frame.facts,
+                timeseries_payload: (),
+                seq_from: frame.seq_from,
+                seq_to: frame.seq_to,
+            })
+            .collect();
+        let field_count = if self.0.runtime_delta.is_some() { 3 } else { 2 };
+        let mut state = serializer.serialize_struct("TickBatch", field_count)?;
+        state.serialize_field("frames", &frames)?;
+        state.serialize_field("runtime_snapshot", &self.0.runtime_snapshot)?;
+        if let Some(delta) = &self.0.runtime_delta {
+            state.serialize_field("runtime_delta", delta)?;
+        }
+        state.end()
+    }
+}
+
+/// 将任意宿主外层信封 JSON 字节（其中 `TickBatch` 由 [`TickBatchSkeleton`] 序列化）与每帧的
+/// `SMG1 v1` 二进制 `timeseries_payload` 打包为一条跨宿主统一二进制帧（`KIND_TICK_BATCH_ENVELOPE`）。
+pub fn encode_tick_batch_envelope(
+    meta_json: &[u8],
+    batch: &TickBatch,
+) -> Result<Vec<u8>, BinaryWireError> {
+    let mut enc = Encoder::new(KIND_TICK_BATCH_ENVELOPE);
+    enc.write_len(meta_json.len())?;
+    enc.buf.extend_from_slice(meta_json);
+    enc.write_len(batch.frames.len())?;
+    for frame in &batch.frames {
+        let payload_bytes = encode_tick_timeseries(&frame.timeseries_payload)?;
+        enc.write_len(payload_bytes.len())?;
+        enc.buf.extend_from_slice(&payload_bytes);
+    }
+    Ok(enc.into_bytes())
+}
+
+/// 解包 [`encode_tick_batch_envelope`] 生成的统一二进制帧，返回 `(meta_json_bytes, frame_timeseries_slices)`。
+pub fn decode_tick_batch_envelope(
+    bytes: &[u8],
+) -> Result<(Vec<u8>, Vec<Vec<u8>>), BinaryWireError> {
+    let mut dec = Decoder::new(bytes, KIND_TICK_BATCH_ENVELOPE)?;
+    let meta_len = dec.read_len()?;
+    let meta_json = dec.read_bytes(meta_len)?.to_vec();
+    let frame_count = dec.read_len()?;
+    let mut payloads = Vec::with_capacity(frame_count.min(256));
+    for _ in 0..frame_count {
+        let len = dec.read_len()?;
+        payloads.push(dec.read_bytes(len)?.to_vec());
+    }
+    dec.finish()?;
+    Ok((meta_json, payloads))
 }
 
 // ── 字段级编解码实现 ────────────────────────────────────────────────────────
@@ -473,6 +602,19 @@ impl<'a> Decoder<'a> {
         Ok(out)
     }
 
+    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], BinaryWireError> {
+        let remaining = self.bytes.len().saturating_sub(self.pos);
+        if remaining < len {
+            return Err(BinaryWireError::Truncated {
+                needed: len,
+                remaining,
+            });
+        }
+        let slice = &self.bytes[self.pos..self.pos + len];
+        self.pos += len;
+        Ok(slice)
+    }
+
     fn read_u8(&mut self) -> Result<u8, BinaryWireError> {
         Ok(self.read_exact::<1>()?[0])
     }
@@ -697,6 +839,42 @@ mod tests {
         assert_eq!(
             decode_market_snap(&trailing),
             Err(BinaryWireError::TrailingBytes(1))
+        );
+    }
+
+    #[test]
+    fn tick_batch_envelope_roundtrip_packs_skeleton_and_binary_payloads() {
+        let payload = sample_payload();
+        let batch = TickBatch {
+            frames: vec![super::super::TickFrame {
+                tick: 42,
+                facts: vec![],
+                timeseries_payload: payload.clone(),
+                seq_from: 10,
+                seq_to: 10,
+            }],
+            runtime_snapshot: None,
+            runtime_delta: None,
+        };
+        let meta = serde_json::to_vec(&serde_json::json!({
+            "PublisherFrame": {
+                "timeline_generation": 1,
+                "civil_date": "2030-01-02",
+                "public_revision": 0,
+                "observer_lease": "1",
+                "publication_ordinal": "5",
+                "update": { "TickBatch": TickBatchSkeleton(&batch) },
+            }
+        }))
+        .expect("骨架元数据序列化必须成功");
+        let bin = encode_tick_batch_envelope(&meta, &batch).expect("复合信封编码必须成功");
+        let (decoded_meta, decoded_payloads) =
+            decode_tick_batch_envelope(&bin).expect("复合信封解码必须成功");
+        assert_eq!(decoded_meta, meta);
+        assert_eq!(decoded_payloads.len(), 1);
+        assert_eq!(
+            decode_tick_timeseries(&decoded_payloads[0]).expect("分时载荷必须无损还原"),
+            payload
         );
     }
 
