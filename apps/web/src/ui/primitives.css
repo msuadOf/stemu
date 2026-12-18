@@ -25,8 +25,8 @@
 .ui-setting-row-control { flex: none; }
 
 .ui-toggle { display: grid; gap: 2px; }
-.ui-toggle-row { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--control-h-md); cursor: pointer; color: var(--color-text); }
-.ui-toggle-row input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.ui-toggle-row { position: relative; display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--control-h-md); cursor: pointer; color: var(--color-text); }
+.ui-toggle-row input { position: absolute; inset: 0 auto auto 0; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
 .ui-toggle-track { position: relative; flex: none; width: 32px; height: 18px; border-radius: var(--radius-pill); background: var(--color-border-strong); transition: background var(--motion-fast); pointer-events: none; }
 .ui-toggle-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--color-surface); box-shadow: 0 1px 2px rgb(0 0 0 / 25%); transition: transform var(--motion-fast); }
 .ui-toggle-row input:checked + .ui-toggle-track { background: var(--color-accent); }
