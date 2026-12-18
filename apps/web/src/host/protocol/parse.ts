@@ -174,13 +174,18 @@ function fact(value: unknown, path: string): WireEventFact {
 function continuous(value: unknown, path: string): ContinuousPoint {
   const source = record(value, path);
   const hasIopv = Object.hasOwn(source, "iopv");
-  exact(
-    source,
-    hasIopv
-      ? ["tick", "phase", "last_price", "cumulative_volume", "bids", "asks", "iopv"]
-      : ["tick", "phase", "last_price", "cumulative_volume", "bids", "asks"],
-    path,
-  );
+  const hasEtfShares = Object.hasOwn(source, "etf_issued_shares");
+  const allowedKeys = [
+    "tick",
+    "phase",
+    "last_price",
+    "cumulative_volume",
+    "bids",
+    "asks",
+    ...(hasIopv ? ["iopv"] : []),
+    ...(hasEtfShares ? ["etf_issued_shares"] : []),
+  ];
+  exact(source, allowedKeys, path);
   const parsed: ContinuousPoint = {
     tick: safeInteger(field(source, "tick", path), `${path}.tick`),
     phase: enumValue(field(source, "phase", path), TRADING_PHASES, `${path}.phase`),
@@ -188,10 +193,13 @@ function continuous(value: unknown, path: string): ContinuousPoint {
     cumulative_volume: safeInteger(field(source, "cumulative_volume", path), `${path}.cumulative_volume`),
     bids: parseDepth(field(source, "bids", path), `${path}.bids`),
     asks: parseDepth(field(source, "asks", path), `${path}.asks`),
+    ...(hasIopv && source.iopv !== undefined && source.iopv !== null
+      ? { iopv: parseMoney(source.iopv, `${path}.iopv`) }
+      : {}),
+    ...(hasEtfShares && source.etf_issued_shares !== undefined && source.etf_issued_shares !== null
+      ? { etf_issued_shares: safeInteger(source.etf_issued_shares, `${path}.etf_issued_shares`) }
+      : {}),
   };
-  if (hasIopv && source.iopv !== undefined && source.iopv !== null) {
-    return { ...parsed, iopv: parseMoney(source.iopv, `${path}.iopv`) };
-  }
   return parsed;
 }
 

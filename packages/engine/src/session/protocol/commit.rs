@@ -21,6 +21,8 @@ pub(in crate::session) struct PreparedTickProjection {
     pub runtime: PublicRuntimeState,
     /// 当前 tick 宽基 ETF 的 `(StockId, 实时 IOPV)`，用于逐拍填入 `ContinuousPoint.iopv`。
     pub etf_iopv: Option<(crate::StockId, crate::Money)>,
+    /// 当前 tick 宽基 ETF 托管专户实时已发行份额（随扩容/缩容动态更新）。
+    pub etf_issued_shares: Option<u32>,
 }
 
 impl<'candidate> TickCandidateProjection<'candidate> {
@@ -71,11 +73,13 @@ impl<'candidate> TickCandidateProjection<'candidate> {
                 let etf_iopv = candidate
                     .current_etf_iopv_from_markets()
                     .map(|(id, iopv, _)| (id, iopv));
+                let etf_issued_shares = candidate.etf_custody().map(|v| v.issued_shares);
                 let timeseries_payload = project_timeseries_with_maps(
                     &facts,
                     snapshot.markets,
                     snapshot.active_daily_candles,
                     etf_iopv,
+                    etf_issued_shares,
                 );
                 (timeseries_payload, runtime)
             }
@@ -85,6 +89,7 @@ impl<'candidate> TickCandidateProjection<'candidate> {
                     std::mem::take(&mut candidate.snapshot.markets),
                     std::mem::take(&mut candidate.snapshot.active_daily_candles),
                     candidate.etf_iopv,
+                    candidate.etf_issued_shares,
                 );
                 (timeseries_payload, candidate.runtime.clone())
             }
@@ -169,7 +174,13 @@ fn frame_fatal(error: super::ProtocolError) -> StepFatal {
 }
 
 pub fn project_timeseries(facts: &[EventFact], snapshot: crate::Snapshot) -> TickTimeseriesPayload {
-    project_timeseries_with_maps(facts, snapshot.markets, snapshot.active_daily_candles, None)
+    project_timeseries_with_maps(
+        facts,
+        snapshot.markets,
+        snapshot.active_daily_candles,
+        None,
+        None,
+    )
 }
 
 fn project_timeseries_with_maps(
@@ -177,6 +188,7 @@ fn project_timeseries_with_maps(
     markets: std::collections::BTreeMap<crate::StockId, crate::session::MarketSnap>,
     active_daily_candles: std::collections::BTreeMap<crate::StockId, crate::session::DailyCandle>,
     etf_iopv: Option<(crate::StockId, crate::Money)>,
+    etf_issued_shares: Option<u32>,
 ) -> TickTimeseriesPayload {
     let mut timeseries_payload = TickTimeseriesPayload {
         markets,
@@ -252,6 +264,9 @@ fn project_timeseries_with_maps(
                         iopv: etf_iopv
                             .filter(|(etf_id, _)| *etf_id == *code)
                             .map(|(_, iopv)| iopv),
+                        etf_issued_shares: etf_iopv
+                            .filter(|(etf_id, _)| *etf_id == *code)
+                            .and(etf_issued_shares),
                     },
                 );
             }

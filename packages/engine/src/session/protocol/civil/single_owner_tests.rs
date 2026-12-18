@@ -490,6 +490,7 @@ fn prepared_projection_shares_runtime_account_and_order_storage() {
         snapshot,
         runtime,
         etf_iopv: None,
+        etf_issued_shares: None,
     };
     let seq_from = prepared.snapshot.seq;
     let (_, projected) = crate::session::protocol::commit::TickCandidateProjection::from_prepared(
@@ -541,6 +542,7 @@ fn prepared_projection_moves_maps_and_preserves_clone_path_parity() {
         snapshot,
         runtime,
         etf_iopv: None,
+        etf_issued_shares: None,
     };
     let (actual, projected_runtime) =
         TickCandidateProjection::from_prepared(&mut prepared, frame.seq_from)

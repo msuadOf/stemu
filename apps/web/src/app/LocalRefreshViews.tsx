@@ -212,7 +212,11 @@ export function ConnectedChartPanel({ stock, chartPeriod, setChartPeriod, klineD
     const priceCents = Number(market.last_price);
     const premiumBp =
       iopvCents > 0 ? Math.round(((priceCents - iopvCents) * 10_000) / iopvCents) : etfMarketSnap.premium_bp;
-    return { iopv: String(iopvCents), premium_bp: premiumBp };
+    return {
+      iopv: String(iopvCents),
+      premium_bp: premiumBp,
+      ...(etfMarketSnap.issued_shares !== undefined ? { issued_shares: etfMarketSnap.issued_shares } : {}),
+    };
   })();
   const diff = subtractMoney(market.last_price, market.last_close);
   const pct = priceChangePercent(market.last_price, market.last_close);

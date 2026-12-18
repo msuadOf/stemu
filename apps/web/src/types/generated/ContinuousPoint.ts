@@ -13,4 +13,8 @@ export type ContinuousPoint = {
    * 宽基 ETF 后端实时计算的参考净值（IOPV，分）；非 ETF 证券缺席。
    */
   iopv?: Money;
+  /**
+   * 宽基 ETF 托管专户当前实时已发行流通总份额（随一级市场实时扩容/缩容动态变化）；非 ETF 证券缺席。
+   */
+  etf_issued_shares?: number;
 };

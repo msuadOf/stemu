@@ -1350,6 +1350,7 @@ fn every_runtime_integer_projection_uses_canonical_decimal_strings() {
                 bids: vec![(Money::from_cents(i64::MAX), u64::MAX)],
                 asks: vec![(Money::from_cents(i64::MIN), u64::MAX)],
                 iopv: None,
+                etf_issued_shares: None,
             },
         )]),
     };

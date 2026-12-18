@@ -697,6 +697,7 @@ impl ProtocolSession {
                                 bids: Vec::new(),
                                 asks: Vec::new(),
                                 iopv: point.iopv,
+                                etf_issued_shares: point.etf_issued_shares,
                             },
                         )
                     })

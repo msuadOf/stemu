@@ -332,6 +332,7 @@ impl GameSession {
                     etf_iopv: self
                         .current_etf_iopv_from_markets()
                         .map(|(id, iopv, _)| (id, iopv)),
+                    etf_issued_shares: self.etf_custody().map(|v| v.issued_shares),
                 },
                 events,
                 _plans: input.plans,

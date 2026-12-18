@@ -336,6 +336,7 @@ fn continuous_tick_frame_serde_json_matches_golden() {
             bids: bids(),
             asks: asks(),
             iopv: None,
+            etf_issued_shares: None,
         },
     );
     let frame = frame(7, 10, vec![event], timeseries_payload);

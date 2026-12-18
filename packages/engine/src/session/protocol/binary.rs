@@ -380,6 +380,13 @@ fn encode_continuous_point_body(
     enc.write_depth(&point.bids)?;
     enc.write_depth(&point.asks)?;
     enc.write_opt_money(point.iopv);
+    match point.etf_issued_shares {
+        None => enc.write_u8(0),
+        Some(shares) => {
+            enc.write_u8(1);
+            enc.write_u32(shares);
+        }
+    }
     Ok(())
 }
 
@@ -391,6 +398,16 @@ fn decode_continuous_point_body(dec: &mut Decoder<'_>) -> Result<ContinuousPoint
     let bids = dec.read_depth()?;
     let asks = dec.read_depth()?;
     let iopv = dec.read_opt_money("ContinuousPoint.iopv")?;
+    let etf_issued_shares = match dec.read_u8()? {
+        0 => None,
+        1 => Some(dec.read_u32()?),
+        tag => {
+            return Err(BinaryWireError::InvalidTag {
+                field: "ContinuousPoint.etf_issued_shares",
+                tag,
+            })
+        }
+    };
     Ok(ContinuousPoint {
         tick,
         phase,
@@ -399,6 +416,7 @@ fn decode_continuous_point_body(dec: &mut Decoder<'_>) -> Result<ContinuousPoint
         bids,
         asks,
         iopv,
+        etf_issued_shares,
     })
 }
 
@@ -762,6 +780,7 @@ mod tests {
                 bids: vec![(Money::from_cents(1_233), 1_500)],
                 asks: vec![(Money::from_cents(1_235), 1_100)],
                 iopv: Some(Money::from_cents(1_233)),
+                etf_issued_shares: None,
             },
         );
         TickTimeseriesPayload {

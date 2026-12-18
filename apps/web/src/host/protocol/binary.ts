@@ -260,9 +260,20 @@ function readContinuousPointBody(reader: BinaryReader, path: string): Continuous
   const bids = reader.readDepth(`${path}.bids`);
   const asks = reader.readDepth(`${path}.asks`);
   const iopv = reader.readOptMoney(`${path}.iopv`);
-  return iopv === null
-    ? { tick, phase, last_price, cumulative_volume, bids, asks }
-    : { tick, phase, last_price, cumulative_volume, bids, asks, iopv };
+  const sharesTag = reader.readU8(`${path}.etf_issued_shares`);
+  let etfIssuedShares: number | null = null;
+  if (sharesTag === 1) etfIssuedShares = reader.readU32(`${path}.etf_issued_shares`);
+  else if (sharesTag !== 0) malformed(`${path}.etf_issued_shares`, `未知 ContinuousPoint.etf_issued_shares 标签：${sharesTag}`);
+  return {
+    tick,
+    phase,
+    last_price,
+    cumulative_volume,
+    bids,
+    asks,
+    ...(iopv === null ? {} : { iopv }),
+    ...(etfIssuedShares === null ? {} : { etf_issued_shares: etfIssuedShares }),
+  };
 }
 
 /** 从 SMG1 v1 紧凑二进制帧严格解码 `WireTickTimeseriesPayload`。 */

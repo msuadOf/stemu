@@ -120,6 +120,7 @@ pub fn project_continuous_point(
             .map(|(p, q)| (Money::from_cents(*p), *q))
             .collect(),
         iopv: None,
+        etf_issued_shares: None,
     }
 }
 

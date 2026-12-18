@@ -1273,10 +1273,12 @@ impl GameSession {
         let etf_iopv = self
             .current_etf_iopv_from_markets()
             .map(|(id, iopv, _)| (id, iopv));
+        let etf_issued_shares = self.etf_custody().map(|v| v.issued_shares);
         let projection = protocol::PreparedTickProjection {
             snapshot,
             runtime,
             etf_iopv,
+            etf_issued_shares,
         };
         let retail_decisions = if is_static {
             self.state.last_retail_decisions.clone()
