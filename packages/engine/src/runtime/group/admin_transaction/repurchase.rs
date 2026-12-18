@@ -427,8 +427,9 @@ impl GroupState {
             if let crate::runtime::RepurchaseSourceKind::Fill(fill) = fact.source.kind {
                 gross = gross
                     .checked_add(
-                        fill.price
-                            .checked_mul(i64::from(fill.qty))
+                        i64::try_from(fill.qty)
+                            .ok()
+                            .and_then(|q| fill.price.checked_mul(q))
                             .ok_or_else(|| invalid("来源 gross 溢出"))?,
                     )
                     .ok_or_else(|| invalid("来源 gross 溢出"))?;
@@ -437,7 +438,7 @@ impl GroupState {
                     .and_then(|n| n.checked_add(fill.transfer_fee))
                     .ok_or_else(|| invalid("来源费用溢出"))?;
                 inventory = inventory
-                    .checked_add(u64::from(fill.qty))
+                    .checked_add(fill.qty)
                     .ok_or_else(|| invalid("来源股数溢出"))?;
             }
         }
@@ -466,7 +467,7 @@ impl GroupState {
                             == Some(id.owner) =>
                 {
                     inventory = inventory
-                        .checked_sub(u64::from(qty))
+                        .checked_sub(qty)
                         .ok_or_else(|| invalid("注销超过来源库存"))?;
                 }
                 _ => {}

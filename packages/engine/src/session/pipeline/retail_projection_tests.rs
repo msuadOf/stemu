@@ -15,7 +15,7 @@ fn code() -> StockId {
     StockId(0)
 }
 
-fn fill(index: u64, side: Side, order: u64, qty: u32, gross: i64) -> EnvelopeReceipt {
+fn fill(index: u64, side: Side, order: u64, qty: u64, gross: i64) -> EnvelopeReceipt {
     let key = EnvelopeKey {
         account: AccountId(1),
         stock: code(),
@@ -243,8 +243,8 @@ fn buy_fill_chain(order: u64) -> (EnvelopeReceipt, EnvelopeReceipt) {
 fn chained_buy_fill(
     key: &EnvelopeKey,
     source_index: u32,
-    qty_before: u32,
-    qty_after: u32,
+    qty_before: u64,
+    qty_after: u64,
     value_before: Money,
     value_after: Money,
     charged_before: FeeComponents,
@@ -281,7 +281,7 @@ fn chained_buy_fill(
         delta: ReceiptDelta::sealed(
             ResVec::new(gross.add(charged.total().unwrap()).unwrap(), 0),
             ResVec::ZERO,
-            ResVec::new(Money::from_cents(i64::from(qty_after) * 1_002), 0),
+            ResVec::new(Money::from_cents(i64::try_from(qty_after).unwrap() * 1_002), 0),
         ),
         nominal,
         charged,
@@ -292,12 +292,12 @@ fn chained_buy_fill(
     }
 }
 
-fn positions(qty: u32) -> BTreeMap<AccountId, BTreeMap<StockId, Position>> {
+fn positions(qty: u64) -> BTreeMap<AccountId, BTreeMap<StockId, Position>> {
     BTreeMap::from([(
         AccountId(1),
         BTreeMap::from([(
             code(),
-            Position::from_restored_parts(qty, 0, i64::from(qty) * 1_000, 0),
+            Position::from_restored_parts(qty, 0, i64::try_from(qty).unwrap() * 1_000, 0),
         )]),
     )])
 }

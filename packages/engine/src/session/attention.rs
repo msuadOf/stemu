@@ -406,7 +406,7 @@ mod attention_tests {
         GameSession::new(setup, 800).unwrap()
     }
 
-    fn enqueue(game: &mut GameSession, side: Side, cents: i64, qty: u32) {
+    fn enqueue(game: &mut GameSession, side: Side, cents: i64, qty: u64) {
         game.enqueue_player_intent(
             AccountId(0),
             Intent::PlaceLimit {

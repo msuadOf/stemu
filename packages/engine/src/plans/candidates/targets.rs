@@ -31,12 +31,12 @@ pub fn target_position_weight_bp(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuantityRounding {
     Exact,
-    BoardLotDown { raw_qty: u32 },
+    BoardLotDown { raw_qty: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TargetShareQuantity {
-    pub target_qty: u32,
+    pub target_qty: u64,
     pub rounding: QuantityRounding,
 }
 
@@ -61,10 +61,11 @@ pub fn target_share_quantity(
         10_000,
     );
     let raw_qty = target_value / i128::from(price.cents());
-    let raw_qty = u32::try_from(raw_qty).map_err(|_| CandidateError::ArithmeticOverflow {
+    let raw_qty = u64::try_from(raw_qty).map_err(|_| CandidateError::ArithmeticOverflow {
         step: "target share quantity",
     })?;
-    let target_qty = raw_qty - raw_qty % lot_size;
+    let lot = u64::from(lot_size);
+    let target_qty = raw_qty - raw_qty % lot;
     let rounding = if target_qty == raw_qty {
         QuantityRounding::Exact
     } else {
@@ -80,7 +81,7 @@ pub fn target_share_quantity(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CandidateTargetProposal {
     target_weight_bp: u32,
-    target_qty: u32,
+    target_qty: u64,
     rounding: QuantityRounding,
 }
 
@@ -98,9 +99,10 @@ impl CandidateTargetProposal {
         let weight = target_position_weight_bp(current_weight_bp, score, position_step_bp)?;
         require_positive("account equity", equity)?;
         require_positive("stock price", price)?;
-        let max_holdable_shares = max_holdable_shares.min(u64::from(u32::MAX));
         let max_holdable_bp = u32::try_from(
-            ((i128::from(max_holdable_shares) * i128::from(price.cents())) * 10_000
+            (i128::from(max_holdable_shares)
+                .saturating_mul(i128::from(price.cents()))
+                .saturating_mul(10_000)
                 / i128::from(equity.cents()))
             .clamp(0, 10_000),
         )
@@ -117,7 +119,7 @@ impl CandidateTargetProposal {
     pub const fn target_weight_bp(self) -> u32 {
         self.target_weight_bp
     }
-    pub const fn target_qty(self) -> u32 {
+    pub const fn target_qty(self) -> u64 {
         self.target_qty
     }
     pub const fn rounding(self) -> QuantityRounding {

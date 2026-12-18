@@ -31,7 +31,7 @@ pub(super) fn audit() -> EnvelopeAudit {
         charged: FeeComponents::ZERO,
     }
 }
-pub(super) fn audit_with_remaining(remaining_qty: u32) -> EnvelopeAudit {
+pub(super) fn audit_with_remaining(remaining_qty: u64) -> EnvelopeAudit {
     EnvelopeAudit {
         remaining_qty,
         ..audit()
@@ -141,8 +141,8 @@ pub(super) struct ReceiptFixture {
     pub(super) key: EnvelopeKey,
     pub(super) source: ReceiptSource,
     pub(super) kind: ReceiptKind,
-    pub(super) qty_before: u32,
-    pub(super) qty_after: u32,
+    pub(super) qty_before: u64,
+    pub(super) qty_after: u64,
     pub(super) value_before: Money,
     pub(super) value_after: Money,
     pub(super) delta: ReceiptDelta,

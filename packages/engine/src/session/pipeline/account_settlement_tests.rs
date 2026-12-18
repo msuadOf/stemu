@@ -50,7 +50,7 @@ fn session_settlement_records_retail_receipt_order_and_simulation_date_once() {
     assert_eq!(session.state.retail_experience[&AccountId(1)], before);
 }
 
-fn fill(index: u64, side: Side, order: u64, qty: u32, gross: i64) -> EnvelopeReceipt {
+fn fill(index: u64, side: Side, order: u64, qty: u64, gross: i64) -> EnvelopeReceipt {
     let key = EnvelopeKey {
         account: AccountId(1),
         stock: stock(),
@@ -168,8 +168,8 @@ fn normalized_buy_fill_chain(order: u64) -> (EnvelopeReceipt, EnvelopeReceipt) {
 fn chained_buy_fill(
     key: &EnvelopeKey,
     source_index: u32,
-    qty_before: u32,
-    qty_after: u32,
+    qty_before: u64,
+    qty_after: u64,
     value_before: Money,
     value_after: Money,
     charged_before: FeeComponents,
@@ -206,7 +206,7 @@ fn chained_buy_fill(
         delta: ReceiptDelta::sealed(
             ResVec::new(gross.add(charged.total().unwrap()).unwrap(), 0),
             ResVec::ZERO,
-            ResVec::new(Money::from_cents(i64::from(qty_after) * 1_002), 0),
+            ResVec::new(Money::from_cents(i64::try_from(qty_after).unwrap() * 1_002), 0),
         ),
         nominal,
         charged,

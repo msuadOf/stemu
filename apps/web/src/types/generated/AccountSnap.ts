@@ -16,5 +16,5 @@ export type AccountSnap = {
   /**
    * 已被当日未成交卖单占用的股数，按股票汇总。
    */
-  reserved_sell_qty: { [key in StockId]: number };
+  reserved_sell_qty: Record<number, number>;
 };

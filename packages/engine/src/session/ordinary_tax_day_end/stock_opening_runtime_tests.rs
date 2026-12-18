@@ -86,7 +86,7 @@ pub(super) fn trade(
     seller: AccountId,
     buyer: AccountId,
     price: i64,
-    qty: u32,
+    qty: u64,
 ) {
     if session.runtime_driver.is_none() {
         session.construct_runtime_driver_lazy_for_test().unwrap();

@@ -172,10 +172,10 @@ pub fn accounts_projection_from_session(
     let mut ids = Vec::with_capacity(roster.len() + 1);
     // 玩家并入（F §6.3 资源持有者同构）：AccountId(0) 惯例位先行。
     if let Some(player) = session.account(crate::AccountId(0)) {
-        let mut row = vec![0u32; n_stocks];
+        let mut row = vec![0u64; n_stocks];
         let mut row_inv = vec![0i64; n_stocks];
         let mut row_rec = vec![0i64; n_stocks];
-        let mut row_frozen = vec![0u32; n_stocks];
+        let mut row_frozen = vec![0u64; n_stocks];
         let mut row_ever = vec![false; n_stocks];
         for (code, position) in player.positions() {
             let idx = code.0 as usize;
@@ -202,10 +202,10 @@ pub fn accounts_projection_from_session(
         let Some(account) = session.account(id) else {
             continue;
         };
-        let mut row = vec![0u32; n_stocks];
+        let mut row = vec![0u64; n_stocks];
         let mut row_inv = vec![0i64; n_stocks];
         let mut row_rec = vec![0i64; n_stocks];
-        let mut row_frozen = vec![0u32; n_stocks];
+        let mut row_frozen = vec![0u64; n_stocks];
         let mut row_ever = vec![false; n_stocks];
         for (code, position) in account.positions() {
             let idx = code.0 as usize;

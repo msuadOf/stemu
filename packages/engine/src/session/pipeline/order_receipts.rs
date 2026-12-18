@@ -12,7 +12,7 @@ pub(super) fn fill_receipt(
     source: ReceiptSource,
     ordinal: u64,
     filled_value_before: Money,
-    fill_qty: u32,
+    fill_qty: u64,
     gross: Money,
     config: &GameConfig,
 ) -> Result<EnvelopeReceipt, StepFatal> {

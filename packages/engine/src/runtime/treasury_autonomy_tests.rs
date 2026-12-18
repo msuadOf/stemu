@@ -11,7 +11,7 @@ const RETAIL_COUNT: u32 = 8;
 const REPURCHASE_ACCOUNT: AccountId = AccountId(RETAIL_COUNT as u64 + 1);
 const STOCK: StockId = StockId(0);
 const REPURCHASE_CASH_CENTS: i64 = 20_000_000;
-const REPURCHASE_SHARES: u32 = 100;
+const REPURCHASE_SHARES: u64 = 100;
 const CONTINUOUS_TICKS: u64 = 32;
 
 fn funded_repurchase_session() -> GameSession {
@@ -43,7 +43,7 @@ fn funded_repurchase_session() -> GameSession {
         .and_then(|account| account.position(&STOCK))
         .expect("出让散户持仓存在")
         .clone();
-    let transferred_cost = i64::from(REPURCHASE_SHARES) * 1_000;
+    let transferred_cost = i64::try_from(REPURCHASE_SHARES).unwrap() * 1_000;
     session
         .fixture_account_mut(&donor)
         .expect("散户账户存在")

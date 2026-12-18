@@ -1511,8 +1511,8 @@ struct CancelFixture {
 impl CancelFixture {
     fn tick_start(
         order_id: u64,
-        remaining_qty: u32,
-        filled_qty: u32,
+        remaining_qty: u64,
+        filled_qty: u64,
         filled_value: Money,
         live_cash: Money,
     ) -> Self {
@@ -1526,14 +1526,14 @@ impl CancelFixture {
         )
     }
 
-    fn created_at_validation(order_id: u64, remaining_qty: u32, live_cash: Money) -> Self {
+    fn created_at_validation(order_id: u64, remaining_qty: u64, live_cash: Money) -> Self {
         Self::new(order_id, remaining_qty, 0, Money::ZERO, live_cash, true)
     }
 
     fn new(
         order_id: u64,
-        remaining_qty: u32,
-        filled_qty: u32,
+        remaining_qty: u64,
+        filled_qty: u64,
         filled_value: Money,
         live_cash: Money,
         created_at_validation: bool,
@@ -1602,7 +1602,7 @@ fn envelope_key(code: &StockId, order: OrderId) -> EnvelopeKey {
     }
 }
 
-fn audit(remaining_qty: u32, filled_qty: u32, filled_value: Money) -> EnvelopeAudit {
+fn audit(remaining_qty: u64, filled_qty: u64, filled_value: Money) -> EnvelopeAudit {
     EnvelopeAudit {
         limit: Money::from_cents(1_000),
         remaining_qty,
@@ -1613,7 +1613,7 @@ fn audit(remaining_qty: u32, filled_qty: u32, filled_value: Money) -> EnvelopeAu
     }
 }
 
-fn assert_unchanged_resting_order(market: &Market, id: OrderId, owner: AccountId, qty: u32) {
+fn assert_unchanged_resting_order(market: &Market, id: OrderId, owner: AccountId, qty: u64) {
     let orders = market.resting_orders();
     assert_eq!(orders.len(), 1);
     assert_eq!(orders[0].id, id);
@@ -1698,7 +1698,7 @@ fn add_resting_snapshot(
     order_id: OrderId,
     side: Side,
     price: Money,
-    qty: u32,
+    qty: u64,
 ) -> ContinuousEnvelopeSnapshot {
     let order = Order {
         id: order_id,

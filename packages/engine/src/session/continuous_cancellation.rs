@@ -13,7 +13,7 @@ pub(super) struct ContinuousCancellationFact {
     pub(super) code: StockId,
     pub(super) order_id: OrderId,
     pub(super) side: Side,
-    pub(super) remaining_qty: u32,
+    pub(super) remaining_qty: u64,
 }
 
 #[derive(Debug)]

@@ -17,6 +17,8 @@ pub(super) fn decide_hot(
 ) -> Vec<Intent> {
     let mut out = Vec::new();
     let mut available_cash = own.cash;
+    let order_size = u64::from(strategy.order_size);
+    let lot = u64::from(config.lot_size);
     for (code, sv) in &market.stocks {
         let p = &sv.recent_market_minute_prices;
         if p.len() < 2 {
@@ -46,11 +48,11 @@ pub(super) fn decide_hot(
             let (pulse_price, desired_primary) = if strong_impulse {
                 let lifted =
                     Money::from_cents(base_ask.cents().saturating_add(2)).min(sv.max_buy_price);
-                let qty = a_share_scaled_buy_qty(strategy.order_size, 3, 2, config.lot_size)
-                    .unwrap_or(strategy.order_size);
+                let qty = a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size)
+                    .unwrap_or(order_size);
                 (lifted, qty)
             } else {
-                (base_ask, strategy.order_size)
+                (base_ask, order_size)
             };
             if let Some(qty) =
                 affordable_buy_qty(desired_primary, pulse_price, available_cash, config)
@@ -75,7 +77,7 @@ pub(super) fn decide_hot(
                     let cushion_price = target_pad.max(floor).min(sv.max_buy_price);
                     if cushion_price < pulse_price {
                         if let Some(cushion_desired) =
-                            a_share_scaled_buy_qty(strategy.order_size, 1, 2, config.lot_size)
+                            a_share_scaled_buy_qty(order_size, 1, 2, config.lot_size)
                         {
                             if let Some(cushion_qty) = affordable_buy_qty(
                                 cushion_desired,
@@ -124,15 +126,13 @@ pub(super) fn decide_hot(
             // 避免高频观察叠加出数万手封单把股票按死在跌停板上。
             let dump_price = base_bid;
             let desired_primary = if strong_dump {
-                a_share_scaled_buy_qty(strategy.order_size, 1, 6, config.lot_size)
-                    .unwrap_or(strategy.order_size)
+                a_share_scaled_buy_qty(order_size, 1, 6, config.lot_size).unwrap_or(order_size)
             } else {
-                a_share_scaled_buy_qty(strategy.order_size, 1, 4, config.lot_size)
-                    .unwrap_or(strategy.order_size)
+                a_share_scaled_buy_qty(order_size, 1, 4, config.lot_size).unwrap_or(order_size)
             };
             // 若可卖股数大于主单需求，主单按整手卖出，留出余量挂上方小压单（遵守 A 股零股规则）。
             let primary_qty = if sellable > desired_primary {
-                let lots_only = desired_primary - desired_primary % config.lot_size;
+                let lots_only = desired_primary - desired_primary % lot;
                 (lots_only > 0).then_some(lots_only)
             } else {
                 a_share_sell_qty(desired_primary, sellable)
@@ -156,7 +156,7 @@ pub(super) fn decide_hot(
                     let cap_price = target_cap.min(ceiling).max(sv.min_sell_price);
                     if cap_price > dump_price {
                         if let Some(cap_desired) =
-                            a_share_scaled_buy_qty(strategy.order_size, 1, 6, config.lot_size)
+                            a_share_scaled_buy_qty(order_size, 1, 6, config.lot_size)
                         {
                             if let Some(cap_qty) = a_share_sell_qty(cap_desired, remaining_sellable)
                             {
@@ -185,6 +185,7 @@ pub(super) fn decide_hot_reversal(
 ) -> Vec<Intent> {
     let mut out = Vec::new();
     let mut available_cash = own.cash;
+    let order_size = u64::from(strategy.order_size);
     for (code, sv) in &market.stocks {
         let prices = &sv.recent_market_minute_prices;
         if prices.len() < 2 || sv.relative_volume < strategy.volume_confirmation {
@@ -199,7 +200,7 @@ pub(super) fn decide_hot_reversal(
         let change = (last - first) / first;
         if change < -strategy.trend_threshold && sv.order_book_imbalance < 0.50 {
             let price = sv.best_bid.unwrap_or(sv.last_price).min(sv.max_buy_price);
-            if let Some(qty) = a_share_scaled_buy_qty(strategy.order_size, 1, 3, config.lot_size)
+            if let Some(qty) = a_share_scaled_buy_qty(order_size, 1, 3, config.lot_size)
                 .and_then(|tranche| affordable_buy_qty(tranche, price, available_cash, config))
             {
                 out.push(Intent::PlaceLimit {
@@ -217,8 +218,8 @@ pub(super) fn decide_hot_reversal(
                 .map(|position| position.sellable_qty)
                 .unwrap_or(0);
             // 高位兑现收集的筹码：拆成 1/3 小单贴卖一温和派发，避免一次性砸崩股价。
-            let desired = a_share_scaled_buy_qty(strategy.order_size, 1, 3, config.lot_size)
-                .unwrap_or(strategy.order_size);
+            let desired =
+                a_share_scaled_buy_qty(order_size, 1, 3, config.lot_size).unwrap_or(order_size);
             if let Some(qty) = a_share_sell_qty(desired, sellable) {
                 out.push(Intent::PlaceLimit {
                     code: *code,

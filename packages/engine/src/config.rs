@@ -96,7 +96,7 @@ impl FeeHelperProbe {
 pub(crate) fn buy_order_reservation(
     config: &GameConfig,
     limit: Money,
-    qty: u32,
+    qty: u64,
     filled_value: Money,
 ) -> Result<Money, MoneyError> {
     #[cfg(test)]

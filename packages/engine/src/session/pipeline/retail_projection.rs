@@ -264,7 +264,7 @@ pub(super) enum RetailReceiptEvent {
         stock: StockId,
         side: Side,
         order: OrderId,
-        qty: u32,
+        qty: u64,
         gross: Money,
         /// Settlement reports the actual charged components only; nominal is intentionally absent.
         charged: FeeComponents,
@@ -308,7 +308,7 @@ pub(super) enum RetailProjectionError {
 #[derive(Clone)]
 struct Aggregate {
     side: Side,
-    qty: u32,
+    qty: u64,
     gross: Money,
     charged: FeeComponents,
 }
@@ -451,7 +451,7 @@ struct AccountFillProjection<'a> {
     market_minute: u64,
     positions_before: Option<&'a BTreeMap<StockId, Position>>,
     positions_after: Option<&'a BTreeMap<StockId, Position>>,
-    running_qty: BTreeMap<StockId, u32>,
+    running_qty: BTreeMap<StockId, u64>,
     running_positions: BTreeMap<StockId, Position>,
     events: Vec<RetailReceiptEvent>,
 }
@@ -505,7 +505,9 @@ impl<'a> AccountFillProjection<'a> {
             aggregate
                 .gross
                 .cents()
-                .checked_div(i64::from(aggregate.qty))
+                .checked_div(
+                    i64::try_from(aggregate.qty).map_err(|_| RetailProjectionError::Overflow)?,
+                )
                 .ok_or(RetailProjectionError::Overflow)?,
         );
         if average <= Money::ZERO {

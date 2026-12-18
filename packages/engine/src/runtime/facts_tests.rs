@@ -6,7 +6,7 @@ use crate::orderbook::Side;
 fn sample_fill(
     side: Side,
     price: i64,
-    qty: u32,
+    qty: u64,
     commission: i64,
     stamp_tax: i64,
     transfer_fee: i64,

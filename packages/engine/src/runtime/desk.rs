@@ -48,7 +48,7 @@ pub struct DeskRestingSeed {
     pub owner: Owner,
     pub side: Side,
     pub price: i64,
-    pub qty: u32,
+    pub qty: u64,
     /// 买腿 purse（卖恒 0）——adopt 单的 live 资源面。
     pub purse: i64,
     /// 累计成交额（分）——Sol 五审件 1：restore 接管链贯穿累计费用
@@ -56,7 +56,7 @@ pub struct DeskRestingSeed {
     pub filled_value: i64,
     /// 累计成交数量（真实数量贯穿——存档链以此为准，价优下不可由
     /// filled_value 反推）。
-    pub filled_qty: u32,
+    pub filled_qty: u64,
     /// 累计实收费用分项（卖腿封顶分配/买腿审计面的续填基准）。
     pub charged_commission: i64,
     pub charged_stamp_tax: i64,
@@ -246,14 +246,14 @@ pub struct DeskOrder {
     /// 限价（分；符号已解析）。
     pub price: i64,
     /// 剩余数量。
-    pub qty: u32,
+    pub qty: u64,
     /// 买腿剩余可花（卖恒 0）。
     pub purse: i64,
     /// 累计成交额（分）。
     pub filled_value: i64,
     /// 累计成交数量（Sol 五审件 1：真实数量贯穿——价优成交下
     /// filled_value÷限价不可反推，存档/restore 链以此为准）。
-    pub filled_qty: u32,
+    pub filled_qty: u64,
     /// 卖腿累计实收费用（分项）。
     pub charged_commission: i64,
     /// 卖腿累计实收印花税。
@@ -780,10 +780,10 @@ impl DeskState {
                         Side::Sell => 2u64,
                     },
                 );
-                h = fnv(h, o.qty as u64);
+                h = fnv(h, o.qty);
                 h = fnv(h, o.purse as u64);
                 h = fnv(h, o.filled_value as u64);
-                h = fnv(h, u64::from(o.filled_qty));
+                h = fnv(h, o.filled_qty);
             }
         }
         self.hash_repurchase_sources(h)
@@ -1310,7 +1310,7 @@ impl DeskState {
         owner: Owner,
         side: Side,
         rp: RoutedPrice,
-        qty: u32,
+        qty: u64,
         purse: i64,
         repurchase: Option<super::RepurchaseRequestKey>,
         player_order: bool,
@@ -1367,7 +1367,7 @@ impl DeskState {
                 ),
             });
         }
-        if !player_order && qty > cap {
+        if !player_order && qty > u64::from(cap) {
             self.reject(
                 owner,
                 side,
@@ -1381,7 +1381,7 @@ impl DeskState {
             return Ok(());
         }
         // 买入整手（卖出零股一次性由组端校验——持仓知识在本组）。
-        if side == Side::Buy && qty.rem_euclid(self.config.lot_size) != 0 {
+        if side == Side::Buy && qty.rem_euclid(u64::from(self.config.lot_size)) != 0 {
             self.reject(
                 owner,
                 side,
@@ -1456,7 +1456,7 @@ impl DeskState {
                 Side::Sell => before.ask_depth,
             };
             depth
-                .checked_add(u64::from(qty))
+                .checked_add(qty)
                 .ok_or_else(|| RuntimeError::ProtocolInvariant {
                     detail: format!(
                         "causal Quote 申报增量溢出：stock={} qty={qty}",
@@ -1587,7 +1587,7 @@ impl DeskState {
             book.values()
                 .flat_map(|level| level.iter())
                 .try_fold(0u64, |total, order| {
-                    total.checked_add(u64::from(order.qty)).ok_or_else(|| {
+                    total.checked_add(order.qty).ok_or_else(|| {
                         RuntimeError::ProtocolInvariant {
                             detail: format!("causal Quote 深度溢出：stock={}", self.setup.stock),
                         }
@@ -1748,7 +1748,7 @@ impl DeskState {
         &mut self,
         taker: &mut DeskOrder,
         maker: DeskOrder,
-        qty: u32,
+        qty: u64,
         fill_price: i64,
         #[cfg(feature = "simulation-diagnostics")] causal_before: Option<
             super::diagnostics::DeskQuote,
@@ -2423,7 +2423,7 @@ impl DeskState {
         &mut self,
         owner: Owner,
         side: Side,
-        qty: u32,
+        qty: u64,
         purse: i64,
         kind: ReceiptKind,
         repurchase: Option<super::RepurchaseRequestKey>,
@@ -2559,7 +2559,7 @@ impl DeskState {
         orders.extend(bids.clone().map(|buy| ClearingOrder {
             side: Side::Buy,
             limit: Money::from_cents(buy.price),
-            qty: u64::from(buy.qty),
+            qty: buy.qty,
         }));
         let mut buyers = bids.map(|buy| (buy, buy.qty)).peekable();
         for sell in self.asks.values().flatten() {
@@ -2584,7 +2584,7 @@ impl DeskState {
                 orders.push(ClearingOrder {
                     side: Side::Sell,
                     limit: Money::from_cents(sell.price),
-                    qty: u64::from(eligible),
+                    qty: eligible,
                 });
             }
         }
@@ -2648,7 +2648,7 @@ impl DeskState {
             selection.as_ref().map(|selected| selected.price),
             decisions
                 .values()
-                .map(|o| (o.side, o.limit, u64::from(o.qty))),
+                .map(|o| (o.side, o.limit, o.qty)),
         );
         let Some(sel) = selection else {
             self.cancel_auction_self_crosses();
@@ -3146,7 +3146,7 @@ impl DeskState {
                 Side::Buy => &mut pub_bids,
                 Side::Sell => &mut pub_asks,
             };
-            *level.entry(order.price).or_default() += u64::from(order.qty);
+            *level.entry(order.price).or_default() += order.qty;
         }
         let pub_best_bid = pub_bids.keys().next_back().copied();
         let pub_best_ask = pub_asks.keys().next().copied();

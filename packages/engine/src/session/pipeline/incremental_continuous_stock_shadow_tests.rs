@@ -1309,7 +1309,7 @@ pub(in crate::session::pipeline) fn add_resting(
     owner: AccountId,
     order_id: OrderId,
     side: Side,
-    qty: u32,
+    qty: u64,
 ) -> ContinuousEnvelopeSnapshot {
     let price = Money::from_cents(1_000);
     let order = Order {

@@ -10,7 +10,7 @@ pub(in crate::session) struct WorkingPlanOrder {
     pub(super) id: OrderId,
     pub(super) side: Side,
     pub(super) price: Money,
-    pub(super) qty: u32,
+    pub(super) qty: u64,
 }
 
 impl GameSession {
@@ -44,7 +44,7 @@ impl GameSession {
         plans: &mut PlanBook,
         plan: &crate::plans::TradingPlan,
         child: NewChildSpec,
-        adopted: Option<(OrderId, u32)>,
+        adopted: Option<(OrderId, u64)>,
     ) -> Result<(), PlanExecutionError> {
         if !matches!(plan.target(), PlanTarget::ShareCount(_)) {
             return Err(PlanExecutionError::UnconvertedFractionTarget {

@@ -1483,7 +1483,7 @@ mod tests {
                         AdminOperation::ShareSplit {
                             local: 1,
                             stock: 0,
-                            bonus_qty: u32::MAX
+                            bonus_qty: u64::MAX
                         },
                         AdminOperation::ShareReduction {
                             local: 1,
@@ -1502,7 +1502,7 @@ mod tests {
             (
                 1_000_000,
                 0,
-                u32::MAX,
+                u64::MAX,
                 0,
                 AdminOperation::ShareSplit {
                     local: 0,
@@ -1513,7 +1513,7 @@ mod tests {
             (
                 1_000_000,
                 0,
-                u32::MAX - 10,
+                u64::MAX - 10,
                 10,
                 AdminOperation::ShareSplit {
                     local: 0,
@@ -2061,7 +2061,7 @@ mod tests {
         let mut s = spec();
         s.initial_cash = i64::MAX - 101;
         s.initial_purse_held = vec![vec![100; 2]; 2];
-        s.initial_shares = vec![vec![vec![u32::MAX - 11]; 2]; 2];
+        s.initial_shares = vec![vec![vec![u64::MAX - 11]; 2]; 2];
         s.initial_pending_sell = vec![vec![vec![10]; 2]; 2];
         let mut w = World::spawn(
             s,
@@ -2091,7 +2091,7 @@ mod tests {
         );
         assert_eq!(
             a[0][0].shares[0].checked_add(a[0][0].pending_sell_qty[0]),
-            Some(u32::MAX)
+            Some(u64::MAX)
         );
         for op in [
             dividend(0, 0),

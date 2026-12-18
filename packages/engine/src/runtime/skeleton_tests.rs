@@ -24,7 +24,7 @@ pub(crate) fn basic_spec(
     accounts_per_group: usize,
     script_for: Box<dyn Fn(GroupIdx) -> GroupScript>,
 ) -> WorldSpec {
-    let shares = vec![vec![vec![1_000u32; n_stocks]; accounts_per_group]; n_groups];
+    let shares = vec![vec![vec![1_000u64; n_stocks]; accounts_per_group]; n_groups];
     WorldSpec {
         initial_plan_books: Vec::new(),
         initial_repurchase_projections: Default::default(),
@@ -72,7 +72,7 @@ pub(crate) fn basic_spec(
     }
 }
 
-fn buy(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
+fn buy(local: u32, stock: u16, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock,
@@ -82,7 +82,7 @@ fn buy(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
     }
 }
 
-fn sell(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
+fn sell(local: u32, stock: u16, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock,
@@ -835,7 +835,7 @@ fn drain_shutdown_final_leaves_no_inflight_entities() {
     // 股份总量不变；在途清零。
     let mut cash_total = 0i64;
     let mut fee_total = 0i64;
-    let mut shares_by_stock = vec![0u32; 2];
+    let mut shares_by_stock = vec![0u64; 2];
     for f in &report.group_finals {
         for acct in &f.accounts {
             cash_total += acct.cash;

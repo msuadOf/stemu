@@ -15,6 +15,7 @@ pub(super) fn decide_inst(
     config: &GameConfig,
 ) -> Vec<Intent> {
     let mut out = Vec::new();
+    let order_size = u64::from(strategy.order_size);
     for (code, sv) in &market.stocks {
         let target = match target_cents(
             &strategy.target_policy,
@@ -38,7 +39,7 @@ pub(super) fn decide_inst(
             } else {
                 1
             };
-            if let Some(qty) = a_share_tranche(strategy.order_size, divisor)
+            if let Some(qty) = a_share_tranche(order_size, divisor)
                 .and_then(|qty| affordable_buy_qty(qty, buy_price, own.cash, config))
             {
                 out.push(Intent::PlaceLimit {
@@ -50,7 +51,7 @@ pub(super) fn decide_inst(
             }
         } else if sell_quote > high {
             let sellable = own.positions.get(code).map(|p| p.sellable_qty).unwrap_or(0);
-            if let Some(qty) = a_share_sell_qty(strategy.order_size, sellable) {
+            if let Some(qty) = a_share_sell_qty(order_size, sellable) {
                 out.push(Intent::PlaceLimit {
                     code: *code,
                     side: Side::Sell,

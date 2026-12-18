@@ -21,8 +21,9 @@
    - Web/TS 侧在 `apps/web/src/utils/format-compact-zh.ts` 提供与 Rust 逐字符一致的 `formatCompactZhNumber` / `formatCompactZhShares` / `formatCompactZhLots` / `formatCompactZhYuan`。
 3. **分阶段替换存量 `u32` 数量字段（避免单次超大 diff 破坏存档与契约）**：
    - **阶段 0（已完成，PR #62）**：ETF 托管 `issued_shares`、`locked_constituents`、`substituted_constituents`、`EtfMarketView.issued_shares`、`ContinuousPoint.etf_issued_shares`（含 SMG1 v1 二进制协议）已升为 `u64`；
-   - **阶段 1（本 ADR 首批落地）**：落地 `packages/engine/src/quantity.rs`（`Shares(u64)` + `CompactZhQuantity`）与 `apps/web/src/utils/format-compact-zh.ts` 及跨端逐字符一致性单测；
-   - **阶段 2（后续独立 PR）**：将 `StockSpec.total_shares`/`float_shares`、`Position.qty`/`t1_locked`、`Order.qty`、`Intent::PlaceLimit.qty` 及 `EtfMarketConfig`/`StabilizationFundConfig` 剩余 `u32` 数量字段系统迁移至 `u64`（并保证旧存档向后兼容反序列化）。
+   - **阶段 1（已完成，PR #63）**：落地 `packages/engine/src/quantity.rs`（`Shares(u64)` + `CompactZhQuantity`）与 `apps/web/src/utils/format-compact-zh.ts` 及跨端逐字符一致性单测；
+   - **阶段 2a（已完成，PR #64）**：ETF 与平准基金模块（`EtfMarketConfig`、`EtfMarketMakerState`、`EtfMarketView`、`PcfComponent`、`EtfCustodyVault`、`StabilizationFundConfig`、`StabilizationState`、`StabilizationFundView`）剩余数量字段全部升为 `u64`，前端 ETF F10 与平准基金面板接入 `formatCompactZhInteger`；
+   - **阶段 2b（已完成）**：核心 `Account`/`Position`、`OrderBook`/`Order`/`Trade`、`StockSpec.float_shares`、`Money::mul_shares`、`Strategy`/`Intent`、`Plans`、`Session` 与 `Runtime`（`GroupAccount`/`DeskOrder`/`DeskIn`/`FillFact`/`WorldSetup`）全链路数量字段统一迁移至 `u64`（JSON wire 经 `js_safe_u64` 保护，完全向后兼容旧存档，TS 契约保持 `number`）。
 
 ## 后果 (Consequences)
 

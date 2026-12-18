@@ -67,7 +67,7 @@ fn open_buy_plan(
     authority: &mut GameSession,
     account: AccountId,
     code: StockId,
-    target: u32,
+    target: u64,
 ) -> crate::plans::PlanId {
     let plan_id = authority
         .state
@@ -106,7 +106,7 @@ fn open_buy_plan(
     plan_id
 }
 
-fn owner_book(target: u32) -> (PlanBook, crate::plans::PlanId) {
+fn owner_book(target: u64) -> (PlanBook, crate::plans::PlanId) {
     let mut book = PlanBook::default();
     let id = book
         .create(PlanOpen {
@@ -650,7 +650,7 @@ fn submit_request(
     plan_id: crate::plans::PlanId,
     code: StockId,
     price: i64,
-    qty: u32,
+    qty: u64,
 ) -> PlanExecutionRequest {
     PlanExecutionRequest {
         plan_id,
@@ -981,7 +981,7 @@ fn adopted_plan_with_released_child(authority: &mut GameSession) -> crate::plans
 }
 
 /// 挂起一张普通来源 Buy 委托（走公开 step 路径，与 quote_expiry 失败注入测试同款驱动）。
-fn enqueue_ordinary_buy(authority: &mut GameSession, qty: u32) {
+fn enqueue_ordinary_buy(authority: &mut GameSession, qty: u64) {
     authority.state.attention_scheduler.clear();
     authority
         .state

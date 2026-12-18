@@ -85,7 +85,7 @@ function parseRepurchasePlan(value: unknown, path: string): RepurchaseExecutionP
   const parsed = record(value, path)
   exact(parsed, ["plan_id", "issuer", "stock", "status", "execution"], path)
   const execution = nullable(parsed.execution, `${path}.execution`, parseExecutionLeg)
-  if (execution !== null && (execution.child_qty > 4_294_967_295 || BigInt(execution.limit_price) <= 0n || (execution.active_child_remaining_qty !== null && (execution.active_child_remaining_qty <= 0 || execution.active_child_remaining_qty > 4_294_967_295 || execution.active_child_remaining_qty > execution.child_qty)))) {
+  if (execution !== null && (execution.child_qty > Number.MAX_SAFE_INTEGER || BigInt(execution.limit_price) <= 0n || (execution.active_child_remaining_qty !== null && (execution.active_child_remaining_qty <= 0 || execution.active_child_remaining_qty > Number.MAX_SAFE_INTEGER || execution.active_child_remaining_qty > execution.child_qty)))) {
     throw new SaveSchemaError(`${path}.execution`, "公司执行腿价格或活动余量非法")
   }
   const status = oneOf(parsed.status, `${path}.status`, ["Funded", "Draining", "Closed"] as const)

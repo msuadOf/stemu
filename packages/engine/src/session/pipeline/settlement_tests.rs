@@ -70,7 +70,7 @@ fn fill(
     account: AccountId,
     order: u64,
     side: Side,
-    qty: u32,
+    qty: u64,
     gross: i64,
     charged: FeeComponents,
 ) -> EnvelopeReceipt {
@@ -94,8 +94,8 @@ fn fill_leg(
     order: u64,
     side: Side,
     ordinal: u64,
-    qty_before: u32,
-    qty_after: u32,
+    qty_before: u64,
+    qty_after: u64,
     value_before: Money,
     value_after: Money,
     nominal: FeeComponents,
@@ -193,7 +193,7 @@ fn assert_validated_terminal_receipt_with_audit(receipt: EnvelopeReceipt, audit:
     ledger.remove_terminal(&[key]).unwrap();
 }
 
-type PositionState = (StockId, u32, u32, i64, i64);
+type PositionState = (StockId, u64, u64, i64, i64);
 type AccountState = BTreeMap<AccountId, (Money, Vec<PositionState>)>;
 
 fn account_state(accounts: &AccountBook) -> AccountState {

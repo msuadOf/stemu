@@ -543,7 +543,12 @@ fn capture_held_retail_positions_share_equity_peaks_and_t1_with_experience() {
         entry.grant_position(codes[index], qty, price).unwrap();
         entry.fixture_insert_position(
             codes[index],
-            crate::Position::from_restored_parts(qty, locked, i64::from(qty) * price.cents(), 0),
+            crate::Position::from_restored_parts(
+                qty,
+                locked,
+                i64::try_from(qty).unwrap() * price.cents(),
+                0,
+            ),
         );
         experience
             .initialize_holding_dated(

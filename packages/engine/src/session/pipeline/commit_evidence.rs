@@ -261,7 +261,7 @@ fn validate_receipt_replay(
             .map(|(requested, _)| requested)
             .or(envelope.pending_price());
         let initial_envelope = if let Some(first) = chain.first() {
-            let filled_this_tick = chain.iter().try_fold(0_u32, |total, receipt| {
+            let filled_this_tick = chain.iter().try_fold(0_u64, |total, receipt| {
                 let filled = receipt
                     .qty_before
                     .checked_sub(receipt.qty_after)

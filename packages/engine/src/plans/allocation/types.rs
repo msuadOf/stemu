@@ -30,8 +30,8 @@ pub struct AllocationRequest {
     pub requested_cash: Money,
     /// Authoritative incremental fees for this unsubmitted portion, including minimum commission.
     pub fee_reserve: Money,
-    pub requested_sell_qty: u32,
-    pub sellable_qty: u32,
+    pub requested_sell_qty: u64,
+    pub sellable_qty: u64,
     pub experience: AllocationExperience,
 }
 

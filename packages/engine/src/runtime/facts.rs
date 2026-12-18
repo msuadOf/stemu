@@ -20,7 +20,7 @@ pub struct FillFact {
     /// 成交价（i64 分，正）。
     pub price: i64,
     /// 成交数量（正）。
-    pub qty: u32,
+    pub qty: u64,
     /// 佣金分项（i64 分，非负；双边收取，含最低佣金口径在费用计算侧）。
     pub commission: i64,
     /// 印花税分项（i64 分，非负；**仅卖方**）。
@@ -36,7 +36,7 @@ pub enum FillFactError {
     #[error("FillFact.qty 非法：{qty}（成交数量必须为正）")]
     InvalidQty {
         /// 非法的数量值。
-        qty: u32,
+        qty: u64,
     },
     /// 成交价非正。
     #[error("FillFact.price 非法：{price}（成交价必须为正，单位分）")]

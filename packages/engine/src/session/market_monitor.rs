@@ -63,12 +63,22 @@ pub struct MarketMonitorPositionBucket {
 pub struct MarketMonitorStockStats {
     pub code: StockId,
     pub last_price: Money,
-    pub float_shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub float_shares: u64,
     pub holder_accounts: u32,
-    pub player_shares: u32,
-    pub retail_shares: u32,
-    pub inst_shares: u32,
-    pub hot_shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub player_shares: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub retail_shares: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub inst_shares: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub hot_shares: u64,
 }
 
 /// 每日市场内部状态监控快照。

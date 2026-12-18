@@ -122,7 +122,7 @@ pub(super) fn project_continuous_retail_lifecycle(
 
 fn order_lifecycle_events(
     events: Vec<RetailOrderDiagnosticEvent>,
-    fill_quantities: BTreeMap<usize, (u32, u32)>,
+    fill_quantities: BTreeMap<usize, (u64, u64)>,
 ) -> Result<Vec<RetailOrderDiagnosticEvent>, StepFatal> {
     ContinuousLifecycleEventBatch::from_events(events, fill_quantities)?.finish()
 }
@@ -140,10 +140,10 @@ struct ContinuousLifecycleEventBatch {
 impl ContinuousLifecycleEventBatch {
     fn from_events(
         mut events: Vec<RetailOrderDiagnosticEvent>,
-        mut fill_quantities: BTreeMap<usize, (u32, u32)>,
+        mut fill_quantities: BTreeMap<usize, (u64, u64)>,
     ) -> Result<Self, StepFatal> {
         let mut fills_by_order =
-            BTreeMap::<OrderId, Vec<(u32, u32, RetailOrderDiagnosticEvent)>>::new();
+            BTreeMap::<OrderId, Vec<(u64, u64, RetailOrderDiagnosticEvent)>>::new();
         for (position, event) in events.iter().enumerate() {
             if let RetailOrderDiagnosticEvent::Filled { order_id, .. } = event {
                 let (before, after) = fill_quantities.remove(&position).ok_or_else(|| {

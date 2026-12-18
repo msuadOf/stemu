@@ -234,7 +234,7 @@ fn sell_fill(
     nominal_before: FeeComponents,
     charged_before: FeeComponents,
     gross_delta: i64,
-    remaining_qty_after: u32,
+    remaining_qty_after: u64,
 ) -> FillTransition {
     FillTransition::sell(SellFillInput {
         config,

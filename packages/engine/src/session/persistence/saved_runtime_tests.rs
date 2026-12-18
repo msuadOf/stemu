@@ -2129,7 +2129,7 @@ fn restore_carries_true_fill_facts_and_continues_buy_with_cumulative_fees() {
     // 每笔完整 nominal 叠加（两笔各 500=1000）超过累计 nominal（500）
     // → verified_live 拒绝 → fault2220 显红）。
     let mut current = session;
-    let mut expected_filled = 0u32;
+    let mut expected_filled = 0u64;
     for leg in 1..=3u32 {
         let mut seed_events = Vec::new();
         if leg == 1 {
@@ -2526,7 +2526,7 @@ fn lazy_handover_preserves_live_child_in_immediate_save_without_market_tick() {
         let source = driver.mirror_source();
         let live = driver.collect_resting_facts_live().unwrap();
         assert_eq!(
-            live[code.0 as usize].iter().map(|row| row.qty).sum::<u32>(),
+            live[code.0 as usize].iter().map(|row| row.qty).sum::<u64>(),
             300
         );
         assert_eq!(driver.mirror_source(), source, "完整静点读取不得推进来源");
@@ -2536,7 +2536,7 @@ fn lazy_handover_preserves_live_child_in_immediate_save_without_market_tick() {
         after.resting_orders[&code]
             .iter()
             .map(|order| order.qty)
-            .sum::<u32>(),
+            .sum::<u64>(),
         300,
         "首次接管后立即保存必须保留真实在途余量，不能只有 PlanBook 和 ledger"
     );
@@ -2672,7 +2672,7 @@ fn lazy_handover_preserves_nonzero_tick_and_sequence_without_new_events() {
         after.resting_orders[&code]
             .iter()
             .map(|order| order.qty)
-            .sum::<u32>(),
+            .sum::<u64>(),
         300,
         "非零进度接管后必须保留真实在途余量"
     );

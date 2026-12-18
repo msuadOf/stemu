@@ -28,7 +28,7 @@ fn account_validation_buy_operations(code: &StockId) -> (Vec<ValidatedOperation>
 
 fn account_validation_buy_operations_for_quantities(
     code: &StockId,
-    quantities: &[u32],
+    quantities: &[u64],
 ) -> (Vec<ValidatedOperation>, GameConfig) {
     let account = AccountId(0);
     let game =
@@ -86,7 +86,7 @@ fn resting_sell_snapshot(market: &mut Market, code: &StockId) -> ContinuousEnvel
 fn resting_sell_snapshot_with_qty(
     market: &mut Market,
     code: &StockId,
-    qty: u32,
+    qty: u64,
 ) -> ContinuousEnvelopeSnapshot {
     let order = Order {
         id: OrderId(100),

@@ -60,7 +60,7 @@ pub enum UnsupportedSource {
         sell: OrderRef,
         buy: OrderRef,
         owner: Owner,
-        qty: u32,
+        qty: u64,
     },
 }
 
@@ -70,27 +70,27 @@ pub enum DeskCausalKind {
         order: OrderRef,
         owner: Owner,
         side: Side,
-        qty: u32,
+        qty: u64,
         source: OperationSource,
         before: DeskQuote,
     },
     Rejected {
         order: OrderRef,
         owner: Owner,
-        qty: u32,
+        qty: u64,
         kind: super::ReceiptKind,
     },
     Cancelled {
         order: OrderRef,
         owner: Owner,
-        qty: u32,
+        qty: u64,
         source: OperationSource,
     },
     Execution {
         ordinal: u64,
         seller: DeskExecutionLeg,
         buyer: DeskExecutionLeg,
-        qty: u32,
+        qty: u64,
         price_cents: i64,
         side: Option<Side>,
         before: DeskQuote,
@@ -98,17 +98,17 @@ pub enum DeskCausalKind {
     DayEnded {
         order: OrderRef,
         owner: Owner,
-        qty: u32,
+        qty: u64,
     },
     SelfCross {
         order: OrderRef,
         owner: Owner,
-        qty: u32,
+        qty: u64,
     },
     MarketRemainder {
         order: OrderRef,
         owner: Owner,
-        qty: u32,
+        qty: u64,
     },
     Quote(DeskQuote),
     /// 中间 slice 尚未接通的真实路径；不能生成看似完整的报告。

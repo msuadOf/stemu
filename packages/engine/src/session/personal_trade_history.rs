@@ -37,7 +37,9 @@ pub struct PersonalTradeConfirmation {
     #[ts(type = "string")]
     pub price_cents: i64,
     /// 成交量（股）。
-    pub quantity_shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub quantity_shares: u64,
     /// 本腿成交额（分＝价×量）。
     #[serde(with = "price_cents_decimal")]
     #[ts(type = "string")]
@@ -70,7 +72,8 @@ impl PersonalTradeConfirmation {
         civil_date: CivilDate,
         fact: &crate::runtime::DeskTradeFact,
     ) -> [Self; 2] {
-        let gross = i64::from(fact.qty)
+        let gross = i64::try_from(fact.qty)
+            .expect("成交量不超出 i64 范围")
             .checked_mul(fact.price)
             .expect("成交额=价×量不溢出（settle_fill 上游已按 i64 校验）");
         [

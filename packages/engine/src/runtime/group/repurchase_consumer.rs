@@ -411,9 +411,9 @@ impl GroupState {
             return Err(invalid("账户原现金或在途买占用为负"));
         }
         for fill in batch.fills.iter().filter(|fill| fill.owner.1 == local) {
-            let gross = fill
-                .price
-                .checked_mul(i64::from(fill.qty))
+            let gross = i64::try_from(fill.qty)
+                .ok()
+                .and_then(|q| fill.price.checked_mul(q))
                 .ok_or_else(|| invalid("原 Fill gross 溢出"))?;
             invested = invested
                 .checked_add(gross)
@@ -558,7 +558,7 @@ impl GroupState {
                         purse_initial,
                     } => values(
                         hash,
-                        &[1, price as u64, u64::from(qty), purse_initial as u64],
+                        &[1, price as u64, qty, purse_initial as u64],
                     ),
                     RepurchaseSourceKind::Rejected { reason } => values(hash, &[2, reason as u64]),
                     RepurchaseSourceKind::Fill(fill) => values(
@@ -571,7 +571,7 @@ impl GroupState {
                             u64::from(fill.owner.1),
                             matches!(fill.side, Side::Buy) as u64,
                             fill.price as u64,
-                            u64::from(fill.qty),
+                            fill.qty,
                             fill.commission as u64,
                             fill.stamp_tax as u64,
                             fill.transfer_fee as u64,
@@ -635,8 +635,9 @@ fn held(ticket: &ChildTicket) -> Result<i64, RuntimeError> {
 }
 
 fn fill_charge(fill: &FillFact) -> Result<i64, RuntimeError> {
-    fill.price
-        .checked_mul(i64::from(fill.qty))
+    i64::try_from(fill.qty)
+        .ok()
+        .and_then(|q| fill.price.checked_mul(q))
         .and_then(|gross| gross.checked_add(fill.commission))
         .and_then(|charge| charge.checked_add(fill.transfer_fee))
         .ok_or_else(|| invalid("原 Fill 扣款溢出"))

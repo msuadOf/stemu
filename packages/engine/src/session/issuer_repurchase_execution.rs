@@ -368,7 +368,10 @@ impl GameSession {
                     gross = gross
                         .add(Money::from_cents(
                             fill.price
-                                .checked_mul(i64::from(fill.qty))
+                                .checked_mul(
+                                    i64::try_from(fill.qty)
+                                        .map_err(|_| invalid("来源股数超出 i64 范围"))?,
+                                )
                                 .ok_or_else(|| invalid("来源金额溢出"))?,
                         ))
                         .map_err(checked)?;
@@ -537,7 +540,7 @@ impl GameSession {
                         .push(AdminOperation::ShareReduction {
                             local,
                             stock,
-                            qty: u32::try_from(inventory).map_err(checked)?,
+                            qty: inventory,
                         });
                 }
             }

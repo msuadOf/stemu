@@ -36,7 +36,9 @@ pub struct PlayerWorkingOrder {
     pub code: StockId,
     pub side: Side,
     pub price: Money,
-    pub remaining_qty: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub remaining_qty: u64,
     pub venue: OrderVenue,
     pub frozen: FrozenAsset,
 }
@@ -87,7 +89,7 @@ pub(in crate::session) fn player_working_order_from_mirror(
     owner: crate::AccountId,
     side: Side,
     price: Money,
-    qty: u32,
+    qty: u64,
     serial: u64,
     phase: crate::TradingPhase,
 ) -> Option<PlayerWorkingOrder> {
@@ -156,7 +158,7 @@ mod tests {
                             AccountId(1),
                             Side::Buy,
                             Money::from_cents(i64::MAX),
-                            u32::MAX,
+                            u64::MAX,
                             1,
                             i64::MAX,
                             0,

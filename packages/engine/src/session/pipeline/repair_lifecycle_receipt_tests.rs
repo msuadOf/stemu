@@ -7,7 +7,7 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-fn order(id: u64, owner: AccountId, side: Side, price: i64, qty: u32) -> Order {
+fn order(id: u64, owner: AccountId, side: Side, price: i64, qty: u64) -> Order {
     Order {
         id: OrderId(id),
         owner,

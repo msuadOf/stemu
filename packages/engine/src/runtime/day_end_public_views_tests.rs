@@ -528,7 +528,7 @@ fn closing_spec(closing_price: i64) -> WorldSpec {
                             stock: 0,
                             side,
                             price: closing_price,
-                            qty: LOT,
+                            qty: u64::from(LOT),
                         });
                     }
                 }
@@ -598,12 +598,17 @@ fn closing_rise_next_day_highest_buy_reserves_the_new_daily_limit() {
             code: StockId(0),
             side: Side::Buy,
             price: LimitPrice::Highest,
-            qty: LOT,
+            qty: u64::from(LOT),
         },
         &build_market_view(&snapshot),
     )
     .expect("正式 NPC 意图转换路径");
-    let expected_purse = buy_purse_limit(&config, Money::from_cents(1_210), LOT, Money::ZERO)
+    let expected_purse = buy_purse_limit(
+        &config,
+        Money::from_cents(1_210),
+        u64::from(LOT),
+        Money::ZERO,
+    )
         .expect("次日涨停含费预留")
         .cents();
     eprintln!("#121 tick241: close={CLOSING_PRICE}, broadcast_upper={}, broadcast_lower={}, purse_reference={}, expected_upper=1210, expected_lower=990, expected_purse={expected_purse}",
@@ -815,7 +820,7 @@ fn manual_drain_before_roll_prices_the_next_real_start_not_the_current_day() {
             code: StockId(0),
             side: Side::Buy,
             price: LimitPrice::Highest,
-            qty: LOT,
+            qty: u64::from(LOT),
         },
         &build_market_view(&snapshot),
     )
@@ -892,7 +897,8 @@ fn explicit_day_end_broadcast_reaches_real_npcs_in_every_group() {
                     &GroupAccount::new(1_000_000, 1),
                     &spec.config,
                 );
-                ops.iter().any(|op| op.side == Side::Buy && op.qty == LOT)
+                ops.iter()
+                    .any(|op| op.side == Side::Buy && op.qty == u64::from(LOT))
             })
             .expect("200 个种子内必须找到确定买入种子");
         profiles.push(NpcProfile {
@@ -931,7 +937,7 @@ fn explicit_day_end_broadcast_reaches_real_npcs_in_every_group() {
                         side: Side::Buy,
                         routed: super::RoutedPrice::Fixed(CLOSING_PRICE),
                         purse_reference: CLOSING_PRICE,
-                        qty: LOT,
+                        qty: u64::from(LOT),
                     },
                     PendingOp {
                         local: 1,
@@ -939,7 +945,7 @@ fn explicit_day_end_broadcast_reaches_real_npcs_in_every_group() {
                         side: Side::Sell,
                         routed: super::RoutedPrice::Fixed(CLOSING_PRICE),
                         purse_reference: CLOSING_PRICE,
-                        qty: LOT,
+                        qty: u64::from(LOT),
                     },
                 ]
             })
@@ -995,7 +1001,7 @@ fn two_groups_two_stocks_keep_distinct_up_and_down_closing_bases() {
                             stock,
                             side,
                             price,
-                            qty: LOT,
+                            qty: u64::from(LOT),
                         });
                     }
                 }
@@ -1041,7 +1047,7 @@ fn two_groups_two_stocks_keep_distinct_up_and_down_closing_bases() {
                     side: Side::Buy,
                     routed: super::RoutedPrice::Highest,
                     purse_reference: view.daily_upper_limit,
-                    qty: LOT,
+                    qty: u64::from(LOT),
                 })
                 .collect()
         })
@@ -1099,7 +1105,7 @@ fn closing_moves_refresh_next_day_limits_and_buy_cage_in_both_directions() {
                 side: Side::Buy,
                 routed: super::RoutedPrice::Highest,
                 purse_reference: view.daily_upper_limit,
-                qty: LOT,
+                qty: u64::from(LOT),
             }],
             vec![],
         );
@@ -1111,7 +1117,7 @@ fn closing_moves_refresh_next_day_limits_and_buy_cage_in_both_directions() {
         let expected_purse = buy_purse_limit(
             &GameConfig::proposed_defaults(),
             Money::from_cents(cage),
-            LOT,
+            u64::from(LOT),
             Money::ZERO,
         )
         .expect("实际笼子价含费")
@@ -1223,7 +1229,7 @@ fn next_start_real_sell_consumers_match_the_same_new_day_control() {
                                 side: Side::Buy,
                                 routed: super::RoutedPrice::Fixed(close),
                                 purse_reference: close,
-                                qty: LOT,
+                                qty: u64::from(LOT),
                             },
                             PendingOp {
                                 local: 1,
@@ -1231,7 +1237,7 @@ fn next_start_real_sell_consumers_match_the_same_new_day_control() {
                                 side: Side::Sell,
                                 routed: super::RoutedPrice::Fixed(close),
                                 purse_reference: close,
-                                qty: LOT,
+                                qty: u64::from(LOT),
                             },
                         ]
                     })
@@ -1312,7 +1318,7 @@ fn next_start_real_sell_consumers_match_the_same_new_day_control() {
                     .expect("对照机构卖单");
                 assert_eq!(
                     (actual.side, actual.price, actual.qty),
-                    (Side::Sell, close, LOT)
+                    (Side::Sell, close, u64::from(LOT))
                 );
                 assert_eq!(
                     (actual.side, actual.price, actual.qty),
@@ -1439,7 +1445,7 @@ fn next_start_sell_boundary_matches_the_sell_cage_floor() {
                         side: Side::Sell,
                         routed: super::RoutedPrice::Fixed(price),
                         purse_reference: price,
-                        qty: LOT,
+                        qty: u64::from(LOT),
                     })
                     .collect();
                 world.broadcast_external_plan(ops, vec![]);
@@ -1463,12 +1469,12 @@ fn next_start_sell_boundary_matches_the_sell_cage_floor() {
                 );
                 assert!(orders[0]
                     .iter()
-                    .all(|o| o.side == Side::Sell && o.qty == LOT));
+                    .all(|o| o.side == Side::Sell && o.qty == u64::from(LOT)));
                 let accounts = world.snapshot_accounts().expect("拒单资源退回后账户");
                 let seller = &accounts.iter().find(|(g, _)| *g == 0).expect("组0").1[1];
                 assert_eq!(
                     seller.pending_sell_qty[0],
-                    2 * LOT,
+                    2 * u64::from(LOT),
                     "一笔拒单不泄漏股份占用，两笔受理正常冻结"
                 );
             }
@@ -1925,7 +1931,7 @@ fn first_start_accepts_exactly_the_initial_public_cage_bounds() {
             side: Side::Sell,
             routed: super::RoutedPrice::Fixed(1_077),
             purse_reference: 1_077,
-            qty: LOT,
+            qty: u64::from(LOT),
         },
         PendingOp {
             local: 0,
@@ -1933,7 +1939,7 @@ fn first_start_accepts_exactly_the_initial_public_cage_bounds() {
             side: Side::Sell,
             routed: super::RoutedPrice::Fixed(1_078),
             purse_reference: 1_078,
-            qty: LOT,
+            qty: u64::from(LOT),
         },
         PendingOp {
             local: 0,
@@ -1941,7 +1947,7 @@ fn first_start_accepts_exactly_the_initial_public_cage_bounds() {
             side: Side::Buy,
             routed: super::RoutedPrice::Fixed(1_123),
             purse_reference: 1_123,
-            qty: LOT,
+            qty: u64::from(LOT),
         },
         PendingOp {
             local: 0,
@@ -1949,7 +1955,7 @@ fn first_start_accepts_exactly_the_initial_public_cage_bounds() {
             side: Side::Buy,
             routed: super::RoutedPrice::Fixed(1_122),
             purse_reference: 1_122,
-            qty: LOT,
+            qty: u64::from(LOT),
         },
     ];
     world.broadcast_external_plan(ops, vec![]);

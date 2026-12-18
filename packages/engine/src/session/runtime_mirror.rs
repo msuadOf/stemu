@@ -1127,7 +1127,7 @@ impl GameSession {
             .collect::<BTreeSet<_>>();
         selected.insert(AccountId(0));
         let mut reserved_cash: BTreeMap<AccountId, Money> = BTreeMap::new();
-        let mut reserved_sell: BTreeMap<AccountId, BTreeMap<StockId, u32>> = BTreeMap::new();
+        let mut reserved_sell: BTreeMap<AccountId, BTreeMap<StockId, u64>> = BTreeMap::new();
         let mut working_orders = Vec::new();
         for (code, mirror) in &mirrors {
             for (owner, side, price, qty, serial, value, _) in &mirror.orders {

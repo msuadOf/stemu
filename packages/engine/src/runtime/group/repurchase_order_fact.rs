@@ -10,7 +10,7 @@ pub struct RepurchaseOrderFact {
     pub owner: Owner,
     pub order_ref: Option<OrderRef>,
     pub submitted_tick: u64,
-    pub qty: u32,
+    pub qty: u64,
     pub purse_initial: i64,
     pub charged_cumulative: i64,
     pub refunded_cumulative: i64,
@@ -31,7 +31,7 @@ pub struct AssociatedReturn {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RepurchaseOrderFactError {
     #[error("回购来源票数量必须为正，收到 {qty}")]
-    InvalidQty { qty: u32 },
+    InvalidQty { qty: u64 },
     #[error("回购来源票初始资金不能为负，收到 {amount}")]
     NegativeInitialPurse { amount: i64 },
     #[error("回购来源事实累计扣款不能为负，收到 {amount}")]
@@ -74,7 +74,7 @@ impl RepurchaseOrderFact {
         request_key: RepurchaseRequestKey,
         owner: Owner,
         submitted_tick: u64,
-        qty: u32,
+        qty: u64,
         purse_initial: i64,
     ) -> Result<Self, RepurchaseOrderFactError> {
         if qty == 0 {
@@ -112,9 +112,9 @@ impl RepurchaseOrderFact {
         if fill.side != crate::orderbook::Side::Buy {
             return Err(RepurchaseOrderFactError::NonBuyFill);
         }
-        let gross = fill
-            .price
-            .checked_mul(i64::from(fill.qty))
+        let gross = i64::try_from(fill.qty)
+            .ok()
+            .and_then(|q| fill.price.checked_mul(q))
             .ok_or(RepurchaseOrderFactError::AmountOverflow)?;
         let charge = gross
             .checked_add(fill.commission)
@@ -313,7 +313,7 @@ mod tests {
         RepurchaseOrderFact::new(request_key(), OWNER, 30, 1_000, INITIAL).unwrap()
     }
 
-    fn fill(order: OrderRef, owner: Owner, qty: u32, price: i64, commission: i64) -> FillFact {
+    fn fill(order: OrderRef, owner: Owner, qty: u64, price: i64, commission: i64) -> FillFact {
         FillFact {
             order,
             owner,

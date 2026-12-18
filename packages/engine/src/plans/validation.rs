@@ -42,7 +42,7 @@ pub enum PlanError {
     #[error("invalid confidence {value} bp: must be within 0..=10000")]
     InvalidConfidenceBp { value: u32 },
     #[error("adoption of {qty} shares exceeds plan {plan_id:?} remaining quantity")]
-    AdoptionExceedsRemaining { plan_id: PlanId, qty: u32 },
+    AdoptionExceedsRemaining { plan_id: PlanId, qty: u64 },
     #[error("invalid signal score {value} bp: must be within -10000..=10000")]
     InvalidSignalScoreBp { value: i32 },
     #[error("invalid horizon of {value} trading days: must be at least 1")]
@@ -76,8 +76,8 @@ pub enum PlanError {
     FillExceedsChild {
         plan_id: PlanId,
         order_id: OrderId,
-        remaining: u32,
-        fill_qty: u32,
+        remaining: u64,
+        fill_qty: u64,
     },
     #[error(
         "plan {plan_id:?}: fill from order {order_id:?} does not match the linked child {linked_order_id:?}"
@@ -92,18 +92,18 @@ pub enum PlanError {
     )]
     FillExceedsTarget {
         plan_id: PlanId,
-        filled_qty: u32,
-        fill_qty: u32,
-        target_qty: u32,
+        filled_qty: u64,
+        fill_qty: u64,
+        target_qty: u64,
     },
     #[error(
         "plan {plan_id:?}: fill {fill_qty} does not exceed target {target_qty}; use the normal fill path"
     )]
     FillNotExcessive {
         plan_id: PlanId,
-        filled_qty: u32,
-        fill_qty: u32,
-        target_qty: u32,
+        filled_qty: u64,
+        fill_qty: u64,
+        target_qty: u64,
     },
     #[error("plan {plan_id:?}: excess-fill semantics require a share-count target")]
     FractionTargetHasNoShareExcess { plan_id: PlanId },
@@ -126,8 +126,8 @@ pub enum PlanError {
     )]
     RevisionBelowFilledRequiresRationale {
         plan_id: PlanId,
-        filled_qty: u32,
-        new_target_qty: u32,
+        filled_qty: u64,
+        new_target_qty: u64,
     },
     #[error(
         "plan {plan_id:?}: revision changes nothing (direction/target/urgency/confidence/opinion identical)"
@@ -267,7 +267,7 @@ pub(crate) fn validate_horizon(
 }
 
 /// 真实成交不得使累计成交超过份额目标（比例目标无份额上限语义，由换算层负责）。
-pub(crate) fn validate_fill_qty(plan: &TradingPlan, qty: u32) -> Result<(), PlanError> {
+pub(crate) fn validate_fill_qty(plan: &TradingPlan, qty: u64) -> Result<(), PlanError> {
     if let PlanTarget::ShareCount(target_qty) = plan.target() {
         let Some(new_filled) = plan.filled_qty().checked_add(qty) else {
             return Err(PlanError::QuantityOverflow {

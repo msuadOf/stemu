@@ -40,7 +40,7 @@ fn config_no_cage() -> Arc<GameConfig> {
     )
 }
 
-fn sell(local: u32, price: i64, qty: u32) -> PlaceSpec {
+fn sell(local: u32, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock: 0,
@@ -50,7 +50,7 @@ fn sell(local: u32, price: i64, qty: u32) -> PlaceSpec {
     }
 }
 
-fn buy(local: u32, price: i64, qty: u32) -> PlaceSpec {
+fn buy(local: u32, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock: 0,
@@ -225,7 +225,7 @@ fn proportional_commission_exact_bankers_rounding_on_large_notional() {
     // 名册资源足额（220 万元对价现金 + 卖方 2000 股持仓——basic_spec
     // 缺省 1000 股/人会使卖单因可卖不足被组端整单拒收）。
     spec.initial_cash = 10_000_000_000;
-    spec.initial_shares = vec![vec![vec![10_000_u32; 1]; 3]; 1];
+    spec.initial_shares = vec![vec![vec![10_000_u64; 1]; 3]; 1];
     let mut world = World::spawn(
         spec,
         crate::calendar::TradingCalendar::current_default_calendar()

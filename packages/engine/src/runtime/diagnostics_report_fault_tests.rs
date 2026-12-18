@@ -11,7 +11,7 @@ pub(crate) struct RemovalEvidence {
     pub stock: u16,
     pub seller: DeskExecutionLeg,
     pub buyer: DeskExecutionLeg,
-    pub qty: u32,
+    pub qty: u64,
     pub price_cents: i64,
     pub original_trades: usize,
     pub executions_before: usize,

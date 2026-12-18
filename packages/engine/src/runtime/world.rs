@@ -265,7 +265,7 @@ pub struct WorldSpec {
     /// 每账户初始现金（i64 分）。
     pub initial_cash: i64,
     /// 初始持仓 `[group][local][stock]`（缺省零）。
-    pub initial_shares: Vec<Vec<Vec<u32>>>,
+    pub initial_shares: Vec<Vec<Vec<u64>>>,
     /// D3a-2c 件1：初始成本基 invested `[group][local][stock]`（i64 分；
     /// 构造投影自 session positions——开仓派生 cost_price 消费）。
     pub initial_invested: Vec<Vec<Vec<i64>>>,
@@ -276,14 +276,14 @@ pub struct WorldSpec {
     pub initial_ever_held: Vec<Vec<Vec<bool>>>,
     /// D5 restore 链最后一层：初始 T+1 当日冻结 `[group][local][stock]`
     /// （session positions t1_locked 投影；缺省零）。
-    pub initial_frozen_today: Vec<Vec<Vec<u32>>>,
+    pub initial_frozen_today: Vec<Vec<Vec<u64>>>,
     /// D5 restore 链最后一层：初始在途买占用 `[group][local]`（i64 分
     /// 聚合额——restore 形态的 ledger 买种子 purse 投影；缺省零）。
     pub initial_purse_held: Vec<Vec<i64>>,
     /// Sol 终审四审预留族：初始在途卖余量镜像 `[group][local][stock]`
     /// （desk 卖种子的组端 pending_sell_qty 投影——公开持仓=组 shares+
     /// 在途卖余量口径的加回面；缺省零）。
-    pub initial_pending_sell: Vec<Vec<Vec<u32>>>,
+    pub initial_pending_sell: Vec<Vec<Vec<u64>>>,
     /// 组决策脚本工厂。
     pub script_for: Box<dyn Fn(GroupIdx) -> GroupScript>,
     /// 组端分段 flush 粒度（op 数）。

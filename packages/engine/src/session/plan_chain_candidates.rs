@@ -85,7 +85,7 @@ pub(in crate::session) struct QuotePlans {
     pub market: MarketView,
     pub plans: VecDeque<PlanId>,
     pub grants: Option<crate::plans::AllocationResult>,
-    pub sellable: BTreeMap<StockId, u32>,
+    pub sellable: BTreeMap<StockId, u64>,
     pub one_minute_bp: BTreeMap<StockId, Option<i32>>,
     pub thirty_minute_bp: BTreeMap<StockId, Option<i32>>,
 }

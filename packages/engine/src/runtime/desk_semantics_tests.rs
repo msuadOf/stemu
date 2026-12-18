@@ -49,7 +49,7 @@ fn auction_spec(
     spec
 }
 
-fn buy(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
+fn buy(local: u32, stock: u16, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock,
@@ -59,7 +59,7 @@ fn buy(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
     }
 }
 
-fn sell(local: u32, stock: u16, price: i64, qty: u32) -> PlaceSpec {
+fn sell(local: u32, stock: u16, price: i64, qty: u64) -> PlaceSpec {
     PlaceSpec {
         local,
         stock,
@@ -325,7 +325,7 @@ fn t1_frozen_shares_cannot_sell_same_day() {
     };
     let mut spec = basic_spec(1, 1, 2, Box::new(script));
     // acct0 初始零持仓：当日买入是其唯一可卖来源 ⇒ T+1 全额冻结。
-    spec.initial_shares = vec![vec![vec![0u32], vec![1_000u32]]];
+    spec.initial_shares = vec![vec![vec![0u64], vec![1_000u64]]];
     let mut world = World::spawn(
         spec,
         crate::calendar::TradingCalendar::current_default_calendar()
@@ -516,7 +516,7 @@ fn cash_and_shares_conserve_across_many_fills() {
     world.run_ticks(3).expect("收敛");
     let report = world.shutdown().expect("关停");
     let mut cash = 0i64;
-    let mut shares = 0u32;
+    let mut shares = 0u64;
     for f in &report.group_finals {
         for a in &f.accounts {
             cash += a.cash;
@@ -546,7 +546,7 @@ fn odd_lot_sell_allowed_only_as_full_remainder() {
         })
     };
     let mut spec = basic_spec(1, 1, 2, Box::new(script));
-    spec.initial_shares = vec![vec![vec![1_050u32], vec![0u32]]];
+    spec.initial_shares = vec![vec![vec![1_050u64], vec![0u64]]];
     spec.initial_cash = 3_000_000;
     let mut world = World::spawn(
         spec,
@@ -1158,7 +1158,7 @@ fn r19_symbolic_prices_resolve_to_daily_band_edges() {
 use super::decision::PendingOp;
 use super::protocol::RoutedPrice;
 
-fn ext_buy(local: u32, price: i64, qty: u32) -> PendingOp {
+fn ext_buy(local: u32, price: i64, qty: u64) -> PendingOp {
     PendingOp {
         local,
         stock: 0,
@@ -1486,7 +1486,7 @@ fn sealed_book_respects_fifo_before_cancelling_self_cross() {
         let limit = if down { 900 } else { 1100 };
         let script = move |_g: GroupIdx| -> GroupScript {
             Box::new(move |tick, _| {
-                type Order = fn(u32, u16, i64, u32) -> PlaceSpec;
+                type Order = fn(u32, u16, i64, u64) -> PlaceSpec;
                 let (seal, cross): (Order, Order) = if down { (sell, buy) } else { (buy, sell) };
                 match tick {
                     1 => place_at(1, vec![seal(0, 0, limit, 100), seal(1, 0, limit, 200)]),
@@ -1682,7 +1682,7 @@ fn sol1_market_protection_uses_daily_band_not_cage_across_levels() {
     );
     world.run_ticks(1).expect("收敛");
     let rec = &world.report_log[0];
-    let prices: Vec<(u32, i64)> = rec.desk_trades.iter().map(|f| (f.qty, f.price)).collect();
+    let prices: Vec<(u64, i64)> = rec.desk_trades.iter().map(|f| (f.qty, f.price)).collect();
     assert_eq!(
         prices,
         vec![(100, 1000), (100, 1050)],
@@ -1842,7 +1842,7 @@ fn sol5a_opening_multi_level_all_trades_at_clearing_price_with_remainder() {
         .iter()
         .find(|r| !r.desk_trades.is_empty())
         .expect("完成拍有成交");
-    let trades: Vec<(u32, i64)> = rec.desk_trades.iter().map(|f| (f.qty, f.price)).collect();
+    let trades: Vec<(u64, i64)> = rec.desk_trades.iter().map(|f| (f.qty, f.price)).collect();
     assert_eq!(
         trades,
         vec![(100, 1000), (100, 1000)],
@@ -2322,7 +2322,7 @@ fn sol3r_market_sell_walks_bids_below_cage() {
     );
     world.run_ticks(1).expect("收敛");
     let rec = &world.report_log[0];
-    let trades: Vec<(u32, i64, i64)> = rec
+    let trades: Vec<(u64, i64, i64)> = rec
         .desk_trades
         .iter()
         .map(|f| (f.qty, f.price, f.maker_fees_cents))

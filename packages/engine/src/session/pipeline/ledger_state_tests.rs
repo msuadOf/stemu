@@ -817,7 +817,7 @@ fn third_key() -> EnvelopeKey {
     }
 }
 
-fn created_seller(key: EnvelopeKey, shares: u32) -> Envelope {
+fn created_seller(key: EnvelopeKey, shares: u64) -> Envelope {
     Envelope::created_at_validation(
         key,
         Money::ZERO,
@@ -830,7 +830,7 @@ fn created_seller(key: EnvelopeKey, shares: u32) -> Envelope {
     )
 }
 
-fn created_buyer(key: EnvelopeKey, cash: Money, remaining_qty: u32) -> Envelope {
+fn created_buyer(key: EnvelopeKey, cash: Money, remaining_qty: u64) -> Envelope {
     Envelope::created_at_validation(
         key,
         cash,
@@ -1040,7 +1040,7 @@ fn rebase_proof_handles_exact_cash_share_totals_and_all_terminal_removal() {
                 } else {
                     Money::from_cents(i64::MAX)
                 },
-                if shares { u32::MAX } else { 0 },
+                if shares { u64::MAX } else { 0 },
                 audit(),
             )],
         )
@@ -1061,7 +1061,7 @@ fn rebase_proof_handles_exact_cash_share_totals_and_all_terminal_removal() {
                 } else {
                     Money::from_cents(i64::MAX)
                 },
-                if shares { u32::MAX } else { 0 },
+                if shares { u64::MAX } else { 0 },
                 audit(),
             )],
         )

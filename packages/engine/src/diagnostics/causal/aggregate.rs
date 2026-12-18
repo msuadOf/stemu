@@ -104,7 +104,7 @@ impl<'a> CausalReportBuilder<'a> {
                 filled_qty: 0,
                 canceled_qty: 0,
                 aborted_qty: 0,
-                open_qty: u64::from(origin.qty),
+                open_qty: origin.qty,
                 terminal_reason: None,
                 lifetime_market_minutes: None,
                 lifetime_civil_seconds: None,
@@ -148,16 +148,16 @@ impl<'a> CausalReportBuilder<'a> {
             .ok_or(CausalError::Overflow)?;
         row.filled_qty = row
             .filled_qty
-            .checked_add(u64::from(*qty))
+            .checked_add(*qty)
             .ok_or(CausalError::Overflow)?;
         row.open_qty = row
             .open_qty
-            .checked_sub(u64::from(*qty))
+            .checked_sub(*qty)
             .ok_or(CausalError::Conservation(*order))?;
         let pending = self.unmatched_fills.entry(*order).or_insert((0, 0));
         pending.0 = pending
             .0
-            .checked_add(u64::from(*qty))
+            .checked_add(*qty)
             .ok_or(CausalError::Overflow)?;
         pending.1 = pending
             .1
@@ -186,17 +186,17 @@ impl<'a> CausalReportBuilder<'a> {
         if row.origin.account != *account || row.origin.code != *code {
             return Err(CausalError::OrderMismatch(*order));
         }
-        if row.open_qty != u64::from(*qty) || row.open_qty == 0 {
+        if row.open_qty != *qty || row.open_qty == 0 {
             return Err(CausalError::Conservation(*order));
         }
         match reason {
-            Termination::Aborted => row.aborted_qty = u64::from(*qty),
+            Termination::Aborted => row.aborted_qty = *qty,
             Termination::Voluntary
             | Termination::Reprice
             | Termination::Expired
             | Termination::DayEnd
             | Termination::SelfCross
-            | Termination::MarketRemainder => row.canceled_qty = u64::from(*qty),
+            | Termination::MarketRemainder => row.canceled_qty = *qty,
         }
         row.open_qty = 0;
         row.terminal_reason = Some(*reason);
@@ -258,13 +258,13 @@ impl<'a> CausalReportBuilder<'a> {
                 .ok_or(CausalError::ExecutionMismatch)?;
             pending.0 = pending
                 .0
-                .checked_sub(u64::from(*qty))
+                .checked_sub(*qty)
                 .ok_or(CausalError::ExecutionMismatch)?;
             pending.1 -= i128::from(*price_cents) * i128::from(*qty);
         }
         self.market_volume = self
             .market_volume
-            .checked_add(u64::from(*qty))
+            .checked_add(*qty)
             .ok_or(CausalError::Overflow)?;
         Ok(())
     }
@@ -290,7 +290,7 @@ impl<'a> CausalReportBuilder<'a> {
                 total.checked_add(project(row)).ok_or(CausalError::Overflow)
             })
         };
-        let submitted_qty = sum(|row| u64::from(row.origin.qty))?;
+        let submitted_qty = sum(|row| row.origin.qty)?;
         let filled_qty = sum(|row| row.filled_qty)?;
         let canceled_qty = sum(|row| row.canceled_qty)?;
         let aborted_qty = sum(|row| row.aborted_qty)?;

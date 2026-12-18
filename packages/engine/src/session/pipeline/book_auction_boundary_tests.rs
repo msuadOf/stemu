@@ -15,7 +15,7 @@ use crate::{
     TradingPhase,
 };
 
-fn row(owner: u64, id: u64, side: Side, cents: i64, qty: u32, seq: u64) -> (Order, Envelope) {
+fn row(owner: u64, id: u64, side: Side, cents: i64, qty: u64, seq: u64) -> (Order, Envelope) {
     let config = GameConfig::proposed_defaults();
     let limit = Money::from_cents(cents);
     let order = Order {

@@ -128,7 +128,7 @@ fn bridged_world_converges_with_session_phase_parameters() {
     spec.n_groups = 1;
     spec.accounts_per_group = 2;
     spec.initial_cash = 1_000_000;
-    spec.initial_shares = vec![vec![vec![1_000u32; 2]; 2]];
+    spec.initial_shares = vec![vec![vec![1_000u64; 2]; 2]];
     let mut world = World::spawn(
         spec,
         crate::calendar::TradingCalendar::current_default_calendar()

@@ -111,14 +111,18 @@ pub enum PlanEvent {
     /// 子单真实成交（唯一推进 filled 的事件）。
     ChildOrderFilled {
         order_id: OrderId,
-        qty: u32,
+        #[serde(with = "crate::orderbook::js_safe_u64")]
+        #[ts(type = "number")]
+        qty: u64,
         child_complete: bool,
         trading_day: u64,
     },
     /// 超目标真实成交：如实入账并以 FilledBeyondTarget 终止。
     ChildOrderExcessFilled {
         order_id: OrderId,
-        qty: u32,
+        #[serde(with = "crate::orderbook::js_safe_u64")]
+        #[ts(type = "number")]
+        qty: u64,
         trading_day: u64,
     },
     Revised {
@@ -681,7 +685,7 @@ impl PlanBook {
     pub fn install_execution(
         &mut self,
         plan_id: PlanId,
-        child_qty: u32,
+        child_qty: u64,
         limit_price: crate::Money,
         expires_market_minute: u64,
     ) -> Result<(), PlanError> {
@@ -698,7 +702,7 @@ impl PlanBook {
         code: &StockId,
         side: Side,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
         trading_day: u64,
     ) -> Result<bool, PlanError> {
         let Some(plan_id) = self
@@ -750,7 +754,7 @@ impl PlanBook {
         code: &StockId,
         side: Side,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
         trading_day: u64,
     ) -> Result<bool, PlanError> {
         if let Some(entry) = self.active_entry(account, code) {
@@ -782,7 +786,7 @@ impl PlanBook {
     pub(crate) fn restore_child_remaining_qty(
         &mut self,
         plan_id: PlanId,
-        remaining: Option<u32>,
+        remaining: Option<u64>,
     ) -> Result<(), PlanError> {
         self.require_connected_child_origin(plan_id)?;
         let plan = self.investor_mut(plan_id)?;

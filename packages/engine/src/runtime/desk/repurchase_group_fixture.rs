@@ -49,7 +49,7 @@ impl SourceDesk {
         &mut self,
         request: RepurchaseRequestKey,
         price: i64,
-        qty: u32,
+        qty: u64,
         purse: i64,
     ) {
         self.state
@@ -66,7 +66,7 @@ impl SourceDesk {
             .unwrap();
     }
 
-    pub(crate) fn sell(&mut self, price: i64, qty: u32) {
+    pub(crate) fn sell(&mut self, price: i64, qty: u64) {
         self.state
             .apply_ops(
                 self.state.cur_tick,

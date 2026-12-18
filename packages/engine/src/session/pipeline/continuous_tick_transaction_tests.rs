@@ -350,15 +350,15 @@ fn rejected_replace_cancel_keeps_child_parent_reservation_and_order_identity() {
 }
 
 pub(super) fn live_buy_plan_case(
-    seller_shares: u32,
-    seller_holding: u32,
+    seller_shares: u64,
+    seller_holding: u64,
 ) -> (GameSession, crate::plans::PlanId, StockId) {
     live_buy_plan_case_with_day_ticks(seller_shares, seller_holding, 100)
 }
 
 fn live_buy_plan_case_with_day_ticks(
-    seller_shares: u32,
-    seller_holding: u32,
+    seller_shares: u64,
+    seller_holding: u64,
     ticks_per_day: u64,
 ) -> (GameSession, crate::plans::PlanId, StockId) {
     use crate::plans::quote_policy::{QuoteAction, QuoteDecision, QuoteReason};

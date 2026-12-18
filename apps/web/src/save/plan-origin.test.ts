@@ -32,12 +32,14 @@ test("公司执行腿拒绝非正价格数量和越界余量", () => {
   }
 });
 
-for (const remaining of [null, 4_294_967_296]) {
-  test(`公司执行腿数量超过 u32 时明确拒绝：remaining=${remaining}`, () => {
-    const execution = { child_qty: 4_294_967_296, limit_price: "1234", expires_market_minute: 30, active_child_remaining_qty: remaining };
+test("公司执行腿支持超 u32 数量并在超过 JS 安全整数上限时明确拒绝", () => {
+  const overU32 = { child_qty: 5_000_000_000, limit_price: "1234", expires_market_minute: 30, active_child_remaining_qty: 5_000_000_000 };
+  assert.deepEqual(parsePlanBook({ ...book(), plans: [{ IssuerRepurchase: { ...company, execution: overU32 } }] }).plans, [{ IssuerRepurchase: { ...company, execution: overU32 } }]);
+  for (const remaining of [null, Number.MAX_SAFE_INTEGER + 1]) {
+    const execution = { child_qty: Number.MAX_SAFE_INTEGER + 1, limit_price: "1234", expires_market_minute: 30, active_child_remaining_qty: remaining };
     assert.throws(() => parsePlanBook({ ...book(), plans: [{ IssuerRepurchase: { ...company, execution } }] }));
-  });
-}
+  }
+});
 
 test("WASM 入站保持 tagged plans 数组与大整数 PlanId", () => {
   const fixture = currentSaveFixture();

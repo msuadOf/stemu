@@ -64,7 +64,11 @@ impl PlanId {
 #[derive(Copy, Clone, Eq, PartialEq, Debug, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 pub enum PlanTarget {
     /// 目标股数（正数）。
-    ShareCount(u32),
+    ShareCount(
+        #[serde(with = "crate::orderbook::js_safe_u64")]
+        #[ts(type = "number")]
+        u64,
+    ),
     /// 目标仓位，0..=10000 基点。
     PositionFractionBp(u32),
 }
@@ -155,8 +159,12 @@ pub struct ReviewConditions {
 pub struct ReviewResources {
     pub cash: crate::Money,
     pub frozen_cash: crate::Money,
-    pub held_qty: u32,
-    pub t1_locked: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub held_qty: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub t1_locked: u64,
 }
 
 impl ReviewResources {
@@ -203,7 +211,9 @@ pub struct PlanOpen {
 #[ts(export)]
 pub struct PlanExecutionLeg {
     /// 单次重新报价所允许的最大子单数量。
-    pub(in crate::plans) child_qty: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub(in crate::plans) child_qty: u64,
     /// 子单限价（同向再判断只修订此值，不重置已成交进度）。
     pub(in crate::plans) limit_price: crate::Money,
     /// 本执行腿停止续发子单的绝对市场分钟。
@@ -211,17 +221,19 @@ pub struct PlanExecutionLeg {
     #[ts(type = "number")]
     pub(in crate::plans) expires_market_minute: u64,
     /// 计划本体所引用子单的未成交数量；与订单簿剩余严格一致；无子单时为 `None`。
-    pub(in crate::plans) active_child_remaining_qty: Option<u32>,
+    #[serde(with = "crate::orderbook::js_safe_opt_u64")]
+    #[ts(type = "number | null")]
+    pub(in crate::plans) active_child_remaining_qty: Option<u64>,
 }
 
 impl PlanExecutionLeg {
     /// 仅测试/存档边界用的直接构造器：生产路径一律经 `PlanBook::install_execution`。
     #[cfg(test)]
     pub(crate) fn from_facts_for_tests(
-        child_qty: u32,
+        child_qty: u64,
         limit_price: crate::Money,
         expires_market_minute: u64,
-        active_child_remaining_qty: Option<u32>,
+        active_child_remaining_qty: Option<u64>,
     ) -> Self {
         Self {
             child_qty,
@@ -231,7 +243,7 @@ impl PlanExecutionLeg {
         }
     }
 
-    pub const fn child_qty(&self) -> u32 {
+    pub const fn child_qty(&self) -> u64 {
         self.child_qty
     }
     pub const fn limit_price(&self) -> crate::Money {
@@ -240,7 +252,7 @@ impl PlanExecutionLeg {
     pub const fn expires_market_minute(&self) -> u64 {
         self.expires_market_minute
     }
-    pub const fn active_child_remaining_qty(&self) -> Option<u32> {
+    pub const fn active_child_remaining_qty(&self) -> Option<u64> {
         self.active_child_remaining_qty
     }
 }
@@ -256,7 +268,9 @@ pub struct TradingPlan {
     pub(in crate::plans) direction: Side,
     pub(in crate::plans) target: PlanTarget,
     /// 累计真实成交（按当前方向计；反向修订开新进度，旧腿真实成交留在账户里）。
-    pub(in crate::plans) filled_qty: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub(in crate::plans) filled_qty: u64,
     pub(in crate::plans) opinion: PlanOpinion,
     pub(in crate::plans) confidence_bp: u32,
     pub(in crate::plans) urgency: Urgency,
@@ -301,7 +315,7 @@ impl TradingPlan {
         self.target
     }
 
-    pub fn filled_qty(&self) -> u32 {
+    pub fn filled_qty(&self) -> u64 {
         self.filled_qty
     }
 
@@ -358,7 +372,7 @@ impl TradingPlan {
         self.active_child_order_id
     }
 
-    pub fn active_child_remaining_qty(&self) -> Option<u32> {
+    pub fn active_child_remaining_qty(&self) -> Option<u64> {
         self.execution
             .as_ref()
             .and_then(|leg| leg.active_child_remaining_qty)
@@ -451,7 +465,7 @@ impl TradingPlan {
     }
 
     /// 份额目标下的剩余数量；比例目标或剩余已非正时为 `None`。
-    pub fn remaining_share_qty(&self) -> Option<u32> {
+    pub fn remaining_share_qty(&self) -> Option<u64> {
         match self.target {
             PlanTarget::ShareCount(target_qty) => target_qty.checked_sub(self.filled_qty),
             PlanTarget::PositionFractionBp(_) => None,
@@ -492,7 +506,8 @@ impl<'de> serde::Deserialize<'de> for TradingPlan {
             code: StockId,
             direction: Side,
             target: PlanTarget,
-            filled_qty: u32,
+            #[serde(with = "crate::orderbook::js_safe_u64")]
+            filled_qty: u64,
             opinion: PlanOpinion,
             confidence_bp: u32,
             urgency: Urgency,

@@ -456,8 +456,12 @@ pub struct OpeningOrder {
     pub account: Option<AccountId>,
     pub side: Side,
     pub limit: Money,
-    pub qty: u32,
-    pub filled: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub qty: u64,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub filled: u64,
     pub category: String,
     pub motive: String,
 }
@@ -539,7 +543,9 @@ pub enum Event {
         seq: u64,
         code: StockId,
         price: Money,
-        qty: u32,
+        #[serde(with = "crate::orderbook::js_safe_u64")]
+        #[ts(type = "number")]
+        qty: u64,
         maker: AccountId,
         taker: AccountId,
     },
@@ -658,7 +664,9 @@ pub enum Event {
         account: AccountId,
         code: StockId,
         id: OrderId,
-        remaining_qty: u32,
+        #[serde(with = "crate::orderbook::js_safe_u64")]
+        #[ts(type = "number")]
+        remaining_qty: u64,
     },
     /// 限价委托有未成交余量进入连续竞价订单簿。
     OrderAccepted {
@@ -670,7 +678,9 @@ pub enum Event {
         id: OrderId,
         side: Side,
         price: Money,
-        remaining_qty: u32,
+        #[serde(with = "crate::orderbook::js_safe_u64")]
+        #[ts(type = "number")]
+        remaining_qty: u64,
     },
 }
 
@@ -1106,7 +1116,9 @@ pub struct AuctionOrderSnap {
     pub owner: AccountId,
     pub side: Side,
     pub limit: Money,
-    pub qty: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub qty: u64,
     #[serde(with = "crate::orderbook::js_safe_u64")]
     #[ts(type = "number")]
     pub order_id: u64,
@@ -1441,7 +1453,9 @@ pub struct StockSpec {
     #[ts(type = "string")]
     pub total_shares: u64,
     /// 流通盘股数：新游戏时分配给 NPC。0 表示不分配。
-    pub float_shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub float_shares: u64,
 }
 
 /// 类间流通盘分配方式。
@@ -1493,7 +1507,7 @@ impl FloatAllocation {
     }
 }
 
-fn split_by_weights(float: u32, weights: &[f64]) -> Vec<u32> {
+fn split_by_weights(float: u64, weights: &[f64]) -> Vec<u64> {
     let total = weights.iter().sum::<f64>();
     let last_positive = weights.iter().rposition(|weight| *weight > 0.0);
     let mut remaining = float;
@@ -1506,7 +1520,7 @@ fn split_by_weights(float: u32, weights: &[f64]) -> Vec<u32> {
             } else if Some(index) == last_positive {
                 remaining
             } else {
-                let quantity = ((float as f64 * *weight / total).round() as u32).min(remaining);
+                let quantity = ((float as f64 * *weight / total).round() as u64).min(remaining);
                 remaining -= quantity;
                 quantity
             }
@@ -1514,19 +1528,19 @@ fn split_by_weights(float: u32, weights: &[f64]) -> Vec<u32> {
         .collect()
 }
 
-fn split_equally(float: u32, account_ids: &[AccountId]) -> Vec<(AccountId, u32)> {
+fn split_equally(float: u64, account_ids: &[AccountId]) -> Vec<(AccountId, u64)> {
     if account_ids.is_empty() {
         return Vec::new();
     }
     let account_count = account_ids.len() as u64;
-    let base_quantity = u64::from(float) / account_count;
-    let remainder = u64::from(float) % account_count;
+    let base_quantity = float / account_count;
+    let remainder = float % account_count;
     account_ids
         .iter()
         .enumerate()
         .map(|(index, account_id)| {
             let remainder_share = u64::from((index as u64) < remainder);
-            (*account_id, (base_quantity + remainder_share) as u32)
+            (*account_id, base_quantity + remainder_share)
         })
         .collect()
 }
@@ -2580,20 +2594,20 @@ pub enum RetailOrderDiagnosticEvent {
         code: StockId,
         side: Side,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
     },
     Filled {
         account: AccountId,
         code: StockId,
         side: Side,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
     },
     Canceled {
         account: AccountId,
         code: StockId,
         order_id: OrderId,
-        remaining_qty: u32,
+        remaining_qty: u64,
     },
     /// 已进入真实 order-ID 生命周期、被 stock 层拒绝终止的申报尝试余量；不是受理或成交。
     /// group 预检无 desk ID，只记 Rejected；整拍失败不发布本候选。
@@ -2601,7 +2615,7 @@ pub enum RetailOrderDiagnosticEvent {
         account: AccountId,
         code: StockId,
         order_id: OrderId,
-        remaining_qty: u32,
+        remaining_qty: u64,
     },
     Rejected {
         account: AccountId,
@@ -2615,7 +2629,7 @@ struct OrderFillSettlement {
     account: AccountId,
     side: Side,
     order_id: OrderId,
-    qty: u32,
+    qty: u64,
     #[cfg(feature = "simulation-diagnostics")]
     gross: Money,
 }
@@ -2663,7 +2677,7 @@ fn live_cash_reservation(
     config: &GameConfig,
     side: Side,
     limit: Money,
-    qty: u32,
+    qty: u64,
     filled_value: Money,
 ) -> Result<Money, MoneyError> {
     match side {
@@ -3156,9 +3170,11 @@ impl GameSession {
                 etf_cfg.market_maker_initial_cash,
             );
             if etf_cfg.market_maker_initial_etf_shares > 0 {
-                let mm_init_u32 = u32::try_from(etf_cfg.market_maker_initial_etf_shares)
-                    .map_err(|_| SessionError::InvalidSetup(ValidationFault::bare(1067)))?;
-                mm_acc.grant_position(etf_id, mm_init_u32, etf_initial_price)?;
+                mm_acc.grant_position(
+                    etf_id,
+                    etf_cfg.market_maker_initial_etf_shares,
+                    etf_initial_price,
+                )?;
             }
             sess.accounts_insert_with_history_reads(mm_id, mm_acc);
             sess.state.etf_market_maker = Some(crate::etf::EtfMarketMakerState::new(
@@ -3186,9 +3202,11 @@ impl GameSession {
                 stab_cfg.initial_cash,
             );
             if stab_cfg.initial_shares > 0 {
-                let stab_init_u32 = u32::try_from(stab_cfg.initial_shares)
-                    .map_err(|_| SessionError::InvalidSetup(ValidationFault::bare(1070)))?;
-                stab_acc.grant_position(target_id, stab_init_u32, target_initial_price)?;
+                stab_acc.grant_position(
+                    target_id,
+                    stab_cfg.initial_shares,
+                    target_initial_price,
+                )?;
             }
             sess.accounts_insert_with_history_reads(stab_id, stab_acc);
             sess.state.stabilization_state = Some(crate::etf::StabilizationState::new(
@@ -3748,7 +3766,7 @@ impl GameSession {
                 .id(&spec.code.0)
                 .expect("流通盘分配的股票必须已入目录");
             // 扣除已定向分配给 ETF 做市商和平准基金专户的初始底仓，保证流通盘严格守恒。
-            let reserved_special: u32 = self
+            let reserved_special: u64 = self
                 .state
                 .accounts
                 .values()
@@ -3767,9 +3785,10 @@ impl GameSession {
                 .as_ref()
                 .and_then(|v| v.locked_constituents.get(&spec.code).copied())
                 .unwrap_or(0);
-            let remaining_float = u64::from(spec.float_shares)
-                .saturating_sub(u64::from(reserved_special))
-                .saturating_sub(reserved_custody) as u32;
+            let remaining_float = spec
+                .float_shares
+                .saturating_sub(reserved_special)
+                .saturating_sub(reserved_custody);
             if remaining_float == 0 {
                 continue;
             }
@@ -3802,10 +3821,10 @@ impl GameSession {
     /// → 全局精确守恒。f64 仅用于「比例归一」（股数分配，非金额）；最终量 u32。
     fn split_float(
         &mut self,
-        float: u32,
+        float: u64,
         npc_ids: &[AccountId],
         allocation: &FloatAllocation,
-    ) -> Vec<(AccountId, u32)> {
+    ) -> Vec<(AccountId, u64)> {
         let mut by_kind: [(AccountKind, Vec<AccountId>); 3] = [
             (AccountKind::Retail, Vec::new()),
             (AccountKind::Inst, Vec::new()),
@@ -3850,7 +3869,7 @@ impl GameSession {
             }
         };
 
-        let mut out: Vec<(AccountId, u32)> = Vec::new();
+        let mut out: Vec<(AccountId, u64)> = Vec::new();
         for (index, &kind_index) in nonempty.iter().enumerate() {
             let (kind, ids) = &by_kind[kind_index];
             let kind_float = kind_budgets[index];
@@ -3894,19 +3913,19 @@ impl GameSession {
     /// 把 float 股随机分给 ids（权重随机归一，最后一个拿余量保 Σ==float）。
     ///
     /// f64 仅用于「权重归一」（股数分配，非金额）；最终量 u32。确定性（种子化 RNG）。
-    fn split_random(&mut self, float: u32, ids: &[AccountId]) -> Vec<(AccountId, u32)> {
+    fn split_random(&mut self, float: u64, ids: &[AccountId]) -> Vec<(AccountId, u64)> {
         self.split_random_with_tail(float, ids, 3.0)
     }
 
     fn split_random_with_tail(
         &mut self,
-        float: u32,
+        float: u64,
         ids: &[AccountId],
         tail_exponent: f64,
-    ) -> Vec<(AccountId, u32)> {
+    ) -> Vec<(AccountId, u64)> {
         let n = ids.len();
         if n == 0 || float == 0 {
-            return ids.iter().map(|id| (*id, 0u32)).collect();
+            return ids.iter().map(|id| (*id, 0u64)).collect();
         }
         // Pareto 尾部让大量小持仓与少量大持仓共存；上限避免一个账户吞掉全部流通盘。
         let weights: Vec<f64> = (0..n)
@@ -3918,13 +3937,13 @@ impl GameSession {
             })
             .collect();
         let total_w: f64 = weights.iter().sum();
-        let mut out: Vec<(AccountId, u32)> = Vec::with_capacity(n);
+        let mut out: Vec<(AccountId, u64)> = Vec::with_capacity(n);
         let mut remaining = float;
         for i in 0..n {
             let q = if i == n - 1 {
                 remaining // 最后一个 NPC 拿全部余量 → 精确守恒
             } else {
-                let raw = (float as f64 * weights[i] / total_w).round() as u32;
+                let raw = (float as f64 * weights[i] / total_w).round() as u64;
                 raw.min(remaining)
             };
             out.push((ids[i], q));
@@ -4944,7 +4963,7 @@ impl GameSession {
         account: AccountId,
         code: StockId,
         order_id: OrderId,
-        remaining_qty: u32,
+        remaining_qty: u64,
     ) {
         if self.state.retail_experience.contains_key(&account) {
             self.state
@@ -9474,7 +9493,7 @@ mod committable_state_tests {
 pub struct DeskBookMirror {
     /// 在途单事实（owner/方向/价/余量/desk 序号/累计成交额/累计成交量
     /// ——Sol 五审件 1：真实成交量贯穿，价优下不可由成交额反推）。
-    pub orders: Vec<(AccountId, Side, Money, u32, u64, i64, u32)>,
+    pub orders: Vec<(AccountId, Side, Money, u64, u64, i64, u64)>,
     /// 最新价（desk 广播）。
     pub last_price: Money,
     /// 收盘竞价公开截点（老单 serial<截点公开；连续段=0）。

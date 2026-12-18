@@ -36,7 +36,7 @@ fn bindings() -> Vec<(StockId, crate::calendar::CalendarExchange)> {
         .collect()
 }
 
-fn state(price: i64, qty: u32) -> (GroupState, SourceDesk, RepurchaseRequestKey, i64) {
+fn state(price: i64, qty: u64) -> (GroupState, SourceDesk, RepurchaseRequestKey, i64) {
     let config = Arc::new(
         GameConfig::new(
             0.000_25,
@@ -318,7 +318,7 @@ fn repurchase_x_group_02_real_partial_fill_price_return_and_cancel_apply_resourc
     let batch = desk.flush_company();
     assert_eq!(batch.fills.len(), 1);
     let fill = batch.fills[0];
-    let gross = fill.price * i64::from(fill.qty);
+    let gross = fill.price * i64::try_from(fill.qty).unwrap();
     let charged = gross + fill.commission + fill.transfer_fee;
     let returned: i64 = batch
         .entities
@@ -830,7 +830,7 @@ fn repurchase_x_group_12_multiple_equal_fills_in_one_real_batch_are_not_replay()
     let charged: i64 = batch
         .fills
         .iter()
-        .map(|f| f.price * i64::from(f.qty) + f.commission + f.transfer_fee)
+        .map(|f| f.price * i64::try_from(f.qty).unwrap() + f.commission + f.transfer_fee)
         .sum();
     consume(&mut state, batch);
     assert_eq!(state.accounts[1].shares[3], 200);

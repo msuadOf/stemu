@@ -145,7 +145,7 @@ fn one_receipt_batch_is_normalized_in_a_single_derivation_pass() {
 fn fill_fact_construction_rejects_non_positive_qty_or_gross() {
     let identity = key();
     let valid =
-        |qty_before: u32, qty_after: u32, value_before: i64, value_after: i64| FillFactInput {
+        |qty_before: u64, qty_after: u64, value_before: i64, value_after: i64| FillFactInput {
             index: ReceiptIndex(0),
             key: &identity,
             qty_before,

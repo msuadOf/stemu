@@ -95,7 +95,7 @@ fn seal_settles_before_publish() {
         version.tick, 4,
         "权威推进（Start 防御未触发=Seal 落账干净）"
     );
-    let traded: u32 = world_report_traded_qty(&world);
+    let traded: u64 = world_report_traded_qty(&world);
     let report = world.shutdown().expect("关停");
     let (seller_shares_0, buyer_shares_0) = baseline;
     let finals = &report.group_finals[0].accounts;
@@ -120,7 +120,7 @@ fn seal_settles_before_publish() {
     );
 }
 
-fn world_report_traded_qty(world: &World) -> u32 {
+fn world_report_traded_qty(world: &World) -> u64 {
     world
         .report_log
         .iter()

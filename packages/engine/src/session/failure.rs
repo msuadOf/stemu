@@ -226,7 +226,7 @@ impl GameSession {
     pub(crate) fn runtime_resting_book_for_test(
         &mut self,
         code: &crate::StockId,
-    ) -> Vec<(crate::AccountId, crate::Side, crate::money::Money, u32)> {
+    ) -> Vec<(crate::AccountId, crate::Side, crate::money::Money, u64)> {
         let driver = self
             .runtime_driver
             .as_mut()
@@ -2182,7 +2182,7 @@ impl GameSession {
         &mut self,
         id: &crate::AccountId,
         code: &crate::StockId,
-        qty: u32,
+        qty: u64,
         price_cents: i64,
     ) -> Result<(), String> {
         let moment = crate::experience::ExperienceMoment {
@@ -2198,7 +2198,7 @@ impl GameSession {
         &mut self,
         id: &crate::AccountId,
         code: &crate::StockId,
-        _qty: u32,
+        _qty: u64,
         price_cents: i64,
         moment: crate::experience::ExperienceMoment,
     ) -> Result<(), String> {
@@ -2227,7 +2227,7 @@ impl GameSession {
         id: &crate::AccountId,
         code: &crate::StockId,
         price_cents: i64,
-        before_qty: u32,
+        before_qty: u64,
         cost_before: Option<crate::money::Money>,
         order_id: u64,
     ) -> Result<(), String> {
@@ -2546,7 +2546,7 @@ fn runtime_resting_envelope(
     // live 行须有资源——全零非法）。origin=TickStart（save quiet point
     // 校验的 rebased 形态）。
     let (cash, shares) = if fact.side == crate::orderbook::Side::Buy {
-        (crate::money::Money::from_cents(fact.purse), 0u32)
+        (crate::money::Money::from_cents(fact.purse), 0u64)
     } else {
         (crate::money::Money::ZERO, fact.qty)
     };

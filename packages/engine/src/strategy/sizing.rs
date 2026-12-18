@@ -3,41 +3,40 @@
 use super::*;
 
 /// 按 A 股 100 股申报单位把机构计划单拆成试探/加仓档位。
-pub(crate) fn a_share_tranche(order_size: u32, divisor: u32) -> Option<u32> {
+pub(crate) fn a_share_tranche(order_size: u64, divisor: u32) -> Option<u64> {
     assert!(divisor > 0, "tranche divisor must be positive");
-    const LOT: u32 = 100;
+    const LOT: u64 = 100;
     if order_size < LOT {
         return None;
     }
-    let raw = (order_size / divisor).max(LOT);
+    let raw = (order_size / u64::from(divisor)).max(LOT);
     Some(raw - raw % LOT)
 }
 
 /// 按比例缩放买单规模并向下对齐到申报整手（如吸筹拆小单、拉升脉冲放大）。
 /// 显式不足一手的策略规模返回 None，绝不静默放大。
 pub(crate) fn a_share_scaled_buy_qty(
-    order_size: u32,
+    order_size: u64,
     numerator: u32,
     denominator: u32,
     lot_size: u32,
-) -> Option<u32> {
+) -> Option<u64> {
     assert!(denominator > 0, "buy scale denominator must be positive");
     assert!(lot_size > 0, "lot size must be positive");
-    if order_size < lot_size || numerator == 0 {
+    let lot = u64::from(lot_size);
+    if order_size < lot || numerator == 0 {
         return None;
     }
-    let scaled = (u64::from(order_size).saturating_mul(u64::from(numerator))
-        / u64::from(denominator))
-    .min(u64::from(u32::MAX)) as u32;
-    let lots = (scaled / lot_size).max(1);
-    Some(lots.saturating_mul(lot_size))
+    let scaled = order_size.saturating_mul(u64::from(numerator)) / u64::from(denominator);
+    let lots = (scaled / lot).max(1);
+    Some(lots.saturating_mul(lot))
 }
 
 /// 扣除已生成买单的最坏情况资金预留（成交额 + 真实费用），用于同一 tick 后续垫单或多股决策防透支。
 pub(crate) fn remaining_cash_after_buy(
     cash: Money,
     price: Money,
-    qty: u32,
+    qty: u64,
     config: &crate::config::GameConfig,
 ) -> Money {
     let reserved = crate::config::buy_order_reservation(config, price, qty, Money::ZERO)
@@ -51,8 +50,8 @@ pub(crate) fn remaining_cash_after_buy(
 }
 
 /// 卖出量与会话边界使用同一规则：整手之外，可一次性带走全部可卖零股余量。
-pub(crate) fn a_share_sell_qty(order_size: u32, sellable: u32) -> Option<u32> {
-    const LOT: u32 = 100;
+pub(crate) fn a_share_sell_qty(order_size: u64, sellable: u64) -> Option<u64> {
+    const LOT: u64 = 100;
     let requested = order_size.min(sellable);
     let odd_lot = sellable % LOT;
     let board_lot_candidate = requested - requested % LOT;
@@ -68,11 +67,11 @@ pub(crate) fn a_share_sell_qty(order_size: u32, sellable: u32) -> Option<u32> {
 /// 将策略选择的数量缩到现金能够支付的整手数，包括当前会话的真实买入费用。
 /// 账户层仍负责冻结、同账户请求之间的资金竞争和最终受理。
 pub(crate) fn affordable_buy_qty(
-    desired_qty: u32,
+    desired_qty: u64,
     price: Money,
     cash: Money,
     config: &crate::config::GameConfig,
-) -> Option<u32> {
+) -> Option<u64> {
     use crate::config::{buy_order_reservation, A_SHARE_BOARD_LOT};
     use crate::money::MoneyError;
 
@@ -85,12 +84,13 @@ pub(crate) fn affordable_buy_qty(
             && config.commission_min >= Money::ZERO,
         "buy sizing requires a validated nonnegative commission configuration"
     );
-    let gross_capacity = (cash.cents() / price.cents()).min(i64::from(desired_qty)) as u32;
-    let mut lower_lots = 0;
-    let mut upper_lots = gross_capacity / A_SHARE_BOARD_LOT;
+    let lot = u64::from(A_SHARE_BOARD_LOT);
+    let gross_capacity = ((cash.cents() / price.cents()) as u64).min(desired_qty);
+    let mut lower_lots: u64 = 0;
+    let mut upper_lots: u64 = gross_capacity / lot;
     while lower_lots < upper_lots {
         let candidate_lots = lower_lots + (upper_lots - lower_lots).div_ceil(2);
-        let candidate_qty = candidate_lots * A_SHARE_BOARD_LOT;
+        let candidate_qty = candidate_lots * lot;
         let affordable = match buy_order_reservation(config, price, candidate_qty, Money::ZERO) {
             Ok(required) => required <= cash,
             // 上界已保证成交额不超过现金。非负费用之和超出 Money 范围时，
@@ -104,7 +104,7 @@ pub(crate) fn affordable_buy_qty(
             upper_lots = candidate_lots - 1;
         }
     }
-    (lower_lots > 0).then_some(lower_lots * A_SHARE_BOARD_LOT)
+    (lower_lots > 0).then_some(lower_lots * lot)
 }
 
 #[cfg(test)]

@@ -247,13 +247,13 @@ fn two_npc_requests_and_player_request_share_stock_price_time_rules() {
     // bid_depth/resting_orders_for 断言经 desk 簿事实读面承载。
     if crate::runtime::step_runtime_enabled() {
         let book = session.runtime_resting_book_for_test(&code);
-        let bid_total: u32 = book
+        let bid_total: u64 = book
             .iter()
             .filter(|(_, side, price, _)| *side == Side::Buy && *price == Money::from_cents(900))
             .map(|(_, _, _, qty)| *qty)
             .sum();
         assert_eq!(bid_total, 500);
-        for (owner, expected) in [(first, 200u32), (second, 200), (player, 100)] {
+        for (owner, expected) in [(first, 200u64), (second, 200), (player, 100)] {
             assert_eq!(
                 book.iter()
                     .find(|(account, side, _, _)| *account == owner && *side == Side::Buy)

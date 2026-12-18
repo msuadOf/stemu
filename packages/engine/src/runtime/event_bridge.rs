@@ -137,9 +137,9 @@ use crate::{RejectionReason, Side};
 #[derive(Clone, Debug)]
 pub struct LifecycleEvents {
     /// OrderCanceled 输入。
-    pub cancels: Vec<(Owner, StockIdx, u64, u32)>,
+    pub cancels: Vec<(Owner, StockIdx, u64, u64)>,
     /// OrderAccepted 输入。
-    pub accepts: Vec<(Owner, StockIdx, u64, Side, i64, u32)>,
+    pub accepts: Vec<(Owner, StockIdx, u64, Side, i64, u64)>,
     /// IntentRejected 输入。
     pub rejections: Vec<(Owner, StockIdx, u64, RejectionReason)>,
 }

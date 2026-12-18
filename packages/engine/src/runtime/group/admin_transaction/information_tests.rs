@@ -916,7 +916,7 @@ fn selected_company_source_group_review_cap_reads_facts_after_information_commit
         .unwrap();
     assert_eq!(
         cap(&s),
-        u64::from(u32::MAX),
+        u64::from(u32::MAX) + 701,
         "commit 后真实复审 consumer 读取当前事实"
     );
     assert_eq!(

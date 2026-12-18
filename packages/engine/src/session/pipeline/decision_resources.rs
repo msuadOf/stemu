@@ -65,9 +65,9 @@ impl Eq for DecisionResourceSnapshot {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct DecisionPositionResources {
-    total_qty: u32,
-    sellable_before_reservation: u32,
-    available_sell_qty: u32,
+    total_qty: u64,
+    sellable_before_reservation: u64,
+    available_sell_qty: u64,
     cost_price: Option<Money>,
 }
 
@@ -228,7 +228,7 @@ impl DecisionResourceSnapshot {
             })
     }
 
-    pub fn total_held_qty(&self, account: AccountId, stock: &StockId) -> Result<u32, StepFatal> {
+    pub fn total_held_qty(&self, account: AccountId, stock: &StockId) -> Result<u64, StepFatal> {
         Ok(self.position(account, stock)?.total_qty)
     }
 
@@ -236,7 +236,7 @@ impl DecisionResourceSnapshot {
         &self,
         account: AccountId,
         stock: &StockId,
-    ) -> Result<u32, StepFatal> {
+    ) -> Result<u64, StepFatal> {
         Ok(self.position(account, stock)?.sellable_before_reservation)
     }
 
@@ -244,11 +244,11 @@ impl DecisionResourceSnapshot {
         &self,
         account: AccountId,
         stock: &StockId,
-    ) -> Result<u32, StepFatal> {
+    ) -> Result<u64, StepFatal> {
         Ok(self.position(account, stock)?.available_sell_qty)
     }
 
-    pub fn reserved_sell_qty(&self, account: AccountId, stock: &StockId) -> Result<u32, StepFatal> {
+    pub fn reserved_sell_qty(&self, account: AccountId, stock: &StockId) -> Result<u64, StepFatal> {
         self.sellable_before_reservation(account, stock)?
             .checked_sub(self.available_sell_qty(account, stock)?)
             .ok_or_else(|| invariant("available sell quantity exceeds sellable quantity"))
