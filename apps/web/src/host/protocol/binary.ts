@@ -313,14 +313,15 @@ export function decodeMarketSnap(
 }
 
 /**
- * 解包跨宿主统一 `KIND_TICK_BATCH_ENVELOPE` 二进制帧（Server WS `Message::Binary` 等）：
+ * 解包跨宿主统一 `KIND_TICK_BATCH_ENVELOPE` 二进制帧（Server WS `Message::Binary` / Tauri Channel Raw）：
  * 解析外层 JSON 元数据并将每帧的 `SMG1 v1` 字节切片零拷贝挂载回 `frames[i].timeseries_payload`，
- * 供下游 `parseRemoteMessage` / `parseEngineUpdate` 走同一套严格校验与解码。
+ * 供下游 `parseRemoteMessage` / `parseTauriEventPayload` / `parseEngineUpdate` 走同一套严格校验与解码。
  */
 export function decodeTickBatchEnvelope(
-  bytes: Uint8Array,
+  raw: Uint8Array | ArrayBuffer,
   path = "BinaryTickBatchEnvelope",
 ): unknown {
+  const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
   const reader = new BinaryReader(bytes, BINARY_KIND_TICK_BATCH_ENVELOPE, path);
   const metaLen = reader.readU32(`${path}.meta_len`);
   const metaBytes = reader.readSlice(bytes, metaLen, `${path}.meta_json`);
@@ -357,10 +358,12 @@ function attachBinaryPayloads(
     malformed(path, "二进制信封元数据根必须是对象");
   }
   const root = envelope as Record<string, unknown>;
-  // 兼容 Remote WS (`PublisherFrame.update.TickBatch`) 与直接 `TickBatch` 两种顶层信封形态。
+  // 兼容 Remote WS (`PublisherFrame.update.TickBatch`)、Tauri Channel (`update.TickBatch`) 与直接 `TickBatch` 三种顶层信封形态。
   const updateObj = Object.hasOwn(root, "PublisherFrame")
     ? (root.PublisherFrame as Record<string, unknown> | null | undefined)?.update
-    : root;
+    : Object.hasOwn(root, "update")
+      ? root.update
+      : root;
   if (
     updateObj === null
     || typeof updateObj !== "object"
