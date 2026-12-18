@@ -590,7 +590,7 @@ impl GameSession {
                             (free_etf / vault.basket_unit_shares)
                                 .min(50)
                                 .min(max_burnable)
-                        } else if bid_premium_bp == 0 {
+                        } else if bid_premium_bp == 0 || arb_bid_depth == 0 {
                             let keep = target_inv.max(vault.basket_unit_shares);
                             if free_etf >= keep.saturating_add(vault.basket_unit_shares) {
                                 ((free_etf - keep) / vault.basket_unit_shares)

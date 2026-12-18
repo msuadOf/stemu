@@ -258,23 +258,15 @@ pub fn compute_market_maker_quotes_with_book(
 
     let lot = lot_size.max(1);
     let base_target_qty = (config.quote_order_qty / lot) * lot;
-    let bid_mult: u64 = if ask_discount_bp >= ARB_TRIGGER_BP {
-        u64::from(((ask_discount_bp / ARB_TRIGGER_BP) as u32).clamp(2, ARB_MAX_QUOTE_MULTIPLIER))
-    } else {
-        1
-    };
-    let ask_mult: u64 = if bid_premium_bp >= ARB_TRIGGER_BP {
-        u64::from(((bid_premium_bp / ARB_TRIGGER_BP) as u32).clamp(2, ARB_MAX_QUOTE_MULTIPLIER))
-    } else {
-        1
-    };
+    // 按盘口真实套利深度精准吃单（不人为按溢价倍数放大 500 倍去虚挂跌停封单）：
+    // 盘口有多少真实溢价买单/折价卖单就吃掉多少，至少保持常规单边流动性 `base_target_qty`。
     let bid_target_qty = if ask_discount_bp >= ARB_TRIGGER_BP {
-        base_target_qty.saturating_mul(bid_mult).max(arb_ask_depth)
+        base_target_qty.max(arb_ask_depth)
     } else {
         base_target_qty
     };
     let ask_target_qty = if bid_premium_bp >= ARB_TRIGGER_BP {
-        base_target_qty.saturating_mul(ask_mult).max(arb_bid_depth)
+        base_target_qty.max(arb_bid_depth)
     } else {
         base_target_qty
     };
@@ -1001,9 +993,9 @@ mod tests {
     }
 
     #[test]
-    fn premium_and_discount_amplify_quote_sizes_dynamically() {
+    fn premium_and_discount_match_exact_book_depth_without_artificial_wall_inflation() {
         let cfg = sample_config();
-        // 溢价 +10%（IOPV=4.00，盘口买一=4.40）：卖单量应远大于常规 quote_order_qty=10_000
+        // 溢价 +10% 且盘口真实溢价买单深度为 250_000 股 → 精准覆盖 250_000 股
         let prem_plan = compute_market_maker_quotes_with_book(
             &cfg,
             1_000_000,
@@ -1015,18 +1007,32 @@ mod tests {
             Money::from_cents(440),
             Some(Money::from_cents(440)),
             None,
-            0,
+            250_000,
             0,
             100,
         );
-        assert!(
-            prem_plan.ask.unwrap().1 >= 100_000,
-            "10% 溢价时卖单应显著放量吸收溢价买盘，实际 {:?}",
-            prem_plan.ask
-        );
+        assert_eq!(prem_plan.ask.unwrap().1, 250_000);
         assert_eq!(prem_plan.bid.unwrap().1, 10_000);
 
-        // 折价 -10%（IOPV=4.00，盘口卖一=3.60）：买单量应远大于常规 quote_order_qty=10_000
+        // 极端溢价但盘口仅 500 股买单时，绝不按溢价倍数放大 500 倍虚挂封单，仅挂常规 quote_order_qty=10_000
+        let small_depth_plan = compute_market_maker_quotes_with_book(
+            &cfg,
+            0,
+            Money::from_cents(279),
+            1_000_000,
+            1_000_000,
+            Money::ZERO,
+            Money::from_cents(171_684),
+            Money::from_cents(209_836),
+            Some(Money::from_cents(171_684)),
+            None,
+            500,
+            0,
+            100,
+        );
+        assert_eq!(small_depth_plan.ask.unwrap().1, 10_000);
+
+        // 折价 -10% 且盘口真实折价卖单深度为 180_000 股 → 精准覆盖 180_000 股
         let disc_plan = compute_market_maker_quotes_with_book(
             &cfg,
             1_000_000,
@@ -1039,14 +1045,10 @@ mod tests {
             None,
             Some(Money::from_cents(360)),
             0,
-            0,
+            180_000,
             100,
         );
-        assert!(
-            disc_plan.bid.unwrap().1 >= 100_000,
-            "10% 折价时买单应显著放量承接折价卖盘，实际 {:?}",
-            disc_plan.bid
-        );
+        assert_eq!(disc_plan.bid.unwrap().1, 180_000);
         assert_eq!(disc_plan.ask.unwrap().1, 10_000);
     }
 
