@@ -65,8 +65,9 @@ pub struct HedgeIntent {
     pub qty: u32,
 }
 
-/// 盘口相对 IOPV 的套利触发阈值（基点，30 bp = 0.30%）。
-pub const ARB_TRIGGER_BP: i32 = 30;
+/// 套利触发最小价差阈值（基点）：1 bp 即代表只要盘口存在任意 >= 1 分钱的无风险价差（买一 > IOPV 或卖一 < IOPV），
+/// 做市商即立刻全深度吃光套利空间，不设人为高门槛。
+pub const ARB_TRIGGER_BP: i32 = 1;
 
 /// 极端折溢价套利时，做市商单拍相对常规 `quote_order_qty` 的最大放量倍数。
 pub const ARB_MAX_QUOTE_MULTIPLIER: u32 = 500;
@@ -168,54 +169,36 @@ pub fn compute_market_maker_quotes_with_book(
         }
     }
 
-    // 3. 检测盘口折溢价套利空间并计算动态放量倍数。
-    //    注意：折溢价判定一律以客观 IOPV 为锚（而非被库存偏斜抬高/压低后的 ask_cents/bid_cents），
-    //    当市场出现显著溢价时忽略向上偏斜、直接按 IOPV + half_spread 主动砸穿溢价买盘回归净值；
-    //    当市场出现显著折价时忽略向下偏斜、直接按 IOPV - half_spread 主动吃掉折价卖盘回归净值。
+    // 3. 第一性原理无风险套利：只要盘口存在任意有利可图的价差（买一 > IOPV 或卖一 < IOPV），
+    //    做市商不持方向性敞口，立刻在 IOPV ± 1 分处全深度吃光所有套利盘，并通过一二级市场申赎锁利回归净值。
     let bid_premium_bp: i32 = etf_best_bid
-        .filter(|b| b.cents() > 0)
+        .filter(|b| b.cents() > iopv.cents())
         .map(|b| {
             let diff = i128::from(b.cents()) - iopv_cents;
-            if diff > 0 {
-                ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
-            } else {
-                0
-            }
+            ((diff * 10_000) / iopv_cents).clamp(1, i128::from(i32::MAX)) as i32
         })
         .unwrap_or(0);
     let ask_discount_bp: i32 = etf_best_ask
-        .filter(|a| a.cents() > 0)
+        .filter(|a| a.cents() > 0 && a.cents() < iopv.cents())
         .map(|a| {
             let diff = iopv_cents - i128::from(a.cents());
-            if diff > 0 {
-                ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
-            } else {
-                0
-            }
+            ((diff * 10_000) / iopv_cents).clamp(1, i128::from(i32::MAX)) as i32
         })
         .unwrap_or(0);
 
     if bid_premium_bp >= ARB_TRIGGER_BP {
-        let iopv_ask = ((iopv_cents * (i128::from(ETF_WEIGHT_TOTAL_BP) + spread_bp)
-            + i128::from(ETF_WEIGHT_TOTAL_BP)
-            - 1)
-            / i128::from(ETF_WEIGHT_TOTAL_BP))
-        .clamp(i128::from(low), i128::from(high)) as i64;
-        if iopv_ask < ask_cents {
-            ask_cents = iopv_ask;
-            if bid_cents >= ask_cents && ask_cents > low {
-                bid_cents = (ask_cents - 1).max(low);
-            }
+        // 盘口买一高于 IOPV：立刻在 IOPV + 1 分（不超过涨停）挂足额卖单吃光所有溢价买盘
+        let iopv_ask = (iopv.cents().saturating_add(1)).clamp(low, high);
+        ask_cents = iopv_ask;
+        if bid_cents >= ask_cents && ask_cents > low {
+            bid_cents = (ask_cents - 1).max(low);
         }
     } else if ask_discount_bp >= ARB_TRIGGER_BP {
-        let iopv_bid = ((iopv_cents * (i128::from(ETF_WEIGHT_TOTAL_BP) - spread_bp))
-            / i128::from(ETF_WEIGHT_TOTAL_BP))
-        .clamp(i128::from(low), i128::from(high)) as i64;
-        if iopv_bid > bid_cents {
-            bid_cents = iopv_bid;
-            if ask_cents <= bid_cents && bid_cents < high {
-                ask_cents = (bid_cents + 1).min(high);
-            }
+        // 盘口卖一低于 IOPV：立刻在 IOPV - 1 分（不低于跌停）挂足额买单吃光所有折价卖盘
+        let iopv_bid = (iopv.cents().saturating_sub(1)).clamp(low, high);
+        bid_cents = iopv_bid;
+        if ask_cents <= bid_cents && bid_cents < high {
+            ask_cents = (bid_cents + 1).min(high);
         }
     }
 
@@ -447,25 +430,17 @@ pub fn compute_pcf_arbitrage_intents(
 
     let iopv_cents = i128::from(etf_iopv.cents().max(1));
     let bid_premium_bp: i32 = etf_best_bid
-        .filter(|b| b.cents() > 0)
+        .filter(|b| b.cents() > etf_iopv.cents())
         .map(|b| {
             let diff = i128::from(b.cents()) - iopv_cents;
-            if diff > 0 {
-                ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
-            } else {
-                0
-            }
+            ((diff * 10_000) / iopv_cents).clamp(1, i128::from(i32::MAX)) as i32
         })
         .unwrap_or(0);
     let ask_discount_bp: i32 = etf_best_ask
-        .filter(|a| a.cents() > 0)
+        .filter(|a| a.cents() > 0 && a.cents() < etf_iopv.cents())
         .map(|a| {
             let diff = iopv_cents - i128::from(a.cents());
-            if diff > 0 {
-                ((diff * 10_000) / iopv_cents).min(i128::from(i32::MAX)) as i32
-            } else {
-                0
-            }
+            ((diff * 10_000) / iopv_cents).clamp(1, i128::from(i32::MAX)) as i32
         })
         .unwrap_or(0);
 
@@ -725,6 +700,30 @@ mod tests {
         assert_eq!(intents[0].code, StockCode("002156".to_string()));
         assert_eq!(intents[0].side, Side::Buy);
         assert_eq!(intents[0].qty, 5_000);
+    }
+
+    #[test]
+    fn any_one_cent_premium_or_discount_triggers_immediate_full_depth_arbitrage() {
+        let cfg = sample_config();
+        // 哪怕只有 1 分钱溢价（iopv=500, best_bid=501, 仅 20bp < 旧30bp门槛），有利可图就立刻吃光买盘深度
+        let plan = compute_market_maker_quotes_with_book(
+            &cfg,
+            200_000,
+            Money::from_cents(500),
+            100_000,
+            100_000,
+            Money::from_cents(100_000_000),
+            Money::from_cents(450),
+            Money::from_cents(550),
+            Some(Money::from_cents(501)),
+            Some(Money::from_cents(502)),
+            80_000,
+            0,
+            100,
+        );
+        let (ask_px, ask_qty) = plan.ask.expect("1 分钱溢价也必须立刻挂卖单吃光");
+        assert_eq!(ask_px, Money::from_cents(501));
+        assert!(ask_qty >= 80_000, "卖单量应覆盖全部 80000 股溢价买盘深度");
     }
 
     #[test]
