@@ -48,11 +48,13 @@ fn one_stock_view(last: i64) -> MarketView {
             last_price: Money::from_cents(last),
             max_buy_price: Money::from_cents(last * 11 / 10),
             daily_upper_limit: Money::from_cents(last * 11 / 10),
+            daily_lower_limit: Money::ZERO,
             min_sell_price: Money::from_cents(last * 9 / 10),
             recent_prices: vec![Money::from_cents(last)],
             recent_market_minute_prices: vec![],
             relative_volume: 1.0,
             order_book_imbalance: 0.0,
+            limit_seal_ratio: 0.0,
         },
     );
     MarketView {
@@ -242,11 +244,13 @@ fn retail_random_sell_selects_an_actually_sellable_holding() {
             last_price: Money::from_cents(1_000),
             max_buy_price: Money::from_cents(1_100),
             daily_upper_limit: Money::from_cents(1_100),
+            daily_lower_limit: Money::ZERO,
             min_sell_price: Money::from_cents(900),
             recent_prices: vec![Money::from_cents(1_000)],
             recent_market_minute_prices: vec![],
             relative_volume: 1.0,
             order_book_imbalance: 0.0,
+            limit_seal_ratio: 0.0,
         },
     );
     let market = MarketView {
@@ -304,6 +308,7 @@ fn zi_noise_chase_trend_buys_on_uptrend() {
                 last_price: Money::from_cents(1050),
                 max_buy_price: Money::from_cents(1_155),
                 daily_upper_limit: Money::from_cents(1_155),
+                daily_lower_limit: Money::ZERO,
                 min_sell_price: Money::from_cents(945),
                 recent_prices: vec![
                     Money::from_cents(1000),
@@ -317,6 +322,7 @@ fn zi_noise_chase_trend_buys_on_uptrend() {
                 ], // 完整交易分钟的上升
                 relative_volume: 1.0,
                 order_book_imbalance: 0.0,
+                limit_seal_ratio: 0.0,
             },
         );
         MarketView {
@@ -745,11 +751,13 @@ fn value_strategy_can_add_to_a_concentrated_position_with_available_cash() {
             last_price: Money::from_cents(1_000),
             max_buy_price: Money::from_cents(1_100),
             daily_upper_limit: Money::from_cents(1_100),
+            daily_lower_limit: Money::ZERO,
             min_sell_price: Money::from_cents(900),
             recent_prices: vec![Money::from_cents(1_000)],
             recent_market_minute_prices: vec![],
             relative_volume: 1.0,
             order_book_imbalance: 0.0,
+            limit_seal_ratio: 0.0,
         },
     );
     let mut positions = BTreeMap::new();
@@ -1300,11 +1308,13 @@ fn stock_with_history(_code: &str, hist: Vec<i64>) -> MarketView {
             last_price: Money::from_cents(last),
             max_buy_price: Money::from_cents(last * 11 / 10),
             daily_upper_limit: Money::from_cents(last * 11 / 10),
+            daily_lower_limit: Money::ZERO,
             min_sell_price: Money::from_cents(last * 9 / 10),
             recent_prices: hist.iter().copied().map(Money::from_cents).collect(),
             recent_market_minute_prices: hist.into_iter().map(Money::from_cents).collect(),
             relative_volume: 1.0,
             order_book_imbalance: 0.0,
+            limit_seal_ratio: 0.0,
         },
     );
     MarketView {
@@ -2194,11 +2204,13 @@ fn reexport_from_crate_root() {
         last_price: Money::from_cents(0),
         max_buy_price: Money::from_cents(0),
         daily_upper_limit: Money::from_cents(0),
+        daily_lower_limit: Money::ZERO,
         min_sell_price: Money::from_cents(0),
         recent_prices: vec![],
         recent_market_minute_prices: vec![],
         relative_volume: 1.0,
         order_book_imbalance: 0.0,
+        limit_seal_ratio: 0.0,
     };
     let _pv = PositionView {
         qty: 0,
@@ -2411,11 +2423,13 @@ fn retail_covers_all_stocks_not_just_first() {
                 last_price: Money::from_cents(1000),
                 max_buy_price: Money::from_cents(1_100),
                 daily_upper_limit: Money::from_cents(1_100),
+                daily_lower_limit: Money::ZERO,
                 min_sell_price: Money::from_cents(900),
                 recent_prices: vec![Money::from_cents(1000)],
                 recent_market_minute_prices: vec![],
                 relative_volume: 1.0,
                 order_book_imbalance: 0.0,
+                limit_seal_ratio: 0.0,
             },
         );
     }

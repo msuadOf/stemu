@@ -103,6 +103,24 @@ pub(super) fn decide_hot(
                 }
             }
         } else if change < -strategy.trend_threshold {
+            // 重仓深套游资的微观“流动性自救”动机：跌停或买盘枯竭导致无法直接出货时，
+            // 若自身仍有足够现金且封单未极端不可撬动，主动撬板拉升恢复盘口流动性，
+            // 借跟风接力创造后续出货空间。
+            if let Some(rescue_intent) =
+                try_trapped_hot_self_rescue(*code, sv, own, order_size, available_cash, config)
+            {
+                if let Intent::PlaceLimit {
+                    price: LimitPrice::Fixed(rescue_price),
+                    qty,
+                    ..
+                } = rescue_intent
+                {
+                    available_cash =
+                        remaining_cash_after_buy(available_cash, rescue_price, qty, config);
+                }
+                out.push(rescue_intent);
+                continue;
+            }
             let sellable = own
                 .positions
                 .get(code)
@@ -199,6 +217,25 @@ pub(super) fn decide_hot_reversal(
         }
         let change = (last - first) / first;
         if change < -strategy.trend_threshold && sv.order_book_imbalance < 0.50 {
+            // 跌停封死且封单较厚时：非重仓深套者出于接飞刀恐惧不盲目接盘；
+            // 重仓深套者则可能出于流动性自救动机尝试撬板。
+            if sv.is_sealed_lower_limit() && sv.effective_limit_seal_ratio() >= 0.30 {
+                if let Some(rescue_intent) =
+                    try_trapped_hot_self_rescue(*code, sv, own, order_size, available_cash, config)
+                {
+                    if let Intent::PlaceLimit {
+                        price: LimitPrice::Fixed(rescue_price),
+                        qty,
+                        ..
+                    } = rescue_intent
+                    {
+                        available_cash =
+                            remaining_cash_after_buy(available_cash, rescue_price, qty, config);
+                    }
+                    out.push(rescue_intent);
+                }
+                continue;
+            }
             let price = sv.best_bid.unwrap_or(sv.last_price).min(sv.max_buy_price);
             if let Some(qty) = a_share_scaled_buy_qty(order_size, 1, 3, config.lot_size)
                 .and_then(|tranche| affordable_buy_qty(tranche, price, available_cash, config))
@@ -212,6 +249,19 @@ pub(super) fn decide_hot_reversal(
                 available_cash = remaining_cash_after_buy(available_cash, price, qty, config);
             }
         } else if change > strategy.trend_threshold {
+            // 涨停厚封单且持仓浮盈尚未丰厚时，反转游资同样怕卖飞而惜售；
+            // 封单变薄或浮盈丰厚（如连板）后恢复分批派发。
+            if sv.is_sealed_upper_limit() && sv.effective_limit_seal_ratio() >= 0.30 {
+                let profit = own
+                    .positions
+                    .get(code)
+                    .and_then(|p| p.cost_price)
+                    .filter(|c| c.cents() > 0)
+                    .map(|c| (sv.last_price.cents() - c.cents()) as f64 / c.cents() as f64);
+                if profit.is_none_or(|p| p < 0.18) {
+                    continue;
+                }
+            }
             let sellable = own
                 .positions
                 .get(code)
@@ -233,6 +283,49 @@ pub(super) fn decide_hot_reversal(
         }
     }
     out
+}
+
+/// 被套重仓游资的微观“流动性自救”动机（撬板自救）。
+///
+/// 触发条件全来自个体账户与公开盘口：
+/// 1. 本人重仓（持仓 >= 2 倍单笔规模且 >= 5 手）；
+/// 2. 本人深套（成本浮亏 <= -7%）；
+/// 3. 盘口处于跌停封板或买盘枯竭且卖压极端失衡，无法温和出货；
+/// 4. 封单尚在可撬动范围内（`limit_seal_ratio <= 0.75`）且本人仍有足够现金发起拉升脉冲。
+fn try_trapped_hot_self_rescue(
+    code: StockId,
+    sv: &StockView,
+    own: &SelfView,
+    order_size: u64,
+    available_cash: Money,
+    config: &GameConfig,
+) -> Option<Intent> {
+    let lot = u64::from(config.lot_size);
+    let pos = own.positions.get(&code)?;
+    let heavy_threshold = order_size.saturating_mul(2).max(lot.saturating_mul(5));
+    if pos.qty < heavy_threshold {
+        return None;
+    }
+    let cost = pos.cost_price.filter(|c| c.cents() > 0)?;
+    let unrealized = (sv.last_price.cents() - cost.cents()) as f64 / cost.cents() as f64;
+    if unrealized > -0.07 {
+        return None;
+    }
+    let illiquid_down = sv.is_sealed_lower_limit()
+        || (sv.best_bid.is_none() && sv.order_book_imbalance < -0.50);
+    if !illiquid_down || sv.effective_limit_seal_ratio() > 0.75 {
+        return None;
+    }
+    let ask = sv.best_ask?;
+    let rescue_price = Money::from_cents(ask.cents().saturating_add(1)).min(sv.max_buy_price);
+    let desired = a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size).unwrap_or(order_size);
+    let qty = affordable_buy_qty(desired, rescue_price, available_cash, config)?;
+    Some(Intent::PlaceLimit {
+        code,
+        side: Side::Buy,
+        price: LimitPrice::Fixed(rescue_price),
+        qty,
+    })
 }
 
 #[cfg(test)]
@@ -257,6 +350,7 @@ mod tests {
                     last_price: Money::from_cents(last),
                     max_buy_price: Money::from_cents(last * 11 / 10),
                     daily_upper_limit: Money::from_cents(last * 11 / 10),
+                    daily_lower_limit: crate::Money::ZERO,
                     min_sell_price: Money::from_cents(last * 9 / 10),
                     recent_prices: prices.iter().copied().map(Money::from_cents).collect(),
                     recent_market_minute_prices: prices
@@ -266,6 +360,7 @@ mod tests {
                         .collect(),
                     relative_volume,
                     order_book_imbalance,
+                    limit_seal_ratio: 0.0,
                 },
             )]
             .into(),
@@ -480,6 +575,88 @@ mod tests {
                 }] if price.cents() == 1051
             ),
             "反转高位派发应拆成小单（600/3=200 股）挂卖一温和出货：{intents:?}"
+        );
+    }
+
+    #[test]
+    fn trapped_hot_money_attempts_liquidity_self_rescue_on_lower_limit_seal() {
+        let mut strategy = StrategyData::hot(3, 0.02, 400);
+        strategy.volume_confirmation = 0.60;
+        let mut market = market_with_stock(&[1000, 950, 900], None, Some(900), 1.0, -1.0);
+        let sv = market.stocks.get_mut(&StockId(0)).unwrap();
+        sv.daily_lower_limit = Money::from_cents(900);
+        sv.min_sell_price = Money::from_cents(900);
+        sv.limit_seal_ratio = 0.40;
+        let config = GameConfig::proposed_defaults();
+
+        // 重仓深套且有足够现金的游资：触发流动性自救撬板买单。
+        let trapped_own = SelfView {
+            cash: Money::from_cents(5_000_000),
+            positions: [(
+                StockId(0),
+                PositionView {
+                    qty: 2_000,
+                    sellable_qty: 2_000,
+                    cost_price: Some(Money::from_cents(1100)),
+                },
+            )]
+            .into(),
+        };
+        let rescue = decide_hot(&strategy, &market, &trapped_own, &config);
+        assert!(
+            matches!(
+                rescue.as_slice(),
+                [Intent::PlaceLimit { side: Side::Buy, price: LimitPrice::Fixed(p), qty, .. }, ..]
+                if p.cents() >= 900 && *qty >= 400
+            ),
+            "重仓深套游资在跌停缺乏流动性时应主动撬板自救：{rescue:?}"
+        );
+
+        // 空仓游资在厚跌停封单下不应盲目接飞刀。
+        market.stocks.get_mut(&StockId(0)).unwrap().limit_seal_ratio = 0.85;
+        let flat_own = SelfView {
+            cash: Money::from_cents(5_000_000),
+            positions: BTreeMap::new(),
+        };
+        assert!(
+            decide_hot_reversal(&strategy, &market, &flat_own, &config).is_empty(),
+            "空仓反转型游资面对厚跌停封单应触发接飞刀恐惧而不盲目接盘"
+        );
+    }
+
+    #[test]
+    fn hot_reversal_respects_sell_fly_fear_on_thick_upper_limit_seal() {
+        let mut strategy = StrategyData::hot(3, 0.02, 600);
+        strategy.volume_confirmation = 0.60;
+        let mut market = market_with_stock(&[1000, 1050, 1100], Some(1100), None, 1.4, 1.0);
+        let sv = market.stocks.get_mut(&StockId(0)).unwrap();
+        sv.daily_upper_limit = Money::from_cents(1100);
+        sv.max_buy_price = Money::from_cents(1100);
+        sv.limit_seal_ratio = 0.85;
+        let config = GameConfig::proposed_defaults();
+
+        let modest_profit = SelfView {
+            cash: Money::from_cents(5_000_000),
+            positions: [(
+                StockId(0),
+                PositionView {
+                    qty: 1_000,
+                    sellable_qty: 1_000,
+                    cost_price: Some(Money::from_cents(1000)),
+                },
+            )]
+            .into(),
+        };
+        assert!(
+            decide_hot_reversal(&strategy, &market, &modest_profit, &config).is_empty(),
+            "涨停厚封单且浮盈尚浅时游资应惜售不砸板"
+        );
+
+        // 封单变薄或浮盈丰厚时恢复派发。
+        market.stocks.get_mut(&StockId(0)).unwrap().limit_seal_ratio = 0.10;
+        assert!(
+            !decide_hot_reversal(&strategy, &market, &modest_profit, &config).is_empty(),
+            "涨停封单变薄时应恢复派发"
         );
     }
 }

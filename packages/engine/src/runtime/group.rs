@@ -6166,9 +6166,49 @@ impl GroupState {
             let min_p = view.min_sell_price.max(1);
             let max_buy_p = view.max_buy_price.max(min_p);
             let max_sell_p = view.daily_upper_limit.max(min_p);
+            let sealed_up = view.best_ask.is_none()
+                && view.daily_upper_limit > 0
+                && view.best_bid == Some(view.daily_upper_limit);
+            let sealed_down = view.best_bid.is_none()
+                && view.daily_lower_limit > 0
+                && view.best_ask == Some(view.daily_lower_limit);
+            let seal_ratio = if sealed_up || sealed_down {
+                let sample_count = view.daily_bars.len().min(20);
+                let avg_daily_vol = if sample_count == 0 {
+                    view.volume_today as f64
+                } else {
+                    let hist_avg = view
+                        .daily_bars
+                        .iter()
+                        .rev()
+                        .take(sample_count)
+                        .map(|bar| bar.4 as f64)
+                        .sum::<f64>()
+                        / sample_count as f64;
+                    hist_avg.max(view.volume_today as f64)
+                };
+                crate::strategy::compute_limit_seal_ratio(
+                    view.best_bid.map(crate::Money::from_cents),
+                    view.best_ask.map(crate::Money::from_cents),
+                    view.depth_bids.first().map_or(0, |(_, q)| *q),
+                    view.depth_asks.first().map_or(0, |(_, q)| *q),
+                    crate::Money::from_cents(view.daily_upper_limit),
+                    crate::Money::from_cents(view.daily_lower_limit),
+                    avg_daily_vol,
+                )
+            } else {
+                0.0
+            };
 
-            // 1. 高抛做 T（急涨或高于日内锚）：主动卖 + 贴卖一弹性卖单
+            // 1. 高抛做 T（急涨或高于日内锚）：主动卖 + 贴卖一弹性卖单；
+            //    涨停厚封单时同样受卖飞恐惧制约，不再每拍大额砸向涨停封单。
             if sellable >= lot && (dev_bp >= 40 || vel_bp >= 35) {
+                if sealed_up
+                    && seal_ratio >= 0.15
+                    && qrng.next_f64() < (0.92 * seal_ratio.sqrt()).clamp(0.0, 0.96)
+                {
+                    continue;
+                }
                 let intensity = ((dev_bp.max(vel_bp * 2) - 35) as f64 / 350.0).clamp(0.15, 1.0);
                 let raw_qty = ((sellable as f64) * (0.002 + 0.008 * intensity)) as u64;
                 let qty = ((raw_qty.clamp(lot, 40_000).min(sellable)) / lot) * lot;
@@ -6180,6 +6220,8 @@ impl GroupState {
                         view.best_bid
                             .unwrap_or(view.last_price)
                             .clamp(min_p, max_sell_p)
+                    } else if sealed_up {
+                        continue;
                     } else {
                         let offset = (qrng.next_f64() * 4.0).floor() as i64;
                         view.best_ask
@@ -6197,7 +6239,14 @@ impl GroupState {
                     });
                 }
             } else if remaining_cash > 0 && (dev_bp <= -40 || vel_bp <= -35) {
-                // 2. 低吸做 T（急跌或低于日内锚）：主动承接 + 贴买一弹性买垫
+                // 2. 低吸做 T（急跌或低于日内锚）：主动承接 + 贴买一弹性买垫；
+                //    跌停厚封单时受接飞刀恐惧制约，避免 T+1 锁仓接盘导致跌停爆量。
+                if sealed_down
+                    && seal_ratio >= 0.15
+                    && qrng.next_f64() < (0.92 * seal_ratio.sqrt()).clamp(0.0, 0.96)
+                {
+                    continue;
+                }
                 let intensity =
                     (((-dev_bp).max((-vel_bp) * 2) - 35) as f64 / 350.0).clamp(0.15, 1.0);
                 let active_buy = (vel_bp <= -35 || dev_bp <= -120)
@@ -6207,6 +6256,8 @@ impl GroupState {
                     view.best_ask
                         .unwrap_or(view.last_price)
                         .clamp(min_p, max_buy_p)
+                } else if sealed_down {
+                    continue;
                 } else {
                     let offset = (qrng.next_f64() * 4.0).floor() as i64;
                     view.best_bid
@@ -6232,7 +6283,7 @@ impl GroupState {
                         qty,
                     });
                 }
-            } else if qrng.next_f64() < 0.35 {
+            } else if !sealed_up && !sealed_down && qrng.next_f64() < 0.35 {
                 // 3. 窄幅震荡期：双边近端温和挂单，自然形成厚五档流动性
                 let small_qty = (((held as f64 * 0.0015) as u64).clamp(lot, 10_000) / lot) * lot;
                 if sellable >= small_qty && small_qty >= lot {
@@ -8552,11 +8603,13 @@ mod sol_recheck3_tests {
                 last_price: Money::from_cents(1_000),
                 max_buy_price: Money::from_cents(1_100),
                 daily_upper_limit: Money::from_cents(1_100),
+                daily_lower_limit: Money::ZERO,
                 min_sell_price: Money::from_cents(900),
                 recent_prices: Vec::new(),
                 recent_market_minute_prices: Vec::new(),
                 relative_volume: 1.0,
                 order_book_imbalance: 0.0,
+                limit_seal_ratio: 0.0,
             },
         );
         let revision = crate::plans::PlanRevision {
@@ -10556,11 +10609,13 @@ mod pending_sell_risk_tests {
                         last_price,
                         max_buy_price: last_price,
                         daily_upper_limit: last_price,
+                        daily_lower_limit: crate::money::Money::ZERO,
                         min_sell_price: last_price,
                         recent_prices: Vec::new(),
                         recent_market_minute_prices: Vec::new(),
                         relative_volume: 1.0,
                         order_book_imbalance: 0.0,
+                        limit_seal_ratio: 0.0,
                     },
                 )
             })

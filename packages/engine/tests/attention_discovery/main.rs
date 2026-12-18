@@ -32,6 +32,7 @@ fn view(last_cents: i64, minute_closes: &[i64], relative_volume: f64) -> StockVi
         last_price: Money::from_cents(last_cents),
         max_buy_price: Money::from_cents(last_cents * 11 / 10),
         daily_upper_limit: Money::from_cents(last_cents * 11 / 10),
+        daily_lower_limit: Money::ZERO,
         min_sell_price: Money::from_cents(last_cents * 9 / 10),
         recent_prices: vec![Money::from_cents(last_cents)],
         recent_market_minute_prices: minute_closes
@@ -40,6 +41,7 @@ fn view(last_cents: i64, minute_closes: &[i64], relative_volume: f64) -> StockVi
             .collect(),
         relative_volume,
         order_book_imbalance: 0.0,
+        limit_seal_ratio: 0.0,
     }
 }
 

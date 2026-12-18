@@ -49,6 +49,16 @@ pub(super) fn decide_retail(
         let context = RetailDecisionContext::from_selected_stock(strategy, code, sv, own);
         match context.classify_chase(strategy) {
             RetailSignal::TakeProfit | RetailSignal::StopLoss => {
+                // 涨停厚封单且浮盈尚未极端时触发卖飞恐惧惜售。
+                if sv.is_sealed_upper_limit() && sv.effective_limit_seal_ratio() >= 0.15 {
+                    let seal = sv.effective_limit_seal_ratio();
+                    let extreme_profit = context
+                        .cost_return
+                        .is_some_and(|ret| ret >= (strategy.take_profit_threshold * 2.5).max(0.22));
+                    if !extreme_profit && rng.next_f64() < (0.88 * seal.sqrt()).clamp(0.0, 0.95) {
+                        return Vec::new();
+                    }
+                }
                 if let Some(qty) = a_share_sell_qty(order_size_mean, context.sellable_qty()) {
                     return vec![Intent::PlaceLimit {
                         code: context.code,
@@ -61,6 +71,14 @@ pub(super) fn decide_retail(
                 return Vec::new();
             }
             RetailSignal::ChaseBuy | RetailSignal::DipBuy => {
+                // 跌停厚封单时触发接飞刀恐惧，场外买盘显著衰减。
+                if sv.is_sealed_lower_limit()
+                    && sv.effective_limit_seal_ratio() >= 0.15
+                    && rng.next_f64()
+                        < (0.88 * sv.effective_limit_seal_ratio().sqrt()).clamp(0.0, 0.95)
+                {
+                    return Vec::new();
+                }
                 let Some(qty) = affordable_buy_qty(
                     order_size_mean,
                     context.stock_view.daily_upper_limit,
@@ -111,6 +129,20 @@ pub(super) fn decide_retail(
         Side::Buy => LimitPrice::Highest,
         Side::Sell => LimitPrice::Lowest,
     };
+    if side == Side::Sell
+        && sv.is_sealed_upper_limit()
+        && sv.effective_limit_seal_ratio() >= 0.15
+        && rng.next_f64() < (0.88 * sv.effective_limit_seal_ratio().sqrt()).clamp(0.0, 0.95)
+    {
+        return Vec::new();
+    }
+    if side == Side::Buy
+        && sv.is_sealed_lower_limit()
+        && sv.effective_limit_seal_ratio() >= 0.15
+        && rng.next_f64() < (0.88 * sv.effective_limit_seal_ratio().sqrt()).clamp(0.0, 0.95)
+    {
+        return Vec::new();
+    }
     let qty = match side {
         Side::Buy => affordable_buy_qty(order_size_mean, sv.daily_upper_limit, own.cash, config),
         Side::Sell => own
@@ -253,11 +285,13 @@ mod decision_context_tests {
             last_price: Money::from_cents(last),
             max_buy_price: Money::from_cents(1100),
             daily_upper_limit: Money::from_cents(1100),
+            daily_lower_limit: crate::Money::ZERO,
             min_sell_price: Money::from_cents(900),
             recent_prices: vec![Money::from_cents(1000), Money::from_cents(900)],
             recent_market_minute_prices: history.iter().copied().map(Money::from_cents).collect(),
             relative_volume: 1.0,
             order_book_imbalance: imbalance,
+            limit_seal_ratio: 0.0,
         }
     }
 

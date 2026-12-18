@@ -69,11 +69,13 @@ fn market_and_observations() -> (MarketView, BehaviorMarketObservation) {
             last_price: price(1_000),
             max_buy_price: price(1_100),
             daily_upper_limit: price(1_100),
+            daily_lower_limit: Money::ZERO,
             min_sell_price: price(900),
             recent_prices: vec![price(1_000); 20],
             recent_market_minute_prices: vec![],
             relative_volume: 1.0,
             order_book_imbalance: 0.0,
+            limit_seal_ratio: 0.0,
         },
     )]);
     (

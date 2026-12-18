@@ -377,11 +377,13 @@ mod position_context_tests {
                     last_price: Money::from_cents(100),
                     max_buy_price: Money::from_cents(110),
                     daily_upper_limit: Money::from_cents(110),
+                    daily_lower_limit: crate::Money::ZERO,
                     min_sell_price: Money::from_cents(90),
                     recent_prices: vec![],
                     recent_market_minute_prices: vec![],
                     relative_volume: 1.0,
                     order_book_imbalance: 0.0,
+                    limit_seal_ratio: 0.0,
                 },
             )]
             .into(),

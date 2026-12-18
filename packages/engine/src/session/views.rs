@@ -143,6 +143,40 @@ pub(in crate::session) fn build_market_view_on(view: &SessionReadView) -> Market
             } else {
                 (bid_volume as f64 - ask_volume as f64) / depth_total as f64
             };
+            let market_ref = m.or_else(|| view.markets.get(code));
+            let daily_upper_limit = market_ref.map_or_else(
+                || bound_fallback(mirror_last),
+                |mm| {
+                    mm.up_stop().unwrap_or_else(|error| {
+                        panic!(
+                            "daily upper limit observation failed for {}: {error}",
+                            code.0
+                        )
+                    })
+                },
+            );
+            let daily_lower_limit = market_ref.map_or_else(
+                || bound_fallback_floor(mirror_last),
+                |mm| {
+                    mm.down_stop().unwrap_or_else(|error| {
+                        panic!(
+                            "daily lower limit observation failed for {}: {error}",
+                            code.0
+                        )
+                    })
+                },
+            );
+            let bid_top_qty = public.bids.first().map_or(0, |(_, quantity)| *quantity);
+            let ask_top_qty = public.asks.first().map_or(0, |(_, quantity)| *quantity);
+            let limit_seal_ratio = crate::strategy::compute_limit_seal_ratio(
+                public.best_bid,
+                public.best_ask,
+                bid_top_qty,
+                ask_top_qty,
+                daily_upper_limit,
+                daily_lower_limit,
+                average_daily_volume.max(current_volume),
+            );
             (
                 *code,
                 StockView {
@@ -152,17 +186,8 @@ pub(in crate::session) fn build_market_view_on(view: &SessionReadView) -> Market
                         code,
                         mirror_last.unwrap_or_else(|| m.expect("旧管线形态必持市场").last_price()),
                     ),
-                    daily_upper_limit: m.map_or_else(
-                        || bound_fallback(mirror_last),
-                        |mm| {
-                            mm.up_stop().unwrap_or_else(|error| {
-                                panic!(
-                                    "daily upper limit observation failed for {}: {error}",
-                                    code.0
-                                )
-                            })
-                        },
-                    ),
+                    daily_upper_limit,
+                    daily_lower_limit,
                     max_buy_price: m.map_or_else(
                         || bound_fallback(mirror_last),
                         |mm| {
@@ -185,6 +210,7 @@ pub(in crate::session) fn build_market_view_on(view: &SessionReadView) -> Market
                     recent_market_minute_prices: completed_minute_prices,
                     relative_volume,
                     order_book_imbalance,
+                    limit_seal_ratio,
                 },
             )
         })
@@ -441,6 +467,197 @@ mod tests {
                     current: 1
                 }
             ));
+        }
+    }
+
+    #[test]
+    fn multi_day_emergent_microstructure_metrics() {
+        let mut setup = crate::session::npc_working_quote_tests::two_stock_quote_setup();
+        for stock in &mut setup.stocks {
+            stock.float_shares = 500_000;
+        }
+        setup.config.price_cage_enabled = false;
+        setup.config.starting_cash = Money::from_cents(200_000_000);
+        setup.npcs.retail_count = 24;
+        setup.npcs.inst_count = 8;
+        setup.npcs.hot_count = 6;
+        setup.ticks_per_day = 20;
+        setup.auction_ticks = 2;
+        setup.closing_auction_ticks = 1;
+        setup.strategy_params.retail.arrival_rate = 0.65;
+        setup.strategy_params.retail.order_size_mean = 300;
+        setup.strategy_params.retail.chase_prob = 0.55;
+        setup.strategy_params.inst.margin = 0.04;
+        setup.strategy_params.inst.order_size = 500;
+        setup.strategy_params.hot.lookback = 3;
+        setup.strategy_params.hot.trend_threshold = 0.015;
+        setup.strategy_params.hot.order_size = 500;
+
+        let mut session = GameSession::new(setup, 2026).unwrap();
+        let initial_candle_lens: BTreeMap<StockId, usize> = session
+            .state
+            .candle_book
+            .histories()
+            .iter()
+            .map(|(code, h)| (*code, h.len()))
+            .collect();
+        let days = 10_u64;
+        let ticks_per_day = session.state.setup.ticks_per_day;
+        let mut sealed_ticks = 0_u64;
+        let mut sealed_volume = 0_u64;
+        let mut sealed_by_kind: BTreeMap<String, u64> = BTreeMap::new();
+        let mut normal_ticks = 0_u64;
+        let mut normal_volume = 0_u64;
+
+        let mut completed_trading_days = 0_u64;
+        while completed_trading_days < days {
+            let today = session.civil_date();
+            let next_trading = session
+                .civil_clock()
+                .calendar()
+                .next_trading_day(crate::calendar::CalendarExchange::Sse, today)
+                .unwrap();
+            for day_tick in 0..ticks_per_day {
+                // 第 3 日盘中模拟一笔大单封死涨停，量化检验真实订单簿中“涨停厚封单缩量惜售”涌现效果。
+                if completed_trading_days == 2 && day_tick == 5 {
+                    let code0 = StockId(0);
+                    let upper = session.build_market_view().stocks[&code0].daily_upper_limit;
+                    session
+                        .enqueue_player_intent(
+                            AccountId(0),
+                            Intent::PlaceLimit {
+                                code: code0,
+                                side: Side::Buy,
+                                price: LimitPrice::Fixed(upper),
+                                qty: 50_000,
+                            },
+                        )
+                        .expect("玩家大单封板意图应被受理");
+                }
+                let is_continuous = session.phase() == TradingPhase::Continuous;
+                let pre_view = session.build_market_view();
+                let events = session.step().unwrap();
+                if is_continuous {
+                    let mut tick_vol: BTreeMap<StockId, u64> = BTreeMap::new();
+                    for event in &events {
+                        if let Event::Trade {
+                            code,
+                            qty,
+                            maker,
+                            taker,
+                            ..
+                        } = event
+                        {
+                            *tick_vol.entry(*code).or_default() += *qty;
+                            if let Some(sv) = pre_view.stocks.get(code) {
+                                if (sv.is_sealed_upper_limit() || sv.is_sealed_lower_limit())
+                                    && sv.effective_limit_seal_ratio() >= 0.15
+                                {
+                                    let counterparty = if *maker == AccountId(0) {
+                                        *taker
+                                    } else {
+                                        *maker
+                                    };
+                                    let kind = format!(
+                                        "{:?}",
+                                        session.account(counterparty).unwrap().kind()
+                                    );
+                                    *sealed_by_kind.entry(kind).or_default() += *qty;
+                                }
+                            }
+                        }
+                    }
+                    for (code, sv) in &pre_view.stocks {
+                        let vol = tick_vol.get(code).copied().unwrap_or(0);
+                        if (sv.is_sealed_upper_limit() || sv.is_sealed_lower_limit())
+                            && sv.effective_limit_seal_ratio() >= 0.15
+                        {
+                            sealed_ticks += 1;
+                            sealed_volume += vol;
+                        } else {
+                            normal_ticks += 1;
+                            normal_volume += vol;
+                        }
+                    }
+                }
+            }
+            while session.civil_date() < next_trading {
+                session.end_civil_day().unwrap();
+            }
+            completed_trading_days += 1;
+        }
+
+        let avg_sealed_vol = if sealed_ticks > 0 {
+            sealed_volume as f64 / sealed_ticks as f64
+        } else {
+            0.0
+        };
+        let avg_normal_vol = if normal_ticks > 0 {
+            normal_volume as f64 / normal_ticks as f64
+        } else {
+            0.0
+        };
+
+        let mut total_amp = 0.0_f64;
+        let mut amp_days = 0_u64;
+        let mut reversals = 0_u64;
+        let mut max_up_streak = 0_u64;
+        let mut max_down_streak = 0_u64;
+        for (code, history) in session.state.candle_book.histories() {
+            let skip = initial_candle_lens.get(code).copied().unwrap_or(0);
+            let mut prev_sign = 0_i8;
+            let mut up_streak = 0_u64;
+            let mut down_streak = 0_u64;
+            for bar in history.iter().skip(skip) {
+                if bar.volume == 0 || bar.open.cents() <= 0 {
+                    continue;
+                }
+                let amp = (bar.high.cents() - bar.low.cents()) as f64 / bar.open.cents() as f64;
+                total_amp += amp;
+                amp_days += 1;
+                let sign = (bar.close.cents() - bar.open.cents()).signum() as i8;
+                if sign != 0 {
+                    if prev_sign != 0 && sign != prev_sign {
+                        reversals += 1;
+                    }
+                    prev_sign = sign;
+                }
+                if sign > 0 {
+                    up_streak += 1;
+                    down_streak = 0;
+                    max_up_streak = max_up_streak.max(up_streak);
+                } else if sign < 0 {
+                    down_streak += 1;
+                    up_streak = 0;
+                    max_down_streak = max_down_streak.max(down_streak);
+                } else {
+                    up_streak = 0;
+                    down_streak = 0;
+                }
+            }
+        }
+        let avg_amp_pct = if amp_days > 0 {
+            (total_amp / amp_days as f64) * 100.0
+        } else {
+            0.0
+        };
+        eprintln!(
+            "[emergent-10d] sealed_ticks={sealed_ticks} avg_sealed_vol={avg_sealed_vol:.1} \
+             sealed_by_kind={sealed_by_kind:?} \
+             normal_ticks={normal_ticks} avg_normal_vol={avg_normal_vol:.1} \
+             amp_days={amp_days} avg_amp={avg_amp_pct:.2}% reversals={reversals} \
+             max_up_streak={max_up_streak} max_down_streak={max_down_streak}"
+        );
+        assert!(amp_days >= 8, "多日多股模拟应产生有效日 K 成交");
+        assert!(
+            reversals >= 1,
+            "多日 K 线应自然涌现多空分歧与方向震荡，不应单边直线：reversals={reversals}"
+        );
+        if sealed_ticks >= 5 && avg_normal_vol > 0.0 {
+            assert!(
+                avg_sealed_vol <= avg_normal_vol,
+                "涨跌停封板 tick 均量应缩量（不高于正常连续竞价）：sealed={avg_sealed_vol:.1}, normal={avg_normal_vol:.1}"
+            );
         }
     }
 }

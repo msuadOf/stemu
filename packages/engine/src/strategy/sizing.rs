@@ -123,11 +123,13 @@ mod tests {
                             last_price: price,
                             max_buy_price: Money::from_cents(price.cents() * 11 / 10),
                             daily_upper_limit: Money::from_cents(price.cents() * 11 / 10),
+                            daily_lower_limit: crate::Money::ZERO,
                             min_sell_price: Money::from_cents(price.cents() * 9 / 10),
                             recent_prices: vec![price],
                             recent_market_minute_prices: vec![price],
                             relative_volume: 1.0,
                             order_book_imbalance: 0.0,
+                            limit_seal_ratio: 0.0,
                         },
                     )
                 })

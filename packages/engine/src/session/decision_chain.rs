@@ -468,14 +468,22 @@ pub(crate) fn decide_plan_quote(
         // 连续竞价单边盘口被扫空时，为缺失侧构造仅用于本计划的内部参考锚，
         // 避免耐心/普通机构因 IncompleteBook 集体撤单观望导致买盘或卖盘长期真空。
         let tick_cents = tick_size.cents().max(1);
-        if book_top.best_bid.is_none() {
+        if book_top.best_bid.is_none()
+            && book_top
+                .best_ask
+                .is_some_and(|ask| ask > band_down)
+        {
             let ask_anchor = book_top
                 .best_ask
                 .map(|ask| Money::from_cents(ask.cents().saturating_sub(tick_cents)))
                 .unwrap_or(price);
             book_top.best_bid = Some(ask_anchor.min(price).clamp(band_down, band_up));
         }
-        if book_top.best_ask.is_none() {
+        if book_top.best_ask.is_none()
+            && book_top
+                .best_bid
+                .is_some_and(|bid| bid < band_up)
+        {
             let bid_anchor = book_top
                 .best_bid
                 .map(|bid| Money::from_cents(bid.cents().saturating_add(tick_cents)))
@@ -483,6 +491,19 @@ pub(crate) fn decide_plan_quote(
             book_top.best_ask = Some(bid_anchor.max(price).clamp(band_down, band_up));
         }
     }
+    // 连续竞价封死涨跌停时：对手盘完全为空且同侧封死在涨跌停价，机构不因 Urgent
+    // 强行砸涨停封单（卖飞）或接跌停飞刀，而是退回 Normal 观望等待开板或次日溢价/低开。
+    let effective_urgency = if phase == TradingPhase::Continuous
+        && urgency == Urgency::Urgent
+        && ((plan.direction() == Side::Sell && best_ask.is_none() && best_bid == Some(band_up))
+            || (plan.direction() == Side::Buy
+                && best_bid.is_none()
+                && best_ask == Some(band_down)))
+    {
+        Urgency::Normal
+    } else {
+        urgency
+    };
     let cage_bound = apply_price_cage.then_some(legal_bound);
     let protection_limit = match plan.direction() {
         Side::Buy => per_share.map_or(legal_bound, |range| range.optimistic.min(legal_bound)),
@@ -490,14 +511,20 @@ pub(crate) fn decide_plan_quote(
     };
     let desired_qty = match plan.direction() {
         Side::Buy => {
-            next_routable_buy_qty_for_urgency(remaining, order_size, urgency, lot, max_order_qty)
-                .unwrap_or_default()
+            next_routable_buy_qty_for_urgency(
+                remaining,
+                order_size,
+                effective_urgency,
+                lot,
+                max_order_qty,
+            )
+            .unwrap_or_default()
         }
         Side::Sell => next_routable_sell_qty_for_urgency(
             remaining,
             sellable,
             order_size,
-            urgency,
+            effective_urgency,
             lot,
             max_order_qty,
         )
@@ -508,7 +535,7 @@ pub(crate) fn decide_plan_quote(
     }
     let mut quote_inputs = QuoteDecisionInputs {
         side: plan.direction(),
-        urgency,
+        urgency: effective_urgency,
         pause,
         book: book_top,
         protection_limit,

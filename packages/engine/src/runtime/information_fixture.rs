@@ -122,11 +122,13 @@ pub fn payload(observe: bool) -> InformationPreparePayload {
                         last_price: crate::Money::from_cents(1000),
                         max_buy_price: crate::Money::from_cents(1100),
                         daily_upper_limit: crate::Money::from_cents(1100),
+                        daily_lower_limit: crate::Money::ZERO,
                         min_sell_price: crate::Money::from_cents(900),
                         recent_prices: Vec::new(),
                         recent_market_minute_prices: Vec::new(),
                         relative_volume: 1.0,
                         order_book_imbalance: 0.0,
+                        limit_seal_ratio: 0.0,
                     },
                 )
             })

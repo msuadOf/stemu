@@ -191,14 +191,44 @@ fn daily_upper(market: &MarketView, code: StockId) -> i64 {
 pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
     let mut stocks = BTreeMap::new();
     for (idx, s) in snapshot.stocks.iter().enumerate() {
+        let sample_count = s.daily_bars.len().min(20);
+        let avg_daily_vol = if sample_count == 0 {
+            s.volume_today as f64
+        } else {
+            let hist_avg = s
+                .daily_bars
+                .iter()
+                .rev()
+                .take(sample_count)
+                .map(|bar| bar.4 as f64)
+                .sum::<f64>()
+                / sample_count as f64;
+            hist_avg.max(s.volume_today as f64)
+        };
+        let best_bid = s.best_bid.map(Money::from_cents);
+        let best_ask = s.best_ask.map(Money::from_cents);
+        let daily_upper_limit = Money::from_cents(s.daily_upper_limit);
+        let daily_lower_limit = Money::from_cents(s.daily_lower_limit);
+        let bid_top_qty = s.depth_bids.first().map_or(0, |(_, q)| *q);
+        let ask_top_qty = s.depth_asks.first().map_or(0, |(_, q)| *q);
+        let limit_seal_ratio = crate::strategy::compute_limit_seal_ratio(
+            best_bid,
+            best_ask,
+            bid_top_qty,
+            ask_top_qty,
+            daily_upper_limit,
+            daily_lower_limit,
+            avg_daily_vol,
+        );
         stocks.insert(
             StockId(idx as u32),
             StockView {
-                best_bid: s.best_bid.map(Money::from_cents),
-                best_ask: s.best_ask.map(Money::from_cents),
+                best_bid,
+                best_ask,
                 last_price: Money::from_cents(s.observation_price()),
                 max_buy_price: Money::from_cents(s.max_buy_price),
-                daily_upper_limit: Money::from_cents(s.daily_upper_limit),
+                daily_upper_limit,
+                daily_lower_limit,
                 min_sell_price: Money::from_cents(s.min_sell_price),
                 recent_prices: s
                     .recent_prices
@@ -212,6 +242,7 @@ pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
                     .collect(),
                 relative_volume: s.relative_volume,
                 order_book_imbalance: s.order_book_imbalance,
+                limit_seal_ratio,
             },
         );
     }
@@ -231,12 +262,20 @@ pub fn build_self_view(account: &GroupAccount) -> SelfView {
         .zip(account.frozen_today.iter())
         .enumerate()
     {
+        let invested = account.invested_cents.get(idx).copied().unwrap_or(0);
+        let recovered = account.recovered_cents.get(idx).copied().unwrap_or(0);
+        let cost_price = if qty > 0 && invested > 0 {
+            let net_cents = invested.saturating_sub(recovered);
+            (net_cents > 0).then(|| Money::from_cents(net_cents / qty as i64))
+        } else {
+            None
+        };
         positions.insert(
             StockId(idx as u32),
             PositionView {
                 qty,
                 sellable_qty: qty - frozen,
-                cost_price: None,
+                cost_price,
             },
         );
     }
