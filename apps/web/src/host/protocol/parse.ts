@@ -8,6 +8,7 @@ import type { EtfMarketView } from "../../types/generated/EtfMarketView.ts";
 import type { EventStableKey } from "../../types/generated/EventStableKey.ts";
 import type { StabilizationFundView } from "../../types/generated/StabilizationFundView.ts";
 import { boolean, exact, enumValue, field, mapEntries, normalizeSerdeValue, nullable, record, safeInteger, safeU8, safeU32, signedSafeInteger, singleOwnKey, text, values } from "./guards.ts";
+import { decodeTickTimeseriesPayload } from "./binary.ts";
 import { ProtocolError } from "./types.ts";
 import {
   type CodedSnapshot,
@@ -424,7 +425,11 @@ function account(value: unknown, path: string): WireAccountSnap {
 function frame(value: unknown, path: string): WireTickFrame {
   const source = record(value, path);
   exact(source, ["tick", "facts", "timeseries_payload", "seq_from", "seq_to"], path);
-  return { tick: safeInteger(field(source, "tick", path), `${path}.tick`), facts: values(field(source, "facts", path), `${path}.facts`).map((entry, index) => fact(entry, `${path}.facts[${index}]`)), timeseries_payload: payload(field(source, "timeseries_payload", path), `${path}.timeseries_payload`), seq_from: safeInteger(field(source, "seq_from", path), `${path}.seq_from`), seq_to: safeInteger(field(source, "seq_to", path), `${path}.seq_to`) };
+  const rawPayload = field(source, "timeseries_payload", path);
+  const timeseriesPayload = rawPayload instanceof Uint8Array
+    ? decodeTickTimeseriesPayload(rawPayload, `${path}.timeseries_payload`)
+    : payload(rawPayload, `${path}.timeseries_payload`);
+  return { tick: safeInteger(field(source, "tick", path), `${path}.tick`), facts: values(field(source, "facts", path), `${path}.facts`).map((entry, index) => fact(entry, `${path}.facts[${index}]`)), timeseries_payload: timeseriesPayload, seq_from: safeInteger(field(source, "seq_from", path), `${path}.seq_from`), seq_to: safeInteger(field(source, "seq_to", path), `${path}.seq_to`) };
 }
 
 /** 原始（数值 StockId 键）基线分时帧数组解析：供缺口重同步恢复当日竞价与分钟分时。 */

@@ -7,6 +7,7 @@ import {
   decodeMarketSnap,
   decodeTickTimeseriesPayload,
 } from "./binary.ts";
+import { parseEngineUpdate } from "./parse.ts";
 import { ProtocolError } from "./types.ts";
 
 /** 由 Rust `packages/engine/src/session/protocol/binary.rs` 真实编码产出的 491 字节 Golden 载荷。 */
@@ -84,6 +85,50 @@ describe("ADR-0048 二进制行情线协议（SMG1 v1）", () => {
     trailing.set(valid);
     trailing[valid.length] = 0xaa;
     expect(() => decodeTickTimeseriesPayload(trailing)).toThrow("未消费的尾随数据");
+  });
+
+  it("parseEngineUpdate 自动识别并解码 TickFrame 中的 Uint8Array 二进制 timeseries_payload", () => {
+    const binBytes = hexToBytes(RUST_GOLDEN_HEX);
+    const updateFromBinary = parseEngineUpdate({
+      TickBatch: {
+        frames: [{
+          tick: 42,
+          facts: [],
+          timeseries_payload: binBytes,
+          seq_from: 10,
+          seq_to: 10,
+        }],
+        runtime_snapshot: null,
+      },
+    });
+    const updateFromJson = parseEngineUpdate({
+      TickBatch: {
+        frames: [{
+          tick: 42,
+          facts: [],
+          timeseries_payload: JSON.parse(RUST_GOLDEN_JSON),
+          seq_from: 10,
+          seq_to: 10,
+        }],
+        runtime_snapshot: null,
+      },
+    });
+    expect(updateFromBinary).toEqual(updateFromJson);
+
+    const corrupted = binBytes.slice();
+    corrupted[0] = 0x00;
+    expect(() => parseEngineUpdate({
+      TickBatch: {
+        frames: [{
+          tick: 42,
+          facts: [],
+          timeseries_payload: corrupted,
+          seq_from: 10,
+          seq_to: 10,
+        }],
+        runtime_snapshot: null,
+      },
+    })).toThrow(ProtocolError);
   });
 
   it("实测 1000 次二进制解码与 JSON.parse 性能基准", () => {
