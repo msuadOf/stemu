@@ -91,8 +91,34 @@ async function bootstrap(raw: unknown): Promise<void> {
     // 用独立控制端报告，业务端口已经坏时也不会退回到进程级故障。
     scope.postMessage({ type: "publisherLifecycle", instanceId, state: "observerFailure", generation: currentGeneration, message: error.message });
   }
-  function postObserver(value: unknown): void {
-    try { port.postMessage({ ...(value as object), observerLease: currentLease.toString() }); }
+  function collectTransferables(update: unknown): Transferable[] {
+    if (update === null || typeof update !== "object" || !Object.hasOwn(update, "TickBatch")) return [];
+    const batch = (update as Record<string, unknown>).TickBatch;
+    if (batch === null || typeof batch !== "object" || !Array.isArray((batch as Record<string, unknown>).frames)) return [];
+    const seen = new Set<ArrayBuffer>();
+    for (const item of (batch as { frames: unknown[] }).frames) {
+      if (item === null || typeof item !== "object") continue;
+      const payload = (item as Record<string, unknown>).timeseries_payload;
+      if (
+        payload instanceof Uint8Array
+        && payload.buffer instanceof ArrayBuffer
+        && payload.byteOffset === 0
+        && payload.byteLength === payload.buffer.byteLength
+      ) {
+        seen.add(payload.buffer);
+      }
+    }
+    return [...seen];
+  }
+  function postObserver(value: unknown, transfer?: Transferable[]): void {
+    try {
+      const message = { ...(value as object), observerLease: currentLease.toString() };
+      if (transfer !== undefined && transfer.length > 0) {
+        (port.postMessage as (message: unknown, transfer: Transferable[]) => void)(message, transfer);
+      } else {
+        port.postMessage(message);
+      }
+    }
     catch (error) { throw new ObserverTransportError("发布业务端口无法投递消息", { cause: error }); }
   }
   function classify(error: unknown): void {
@@ -131,7 +157,7 @@ async function bootstrap(raw: unknown): Promise<void> {
         const { barrierPaused, publicationOrdinal, update } = record(value, "barrierPaused,kind,publicationOrdinal,update", "发布更新");
         readOrdinal(publicationOrdinal);
         if (typeof barrierPaused !== "boolean") throw new Error("发布更新日界状态无效");
-        postObserver({ type: "protocol", generation, publicationOrdinal, update });
+        postObserver({ type: "protocol", generation, publicationOrdinal, update }, collectTransferables(update));
         flushed(publicationOrdinal);
         if (barrierPaused) postObserver({ type: "barrierPaused", generation });
         return "continue";

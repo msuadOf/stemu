@@ -171,6 +171,7 @@ export function normalizeSerdeValue(value: unknown, path = "protocol.normalize")
     }
     return normalized;
   }
+  if (value instanceof Uint8Array) return value;
   if (value instanceof Map) return normalizeMap(value, path);
   if (Array.isArray(value)) return value.map((entry, index) => normalizeSerdeValue(entry, `${path}[${index}]`));
   if (isRecord(value)) {
