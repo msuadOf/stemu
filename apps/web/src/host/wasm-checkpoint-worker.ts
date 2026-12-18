@@ -6,6 +6,7 @@ import { instantiateFacadeModule, type FacadeSyncInitializer } from "./facade-wa
 import { parseFacadePrimarySubstrate } from "./facade-engine-protocol.ts";
 import { parseSetup } from "../save/schema/market.ts";
 import { WorkerCheckpointRepository } from "../save/worker-checkpoint-repository.ts";
+import { wireRecord, wireU64Decimal, type WireRecord } from "./wire-codec.ts";
 
 type Bindings = FacadeSyncInitializer & {
   market_archive_take(chunks: Uint8Array<ArrayBuffer>[], receipts: Uint8Array<ArrayBuffer>[]): unknown;
@@ -23,15 +24,8 @@ const scope = self as unknown as {
   readonly indexedDB: IDBFactory;
 };
 
-function record(value: unknown): Readonly<Record<string, unknown>> {
-  if (value == null || typeof value !== "object" || Array.isArray(value)) throw new Error("归档消息必须为对象");
-  return value as Readonly<Record<string, unknown>>;
-}
-
-function seq(value: unknown): bigint {
-  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value) || BigInt(value) > 0xffffffffffffffffn) throw new Error("归档序号无效");
-  return BigInt(value);
-}
+const record = (value: unknown): WireRecord => wireRecord(value, "归档消息", Error, "归档消息必须为对象");
+const seq = (value: unknown): bigint => BigInt(wireU64Decimal(value, "归档序号", "归档序号无效"));
 
 // 仅 E2E 构建开放写入闸门；正式构建不创建 BroadcastChannel，也不改变归档顺序。
 function createE2EWriteGate() {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isWireU64Decimal,
   wireAllowedKeys,
   wireCanonicalDecimal,
   wireExactKeys,
@@ -48,6 +49,11 @@ describe("wire-codec 跨语言边界基础校验器", () => {
       expect(() => wireCanonicalDecimal(bad, "generation")).toThrow("generation 必须是规范非负十进制整数");
     }
 
+    expect(isWireU64Decimal("0")).toBe(true);
+    expect(isWireU64Decimal("18446744073709551615")).toBe(true);
+    expect(isWireU64Decimal("18446744073709551616")).toBe(false);
+    expect(isWireU64Decimal("01")).toBe(false);
+    expect(isWireU64Decimal(1)).toBe(false);
     expect(wireU64Decimal("18446744073709551615", "cursor")).toBe("18446744073709551615");
     expect(() => wireU64Decimal("18446744073709551616", "cursor")).toThrow("cursor 超出 u64 范围");
     expect(() => wireU64Decimal("01", "cursor")).toThrow("cursor 必须是规范非负十进制字符串");

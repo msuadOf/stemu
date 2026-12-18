@@ -16,10 +16,30 @@ export function record(value: unknown, path: string): ProtocolRecord {
 }
 
 export function exact(value: ProtocolRecord, keys: readonly string[], path: string): void {
-  const actual = Object.keys(value);
-  if (actual.length !== keys.length || keys.some((key) => !Object.hasOwn(value, key))) {
+  let ownCount = 0;
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) ownCount += 1;
+  }
+  if (ownCount !== keys.length) {
     malformed(path, `${path} 字段不符合协议契约`);
   }
+  for (let index = 0; index < keys.length; index += 1) {
+    if (!Object.hasOwn(value, keys[index]!)) {
+      malformed(path, `${path} 字段不符合协议契约`);
+    }
+  }
+}
+
+/** 零分配提取单键外部标签变体的唯一自有键，拒绝空对象或多键对象。 */
+export function singleOwnKey(value: ProtocolRecord, path: string, message: string): string {
+  let found: string | undefined;
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    if (found !== undefined) malformed(path, message);
+    found = key;
+  }
+  if (found === undefined) malformed(path, message);
+  return found;
 }
 
 export function field(value: ProtocolRecord, key: string, path: string): unknown {

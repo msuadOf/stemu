@@ -2,6 +2,7 @@ import type { CatalogResolver } from "./catalog-resolver.ts";
 import { parsePlanId } from "../utils/plan-identity.ts";
 import type { PlanId } from "../types/generated/PlanId.ts";
 import type { AccountId } from "../types/generated/AccountId.ts";
+import { isWireRecord, isWireU64Decimal } from "./wire-codec.ts";
 
 export type NpcDecisionTraceRecord = {
   readonly account: AccountId;
@@ -87,18 +88,13 @@ function parseRecord(value: unknown, index: number, identity: CatalogResolver): 
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isRecord = isWireRecord;
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isU64Decimal(value: unknown): value is string {
-  return typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value)
-    && value.length <= 20 && BigInt(value) <= 18_446_744_073_709_551_615n;
-}
+const isU64Decimal = isWireU64Decimal;
 
 function isNonNegativeIntegerArray(value: unknown): value is readonly number[] {
   return Array.isArray(value) && value.every(isNonNegativeInteger);

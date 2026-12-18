@@ -1,6 +1,7 @@
 import type { CompanyCapabilities } from "../types/generated/CompanyCapabilities";
 import type { PeriodChangeExplanation } from "../types/generated/PeriodChangeExplanation";
 import { array, boolean as booleanField, civilDate as baseCivilDate, exact, integer as baseInteger, money as baseMoney, nullable, oneOf, record, string } from "../save/schema/primitives.ts";
+import { isWireU64Decimal } from "./wire-codec.ts";
 
 /**
  * F 批共同契约查询面的严格 parser：只接受 Engine 导出的当前契约形状，
@@ -21,7 +22,7 @@ export function boundedInteger(value: unknown, path: string, minimum = -21474836
 }
 export function canonicalU64(value: unknown, path: string, positive = false): string {
   const parsed = string(value, path);
-  if (!/^(0|[1-9]\d*)$/.test(parsed) || parsed.length > 20 || BigInt(parsed) > 18446744073709551615n || (positive && parsed === "0")) {
+  if (!isWireU64Decimal(parsed) || (positive && parsed === "0")) {
     throw new Error(`${path} 必须是 u64 范围的规范${positive ? "正" : "非负"}十进制字符串`);
   }
   return parsed;
