@@ -15,7 +15,9 @@ use super::{EtfMarketConfig, ETF_WEIGHT_TOTAL_BP};
 #[ts(export)]
 pub struct EtfMarketMakerState {
     /// 初始目标 ETF 底仓份数（用于库存倾斜与对冲偏离基准）。
-    pub target_inventory: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub target_inventory: u64,
     /// 上次重报时的 IOPV（用于避免 IOPV 未变动时频繁撤挂）。
     #[ts(optional)]
     pub last_quoted_iopv: Option<Money>,
@@ -30,7 +32,7 @@ pub struct EtfMarketMakerState {
 
 impl EtfMarketMakerState {
     /// 按初始底仓构造做市商运行态。
-    pub fn new(target_inventory: u32) -> Self {
+    pub fn new(target_inventory: u64) -> Self {
         Self {
             target_inventory,
             last_quoted_iopv: None,
@@ -45,9 +47,9 @@ impl EtfMarketMakerState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarketMakerQuotePlan {
     /// 建议买单价格与份数（现金不足一手时为 None）。
-    pub bid: Option<(Money, u32)>,
+    pub bid: Option<(Money, u64)>,
     /// 建议卖单价格与份数（可卖库存不足一手时为 None）。
-    pub ask: Option<(Money, u32)>,
+    pub ask: Option<(Money, u64)>,
     /// 经库存倾斜调整后的中心公允价。
     pub skewed_mid: Money,
 }
@@ -62,7 +64,7 @@ pub struct HedgeIntent {
     /// 对冲限价（分）。
     pub price: Money,
     /// 对冲数量（100 股整数倍）。
-    pub qty: u32,
+    pub qty: u64,
 }
 
 /// 套利触发最小价差阈值（基点）：1 bp 即代表只要盘口存在任意 >= 1 分钱的无风险价差（买一 > IOPV 或卖一 < IOPV），
@@ -80,14 +82,14 @@ pub const ARB_MAX_QUOTE_MULTIPLIER: u32 = 500;
 /// - `lower_limit` / `upper_limit`：ETF 当日跌停价与涨停价。
 pub fn compute_market_maker_quotes(
     config: &EtfMarketConfig,
-    target_inventory: u32,
+    target_inventory: u64,
     iopv: Money,
-    current_inventory: u32,
-    sellable_inventory: u32,
+    current_inventory: u64,
+    sellable_inventory: u64,
     available_cash: Money,
     lower_limit: Money,
     upper_limit: Money,
-    lot_size: u32,
+    lot_size: u64,
 ) -> MarketMakerQuotePlan {
     compute_market_maker_quotes_with_book(
         config,
@@ -134,18 +136,18 @@ fn a_share_sell_cage_floor(ref_cents: i64, low: i64, high: i64) -> i64 {
 #[allow(clippy::too_many_arguments)]
 pub fn compute_market_maker_quotes_with_book(
     config: &EtfMarketConfig,
-    target_inventory: u32,
+    target_inventory: u64,
     iopv: Money,
-    current_inventory: u32,
-    sellable_inventory: u32,
+    current_inventory: u64,
+    sellable_inventory: u64,
     available_cash: Money,
     lower_limit: Money,
     upper_limit: Money,
     etf_best_bid: Option<Money>,
     etf_best_ask: Option<Money>,
-    arb_bid_depth: u32,
-    arb_ask_depth: u32,
-    lot_size: u32,
+    arb_bid_depth: u64,
+    arb_ask_depth: u64,
+    lot_size: u64,
 ) -> MarketMakerQuotePlan {
     let iopv_cents = i128::from(iopv.cents().max(1));
     let low = lower_limit.cents().max(1);
@@ -256,27 +258,23 @@ pub fn compute_market_maker_quotes_with_book(
 
     let lot = lot_size.max(1);
     let base_target_qty = (config.quote_order_qty / lot) * lot;
-    let bid_mult: u32 = if ask_discount_bp >= ARB_TRIGGER_BP {
-        ((ask_discount_bp / ARB_TRIGGER_BP) as u32).clamp(2, ARB_MAX_QUOTE_MULTIPLIER)
+    let bid_mult: u64 = if ask_discount_bp >= ARB_TRIGGER_BP {
+        u64::from(((ask_discount_bp / ARB_TRIGGER_BP) as u32).clamp(2, ARB_MAX_QUOTE_MULTIPLIER))
     } else {
         1
     };
-    let ask_mult: u32 = if bid_premium_bp >= ARB_TRIGGER_BP {
-        ((bid_premium_bp / ARB_TRIGGER_BP) as u32).clamp(2, ARB_MAX_QUOTE_MULTIPLIER)
+    let ask_mult: u64 = if bid_premium_bp >= ARB_TRIGGER_BP {
+        u64::from(((bid_premium_bp / ARB_TRIGGER_BP) as u32).clamp(2, ARB_MAX_QUOTE_MULTIPLIER))
     } else {
         1
     };
     let bid_target_qty = if ask_discount_bp >= ARB_TRIGGER_BP {
-        base_target_qty
-            .saturating_mul(bid_mult)
-            .max(arb_ask_depth)
+        base_target_qty.saturating_mul(bid_mult).max(arb_ask_depth)
     } else {
         base_target_qty
     };
     let ask_target_qty = if bid_premium_bp >= ARB_TRIGGER_BP {
-        base_target_qty
-            .saturating_mul(ask_mult)
-            .max(arb_bid_depth)
+        base_target_qty.saturating_mul(ask_mult).max(arb_bid_depth)
     } else {
         base_target_qty
     };
@@ -289,8 +287,8 @@ pub fn compute_market_maker_quotes_with_book(
     {
         let unit_cost_with_buffer = i128::from(bid_cents) * 1005 / 1000 + 1;
         let max_affordable_shares = if available_cash.cents() > 0 {
-            (i128::from(available_cash.cents()) / unit_cost_with_buffer).min(i128::from(u32::MAX))
-                as u32
+            (i128::from(available_cash.cents()) / unit_cost_with_buffer)
+                .min(i128::from(crate::orderbook::js_safe_u64::MAX)) as u64
         } else {
             0
         };
@@ -333,7 +331,7 @@ pub struct ConstituentHedgeSnap {
     pub lower_limit: Money,
     pub upper_limit: Money,
     /// 做市商当前持有的该成份股可卖股数。
-    pub sellable_shares: u32,
+    pub sellable_shares: u64,
 }
 
 /// 计算做市商的成份股联动对冲意图。
@@ -346,25 +344,25 @@ pub struct ConstituentHedgeSnap {
 /// - 仅当库存偏离超过 `5%`（至少 1 手）且冷却归零时触发，单次最多对冲偏离额的 25%。
 pub fn compute_hedge_intents(
     config: &EtfMarketConfig,
-    target_inventory: u32,
-    current_inventory: u32,
+    target_inventory: u64,
+    current_inventory: u64,
     etf_iopv: Money,
     available_cash: Money,
     constituents: &[ConstituentHedgeSnap],
-    lot_size: u32,
+    lot_size: u64,
 ) -> Vec<HedgeIntent> {
     if !config.hedging_enabled || target_inventory == 0 || etf_iopv.cents() <= 0 {
         return Vec::new();
     }
-    let delta_shares = i64::from(current_inventory) - i64::from(target_inventory);
-    let threshold = (i64::from(target_inventory) / 20).max(i64::from(lot_size));
+    let delta_shares = i128::from(current_inventory) - i128::from(target_inventory);
+    let threshold = (i128::from(target_inventory) / 20).max(i128::from(lot_size));
     if delta_shares.abs() < threshold {
         return Vec::new();
     }
 
     // 单次对冲目标名义金额 = 偏离份数 * 25% * IOPV
-    let hedge_shares = (delta_shares.abs() / 4).max(i64::from(lot_size));
-    let total_notional = i128::from(hedge_shares) * i128::from(etf_iopv.cents());
+    let hedge_shares = (delta_shares.abs() / 4).max(i128::from(lot_size));
+    let total_notional = hedge_shares.saturating_mul(i128::from(etf_iopv.cents()));
     let side = if delta_shares < 0 {
         // 做市商 ETF 卖多了 → 买入成份股对冲
         Side::Buy
@@ -393,8 +391,9 @@ pub fn compute_hedge_intents(
                 ) as i64;
                 let affordable_notional = leg_notional.min(remaining_buy_budget);
                 let unit_with_fee = i128::from(price_cents) * 1005 / 1000 + 1;
-                let raw_qty =
-                    (affordable_notional / unit_with_fee).min(i128::from(u32::MAX)) as u32;
+                let raw_qty = (affordable_notional / unit_with_fee)
+                    .min(i128::from(crate::orderbook::js_safe_u64::MAX))
+                    as u64;
                 let qty = (raw_qty / lot) * lot;
                 if qty >= lot {
                     let est_cost = i128::from(qty) * unit_with_fee;
@@ -415,8 +414,9 @@ pub fn compute_hedge_intents(
                     i128::from(item.lower_limit.cents().max(1)),
                     i128::from(item.upper_limit.cents().max(1)),
                 ) as i64;
-                let raw_qty =
-                    (leg_notional / i128::from(price_cents)).min(i128::from(u32::MAX)) as u32;
+                let raw_qty = (leg_notional / i128::from(price_cents))
+                    .min(i128::from(crate::orderbook::js_safe_u64::MAX))
+                    as u64;
                 let qty = (raw_qty.min(item.sellable_shares) / lot) * lot;
                 if qty >= lot {
                     intents.push(HedgeIntent {
@@ -438,7 +438,7 @@ pub fn compute_hedge_intents(
 pub struct ConstituentPcfSnap {
     pub code: StockCode,
     /// 每申购/赎回 1 个标准篮子所需的精确成份股股数（100 股整数倍，> 0）。
-    pub shares_per_basket: u32,
+    pub shares_per_basket: u64,
     /// 该成份股当前最新价（分）。
     pub last_price: Money,
     /// 该成份股当前盘口买一价/卖一价（可选）。
@@ -448,9 +448,9 @@ pub struct ConstituentPcfSnap {
     pub lower_limit: Money,
     pub upper_limit: Money,
     /// 做市商当前持有的该成份股总股数（含当日买入，用于申购篮子缺口扣减）。
-    pub held_shares: u32,
+    pub held_shares: u64,
     /// 做市商当前可卖出的该成份股股数（已扣 T+1 冻结与在途卖单）。
-    pub sellable_shares: u32,
+    pub sellable_shares: u64,
 }
 
 /// 基金公司代持代管（Pass-Through）申购建仓引擎：
@@ -460,8 +460,8 @@ pub struct ConstituentPcfSnap {
 pub fn compute_pass_through_constituent_buys(
     available_cash: Money,
     constituents: &[ConstituentPcfSnap],
-    owed_by_code: &std::collections::BTreeMap<StockCode, u32>,
-    lot_size: u32,
+    owed_by_code: &std::collections::BTreeMap<StockCode, u64>,
+    lot_size: u64,
 ) -> Vec<HedgeIntent> {
     let buy_budget = i128::from(available_cash.cents().max(0)) * 95 / 100;
     if buy_budget <= 0 || constituents.is_empty() {
@@ -479,7 +479,7 @@ pub fn compute_pass_through_constituent_buys(
 
     struct PendingLeg<'a> {
         item: &'a ConstituentPcfSnap,
-        need: u32,
+        need: u64,
         price_cents: i64,
     }
 
@@ -528,9 +528,10 @@ pub fn compute_pass_through_constituent_buys(
             leg.need
         } else {
             let scaled = (i128::from(leg.need) * buy_budget) / total_est_cost;
-            (scaled.min(i128::from(u32::MAX)) as u32 / lot) * lot
+            (scaled.min(i128::from(crate::orderbook::js_safe_u64::MAX)) as u64 / lot) * lot
         };
-        let max_aff = (remaining_budget / unit).min(i128::from(u32::MAX)) as u32;
+        let max_aff =
+            (remaining_budget / unit).min(i128::from(crate::orderbook::js_safe_u64::MAX)) as u64;
         let qty = (scaled_need.min(max_aff) / lot) * lot;
         if qty >= lot {
             remaining_budget = remaining_budget.saturating_sub(i128::from(qty) * unit);
@@ -557,16 +558,16 @@ pub fn compute_pass_through_constituent_buys(
 #[allow(clippy::too_many_arguments)]
 pub fn compute_pcf_arbitrage_intents(
     config: &EtfMarketConfig,
-    target_inventory: u32,
-    current_etf_inventory: u32,
+    target_inventory: u64,
+    current_etf_inventory: u64,
     etf_iopv: Money,
     etf_best_bid: Option<Money>,
     etf_best_ask: Option<Money>,
-    arb_bid_depth: u32,
+    arb_bid_depth: u64,
     available_cash: Money,
-    basket_unit_shares: u32,
+    basket_unit_shares: u64,
     constituents: &[ConstituentPcfSnap],
-    lot_size: u32,
+    lot_size: u64,
 ) -> Vec<HedgeIntent> {
     if !config.hedging_enabled
         || etf_iopv.cents() <= 0
@@ -597,8 +598,8 @@ pub fn compute_pcf_arbitrage_intents(
     let inv_excess = current_etf_inventory.saturating_sub(target_inventory);
     let total_sellable_comp: u64 = constituents
         .iter()
-        .map(|c| u64::from(c.sellable_shares))
-        .sum();
+        .map(|c| c.sellable_shares)
+        .fold(0u64, u64::saturating_add);
 
     let is_premium_arb = bid_premium_bp >= ARB_TRIGGER_BP;
     let is_discount_arb = ask_discount_bp >= ARB_TRIGGER_BP;
@@ -606,14 +607,14 @@ pub fn compute_pcf_arbitrage_intents(
     // 1. 优先响应显著溢价或 ETF 库存缺口 → 严格按 PCF 市值比例买入成份股凑篮子申购 ETF
     let min_inv_trigger = lot.saturating_mul(10);
     if is_premium_arb || (!is_discount_arb && inv_shortfall >= min_inv_trigger) {
-        let arb_baskets: u32 = if is_premium_arb {
-            let bp_baskets = ((bid_premium_bp / 100).clamp(1, 20)) as u32;
+        let arb_baskets: u64 = if is_premium_arb {
+            let bp_baskets = u64::from(((bid_premium_bp / 100).clamp(1, 20)) as u32);
             let depth_baskets = arb_bid_depth.div_ceil(basket_unit_shares);
             bp_baskets.max(depth_baskets)
         } else {
             0
         };
-        let shortfall_baskets: u32 = if inv_shortfall > 0 {
+        let shortfall_baskets: u64 = if inv_shortfall > 0 {
             inv_shortfall.div_ceil(basket_unit_shares)
         } else {
             0
@@ -670,7 +671,7 @@ pub fn compute_pcf_arbitrage_intents(
             .collect();
 
         // 若全额 target_baskets 超出预算，同步向下缩减篮子数（同时计入未封板股买单成本 + 封板股现金替代预留）
-        let cash_sub_for_baskets = |baskets: u32| -> i128 {
+        let cash_sub_for_baskets = |baskets: u64| -> i128 {
             constituents
                 .iter()
                 .zip(blocked_flags.iter())
@@ -682,7 +683,7 @@ pub fn compute_pcf_arbitrage_intents(
                 })
                 .sum()
         };
-        let cost_for_baskets = |baskets: u32| -> i128 {
+        let cost_for_baskets = |baskets: u64| -> i128 {
             let unblocked_cost: i128 = constituents
                 .iter()
                 .zip(buy_prices.iter())
@@ -718,12 +719,12 @@ pub fn compute_pcf_arbitrage_intents(
                 continue;
             }
             let unit_with_fee = i128::from(px) * 1005 / 1000 + 1;
-            let max_affordable =
-                (remaining_budget / unit_with_fee).min(i128::from(u32::MAX)) as u32;
+            let max_affordable = (remaining_budget / unit_with_fee)
+                .min(i128::from(crate::orderbook::js_safe_u64::MAX))
+                as u64;
             let qty = (gap.min(max_affordable) / lot) * lot;
             if qty >= lot {
-                remaining_budget =
-                    remaining_budget.saturating_sub(i128::from(qty) * unit_with_fee);
+                remaining_budget = remaining_budget.saturating_sub(i128::from(qty) * unit_with_fee);
                 intents.push(HedgeIntent {
                     code: item.code.clone(),
                     side: Side::Buy,
@@ -736,8 +737,8 @@ pub fn compute_pcf_arbitrage_intents(
     }
 
     // 2. 反向折价套利或持有赎回释放出的可卖成份股 → 卖出成份股压低 IOPV 并回笼现金
-    if (is_discount_arb || inv_excess >= min_inv_trigger || total_sellable_comp >= u64::from(lot))
-        && total_sellable_comp >= u64::from(lot)
+    if (is_discount_arb || inv_excess >= min_inv_trigger || total_sellable_comp >= lot)
+        && total_sellable_comp >= lot
     {
         let chase_bp: i128 = if is_discount_arb {
             i128::from((ask_discount_bp * 120 / 100).clamp(50, 2000))
@@ -844,7 +845,11 @@ mod tests {
             100,
         );
 
-        assert_eq!(intents.len(), 1, "只应买入未封板的 002156，不应向涨停封死的 600101 挂买单");
+        assert_eq!(
+            intents.len(),
+            1,
+            "只应买入未封板的 002156，不应向涨停封死的 600101 挂买单"
+        );
         assert_eq!(intents[0].code, StockCode("002156".to_string()));
         assert_eq!(intents[0].side, Side::Buy);
         assert_eq!(intents[0].qty, 5_000);
@@ -1166,11 +1171,19 @@ mod tests {
             0,
             100,
         );
-        assert_eq!(plan.bid, None, "IOPV 远低于跌停价时不得在跌停价挂买单自成交");
-        let (ask_px, ask_qty) = plan.ask.expect("IOPV 低于跌停价且盘口存在巨幅溢价时必须挂合法笼子卖单砸盘套利");
+        assert_eq!(
+            plan.bid, None,
+            "IOPV 远低于跌停价时不得在跌停价挂买单自成交"
+        );
+        let (ask_px, ask_qty) = plan
+            .ask
+            .expect("IOPV 低于跌停价且盘口存在巨幅溢价时必须挂合法笼子卖单砸盘套利");
         // 严格落在大 A 2% 卖出价格笼子下沿（ceil(2412 * 0.98) = 2364），既不被拒单又能直接击穿买一 24.12
         assert_eq!(ask_px, Money::from_cents(2364));
-        assert!(ask_qty >= 500_000, "卖单数量必须覆盖盘口溢价买盘深度，实际 {ask_qty}");
+        assert!(
+            ask_qty >= 500_000,
+            "卖单数量必须覆盖盘口溢价买盘深度，实际 {ask_qty}"
+        );
     }
 
     #[test]
@@ -1192,9 +1205,42 @@ mod tests {
             200_000,
             100,
         );
-        assert_eq!(plan.ask, None, "IOPV 远高于涨停价时不得在涨停价挂卖单自成交");
-        let (bid_px, bid_qty) = plan.bid.expect("IOPV 高于涨停价且盘口存在折价时必须挂涨停/笼子上沿买单扫货套利");
+        assert_eq!(
+            plan.ask, None,
+            "IOPV 远高于涨停价时不得在涨停价挂卖单自成交"
+        );
+        let (bid_px, bid_qty) = plan
+            .bid
+            .expect("IOPV 高于涨停价且盘口存在折价时必须挂涨停/笼子上沿买单扫货套利");
         assert_eq!(bid_px, Money::from_cents(550));
-        assert!(bid_qty >= 200_000, "买单数量必须覆盖盘口折价卖盘深度，实际 {bid_qty}");
+        assert!(
+            bid_qty >= 200_000,
+            "买单数量必须覆盖盘口折价卖盘深度，实际 {bid_qty}"
+        );
+    }
+
+    #[test]
+    fn market_maker_quotes_handle_quantities_above_u32_max() {
+        let cfg = sample_config();
+        let five_billion: u64 = 5_000_000_000;
+        let plan = compute_market_maker_quotes_with_book(
+            &cfg,
+            five_billion,
+            Money::from_cents(100),
+            five_billion,
+            five_billion,
+            Money::from_cents(1_000_000_000_000),
+            Money::from_cents(90),
+            Money::from_cents(110),
+            Some(Money::from_cents(105)),
+            Some(Money::from_cents(106)),
+            five_billion,
+            0,
+            100,
+        );
+        let (_, ask_qty) = plan
+            .ask
+            .expect("超 u32::MAX 溢价买盘深度应正常生成对应卖单");
+        assert_eq!(ask_qty, five_billion);
     }
 }

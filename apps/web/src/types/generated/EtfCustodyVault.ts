@@ -20,13 +20,13 @@ export type EtfCustodyVault = {
    */
   pcf: Array<PcfComponent>;
   /**
-   * 当前已发行并流通在外的 ETF 总份数（恒等于 `issued_baskets * basket_unit_shares`）。
+   * 当前已发行并流通在外的 ETF 总份数（恒等于 `issued_baskets * basket_unit_shares`；u64 解除 42.94 亿份硬顶）。
    */
   issued_shares: number;
   /**
    * 托管专户当前真实锁仓的各成份股股数（恒等于 `issued_baskets * pcf[i].shares_per_basket - substituted[i]`）。
    */
-  locked_constituents: { [key in StockCode]: number };
+  locked_constituents: Record<string, number>;
   /**
    * 托管专户当前锁定的涨停股现金替代池（分）；仅当成份股封死涨停无卖盘时实缴入池，
    * 与交易账户现金之和严格守恒。
@@ -35,7 +35,7 @@ export type EtfCustodyVault = {
   /**
    * 各成份股当前因封涨停而以等额现金替代锁定的缺口股数（恒满足 `locked + substituted == issued_baskets * pcf`）。
    */
-  substituted_constituents: { [key in StockCode]: number };
+  substituted_constituents: Record<string, number>;
   /**
    * 累计一级市场申购篮子数（不含开局初始创设）。
    */

@@ -28,7 +28,7 @@ export type EtfMarketView = {
    */
   hedging_enabled: boolean;
   /**
-   * 当前已发行并由托管专户 100% 足额抵押的 ETF 总份数。
+   * 当前已发行并由托管专户 100% 足额抵押的 ETF 总份数（u64，解除 42.94 亿份硬顶）。
    */
   issued_shares?: number;
   /**

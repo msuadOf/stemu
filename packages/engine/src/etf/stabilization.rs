@@ -45,7 +45,9 @@ pub struct StabilizationState {
     /// 当日开盘参考可用现金（用于计算当日最大预算上限，日初刷新）。
     pub day_start_cash: Money,
     /// 当日开盘参考可卖份数（用于计算当日最大卖出上限，日初刷新）。
-    pub day_start_sellable: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub day_start_sellable: u64,
     /// 当日已提交/消耗买入预算（分）。
     pub daily_buy_spent: Money,
     /// 当日已提交卖出预估金额（分）。
@@ -63,7 +65,7 @@ pub struct StabilizationState {
 
 impl StabilizationState {
     /// 开局初始化平准基金状态。
-    pub fn new(initial_anchor: Money, initial_cash: Money, initial_shares: u32) -> Self {
+    pub fn new(initial_anchor: Money, initial_cash: Money, initial_shares: u64) -> Self {
         Self {
             mode: StabilizationMode::Idle,
             inventory_exhausted: false,
@@ -80,7 +82,7 @@ impl StabilizationState {
     }
 
     /// 日终结算：按 20 日 EMA（α = 2 / 21 ≈ 9.52%）更新中期锚定均价，并重置当日预算计数器。
-    pub fn on_day_end(&mut self, day_close: Money, next_day_cash: Money, next_day_sellable: u32) {
+    pub fn on_day_end(&mut self, day_close: Money, next_day_cash: Money, next_day_sellable: u64) {
         if day_close.cents() > 0 {
             let prev = i128::from(self.anchor_price.cents().max(1));
             let close = i128::from(day_close.cents());
@@ -115,13 +117,13 @@ pub struct StabilizationObservation {
     /// 平准基金当前可用现金（分）。
     pub available_cash: Money,
     /// 平准基金当前总持仓份数（含 T+1 锁定，用于回补目标仓位比较）。
-    pub total_shares: u32,
+    pub total_shares: u64,
     /// 平准基金当前可卖份数（已扣 T+1 锁定与在途卖单）。
-    pub sellable_shares: u32,
+    pub sellable_shares: u64,
     /// 平准基金当前持仓均价（空仓为 None）。
     pub avg_cost: Option<Money>,
     /// 最小交易手数（100）。
-    pub lot_size: u32,
+    pub lot_size: u64,
     /// 下单后冷却 tick 数（根据 ticks_per_day 缩放）。
     pub cooldown_ticks: u32,
 }
@@ -131,7 +133,7 @@ pub struct StabilizationObservation {
 pub struct StabilizationAction {
     pub side: Side,
     pub price: Money,
-    pub qty: u32,
+    pub qty: u64,
 }
 
 /// 单拍评估结果。
@@ -175,8 +177,8 @@ fn proportional_intensity_bp(deviation_bp: i32, trigger_ref_bp: i32) -> u32 {
         return 0;
     }
     // 标准档（trigger=250bp）对应满强度 1000bp（跌停）；温和档（350bp）更平缓，强力档（150bp）更灵敏。
-    let full_scale = (i64::from(FULL_INTENSITY_RANGE_BP) * i64::from(ref_abs) / 250)
-        .clamp(600, 1400) as i32;
+    let full_scale =
+        (i64::from(FULL_INTENSITY_RANGE_BP) * i64::from(ref_abs) / 250).clamp(600, 1400) as i32;
     let span = (full_scale - deadband).max(1);
     let excess = (deviation_bp - deadband).min(span);
     let raw = (i64::from(excess) * i64::from(ETF_WEIGHT_TOTAL_BP) / i64::from(span)) as u32;
@@ -300,8 +302,7 @@ pub fn evaluate_stabilization_step(
                     .max(state.day_start_cash.cents())
                     .max(0)
             };
-            let daily_cap = (i128::from(base_cash_cents)
-                * i128::from(config.max_daily_budget_bp)
+            let daily_cap = (i128::from(base_cash_cents) * i128::from(config.max_daily_budget_bp)
                 / i128::from(ETF_WEIGHT_TOTAL_BP)) as i64;
             let divisor = if config.unlimited_cash { 6 } else { 12 };
             let max_slice = (daily_cap / divisor).max(1);
@@ -327,10 +328,9 @@ pub fn evaluate_stabilization_step(
             } else {
                 // 跌幅越大，买入出价越积极（跌停或深跌时允许向上提价最多 +3.5% 主动扫盘平抑）
                 let lift_bp = i128::from(buy_intensity_bp) * 350 / i128::from(ETF_WEIGHT_TOTAL_BP);
-                let target_buy = (i128::from(obs.observed_price.cents().max(1))
-                    * (10_000 + lift_bp)
-                    + 5_000)
-                    / 10_000;
+                let target_buy =
+                    (i128::from(obs.observed_price.cents().max(1)) * (10_000 + lift_bp) + 5_000)
+                        / 10_000;
                 let raw_price = obs
                     .best_ask
                     .map(|ask| ask.cents().min(target_buy as i64))
@@ -341,8 +341,9 @@ pub fn evaluate_stabilization_step(
                     obs.upper_limit.cents().max(1),
                 );
                 let unit_with_fee = i128::from(price_cents) * 1005 / 1000 + 1;
-                let qty = (((i128::from(slice_budget) / unit_with_fee).min(i128::from(u32::MAX))
-                    as u32)
+                let qty = (((i128::from(slice_budget) / unit_with_fee)
+                    .min(i128::from(crate::orderbook::js_safe_u64::MAX))
+                    as u64)
                     / lot)
                     * lot;
                 if qty >= lot {
@@ -370,17 +371,18 @@ pub fn evaluate_stabilization_step(
             let base_sellable = state.day_start_sellable.max(obs.sellable_shares);
             let min_core_reserve = (base_sellable / 5 / lot) * lot;
             let available_above_reserve = obs.sellable_shares.saturating_sub(min_core_reserve);
-            let daily_share_cap = ((u64::from(base_sellable)
-                * u64::from(config.max_daily_budget_bp)
-                / u64::from(ETF_WEIGHT_TOTAL_BP)) as u32)
-                .max(lot);
-            let actual_sold_today = state
-                .day_start_sellable
-                .saturating_sub(obs.sellable_shares);
+            let daily_share_cap =
+                ((u128::from(base_sellable) * u128::from(config.max_daily_budget_bp)
+                    / u128::from(ETF_WEIGHT_TOTAL_BP))
+                .min(u128::from(crate::orderbook::js_safe_u64::MAX)) as u64)
+                    .max(lot);
+            let actual_sold_today = state.day_start_sellable.saturating_sub(obs.sellable_shares);
             let remaining_daily_shares = daily_share_cap.saturating_sub(actual_sold_today);
             let max_slice = (daily_share_cap / 12).max(lot);
-            let proportional_shares = ((u64::from(max_slice) * u64::from(sell_intensity_bp))
-                / u64::from(ETF_WEIGHT_TOTAL_BP)) as u32;
+            let proportional_shares = ((u128::from(max_slice) * u128::from(sell_intensity_bp))
+                / u128::from(ETF_WEIGHT_TOTAL_BP))
+            .min(u128::from(crate::orderbook::js_safe_u64::MAX))
+                as u64;
             let slice_shares = proportional_shares
                 .max(lot)
                 .min(remaining_daily_shares)
@@ -419,8 +421,7 @@ pub fn evaluate_stabilization_step(
             } else {
                 state.day_start_cash.cents().max(0)
             };
-            let daily_cap = (i128::from(base_cash_cents)
-                * i128::from(config.max_daily_budget_bp)
+            let daily_cap = (i128::from(base_cash_cents) * i128::from(config.max_daily_budget_bp)
                 / i128::from(ETF_WEIGHT_TOTAL_BP)) as i64;
             let slice_budget = if config.unlimited_cash {
                 (daily_cap / 10).max(1).min(obs.available_cash.cents())
@@ -443,8 +444,9 @@ pub fn evaluate_stabilization_step(
                     obs.upper_limit.cents().max(1),
                 );
                 let unit_with_fee = i128::from(price_cents) * 1005 / 1000 + 1;
-                let affordable =
-                    (i128::from(slice_budget) / unit_with_fee).min(i128::from(u32::MAX)) as u32;
+                let affordable = (i128::from(slice_budget) / unit_with_fee)
+                    .min(i128::from(crate::orderbook::js_safe_u64::MAX))
+                    as u64;
                 let qty = (affordable.min(deficit) / lot) * lot;
                 if qty >= lot {
                     let est_spend = (i128::from(qty) * i128::from(price_cents))
@@ -488,7 +490,7 @@ mod tests {
         )
     }
 
-    fn base_obs(price: i64, prev_close: i64, cash: i64, sellable: u32) -> StabilizationObservation {
+    fn base_obs(price: i64, prev_close: i64, cash: i64, sellable: u64) -> StabilizationObservation {
         StabilizationObservation {
             observed_price: Money::from_cents(price),
             prev_close: Money::from_cents(prev_close),
@@ -517,7 +519,10 @@ mod tests {
             let d = evaluate_stabilization_step(&cfg, &mut state, obs.clone());
             actions.push(d.action.is_some());
         }
-        assert_eq!(actions, vec![true, true, true, true, true, true, false, false]);
+        assert_eq!(
+            actions,
+            vec![true, true, true, true, true, true, false, false]
+        );
 
         // 2. 无限资金：忽略冷却停顿，每拍均可直接护盘
         let mut unlimited_cfg = sample_cfg();
@@ -550,7 +555,10 @@ mod tests {
             &mut state,
             base_obs(430, 400, cfg.initial_cash.cents(), 75_000),
         );
-        assert!(d_capped.action.is_none(), "达到对称单日压盘上限后应自然收手");
+        assert!(
+            d_capped.action.is_none(),
+            "达到对称单日压盘上限后应自然收手"
+        );
     }
 
     #[test]
@@ -577,7 +585,9 @@ mod tests {
         let decision = evaluate_stabilization_step(&cfg, &mut state, obs);
         assert_eq!(decision.next_mode, StabilizationMode::Support);
         assert!(
-            decision.action.is_some_and(|a| a.side == Side::Buy && a.qty >= 100),
+            decision
+                .action
+                .is_some_and(|a| a.side == Side::Buy && a.qty >= 100),
             "撤单未成交后现金仍在，平准基金必须继续买入护盘"
         );
     }
@@ -787,5 +797,28 @@ mod tests {
                 > (STABILIZATION_UNLIMITED_REFERENCE_CASH_CENTS * 2500 / 10_000),
             "无限资金模式应允许突破参考日预算上限持续护盘"
         );
+    }
+
+    #[test]
+    fn stabilization_cooldown_handles_inventory_above_u32_max() {
+        let ten_billion: u64 = 10_000_000_000;
+        let cfg = StabilizationFundConfig::from_preset(
+            StockCode("510300".into()),
+            StabilizationPreset::Standard,
+            Money::from_cents(1_000_000_000_000),
+            ten_billion,
+        );
+        let mut state =
+            StabilizationState::new(Money::from_cents(400), cfg.initial_cash, ten_billion);
+        // 急涨 +9% 触发 CoolDown，日预算 25% = 25 亿份，不因 u32 溢出
+        let decision = evaluate_stabilization_step(
+            &cfg,
+            &mut state,
+            base_obs(436, 400, cfg.initial_cash.cents(), ten_billion),
+        );
+        assert_eq!(decision.next_mode, StabilizationMode::CoolDown);
+        let action = decision.action.expect("超 u32::MAX 持仓应正常触发降温卖出");
+        assert_eq!(action.side, Side::Sell);
+        assert!(action.qty > 100_000_000 && action.qty % 100 == 0);
     }
 }

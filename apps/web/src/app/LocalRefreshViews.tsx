@@ -15,6 +15,7 @@ import { PersonalTradeHistoryPanel } from "../components/PersonalTradeHistoryPan
 import { TradeConfirmationTable } from "../components/TradeConfirmationTable.tsx";
 import { MarketQuotePanel } from "../components/MarketQuotePanel.tsx";
 import { addMoney, subtractMoney, compareMoney } from "../utils/money.ts";
+import { formatCompactZhInteger } from "../utils/format-compact-zh.ts";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useSelector } from "react-redux";
 import { CompanyPanel } from "../components/company/CompanyPanel.tsx";
@@ -333,8 +334,8 @@ export function ConnectedCompanyPanel(props: CompanyPanelActions & { stockContex
         <div><dt>当前市价</dt><dd className="mono">{priceText}</dd></div>
         <div><dt>实时参考净值（IOPV）</dt><dd className="mono" style={{ color: "#8b5cf6" }}>{iopvText}</dd></div>
         <div><dt>当前折溢价</dt><dd className="mono">{premiumText}</dd></div>
-        <div><dt>托管已发行份额</dt><dd className="mono">{etfMarket?.issued_shares !== undefined ? `${etfMarket.issued_shares.toLocaleString("zh-CN")} 份` : "--"}</dd></div>
-        <div><dt>标准申赎篮子</dt><dd className="mono">{etfMarket?.basket_unit_shares !== undefined ? `${etfMarket.basket_unit_shares.toLocaleString("zh-CN")} 份/篮` : "--"}</dd></div>
+        <div><dt>托管已发行份额</dt><dd className="mono">{etfMarket?.issued_shares !== undefined ? formatCompactZhInteger(etfMarket.issued_shares, "份") : "--"}</dd></div>
+        <div><dt>标准申赎篮子</dt><dd className="mono">{etfMarket?.basket_unit_shares !== undefined ? formatCompactZhInteger(etfMarket.basket_unit_shares, "份/篮") : "--"}</dd></div>
         <div><dt>累计申购 / 赎回</dt><dd className="mono">{etfMarket?.total_created_baskets !== undefined ? `${etfMarket.total_created_baskets} 申 / ${etfMarket.total_redeemed_baskets ?? 0} 赎` : "--"}</dd></div>
       </dl>
       <h3>申购赎回清单（PCF）与托管专户持仓</h3>
@@ -350,8 +351,8 @@ export function ConnectedCompanyPanel(props: CompanyPanelActions & { stockContex
                 <td className="mono">{item.code}</td>
                 <td>{STOCK_NAMES[item.code] ?? item.code}</td>
                 <td className="num mono">{prevWeightPct !== undefined ? `${prevWeightPct.toFixed(2)}%` : "--"}</td>
-                <td className="num mono">{perBasket !== undefined ? `${perBasket.toLocaleString("zh-CN")} 股` : "--"}</td>
-                <td className="num mono">{totalLocked !== null ? `${totalLocked.toLocaleString("zh-CN")} 股` : "--"}</td>
+                <td className="num mono">{perBasket !== undefined ? formatCompactZhInteger(perBasket, "股") : "--"}</td>
+                <td className="num mono">{totalLocked !== null ? formatCompactZhInteger(totalLocked, "股") : "--"}</td>
               </tr>
             );
           })}

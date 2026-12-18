@@ -32,22 +32,22 @@ fn push_chunked_limit_orders(
     code: StockId,
     side: Side,
     price: Money,
-    total_qty: u32,
-    lot_size: u32,
-    max_single_qty: u32,
+    total_qty: u64,
+    lot_size: u64,
+    max_single_qty: u64,
 ) {
     let lot = lot_size.max(1);
     let max_chunk = ((max_single_qty.max(lot)) / lot) * lot;
     let mut remaining = (total_qty / lot) * lot;
     while remaining >= lot {
-        let chunk = remaining.min(max_chunk);
+        let chunk = remaining.min(max_chunk).min(u64::from(u32::MAX));
         out.push(ReceiptBearingIntent {
             owner,
             intent: Intent::PlaceLimit {
                 code,
                 side,
                 price: LimitPrice::Fixed(price),
-                qty: chunk,
+                qty: chunk as u32,
             },
             account_ordinal: 0,
             stock_ordinal: 0,
@@ -75,8 +75,8 @@ impl GameSession {
     pub fn etf_create_baskets(
         &mut self,
         account_id: AccountId,
-        num_baskets: u32,
-    ) -> Result<u32, CustodyError> {
+        num_baskets: u64,
+    ) -> Result<u64, CustodyError> {
         let stock_ids: BTreeMap<StockCode, StockId> = self
             .state
             .setup
@@ -106,8 +106,8 @@ impl GameSession {
     pub fn etf_redeem_baskets(
         &mut self,
         account_id: AccountId,
-        num_baskets: u32,
-    ) -> Result<u32, CustodyError> {
+        num_baskets: u64,
+    ) -> Result<u64, CustodyError> {
         let stock_ids: BTreeMap<StockCode, StockId> = self
             .state
             .setup
@@ -216,7 +216,7 @@ impl GameSession {
                 .special_account_id(AccountKind::EtfMarketMaker)
                 .and_then(|id| self.state.accounts.get(&id))
                 .and_then(|acc| acc.position(&etf_id))
-                .map_or(0, |pos| pos.qty());
+                .map_or(0u64, |pos| u64::from(pos.qty()));
             let vault = self.state.etf_custody.as_ref();
             Some(EtfMarketView {
                 code: etf_cfg.etf_code.clone(),
@@ -243,8 +243,8 @@ impl GameSession {
                 let acc_id = self.special_account_id(AccountKind::StabilizationFund)?;
                 let acc = self.state.accounts.get(&acc_id)?;
                 let pos = acc.position(&target_id);
-                let shares = pos.map_or(0, |p| p.qty());
-                let sellable = pos.map_or(0, |p| p.sellable());
+                let shares = pos.map_or(0u64, |p| u64::from(p.qty()));
+                let sellable = pos.map_or(0u64, |p| u64::from(p.sellable()));
                 let avg_cost = pos.and_then(|p| p.cost_price());
                 Some(StabilizationFundView {
                     target_code: stab_cfg.target_code.clone(),
@@ -340,8 +340,8 @@ impl GameSession {
             };
             v
         };
-        let lot_size = self.state.setup.config.lot_size;
-        let etf_max_order_qty = etf_spec.category.max_order_qty(false);
+        let lot_size = u64::from(self.state.setup.config.lot_size);
+        let etf_max_order_qty = u64::from(etf_spec.category.max_order_qty(false));
         let etf_lower = Money::from_cents(etf_pub.daily_lower_limit.max(1));
         let etf_upper = Money::from_cents(etf_pub.daily_upper_limit.max(1));
         let etf_best_bid = etf_pub.best_bid.filter(|&p| p > 0).map(Money::from_cents);
@@ -373,42 +373,44 @@ impl GameSession {
         let mut out = Vec::new();
 
         // 2. 统计做市商/基金公司在全部股票上的在途挂单占用，以及盘口非基金公司套利深度
-        let mut mm_reserved_sell: BTreeMap<StockId, u32> = BTreeMap::new();
+        let mut mm_reserved_sell: BTreeMap<StockId, u64> = BTreeMap::new();
         let mut mm_reserved_buy_cents: i128 = 0;
-        let mut arb_bid_depth: u32 = 0;
-        let mut arb_ask_depth: u32 = 0;
+        let mut arb_bid_depth: u64 = 0;
+        let mut arb_ask_depth: u64 = 0;
         if let Some(mm_account_id) = mm_id {
             for (&sid, mirror) in &self.state.desk_book_mirror {
                 for &(owner, side, price, qty, _, _, _) in &mirror.orders {
+                    let qty_u64 = u64::from(qty);
                     if owner == mm_account_id {
                         match side {
                             Side::Sell => {
-                                *mm_reserved_sell.entry(sid).or_insert(0) += qty;
+                                *mm_reserved_sell.entry(sid).or_insert(0) += qty_u64;
                             }
                             Side::Buy => {
-                                let est = i128::from(price.cents().max(0)) * i128::from(qty) * 1005
-                                    / 1000
-                                    + i128::from(qty);
+                                let est =
+                                    i128::from(price.cents().max(0)) * i128::from(qty_u64) * 1005
+                                        / 1000
+                                        + i128::from(qty_u64);
                                 mm_reserved_buy_cents += est;
                             }
                         }
                     } else if sid == etf_id {
                         if side == Side::Buy && price.cents() > iopv.cents() {
-                            arb_bid_depth = arb_bid_depth.saturating_add(qty);
+                            arb_bid_depth = arb_bid_depth.saturating_add(qty_u64);
                         } else if side == Side::Sell && price.cents() < iopv.cents() {
-                            arb_ask_depth = arb_ask_depth.saturating_add(qty);
+                            arb_ask_depth = arb_ask_depth.saturating_add(qty_u64);
                         }
                     }
                 }
             }
         }
 
-        let float_by_code: BTreeMap<StockCode, u32> = self
+        let float_by_code: BTreeMap<StockCode, u64> = self
             .state
             .setup
             .stocks
             .iter()
-            .map(|s| (s.code.clone(), s.float_shares))
+            .map(|s| (s.code.clone(), u64::from(s.float_shares)))
             .collect();
 
         // 3. 连续竞价期：基金公司代持代管实时入库、按需扩容铸造、按需缩容注销与零现金预释放
@@ -432,7 +434,8 @@ impl GameSession {
                             let at_upper = cpub.last_price >= upper
                                 || cpub.best_bid.is_some_and(|b| b >= upper);
                             if no_ask && at_upper {
-                                limit_up_blocked.insert(item.code.clone(), Money::from_cents(upper));
+                                limit_up_blocked
+                                    .insert(item.code.clone(), Money::from_cents(upper));
                             }
                             let no_bid = cpub.best_bid.is_none_or(|p| p <= 0);
                             let at_lower = cpub.last_price <= lower
@@ -443,10 +446,10 @@ impl GameSession {
                         }
                     }
                 }
-                let all_limit_up_blocked =
-                    !etf_cfg.constituents.is_empty() && limit_up_blocked.len() >= etf_cfg.constituents.len();
-                let all_limit_down_blocked =
-                    !etf_cfg.constituents.is_empty() && limit_down_blocked_count >= etf_cfg.constituents.len();
+                let all_limit_up_blocked = !etf_cfg.constituents.is_empty()
+                    && limit_up_blocked.len() >= etf_cfg.constituents.len();
+                let all_limit_down_blocked = !etf_cfg.constituents.is_empty()
+                    && limit_down_blocked_count >= etf_cfg.constituents.len();
 
                 // 3b. 非折价卖股阶段：将已用买方申购款买回的自由成份股实时入库锁仓，冲减待买缺口
                 if ask_discount_bp < ARB_TRIGGER_BP {
@@ -472,7 +475,7 @@ impl GameSession {
                     self.state.accounts.get(&mm_account_id),
                 ) {
                     (Some(vault), Some(acc)) => {
-                        let mm_etf_qty = acc.position(&etf_id).map_or(0, |p| p.qty());
+                        let mm_etf_qty = u64::from(acc.position(&etf_id).map_or(0, |p| p.qty()));
                         if bid_premium_bp > 0 || mm_etf_qty < target_inv {
                             vault.max_creatable_baskets_excluding_reserved(
                                 acc,
@@ -509,7 +512,8 @@ impl GameSession {
                         self.state.accounts.get(&mm_account_id),
                     ) {
                         (Some(vault), Some(acc)) if vault.basket_unit_shares > 0 => {
-                            let sellable_etf = acc.position(&etf_id).map_or(0, |p| p.sellable());
+                            let sellable_etf =
+                                u64::from(acc.position(&etf_id).map_or(0, |p| p.sellable()));
                             let reserved_etf = mm_reserved_sell.get(&etf_id).copied().unwrap_or(0);
                             let avail_sell = sellable_etf.saturating_sub(reserved_etf);
                             let desired_sell = if bid_premium_bp >= ARB_TRIGGER_BP {
@@ -522,9 +526,8 @@ impl GameSession {
                                 let need = shortfall.div_ceil(vault.basket_unit_shares).min(100);
                                 let mut max_headroom: u64 = u64::MAX;
                                 for comp in &vault.pcf {
-                                    let max_float = u64::from(
-                                        float_by_code.get(&comp.code).copied().unwrap_or(0),
-                                    );
+                                    let max_float =
+                                        float_by_code.get(&comp.code).copied().unwrap_or(0);
                                     let locked = vault
                                         .locked_constituents
                                         .get(&comp.code)
@@ -535,17 +538,15 @@ impl GameSession {
                                         .get(&comp.code)
                                         .copied()
                                         .unwrap_or(0);
-                                    let remain = max_float
-                                        .saturating_sub(locked.saturating_add(sub));
-                                    max_headroom = max_headroom
-                                        .min(remain / u64::from(comp.shares_per_basket.max(1)));
+                                    let remain =
+                                        max_float.saturating_sub(locked.saturating_add(sub));
+                                    max_headroom =
+                                        max_headroom.min(remain / comp.shares_per_basket.max(1));
                                 }
                                 let max_js_safe_headroom = (crate::orderbook::js_safe_u64::MAX
                                     .saturating_sub(vault.issued_shares))
-                                    / u64::from(vault.basket_unit_shares);
-                                u64::from(need)
-                                    .min(max_headroom)
-                                    .min(max_js_safe_headroom) as u32
+                                    / vault.basket_unit_shares;
+                                need.min(max_headroom).min(max_js_safe_headroom)
                             } else {
                                 0
                             }
@@ -579,13 +580,10 @@ impl GameSession {
                     self.state.accounts.get(&mm_account_id),
                 ) {
                     (Some(vault), Some(acc)) => {
-                        let mm_etf_qty = acc.position(&etf_id).map_or(0, |p| p.qty());
+                        let mm_etf_qty = u64::from(acc.position(&etf_id).map_or(0, |p| p.qty()));
                         let reserved_etf = mm_reserved_sell.get(&etf_id).copied().unwrap_or(0);
                         let free_etf = mm_etf_qty.saturating_sub(reserved_etf);
-                        let max_burnable = vault
-                            .issued_baskets()
-                            .saturating_sub(1)
-                            .min(u64::from(u32::MAX)) as u32;
+                        let max_burnable = vault.issued_baskets().saturating_sub(1);
                         if vault.basket_unit_shares == 0 || max_burnable == 0 {
                             0
                         } else if ask_discount_bp >= ARB_TRIGGER_BP {
@@ -612,12 +610,9 @@ impl GameSession {
                         self.state.etf_custody.as_mut(),
                         self.state.accounts.get_mut(&mm_account_id),
                     ) {
-                        if let Ok((_, cash_refund, transfers)) = vault.redeem_baskets_with_transfers(
-                            acc,
-                            redeemable,
-                            &stock_ids,
-                            &pcf_prices,
-                        ) {
+                        if let Ok((_, cash_refund, transfers)) = vault
+                            .redeem_baskets_with_transfers(acc, redeemable, &stock_ids, &pcf_prices)
+                        {
                             driver
                                 .apply_etf_in_kind_transfer(mm_account_id, &transfers, cash_refund)
                                 .expect("基金公司专户必须已注册在 RuntimeDriver 名册中");
@@ -637,18 +632,16 @@ impl GameSession {
                         (Some(vault), Some(acc))
                             if vault.basket_unit_shares > 0 && vault.issued_baskets() > 1 =>
                         {
-                            let free_cash = (i128::from(acc.cash().cents())
-                                - mm_reserved_buy_cents)
-                                .max(0);
+                            let free_cash =
+                                (i128::from(acc.cash().cents()) - mm_reserved_buy_cents).max(0);
                             let mut held_comp_val: i128 = 0;
-                            let mut max_locked_baskets: u64 = vault.issued_baskets().saturating_sub(1);
+                            let mut max_locked_baskets: u64 =
+                                vault.issued_baskets().saturating_sub(1);
                             for comp in &vault.pcf {
                                 if let Some(&cid) = stock_ids.get(&comp.code) {
-                                    let sellable_c =
-                                        acc.position(&cid).map_or(0, |p| p.sellable());
-                                    let px = pcf_prices
-                                        .get(&comp.code)
-                                        .map_or(1, |m| m.cents().max(1));
+                                    let sellable_c = acc.position(&cid).map_or(0, |p| p.sellable());
+                                    let px =
+                                        pcf_prices.get(&comp.code).map_or(1, |m| m.cents().max(1));
                                     held_comp_val = held_comp_val
                                         .saturating_add(i128::from(sellable_c) * i128::from(px));
                                 }
@@ -657,8 +650,8 @@ impl GameSession {
                                     .get(&comp.code)
                                     .copied()
                                     .unwrap_or(0);
-                                max_locked_baskets = max_locked_baskets
-                                    .min(locked / u64::from(comp.shares_per_basket.max(1)));
+                                max_locked_baskets =
+                                    max_locked_baskets.min(locked / comp.shares_per_basket.max(1));
                             }
                             let need_cash = i128::from(arb_ask_depth) * iopv_cents;
                             let shortfall =
@@ -666,9 +659,9 @@ impl GameSession {
                             let basket_val =
                                 (i128::from(vault.basket_unit_shares) * iopv_cents).max(1);
                             if shortfall > 0 && max_locked_baskets > 0 {
-                                let raw = ((shortfall + basket_val - 1) / basket_val)
-                                    .min(20) as u64;
-                                raw.min(max_locked_baskets) as u32
+                                let raw =
+                                    ((shortfall + basket_val - 1) / basket_val).min(20) as u64;
+                                raw.min(max_locked_baskets)
                             } else {
                                 0
                             }
@@ -706,10 +699,10 @@ impl GameSession {
                     Money::from_cents(free_cash_cents.min(i128::from(i64::MAX)) as i64);
 
                 let mm_pos = mm_acc.position(&etf_id);
-                let mm_qty = mm_pos.map_or(0, |p| p.qty());
-                let mm_sellable_etf = mm_pos.map_or(0, |p| p.sellable());
+                let mm_qty = u64::from(mm_pos.map_or(0, |p| p.qty()));
+                let mm_sellable_etf = u64::from(mm_pos.map_or(0, |p| p.sellable()));
 
-                let active_mm_orders: Vec<(OrderId, Side, Money, u32)> = self
+                let active_mm_orders: Vec<(OrderId, Side, Money, u64)> = self
                     .state
                     .desk_book_mirror
                     .get(&etf_id)
@@ -719,17 +712,17 @@ impl GameSession {
                             .iter()
                             .filter(|(owner, _, _, _, _, _, _)| *owner == mm_account_id)
                             .map(|(_, side, price, qty, serial, _, _)| {
-                                (OrderId(*serial), *side, *price, *qty)
+                                (OrderId(*serial), *side, *price, u64::from(*qty))
                             })
                             .collect()
                     })
                     .unwrap_or_default();
-                let reserved_sell_etf: u32 = active_mm_orders
+                let reserved_sell_etf: u64 = active_mm_orders
                     .iter()
                     .filter(|(_, side, _, _)| *side == Side::Sell)
                     .map(|(_, _, _, qty)| *qty)
                     .sum();
-                let active_bid_qty: u32 = active_mm_orders
+                let active_bid_qty: u64 = active_mm_orders
                     .iter()
                     .filter(|(_, side, _, _)| *side == Side::Buy)
                     .map(|(_, _, _, qty)| *qty)
@@ -788,10 +781,9 @@ impl GameSession {
                     }
                     if !has_bid_resting || matches!(phase, TradingPhase::Continuous) {
                         if let Some((bid_price, bid_qty)) = plan.bid {
-                            let est_cost = i128::from(bid_price.cents()) * i128::from(bid_qty)
-                                * 1005
-                                / 1000
-                                + i128::from(bid_qty);
+                            let est_cost =
+                                i128::from(bid_price.cents()) * i128::from(bid_qty) * 1005 / 1000
+                                    + i128::from(bid_qty);
                             cash_after_etf_quote = cash_after_etf_quote.saturating_sub(est_cost);
                             push_chunked_limit_orders(
                                 &mut out,
@@ -811,8 +803,8 @@ impl GameSession {
                                 let bid2_target = etf_cfg.quote_order_qty.saturating_mul(2);
                                 let unit2 = i128::from(bid2_price.cents()) * 1005 / 1000 + 1;
                                 let max_aff2 = (cash_after_etf_quote.max(0) / unit2)
-                                    .min(i128::from(u32::MAX))
-                                    as u32;
+                                    .min(i128::from(crate::orderbook::js_safe_u64::MAX))
+                                    as u64;
                                 let bid2_qty = (bid2_target.min(max_aff2) / lot_size) * lot_size;
                                 if bid2_qty >= lot_size {
                                     cash_after_etf_quote = cash_after_etf_quote
@@ -850,8 +842,7 @@ impl GameSession {
                                 let ask2_price = Money::from_cents(ask_price.cents() + 1);
                                 let remain_sell = available_sell_etf.saturating_sub(ask_qty);
                                 let ask2_target = etf_cfg.quote_order_qty.saturating_mul(2);
-                                let ask2_qty =
-                                    (ask2_target.min(remain_sell) / lot_size) * lot_size;
+                                let ask2_qty = (ask2_target.min(remain_sell) / lot_size) * lot_size;
                                 if ask2_qty >= lot_size {
                                     push_chunked_limit_orders(
                                         &mut out,
@@ -890,7 +881,7 @@ impl GameSession {
                         );
                         let hedges = if let Some(vault) = &self.state.etf_custody {
                             let mut pcf_snaps = Vec::with_capacity(vault.pcf.len());
-                            let mut owed_by_code: BTreeMap<StockCode, u32> = BTreeMap::new();
+                            let mut owed_by_code: BTreeMap<StockCode, u64> = BTreeMap::new();
                             let mut total_sellable_comp: u64 = 0;
                             for comp in &vault.pcf {
                                 let Some(&cid) = stock_ids.get(&comp.code) else {
@@ -905,13 +896,12 @@ impl GameSession {
                                     Money::from_cents(cpub.last_close.max(1))
                                 };
                                 let pos = mm_acc.position(&cid);
-                                let held = pos.map_or(0, |p| p.qty());
-                                let reserved_c =
-                                    mm_reserved_sell.get(&cid).copied().unwrap_or(0);
-                                let sellable_c =
-                                    pos.map_or(0, |p| p.sellable()).saturating_sub(reserved_c);
+                                let held = u64::from(pos.map_or(0, |p| p.qty()));
+                                let reserved_c = mm_reserved_sell.get(&cid).copied().unwrap_or(0);
+                                let sellable_c = u64::from(pos.map_or(0, |p| p.sellable()))
+                                    .saturating_sub(reserved_c);
                                 total_sellable_comp =
-                                    total_sellable_comp.saturating_add(u64::from(sellable_c));
+                                    total_sellable_comp.saturating_add(sellable_c);
                                 let sub = vault
                                     .substituted_constituents
                                     .get(&comp.code)
@@ -920,15 +910,12 @@ impl GameSession {
                                 let unsold_equiv = if vault.basket_unit_shares > 0 {
                                     ((u128::from(mm_qty) * u128::from(comp.shares_per_basket))
                                         / u128::from(vault.basket_unit_shares))
-                                        .min(u128::from(u64::MAX))
+                                    .min(u128::from(u64::MAX))
                                         as u64
                                 } else {
                                     0
                                 };
-                                let net_owed = sub
-                                    .saturating_sub(unsold_equiv)
-                                    .min(u64::from(u32::MAX))
-                                    as u32;
+                                let net_owed = sub.saturating_sub(unsold_equiv);
                                 if net_owed > 0 {
                                     owed_by_code.insert(comp.code.clone(), net_owed);
                                 }
@@ -950,21 +937,19 @@ impl GameSession {
                                     sellable_shares: sellable_c,
                                 });
                             }
-                            let pass_through_buys =
-                                if !owed_by_code.is_empty()
-                                    && cash_for_hedge.cents() > 0
-                                    && (ask_discount_bp < ARB_TRIGGER_BP
-                                        || total_sellable_comp == 0)
-                                {
-                                    compute_pass_through_constituent_buys(
-                                        cash_for_hedge,
-                                        &pcf_snaps,
-                                        &owed_by_code,
-                                        lot_size,
-                                    )
-                                } else {
-                                    Vec::new()
-                                };
+                            let pass_through_buys = if !owed_by_code.is_empty()
+                                && cash_for_hedge.cents() > 0
+                                && (ask_discount_bp < ARB_TRIGGER_BP || total_sellable_comp == 0)
+                            {
+                                compute_pass_through_constituent_buys(
+                                    cash_for_hedge,
+                                    &pcf_snaps,
+                                    &owed_by_code,
+                                    lot_size,
+                                )
+                            } else {
+                                Vec::new()
+                            };
                             if !pass_through_buys.is_empty() {
                                 pass_through_buys
                             } else {
@@ -996,12 +981,10 @@ impl GameSession {
                                 } else {
                                     Money::from_cents(cpub.last_close.max(1))
                                 };
-                                let reserved_c =
-                                    mm_reserved_sell.get(&cid).copied().unwrap_or(0);
-                                let sellable_c = mm_acc
-                                    .position(&cid)
-                                    .map_or(0, |p| p.sellable())
-                                    .saturating_sub(reserved_c);
+                                let reserved_c = mm_reserved_sell.get(&cid).copied().unwrap_or(0);
+                                let sellable_c =
+                                    u64::from(mm_acc.position(&cid).map_or(0, |p| p.sellable()))
+                                        .saturating_sub(reserved_c);
                                 hedge_snaps.push(ConstituentHedgeSnap {
                                     code: item.code.clone(),
                                     weight_bp: item.weight_bp,
@@ -1026,7 +1009,7 @@ impl GameSession {
                         // 仅撤销方向或价格过时的挂单，并按各板块大 A 单笔上限拆单补足剩余量。
                         let hedge_by_code: BTreeMap<&StockCode, &crate::etf::HedgeIntent> =
                             hedges.iter().map(|h| (&h.code, h)).collect();
-                        let mut resting_aligned_qty: BTreeMap<StockId, u32> = BTreeMap::new();
+                        let mut resting_aligned_qty: BTreeMap<StockId, u64> = BTreeMap::new();
 
                         for item in &etf_cfg.constituents {
                             let Some(&cid) = stock_ids.get(&item.code) else {
@@ -1038,11 +1021,11 @@ impl GameSession {
                                     if owner != mm_account_id {
                                         continue;
                                     }
-                                    let aligned = desired.is_some_and(|h| {
-                                        h.side == side && h.price == price
-                                    });
+                                    let aligned =
+                                        desired.is_some_and(|h| h.side == side && h.price == price);
                                     if aligned {
-                                        *resting_aligned_qty.entry(cid).or_insert(0) += qty;
+                                        *resting_aligned_qty.entry(cid).or_insert(0) +=
+                                            u64::from(qty);
                                     } else {
                                         out.push(ReceiptBearingIntent {
                                             owner: mm_account_id,
@@ -1069,13 +1052,14 @@ impl GameSession {
                                 let Some(&cid) = stock_ids.get(&hedge.code) else {
                                     continue;
                                 };
-                                let max_single_qty = self
-                                    .state
-                                    .setup
-                                    .stocks
-                                    .iter()
-                                    .find(|s| s.code == hedge.code)
-                                    .map_or(1_000_000, |s| s.category.max_order_qty(false));
+                                let max_single_qty = u64::from(
+                                    self.state
+                                        .setup
+                                        .stocks
+                                        .iter()
+                                        .find(|s| s.code == hedge.code)
+                                        .map_or(1_000_000, |s| s.category.max_order_qty(false)),
+                                );
                                 let already_resting =
                                     resting_aligned_qty.get(&cid).copied().unwrap_or(0);
                                 let add_qty = if hedge.side == Side::Buy {
@@ -1115,10 +1099,10 @@ impl GameSession {
             ) {
                 if let Some(stab_acc) = self.state.accounts.get(&stab_id) {
                     let pos = stab_acc.position(&etf_id);
-                    let total_shares = pos.map_or(0, |p| p.qty());
+                    let total_shares = u64::from(pos.map_or(0, |p| p.qty()));
                     // 扣除平准基金在 ETF 上的在途挂单占用，防止重复占用资金或超卖；
                     // 同时记录在途买单编号与价格，连续竞价发新托底单前撤掉滞后低价买单以释放资金。
-                    let mut stab_reserved_sell: u32 = 0;
+                    let mut stab_reserved_sell: u64 = 0;
                     let mut stab_reserved_buy_cents: i128 = 0;
                     let mut stab_resting_buys: Vec<(u64, Money)> = Vec::new();
                     let mut stab_resting_sells: Vec<(u64, Money)> = Vec::new();
@@ -1130,7 +1114,8 @@ impl GameSession {
                             match side {
                                 Side::Sell => {
                                     stab_resting_sells.push((serial, price));
-                                    stab_reserved_sell = stab_reserved_sell.saturating_add(qty);
+                                    stab_reserved_sell =
+                                        stab_reserved_sell.saturating_add(u64::from(qty));
                                 }
                                 Side::Buy => {
                                     stab_resting_buys.push((serial, price));
@@ -1142,8 +1127,7 @@ impl GameSession {
                             }
                         }
                     }
-                    let sellable = pos
-                        .map_or(0, |p| p.sellable())
+                    let sellable = u64::from(pos.map_or(0, |p| p.sellable()))
                         .saturating_sub(stab_reserved_sell);
                     let free_cash_cents = (i128::from(stab_acc.cash().cents())
                         - stab_reserved_buy_cents)
@@ -1182,8 +1166,7 @@ impl GameSession {
                     if allow_this_tick {
                         // 有限资金波段间停顿观察窗口（约 8 分钟）：1 分钟/tick 停 8 拍，1 秒/tick 停 480 拍；
                         // 无限资金模式下 `evaluate_stabilization_step` 内部直接忽略停顿，每拍均可护盘。
-                        let cooldown_ticks =
-                            ((self.state.setup.ticks_per_day / 32).max(6)) as u32;
+                        let cooldown_ticks = ((self.state.setup.ticks_per_day / 32).max(6)) as u32;
                         let obs = StabilizationObservation {
                             observed_price,
                             prev_close,
@@ -1274,9 +1257,11 @@ impl GameSession {
             .special_account_id(AccountKind::StabilizationFund)
             .and_then(|id| self.state.accounts.get(&id))
             .map(|acc| {
-                let next_sellable = stab_target_id
-                    .and_then(|tid| acc.position(&tid))
-                    .map_or(0, |p| p.qty());
+                let next_sellable = u64::from(
+                    stab_target_id
+                        .and_then(|tid| acc.position(&tid))
+                        .map_or(0, |p| p.qty()),
+                );
                 (acc.cash(), next_sellable)
             });
         if let (Some(stab_state), Some(close), Some((next_cash, next_sellable))) = (

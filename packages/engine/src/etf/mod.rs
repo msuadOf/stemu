@@ -52,7 +52,9 @@ pub struct EtfMarketConfig {
     /// 做市商双边半点差（基点，例如 15 = 0.15%，合法域 1..=500）。
     pub half_spread_bp: u32,
     /// 做市商单边挂单份数（须为 100 的正整数倍）。
-    pub quote_order_qty: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub quote_order_qty: u64,
     /// 库存偏离倾斜系数（基点，例如 50 = 满偏离时中价偏移 0.50%，合法域 0..=500）。
     pub inventory_skew_bp: u32,
     /// 是否开启成份股联动对冲（将 ETF 的净买压/卖压传导至一篮子成份股）。
@@ -60,7 +62,9 @@ pub struct EtfMarketConfig {
     /// 做市商专户初始现金（分，必须 > 0）。
     pub market_maker_initial_cash: Money,
     /// 做市商专户初始 ETF 底仓份数（须为 100 的正整数倍，且不超过 ETF 流通盘）。
-    pub market_maker_initial_etf_shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub market_maker_initial_etf_shares: u64,
 }
 
 /// 平准基金干预强度预设。
@@ -121,15 +125,18 @@ pub struct StabilizationFundConfig {
     /// 平准基金初始现金储备（分，必须 > 0）。
     pub initial_cash: Money,
     /// 平准基金初始 ETF 底仓份数（可为 0；非 0 时须为 100 的整数倍）。
-    pub initial_shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub initial_shares: u64,
     /// 预设档位标记（用于前端展示与默认参数组）。
     pub preset: StabilizationPreset,
     /// 仓位策略（逆周期持现 vs 高位企稳回补至目标底仓）。
     #[serde(default)]
     pub inventory_policy: StabilizationInventoryPolicy,
     /// 目标底仓份数（`RebalanceToTarget` 策略必填且须为 100 的正整数倍）。
-    #[serde(default)]
-    pub target_shares: u32,
+    #[serde(default, with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub target_shares: u64,
     /// 日内急跌托底阈值（负基点，如 -250 = -2.50%）。
     pub intraday_drop_trigger_bp: i32,
     /// 相对中期均价锚超跌托底阈值（负基点，如 -600 = -6.00%）。
@@ -156,7 +163,7 @@ impl StabilizationFundConfig {
         target_code: StockCode,
         preset: StabilizationPreset,
         initial_cash: Money,
-        initial_shares: u32,
+        initial_shares: u64,
     ) -> Self {
         match preset {
             StabilizationPreset::Mild => Self {
@@ -222,24 +229,26 @@ pub struct EtfMarketView {
     /// 当前折溢价率（基点，正=溢价，负=折价）。
     pub premium_bp: i32,
     /// 做市商当前 ETF 库存份数。
-    pub market_maker_inventory: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub market_maker_inventory: u64,
     /// 是否开启成份股联动对冲（向后兼容保留字段；实物申赎架构下恒为 true）。
     pub hedging_enabled: bool,
     /// 当前已发行并由托管专户 100% 足额抵押的 ETF 总份数（u64，解除 42.94 亿份硬顶）。
-    #[serde(default)]
+    #[serde(default, with = "crate::orderbook::js_safe_opt_u64")]
     #[ts(optional, type = "number")]
     pub issued_shares: Option<u64>,
     /// 1 个标准申赎篮子对应的 ETF 份数。
-    #[serde(default)]
-    #[ts(optional)]
-    pub basket_unit_shares: Option<u32>,
+    #[serde(default, with = "crate::orderbook::js_safe_opt_u64")]
+    #[ts(optional, type = "number")]
+    pub basket_unit_shares: Option<u64>,
     /// 累计一级市场申购篮子数。
-    #[serde(default)]
-    #[ts(optional)]
+    #[serde(default, with = "crate::orderbook::js_safe_opt_u64")]
+    #[ts(optional, type = "number")]
     pub total_created_baskets: Option<u64>,
     /// 累计一级市场赎回篮子数。
-    #[serde(default)]
-    #[ts(optional)]
+    #[serde(default, with = "crate::orderbook::js_safe_opt_u64")]
+    #[ts(optional, type = "number")]
     pub total_redeemed_baskets: Option<u64>,
     /// 托管专户实时锁仓的各成份股股数明细。
     #[serde(default)]
@@ -262,9 +271,13 @@ pub struct StabilizationFundView {
     /// 剩余可用现金储备（分）。
     pub cash: Money,
     /// 当前持有总份额（份）。
-    pub shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub shares: u64,
     /// 当前可卖份额（已扣 T+1 锁定，份）。
-    pub sellable_shares: u32,
+    #[serde(with = "crate::orderbook::js_safe_u64")]
+    #[ts(type = "number")]
+    pub sellable_shares: u64,
     /// 持仓均价（分；空仓时为 None）。
     #[ts(optional)]
     pub avg_cost: Option<Money>,
