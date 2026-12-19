@@ -322,8 +322,23 @@ const restoreRestart = new WasmRestartGate();
 let fatalSession = false;
 let closingSession = false;
 
+function syncHotSwitchWatch(
+  dayTiming: { readonly ticks_per_day?: number; readonly day_start_tick?: number; readonly pending_next_day?: unknown } | null | undefined,
+): void {
+  if (dayTiming?.pending_next_day != null && typeof dayTiming.ticks_per_day === "number" && typeof dayTiming.day_start_tick === "number") {
+    hotSwitchWatch = { ticksPerDay: dayTiming.ticks_per_day, dayStartTick: dayTiming.day_start_tick };
+  } else {
+    hotSwitchWatch = null;
+  }
+}
+
 function postBaseline(): void {
-  ctx.postMessage({ type: "baseline", generation: slot.readGeneration(), ...marketBaseline() });
+  const baseline = marketBaseline();
+  const snapshot = baseline.snapshot as {
+    readonly day_timing?: { readonly ticks_per_day?: number; readonly day_start_tick?: number; readonly pending_next_day?: unknown };
+  } | undefined;
+  syncHotSwitchWatch(snapshot?.day_timing);
+  ctx.postMessage({ type: "baseline", generation: slot.readGeneration(), ...baseline });
 }
 
 function postIngressBridge(): void {
@@ -768,11 +783,7 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
           const dayTiming = normalizeSerdeMaps(
             schedule(session, BigInt(ticksPerDay), BigInt(auctionTicks), BigInt(closingAuctionTicks)),
           ) as { readonly ticks_per_day?: number; readonly day_start_tick?: number; readonly pending_next_day?: unknown };
-          if (dayTiming.pending_next_day != null && typeof dayTiming.ticks_per_day === "number" && typeof dayTiming.day_start_tick === "number") {
-            hotSwitchWatch = { ticksPerDay: dayTiming.ticks_per_day, dayStartTick: dayTiming.day_start_tick };
-          } else {
-            hotSwitchWatch = null;
-          }
+          syncHotSwitchWatch(dayTiming);
           let persistedToSave = false;
           if (typeof globalThis.indexedDB !== "undefined") {
             persistedToSave = await patchQuickArchivePendingDayTiming(globalThis.indexedDB, {
