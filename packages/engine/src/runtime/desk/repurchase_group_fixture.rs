@@ -26,6 +26,7 @@ impl SourceDesk {
                 order_ttl_ticks: 10,
                 history_len: 8,
                 initial_tick: 0,
+                initial_day_start_tick: None,
                 initial_orders: Vec::new(),
                 initial_recent_prices: Vec::new(),
                 initial_daily_bars: Vec::new(),

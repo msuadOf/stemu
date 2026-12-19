@@ -9,6 +9,7 @@ import { normalizePublicReportById, normalizePublicReportPage, normalizeSerdeMap
 import { WASM_CREATE_ONCE_ERROR, WasmSessionSlot } from "./wasm-session-slot.ts";
 import { WasmAuthorityRuntime, type MarketBindings } from "./wasm-authority-runtime.ts";
 import { CheckpointCloseError, WasmCheckpointClient } from "./wasm-checkpoint-client.ts";
+import { patchQuickArchivePendingDayTiming } from "../save/worker-checkpoint-repository.ts";
 import { WorkerTaskScheduler } from "./worker-task-scheduler.ts";
 import { classifyWasmFailure, describeWasmFailure, describeReadFailureFields, type WasmFailureClassification } from "./wasm-failure.ts";
 import { parseHostFailure } from "./protocol-failure.ts";
@@ -55,6 +56,7 @@ type WasmTransportExtensions = Omit<typeof import("../../wasm-pkg/web_wasm.js"),
   readonly calculate_intraday_average?: (turnoverCents: string, tradeCount: bigint, volumeShares: bigint) => unknown;
   readonly calculate_intraday_average_curve?: (samples: unknown) => unknown;
   readonly schedule_next_day_tick_timing?: (handle: number, ticksPerDay: bigint, auctionTicks: bigint, closingAuctionTicks: bigint) => unknown;
+  readonly read_day_timing?: (handle: number) => unknown;
 };
 type WorkerPort = {
   postMessage(message: unknown): void;
@@ -96,7 +98,26 @@ let wasmModule: typeof import("../../wasm-pkg/web_wasm.js") | null = null;
 // shutdown export 是可选扩展；保留其余真实 generated 签名，运行期由 consuming slot 探测。
 const slot = new WasmSessionSlot(() => wasmModule as (typeof import("../../wasm-pkg/web_wasm.js") & Pick<WasmTransportExtensions, "shutdown_session">) | null);
 const taskScheduler = new WorkerTaskScheduler();
-const loop = new WasmAuthorityRuntime(taskScheduler, postFailure);
+let hotSwitchWatch: { ticksPerDay: number; dayStartTick: number } | null = null;
+function checkHotSwitchDayTiming(handle: number): void {
+  if (hotSwitchWatch === null || wasmModule === null) return;
+  const reader = transportExtensions(wasmModule).read_day_timing;
+  if (typeof reader !== "function") return;
+  const dayTiming = normalizeSerdeMaps(reader(handle)) as {
+    readonly ticks_per_day?: number;
+    readonly day_start_tick?: number;
+    readonly pending_next_day?: unknown;
+  };
+  if (
+    dayTiming.ticks_per_day !== hotSwitchWatch.ticksPerDay
+    || dayTiming.day_start_tick !== hotSwitchWatch.dayStartTick
+    || dayTiming.pending_next_day == null
+  ) {
+    hotSwitchWatch = null;
+    ctx.postMessage({ type: "dayTimingChanged", generation: slot.readGeneration(), dayTiming });
+  }
+}
+const loop = new WasmAuthorityRuntime(taskScheduler, postFailure, checkHotSwitchDayTiming);
 const checkpoint = new WasmCheckpointClient();
 
 function marketBindings(wasm: typeof import("../../wasm-pkg/web_wasm.js")): MarketBindings {
@@ -746,8 +767,26 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
           }
           const dayTiming = normalizeSerdeMaps(
             schedule(session, BigInt(ticksPerDay), BigInt(auctionTicks), BigInt(closingAuctionTicks)),
-          );
-          ctx.postMessage({ type: "nextDayTickTimingSet", requestId: message.requestId, generation: requestedGeneration, dayTiming });
+          ) as { readonly ticks_per_day?: number; readonly day_start_tick?: number; readonly pending_next_day?: unknown };
+          if (dayTiming.pending_next_day != null && typeof dayTiming.ticks_per_day === "number" && typeof dayTiming.day_start_tick === "number") {
+            hotSwitchWatch = { ticksPerDay: dayTiming.ticks_per_day, dayStartTick: dayTiming.day_start_tick };
+          } else {
+            hotSwitchWatch = null;
+          }
+          let persistedToSave = false;
+          if (typeof globalThis.indexedDB !== "undefined") {
+            persistedToSave = await patchQuickArchivePendingDayTiming(globalThis.indexedDB, {
+              ticks_per_day: ticksPerDay,
+              auction_ticks: auctionTicks,
+              closing_auction_ticks: closingAuctionTicks,
+            });
+          }
+          ctx.postMessage({
+            type: "nextDayTickTimingSet",
+            requestId: message.requestId,
+            generation: requestedGeneration,
+            dayTiming: { ...dayTiming, persisted_to_save: persistedToSave },
+          });
           return;
         }
         case "speedMetrics": {

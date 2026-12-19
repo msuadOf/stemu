@@ -376,7 +376,8 @@ export async function createWorkerHost(
     function requireWritableAuthority(): void {
       if (authorityTerminal !== null) throw new Error(authorityTerminal.message, { cause: authorityTerminal });
     }
-    let baselineEpoch = 0;
+    const dayTimingListeners = new Set<(timing: SnapshotDayTiming) => void>();
+  let baselineEpoch = 0;
     let deliveredGeneration: string | null = null;
     let initialized = false;
     let sessionRequested = false;
@@ -816,6 +817,15 @@ export async function createWorkerHost(
             if (generationAdvanced) requests.cancelGeneration(previousGeneration, new Error("Worker 请求因 generation 前进已取消；请求属于已过期会话 generation（响应属于已过期 generation）"));
             return;
           }
+          case "dayTimingChanged": {
+            const eventGeneration = generation(incoming.generation, "Worker dayTimingChanged generation");
+            if (eventGeneration !== currentGeneration) return;
+            const timing = incoming.dayTiming as SnapshotDayTiming;
+            for (const listener of dayTimingListeners) {
+              listener(timing);
+            }
+            return;
+          }
           case "protocol":
           case "protocolBatch":
             throw new Error("引擎控制端禁止投递发布消息，必须使用独立 publisher port");
@@ -1053,15 +1063,19 @@ export async function createWorkerHost(
         async setPausePreferences(preferences: PausePreferences) {
           await control("setPausePreferences", "pausePreferencesSet", { preferences });
         },
-        async setNextDayTickTiming(timing: DayTickTiming): Promise<SnapshotDayTiming> {
-          if (disposed || closing || pendingFailure !== null) throw new Error("Worker 会话不可用，无法预约次日步长");
+        async setNextDayTickTiming(timing: DayTickTiming): Promise<SnapshotDayTiming & { readonly persisted_to_save?: boolean }> {
+          if (disposed || closing || pendingFailure !== null) throw new Error("Worker 会话不可用，无法切换步长");
           const requestGeneration = currentGeneration;
           const response = await requests.request(
             { type: "setNextDayTickTiming", requestId: requests.nextRequestId(), generation: requestGeneration, timing },
             "nextDayTickTimingSet",
           );
-          if (disposed || closing || currentGeneration !== requestGeneration) throw new Error("Worker 次日步长响应属于已过期会话 generation");
-          return (response as unknown as { readonly dayTiming: SnapshotDayTiming }).dayTiming;
+          if (disposed || closing || currentGeneration !== requestGeneration) throw new Error("Worker 步长切换响应属于已过期会话 generation");
+          return (response as unknown as { readonly dayTiming: SnapshotDayTiming & { readonly persisted_to_save?: boolean } }).dayTiming;
+        },
+        onDayTimingChanged(listener: (timing: SnapshotDayTiming) => void): () => void {
+          dayTimingListeners.add(listener);
+          return () => { dayTimingListeners.delete(listener); };
         },
         async readSpeedMetrics() {
           return currentResult(() => readWorkerSpeedMetrics(requests, requests.nextRequestId(), currentGeneration));

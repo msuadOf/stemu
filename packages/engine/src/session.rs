@@ -4257,6 +4257,60 @@ impl GameSession {
         Some(next)
     }
 
+    /// 日内热切换 tick 粒度：在当前 tick 完成后、下一拍执行前，若已到达目标时间颗粒度的精确对齐边界
+    /// （`elapsed_sec % new_step == 0`）且新 `day_start_tick` 非负，则立即热切换布局并懒重建 `runtime_driver`。
+    /// - `1分/t → 1秒/t`、`1分/t → 10秒/t`、`10秒/t → 1秒/t` 每拍均对齐，下一拍立即生效；
+    /// - `1秒/t → 1分/t`、`10秒/t → 1分/t` 在当前分钟结束（`:00`）时生效；`1秒/t → 10秒/t` 在下一个 10 秒边界生效；
+    /// - 若首日极早期粗切细导致 `tick < new_completed_ticks`，则保持待生效状态并顺延至下一交易日开盘生效。
+    pub(in crate::session) fn try_apply_intraday_hot_timing(&mut self) -> Option<DayTickTiming> {
+        let next = self.state.pending_day_timing?;
+        let cur_tpd = self.state.setup.ticks_per_day;
+        let new_tpd = next.ticks_per_day;
+        if cur_tpd == new_tpd
+            && self.state.setup.auction_ticks == next.auction_ticks
+            && self.state.setup.closing_auction_ticks == next.closing_auction_ticks
+        {
+            self.state.pending_day_timing = None;
+            return None;
+        }
+        const STANDARD_DAY_SECONDS: u64 = 15_300;
+        if cur_tpd == 0
+            || new_tpd == 0
+            || STANDARD_DAY_SECONDS % cur_tpd != 0
+            || STANDARD_DAY_SECONDS % new_tpd != 0
+        {
+            return None;
+        }
+        if self.runtime_installed_market_close.is_some() {
+            return None;
+        }
+        let day_tick = self.state.tick.checked_sub(self.state.day_start_tick)?;
+        if day_tick >= cur_tpd {
+            return None;
+        }
+        let cur_step = STANDARD_DAY_SECONDS / cur_tpd;
+        let new_step = STANDARD_DAY_SECONDS / new_tpd;
+        let elapsed_sec = day_tick.checked_mul(cur_step)?;
+        if elapsed_sec % new_step != 0 {
+            return None;
+        }
+        let new_completed_ticks = elapsed_sec / new_step;
+        if new_completed_ticks >= new_tpd {
+            return None;
+        }
+        let new_day_start_tick = self.state.tick.checked_sub(new_completed_ticks)?;
+        self.state.pending_day_timing = None;
+        self.state.setup.ticks_per_day = next.ticks_per_day;
+        self.state.setup.auction_ticks = next.auction_ticks;
+        self.state.setup.closing_auction_ticks = next.closing_auction_ticks;
+        self.state.day_start_tick = new_day_start_tick;
+        // 丢弃旧 RuntimeDriver，确保下一拍按新布局与新 day_start_tick 懒重建并无损迁入挂单与账户。
+        self.runtime_driver = None;
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(next)
+    }
+
     /// 当前交易阶段。`auction_ticks` 表示 09:15–09:30 的整段开盘时间；
     /// 前 2/3 接受集合竞价申报，后 1/3 为不接受申报的盘前窗口。
     pub fn phase(&self) -> TradingPhase {

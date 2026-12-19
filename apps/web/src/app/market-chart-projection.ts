@@ -26,6 +26,11 @@ export class MarketChartProjection {
     this.rebuildHistory([]);
   }
 
+  /** 日内热切换步长：只更新后续帧的时间轴映射，完整保留当日已绘制的分时与竞价曲线。 */
+  hotSwitchTiming(timeline: TradingTimeline): void {
+    this.timeline = timeline;
+  }
+
   upsertFrames(frames: readonly NormalizedTickFrame[]): void {
     for (const frame of frames) {
       const day = this.timeline.eventDay(frame.tick);

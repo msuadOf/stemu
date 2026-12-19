@@ -309,6 +309,8 @@ pub struct WorldSpec {
     /// D0：世界起始已转正 tick（恢复/接管对齐——组/部/全局域从此起步，
     /// 相位按绝对 tick 推导；0=全新世界）。
     pub initial_committed_tick: u64,
+    /// 可选：显式指定当日开盘基准 tick（用于日内热切换 tick 粒度后重建 World 对齐 day_start_tick）。
+    pub initial_day_start_tick: Option<u64>,
     /// Sol 终审四审 A2（restore 重复日结）：恢复形态下上一拍若为日结
     /// 拍（session.tick%tpd==0——session 日终迁移已跑），构造期即视为
     /// 该交易日已日结——否则首拍 run_ticks 的自动日结判定会重复跑
@@ -1068,6 +1070,7 @@ impl World {
             order_ttl_ticks,
             history_len,
             initial_committed_tick,
+            initial_day_start_tick,
             initial_last_day_end_tick,
             decision,
             rights_computer,
@@ -1155,6 +1158,7 @@ impl World {
                 order_ttl_ticks,
                 history_len,
                 initial_tick: initial_committed_tick,
+                initial_day_start_tick,
                 initial_daily_bars: stock_spec.initial_daily_bars,
                 initial_traded_days: stock_spec.initial_traded_days,
                 initial_orders: initial_desk_orders
@@ -1338,6 +1342,9 @@ impl World {
                 group_root,
                 script_for(g),
             );
+            if let Some(day_start_tick) = initial_day_start_tick {
+                state.set_day_start_tick(day_start_tick);
+            }
             // 翻转批组参数化：本组全局名 roster 偏移。
             state.bind_calendar(Arc::clone(&calendar_source), calendar_bindings.clone());
             state.roster_offset = g as usize * accounts_per_group;
@@ -4885,6 +4892,7 @@ fn initial_start_uses_desk_history_in_chronological_order() {
             order_ttl_ticks: 10,
             history_len: 3,
             initial_tick: 0,
+            initial_day_start_tick: None,
             initial_orders: vec![],
             initial_recent_prices,
             initial_daily_bars: vec![(950, 1010, 930, 1000, 300)],

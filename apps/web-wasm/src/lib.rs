@@ -884,7 +884,7 @@ pub fn enqueue(handle: u32, intent: JsValue) -> Result<(), JsValue> {
     })
 }
 
-/// 预约次交易日生效的 tick 步长与竞价窗口配置（日内不改动当日时间轴，次日日结后生效）。
+/// 预约 tick 步长与竞价窗口切换（日内对齐时间颗粒度后自动热切换，否则次日日结后生效）。
 #[wasm_bindgen]
 pub fn schedule_next_day_tick_timing(
     handle: u32,
@@ -903,6 +903,12 @@ pub fn schedule_next_day_tick_timing(
             .map_err(session_error_to_js)?;
         to_js(&sess.snapshot_day_timing())
     })
+}
+
+/// 读取当前会话的日内 tick 布局与待生效切换状态（供热切换后同步前端时间轴）。
+#[wasm_bindgen]
+pub fn read_day_timing(handle: u32) -> Result<JsValue, JsValue> {
+    with_session(handle, |sess| to_js(&sess.snapshot_day_timing()))
 }
 
 #[wasm_bindgen]

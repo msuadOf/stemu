@@ -261,7 +261,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     showDetailInfo,
     openDetail,
   } = useMobileUiController(orientation, chartCode);
-  const { acceptReduction, installBaseline, selectChart, resetMarketHistory, refreshDailyChart, setIndicatorCalculator, configureMarketTiming } = useMarketRuntimeActions();
+  const { acceptReduction, installBaseline, selectChart, resetMarketHistory, refreshDailyChart, setIndicatorCalculator, configureMarketTiming, hotSwitchMarketTiming } = useMarketRuntimeActions();
   const acceptReductionRef = useRef(acceptReduction);
   acceptReductionRef.current = acceptReduction;
   const installBaselineRef = useRef(installBaseline);
@@ -366,7 +366,38 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     },
   });
 
+  const dayTimingUnsubRef = useRef<(() => void) | null>(null);
   function connectProtocol(host: EngineHost) {
+    dayTimingUnsubRef.current?.();
+    dayTimingUnsubRef.current = host.onDayTimingChanged?.((timing) => {
+      setPendingNextDayGranularity(
+        timing.pending_next_day
+          ? (timing.pending_next_day.ticks_per_day <= 300 ? "1m" : timing.pending_next_day.ticks_per_day <= 2000 ? "10s" : "1s")
+          : null,
+      );
+      if (
+        timing.ticks_per_day !== activeSetupRef.current.ticks_per_day
+        || timing.auction_ticks !== activeSetupRef.current.auction_ticks
+        || timing.closing_auction_ticks !== activeSetupRef.current.closing_auction_ticks
+      ) {
+        const updatedSetup: SessionSetup = {
+          ...activeSetupRef.current,
+          ticks_per_day: timing.ticks_per_day,
+          auction_ticks: timing.auction_ticks,
+          closing_auction_ticks: timing.closing_auction_ticks,
+        };
+        activeSetupRef.current = updatedSetup;
+        setActiveSetup(updatedSetup);
+        const label = timing.ticks_per_day <= 300 ? "1分/t" : timing.ticks_per_day <= 2000 ? "10秒/t" : "1秒/t";
+        setNotice(`已热切换为 ${label}（当日分时图已连续保留）`);
+      }
+      hotSwitchMarketTiming({
+        ticks_per_day: timing.ticks_per_day,
+        auction_ticks: timing.auction_ticks,
+        closing_auction_ticks: timing.closing_auction_ticks,
+        day_start_tick: timing.day_start_tick,
+      });
+    }) ?? null;
     let checkpointGeneration: string | null = null;
     let lastWrittenCheckpoint = -1;
     let pendingCheckpoints = new Set<number>();
@@ -586,6 +617,8 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     setIndicatorCalculator, configureMarketTiming, setActiveSetup, setStartDateDraft, setFloatAllocationDraft, setInitialAllocation, setDeliveryModes, setDeliveryModeState,
     setStartupProgress, setNotice, pendingSessionNoticeRef, setReady, setError, onSpawnFailure, setHostBaselineReady, refreshPlayerOrders, getQuickArchive, connectProtocol,
     disconnectProtocol() {
+      dayTimingUnsubRef.current?.();
+      dayTimingUnsubRef.current = null;
       companyCoordinatorRef.current?.dispose();
       companyCoordinatorRef.current = null;
       protocolCoordinatorRef.current = null;
@@ -807,10 +840,10 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
               const labelMap: Record<SimulationTickGranularity, string> = { "1s": "1秒/t", "10s": "10秒/t", "1m": "1分/t" };
               return (
                 <>
-                  <span className="label" title="切换每 tick 代表的游戏时间，下一交易日开盘生效">步长</span>
+                  <span className="label" title="热切换每 tick 代表的游戏时间：对齐时间颗粒度后于本 tick 之后自动生效，并直接写入存档">步长</span>
                   <HTMLSelect
                     className="speed-select"
-                    aria-label="次日仿真步长"
+                    aria-label="仿真步长热切换"
                     disabled={!canControlMarket || schedulingTickTiming}
                     value={selectedGranularity}
                     onChange={(e) => {
@@ -824,13 +857,14 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
                           ? (pending.ticks_per_day <= 300 ? "1m" : pending.ticks_per_day <= 2000 ? "10s" : "1s")
                           : null;
                         setPendingNextDayGranularity(nextPending);
+                        const savedSuffix = result.persisted_to_save ? "，配置已写入存档" : "";
                         setNotice(
                           nextPending
-                            ? `已预约次交易日切换为 ${labelMap[nextPending]}（当日保持 ${labelMap[currentGranularity]}）`
-                            : `已取消次日步长切换，继续保持 ${labelMap[currentGranularity]}`,
+                            ? `已预约热切换为 ${labelMap[nextPending]}（本 tick 对齐时间颗粒度后自动生效${savedSuffix}）`
+                            : `已恢复保持 ${labelMap[currentGranularity]}${savedSuffix}`,
                         );
                       }, (err: unknown) => {
-                        setNotice(`预约次日步长失败：${err instanceof Error ? err.message : String(err)}`);
+                        setNotice(`切换步长失败：${err instanceof Error ? err.message : String(err)}`);
                       }).finally(() => {
                         setSchedulingTickTiming(false);
                       });

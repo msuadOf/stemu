@@ -28,6 +28,7 @@ fn state_with_groups(
             order_ttl_ticks: 10,
             history_len,
             initial_tick: 0,
+            initial_day_start_tick: None,
             initial_orders: Vec::new(),
             initial_recent_prices: Vec::new(),
             initial_daily_bars: Vec::new(),

@@ -117,8 +117,10 @@ export interface EngineHost {
   readQuickArchive?(): Promise<unknown>;
   setSpeed(multiplier: number): Promise<void>;
   setPausePreferences(preferences: PausePreferences): Promise<void>;
-  /** 预约次交易日生效的 tick 步长与竞价窗口配置（支持游戏内切换，次日生效）。 */
-  setNextDayTickTiming?(timing: DayTickTiming): Promise<SnapshotDayTiming>;
+  /** 预约 tick 步长与竞价窗口切换（日内对齐颗粒度后热切换，配置同步写入存档）。 */
+  setNextDayTickTiming?(timing: DayTickTiming): Promise<SnapshotDayTiming & { readonly persisted_to_save?: boolean }>;
+  /** 订阅日内热切换后的权威 `SnapshotDayTiming` 变更通知。 */
+  onDayTimingChanged?(listener: (timing: SnapshotDayTiming) => void): () => void;
   /** 所有部署宿主都必须返回同形的权威 tick/现实秒采样；通信方式对 UI 透明。 */
   readSpeedMetrics(): Promise<SpeedMetrics>;
   /** 仅远程宿主提供；缺省表示该宿主没有网络 Publisher。 */

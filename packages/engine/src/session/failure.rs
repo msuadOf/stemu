@@ -537,6 +537,8 @@ impl GameSession {
         &mut self,
         body: impl FnOnce(&mut Self, &mut crate::runtime::drive::RuntimeDriver) -> Result<R, StepFatal>,
     ) -> Result<R, StepFatal> {
+        // 若存在待生效的 tick 步长切换且已到达对齐时间颗粒度边界，先热切换布局再准备 Calendar 与 driver。
+        self.try_apply_intraday_hot_timing();
         // Calendar 非法时不得构造 driver、截取 ingress 或消费受理身份。
         let (calendar_day, calendar_tick) = self.prepare_market_calendar_tick()?;
         // D0 常驻 driver：首次调用惰性构造（initial_committed_tick 对齐
@@ -979,6 +981,7 @@ impl GameSession {
         &mut self,
         capture_commit_evidence: bool,
     ) -> Result<super::pipeline::AuthoritativeTickCommit, StepFatal> {
+        self.try_apply_intraday_hot_timing();
         self.step_on_context(capture_commit_evidence)
     }
 

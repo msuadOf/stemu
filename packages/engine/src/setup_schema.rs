@@ -529,6 +529,19 @@ pub fn new_game_setup_schema_for(features: &NewGameFeatureSupport) -> SetupSchem
                 disabled_when: None,
             },
             SetupField {
+                id: "market.price_cage".to_owned(),
+                label: "启用连续竞价 2% 价格笼子".to_owned(),
+                hint: Some(
+                    "开启后按现行 A 股规则限制连续竞价限价申报范围（基准价 ±2% 与 ±10 个最小价位取宽）；集合竞价与市价单不受笼子限制。关闭后连续竞价可直接按涨跌停价申报。"
+                        .to_owned(),
+                ),
+                widget: SetupFieldKind::Toggle,
+                default_value: Some(SetupFieldValue::Bool(false)),
+                disabled_reason: None,
+                visible_when: None,
+                disabled_when: None,
+            },
+            SetupField {
                 id: "market.intraday_u_curve".to_owned(),
                 label: "启用日内 U 型活跃节律".to_owned(),
                 hint: Some(
@@ -1623,8 +1636,7 @@ pub fn resolve_new_game_setup_for(
     }
     setup.config.starting_cash = Money::from_cents((player_cash_yi * 10_000_000_000.0).round() as i64);
 
-    // 价格笼子关闭以保持默认连续竞价行为一致
-    setup.config.price_cage_enabled = false;
+    setup.config.price_cage_enabled = get_bool(values, &defaults, "market.price_cage")?;
     setup.config.intraday_u_curve_enabled = get_bool(values, &defaults, "market.intraday_u_curve")?;
 
     // 2. 初始持仓分配

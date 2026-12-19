@@ -115,6 +115,7 @@ fn short_spec() -> WorldSpec {
         order_ttl_ticks: 100,
         history_len: 4,
         initial_committed_tick: 0,
+        initial_day_start_tick: None,
         initial_last_day_end_tick: None,
         decision: None,
         rights_computer: None,

@@ -27,10 +27,16 @@ export class WasmAuthorityRuntime {
 
   private readonly scheduler: Pick<WorkerTaskScheduler, "schedule" | "cancel">;
   private readonly failure: (where: string, error: unknown) => void;
+  private readonly onTurnCommitted?: (handle: number) => void;
 
-  constructor(scheduler: Pick<WorkerTaskScheduler, "schedule" | "cancel">, failure: (where: string, error: unknown) => void) {
+  constructor(
+    scheduler: Pick<WorkerTaskScheduler, "schedule" | "cancel">,
+    failure: (where: string, error: unknown) => void,
+    onTurnCommitted?: (handle: number) => void,
+  ) {
     this.scheduler = scheduler;
     this.failure = failure;
+    this.onTurnCommitted = onTurnCommitted;
   }
 
   bind(handle: number, wasm: MarketBindings): void {
@@ -90,6 +96,7 @@ export class WasmAuthorityRuntime {
   stepOnce(): void {
     const [handle, wasm] = this.requireMarket();
     wasm.market_runner_step_once(handle);
+    this.onTurnCommitted?.(handle);
   }
 
   endCivil(): void {
@@ -143,6 +150,7 @@ export class WasmAuthorityRuntime {
         throw new Error("Rust 推进回执的 WakePlan 非法");
       }
       this.running = running;
+      if (committedTicks > 0) this.onTurnCommitted?.(handle);
       if (delayMs !== null) this.scheduleTurn(delayMs);
     } catch (error) {
       this.running = false;

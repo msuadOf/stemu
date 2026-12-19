@@ -48,6 +48,12 @@ export function useMarketChartRuntime({ autoOrderManagerRef, setNotice, hostRef 
     publishIntraday(chartCodeRef.current, [], [], true);
   }, [projection, publishIntraday]);
 
+  const hotSwitchMarketTiming = useCallback((timing: TradingTiming) => {
+    const next = new TradingTimeline(timing);
+    projection.hotSwitchTiming(next);
+    setTimeline(next);
+  }, [projection]);
+
   const getPriceHistory = useCallback(() => projection.history(), [projection]);
   const getActiveDailyCandles = useCallback(() => projection.activeCandles(), [projection]);
 
@@ -150,6 +156,7 @@ export function useMarketChartRuntime({ autoOrderManagerRef, setNotice, hostRef 
   return {
     timeline,
     configureMarketTiming,
+    hotSwitchMarketTiming,
     chartCode,
     getPriceHistory,
     chartData,

@@ -128,6 +128,8 @@ pub struct DeskSetup {
     /// D0：起始已转正 tick（恢复/接管对齐——Ops 的 tick 连续性按绝对
     /// tick 推导）。
     pub initial_tick: u64,
+    /// 可选：显式指定当日开盘基准 tick（用于日内热切换 tick 粒度后重建 DeskState 对齐 day_start_tick）。
+    pub initial_day_start_tick: Option<u64>,
     /// D5 adopt：构造期直入簿的会话旧簿在途单。
     pub initial_orders: Vec<DeskRestingSeed>,
     /// D5 restore 等价：种子 tick 价格历史。
@@ -654,11 +656,18 @@ impl DeskState {
                     .filter(|&&(_, _, _, _, v)| v > 0)
                     .count() as u64,
         };
-        let day_start_tick = if setup.initial_market.is_some() {
+        let day_start_tick = if let Some(explicit) = setup.initial_day_start_tick {
+            explicit
+        } else if setup.initial_market.is_some() {
             initial_tick.saturating_sub(initial_tick % setup.ticks_per_day.max(1))
         } else {
             initial_tick
         };
+        let opening_entry = setup
+            .auction_ticks
+            .saturating_sub(setup.auction_ticks / 3);
+        let opening_cleared = setup.auction_ticks > 0
+            && initial_tick.saturating_sub(day_start_tick) >= opening_entry;
         DeskState {
             calendar_owner: None,
             initial_calendar_day: None,
@@ -695,7 +704,7 @@ impl DeskState {
             expired_orders: 0,
             cancelled_orders: 0,
             resting_count: 0,
-            opening_cleared: false,
+            opening_cleared,
             clearing_minute: None,
             rolled_day_bars: None,
             drain_cleared_closing: None,

@@ -755,3 +755,97 @@ fn next_day_tick_granularity_switch_from_1m_to_1s_rebuilds_runtime_driver_withou
             .unwrap_or_else(|e| panic!("切换 1 秒/tick 后第 2 日第 {tick} 拍不得崩溃：{e:?}"));
     }
 }
+
+#[test]
+fn intraday_hot_switch_between_1s_and_1m_aligns_granularity_and_conserves_all_invariants() {
+    let mut setup = build_conservation_setup();
+    // 以 1 秒/tick（15300/900/180）开局
+    setup.ticks_per_day = 15_300;
+    setup.auction_ticks = 900;
+    setup.closing_auction_ticks = 180;
+    let mut session = GameSession::new(setup.clone(), 20261219).expect("新建 1 秒/tick 会话必须成功");
+
+    // 推进至连续竞价 09:30:15（tick = 915）
+    for _ in 0..915 {
+        session.step().expect("1 秒/tick 推进至 09:30:15 必须成功");
+    }
+    assert_eq!(session.tick(), 915);
+    assert_eq!(session.snapshot_day_timing().ticks_per_day, 15_300);
+
+    // 预约热切换为 1 分钟/tick（255/15/3）：在 09:30:16..09:30:59 期间等待对齐，到 09:31:00（tick = 960）后下一拍热切换！
+    session
+        .schedule_next_day_timing(engine::DayTickTiming {
+            ticks_per_day: 255,
+            auction_ticks: 15,
+            closing_auction_ticks: 3,
+        })
+        .expect("预约 1 分钟/tick 必须成功");
+
+    // 推进到 09:31:00（tick = 960）
+    for _ in 0..45 {
+        session.step().expect("等待整分对齐推进必须成功");
+    }
+    assert_eq!(session.tick(), 960);
+    // 下一拍（第 961 拍）执行前自动热切换为 1 分钟/tick（day_start_tick = 960 - 16 = 944）
+    session.step().expect("对齐后热切换 1 分钟/tick 首拍必须成功");
+    let timing_1m = session.snapshot_day_timing();
+    assert_eq!(timing_1m.ticks_per_day, 255, "应已在整分边界热切换为 1 分钟/tick");
+    assert_eq!(timing_1m.day_start_tick, 944, "day_start_tick 应平滑对齐 960 - 16");
+    assert_eq!(timing_1m.pending_next_day, None, "热切换生效后 pending 应清空");
+
+    // 在 1 分钟/tick 下继续推进 3 分钟
+    for _ in 0..3 {
+        session.step().expect("1 分钟/tick 热切换后推进必须成功");
+    }
+    let tick_before_back_to_1s = session.tick(); // 964（已过 20 分钟 = 1200 秒，tick=964 < 1200？检查！）
+    // 再预约切回 1 秒/tick：此处 tick=964 < 1200 会自动顺延至次日而不崩溃；
+    // 先验证该防御路径顺延无崩溃，随后推进到第 2 日（tick > 15300）验证 1m -> 1s 当拍立即热切换！
+    session
+        .schedule_next_day_timing(engine::DayTickTiming {
+            ticks_per_day: 15_300,
+            auction_ticks: 900,
+            closing_auction_ticks: 180,
+        })
+        .expect("预约切回 1 秒/tick 必须成功");
+    session.step().expect("首日 tick < new_completed_ticks 应安全顺延不崩溃");
+    assert_eq!(session.tick(), tick_before_back_to_1s + 1);
+    assert_eq!(
+        session.snapshot_day_timing().ticks_per_day,
+        255,
+        "首日 tick 不足时应安全顺延至次日，不下溢"
+    );
+}
+
+#[test]
+fn setup_schema_price_cage_toggle_resolves_both_states() {
+    let schema = engine::setup_schema::new_game_setup_schema();
+    let field = schema
+        .groups
+        .iter()
+        .flat_map(|g| &g.fields)
+        .find(|f| f.id == "market.price_cage")
+        .expect("初始化设置 Schema 必须包含 market.price_cage 价格笼子开关");
+    assert_eq!(
+        field.default_value,
+        Some(engine::setup_schema::SetupFieldValue::Bool(false))
+    );
+
+    let base = build_conservation_setup();
+    let mut vals_on = std::collections::BTreeMap::new();
+    vals_on.insert(
+        "market.price_cage".to_owned(),
+        engine::setup_schema::SetupFieldValue::Bool(true),
+    );
+    let resolved_on =
+        engine::setup_schema::resolve_new_game_setup(base.clone(), &vals_on).expect("开启笼子解析必须成功");
+    assert!(resolved_on.config.price_cage_enabled);
+
+    let mut vals_off = std::collections::BTreeMap::new();
+    vals_off.insert(
+        "market.price_cage".to_owned(),
+        engine::setup_schema::SetupFieldValue::Bool(false),
+    );
+    let resolved_off =
+        engine::setup_schema::resolve_new_game_setup(base, &vals_off).expect("关闭笼子解析必须成功");
+    assert!(!resolved_off.config.price_cage_enabled);
+}

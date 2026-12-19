@@ -30,6 +30,7 @@ const UNSUPPORTED_INDICATORS: IndicatorCapabilities = { intradayAverage: false, 
 
 interface MarketRuntimeActions {
   configureMarketTiming: Runtime["configureMarketTiming"];
+  hotSwitchMarketTiming: Runtime["hotSwitchMarketTiming"];
   getPriceHistory: Runtime["getPriceHistory"];
   getActiveDailyCandles: Runtime["getActiveDailyCandles"];
   acceptReduction: Runtime["acceptReduction"];
@@ -129,6 +130,7 @@ export function MarketRuntimeProvider({ autoOrderManagerRef, setNotice, hostRef,
   }, [hostRef]);
   const actions = useMemo<MarketRuntimeActions>(() => ({
     configureMarketTiming: runtime.configureMarketTiming,
+    hotSwitchMarketTiming: runtime.hotSwitchMarketTiming,
     getPriceHistory: runtime.getPriceHistory,
     getActiveDailyCandles: runtime.getActiveDailyCandles,
     acceptReduction: runtime.acceptReduction,
@@ -146,6 +148,7 @@ export function MarketRuntimeProvider({ autoOrderManagerRef, setNotice, hostRef,
     calculateIntradayAverageCurve,
   }), [
     runtime.configureMarketTiming,
+    runtime.hotSwitchMarketTiming,
     runtime.acceptReduction,
     runtime.getActiveDailyCandles,
     runtime.installBaseline,

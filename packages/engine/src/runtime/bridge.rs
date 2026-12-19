@@ -109,6 +109,7 @@ pub fn world_spec_from_setup(
         // 16——会话设 32 时 desk 价格窗只给 16 条，恢复校验即失败）。
         history_len: setup.history_len,
         initial_committed_tick: 0,
+        initial_day_start_tick: None,
         initial_last_day_end_tick: None,
         decision,
         rights_computer: None,

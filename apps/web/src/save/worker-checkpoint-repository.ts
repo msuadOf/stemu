@@ -1,5 +1,5 @@
 import { IndexedDbSaveStorage, historyRange } from "./indexed-db-save-repository.ts";
-import { fullArchiveJson, historyPages, unpackArchive, type HistoryPages, type PackedQuickStart } from "./quick-start.ts";
+import { decompressArchive, fullArchiveJson, historyPages, unpackArchive, type HistoryPages, type PackedQuickStart } from "./quick-start.ts";
 import { OrderedIndexedDbWrite } from "../../../../packages/libos/browser/ordered-indexeddb-write.ts";
 import { HISTORY_PREFIX, QUICK_SAVE_KEY, SAVE_DATABASE, SAVE_OBJECT_STORE } from "./save-storage-keys.ts";
 
@@ -150,4 +150,70 @@ export async function readReceiptPages(factory: IDBFactory, lease: string, seque
   const body = await readCheckpoint(factory, lease, sequence);
   const pages = await loadHistory(factory, body.receiptPages ?? []);
   return body.receiptTail ? [...pages, body.receiptTail] : pages;
+}
+
+/**
+ * 将用户点击切换的 tick 粒度配置直接写入当前浏览器快速存档（仅更新 `pending_day_timing`，
+ * 不篡改日终快照正文与账务守恒）；若当前尚未落盘任何快速存档则返回 `false`。
+ */
+export async function patchQuickArchivePendingDayTiming(
+  factory: IDBFactory,
+  timing: { readonly ticks_per_day: number; readonly auction_ticks: number; readonly closing_auction_ticks: number },
+): Promise<boolean> {
+  const storage = new IndexedDbSaveStorage(factory);
+  let raw: unknown;
+  try {
+    raw = await storage.getItem(QUICK_SAVE_KEY);
+  } finally {
+    await storage.close();
+  }
+  if (raw === undefined || raw === null) return false;
+
+  const normalizePending = (slot: Record<string, unknown>): Record<string, unknown> => {
+    const setup = slot.setup as { ticks_per_day?: number; auction_ticks?: number; closing_auction_ticks?: number } | undefined;
+    const sameAsSetup = setup !== undefined
+      && setup.ticks_per_day === timing.ticks_per_day
+      && setup.auction_ticks === timing.auction_ticks
+      && setup.closing_auction_ticks === timing.closing_auction_ticks;
+    return {
+      ...slot,
+      pending_day_timing: sameAsSetup ? null : {
+        ticks_per_day: timing.ticks_per_day,
+        auction_ticks: timing.auction_ticks,
+        closing_auction_ticks: timing.closing_auction_ticks,
+      },
+    };
+  };
+
+  if (typeof raw === "string") {
+    const updatedJson = JSON.stringify(normalizePending(JSON.parse(raw) as Record<string, unknown>));
+    const writer = new OrderedIndexedDbWrite(factory, SAVE_DATABASE, SAVE_OBJECT_STORE);
+    try {
+      return await writer.change(QUICK_SAVE_KEY, previous => (previous === raw ? [[QUICK_SAVE_KEY, updatedJson]] : null));
+    } finally {
+      await writer.close();
+    }
+  }
+
+  if (typeof raw !== "object" || !("compressed" in raw) || !((raw as PackedQuickStart).compressed instanceof Blob)) {
+    return false;
+  }
+  const packed = raw as PackedQuickStart & { readonly lease?: string; readonly seq?: string };
+  const json = await decompressArchive(packed.compressed);
+  const updatedSlot = normalizePending(JSON.parse(json) as Record<string, unknown>);
+  const updatedBytes = new TextEncoder().encode(JSON.stringify(updatedSlot));
+  const updatedCompressed = await compress([updatedBytes]);
+  const nextBody = { ...packed, compressed: updatedCompressed };
+
+  const writer = new OrderedIndexedDbWrite(factory, SAVE_DATABASE, SAVE_OBJECT_STORE);
+  try {
+    return await writer.change(QUICK_SAVE_KEY, previous => {
+      if (previous === undefined || previous === null || typeof previous !== "object") return null;
+      const prev = previous as { readonly lease?: string; readonly seq?: string };
+      if (prev.lease !== packed.lease || prev.seq !== packed.seq) return null;
+      return [[QUICK_SAVE_KEY, nextBody]];
+    });
+  } finally {
+    await writer.close();
+  }
 }

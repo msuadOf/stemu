@@ -1215,6 +1215,10 @@ impl GroupState {
         Ok(())
     }
 
+    pub(crate) fn set_day_start_tick(&mut self, day_start_tick: u64) {
+        self.day_start_tick = day_start_tick;
+    }
+
     pub(crate) fn bind_calendar(
         &mut self,
         source: Arc<crate::session::market_calendar_context::MarketCalendarSource>,

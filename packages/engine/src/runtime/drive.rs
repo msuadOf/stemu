@@ -761,6 +761,7 @@ impl RuntimeDriver {
         // D0：世界从会话当前 tick 起步（锁步不变量的构造期对齐——
         // 全新会话即 0；恢复/接管场景相位按绝对 tick 推导）。
         spec.initial_committed_tick = session.tick();
+        spec.initial_day_start_tick = Some(session.day_start_tick());
         spec.civil_start_date = session.civil_date();
         // Sol 终审四审 A2（restore 重复日结）：恢复形态的上一拍若为
         // 日结拍（tick%tpd==0——session 日终迁移已完成）即视为该交易
