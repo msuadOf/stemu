@@ -2388,9 +2388,11 @@ struct CommittableSessionState {
     receipt_watermark: u64,
     next_order_id: u64,
     tick: u64,
-    /// 当日开盘时的全局 tick 基准；支持跨日切换 ticks_per_day 后不依赖 tick % ticks_per_day。
+    /// 当日开盘时的虚拟/对齐全局 tick 基准；支持跨日或日内热切换 ticks_per_day 后不依赖 tick % ticks_per_day。
     day_start_tick: u64,
-    /// 已预约的次日 tick 粒度配置，在自然日日结完成后生效。
+    /// 当日开盘时的真实全局 tick 起点（日内热切换不改写，用于收盘 `intraday` 帧范围与协议 `fault[3009]` 校验）。
+    day_actual_start_tick: u64,
+    /// 已预约的 tick 粒度切换配置，日内对齐颗粒度后自动热切换，否则次日日结后生效。
     pending_day_timing: Option<DayTickTiming>,
     day: u32,
     seq: u64,
@@ -3062,6 +3064,7 @@ impl GameSession {
                 next_order_id: 1,
                 tick: 0,
                 day_start_tick: 0,
+                day_actual_start_tick: 0,
                 pending_day_timing: None,
                 day: 0,
                 seq: 0,
@@ -4189,6 +4192,21 @@ impl GameSession {
         self.state.day_start_tick
     }
 
+    pub(in crate::session) fn day_actual_start_tick(&self) -> u64 {
+        self.state.day_actual_start_tick
+    }
+
+    /// 当日收盘实际产出的日内帧数：未发生日内热切换时等于 `ticks_per_day`，
+    /// 发生日内热切换时等于 `tick - day_actual_start_tick`，与 `ProtocolSession.intraday` 长度严格一致。
+    pub(in crate::session) fn day_settled_frame_count(&self) -> u64 {
+        let actual = self.state.tick.saturating_sub(self.state.day_actual_start_tick);
+        if actual > 0 {
+            actual
+        } else {
+            self.state.setup.ticks_per_day
+        }
+    }
+
     /// 当日已推进的日内 tick 偏移（`0..ticks_per_day`）。
     pub fn day_tick(&self) -> u64 {
         self.state.tick.saturating_sub(self.state.day_start_tick)
@@ -4705,6 +4723,7 @@ impl GameSession {
             candidate.freeze_serial_closed_retained_day_if_needed(report.settled_date)?;
             candidate.market_calendar_day = None;
             let applied_timing = candidate.apply_pending_day_timing();
+            candidate.state.day_actual_start_tick = candidate.state.tick;
             let instant = report.disclosure_instant;
             let publication = project(&candidate, report)?;
             Ok((candidate, instant, applied_timing, publication))
@@ -5748,6 +5767,7 @@ impl GameSession {
                     .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(1040)))?,
             };
             sess.state.day_start_tick = day_start_tick;
+            sess.state.day_actual_start_tick = day_start_tick;
         } else {
             sess.state.day =
                 u32::try_from(save.snapshot.tick / save.setup.ticks_per_day).map_err(|_| {
@@ -5757,6 +5777,7 @@ impl GameSession {
             sess.state.day_start_tick = u64::from(sess.state.day)
                 .checked_mul(save.setup.ticks_per_day)
                 .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(1040)))?;
+            sess.state.day_actual_start_tick = sess.state.day_start_tick;
         }
         sess.state.pending_day_timing = save.pending_day_timing;
         sess.state.seq = save.snapshot.seq;
@@ -8676,6 +8697,7 @@ impl CommittableSessionState {
             next_order_id,
             tick,
             day_start_tick,
+            day_actual_start_tick,
             pending_day_timing,
             day,
             seq,
@@ -8759,6 +8781,7 @@ impl CommittableSessionState {
             next_order_id: *next_order_id,
             tick: *tick,
             day_start_tick: *day_start_tick,
+            day_actual_start_tick: *day_actual_start_tick,
             pending_day_timing: *pending_day_timing,
             day: *day,
             seq: *seq,
@@ -8839,6 +8862,7 @@ impl CommittableSessionState {
             next_order_id,
             tick,
             day_start_tick,
+            day_actual_start_tick,
             pending_day_timing,
             day,
             seq,
@@ -8990,6 +9014,7 @@ impl CommittableSessionState {
         self.retained_market_days = retained_market_days;
         self.tick = tick;
         self.day_start_tick = day_start_tick;
+        self.day_actual_start_tick = day_actual_start_tick;
         self.pending_day_timing = pending_day_timing;
         self.day = day;
         self.seq = seq;

@@ -270,10 +270,7 @@ impl GameSession {
             // fault3001-3008：借用现有历史校验，不为门禁建立第二份发布事实。
             let (_, first, last) = super::validate_frame_refs(intraday)
                 .map_err(|error| SessionError::InvalidSave(protocol_save_fault(error)))?;
-            let expected_start = self
-                .tick()
-                .checked_sub(self.state.setup.ticks_per_day)
-                .and_then(|tick| tick.checked_add(1));
+            let expected_start = self.day_actual_start_tick().checked_add(1);
             if Some(first.tick) != expected_start
                 || (last.tick, last.seq_to) != (self.tick(), self.seq())
             {
@@ -296,7 +293,7 @@ impl GameSession {
     ) -> Result<CivilUpdate, SessionError> {
         self.project_civil_update_metadata(
             settled_phase,
-            self.state.setup.ticks_per_day,
+            self.day_settled_frame_count(),
             seq_from,
             report,
             fact_cursor,

@@ -843,7 +843,7 @@ impl ProtocolSession {
             .state
             .game
             .validate_civil_intraday_refs(self.state.intraday.iter().map(Arc::as_ref))?;
-        let settled_ticks_per_day = self.state.game.ticks_per_day();
+        let settled_ticks_per_day = self.state.game.day_settled_frame_count();
         let seq_from = self.state.game.seq();
         let mut cursor = self.state.fact_cursor.clone();
         cursor.begin_tick(self.state.game.tick());

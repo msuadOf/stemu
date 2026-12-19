@@ -849,3 +849,41 @@ fn setup_schema_price_cage_toggle_resolves_both_states() {
         engine::setup_schema::resolve_new_game_setup(base, &vals_off).expect("关闭笼子解析必须成功");
     assert!(!resolved_off.config.price_cage_enabled);
 }
+
+#[test]
+fn protocol_session_intraday_hot_switch_settles_civil_day_without_fault_3009() {
+    let mut setup = build_conservation_setup();
+    setup.ticks_per_day = 1_530; // 10 秒/tick
+    setup.auction_ticks = 90;
+    setup.closing_auction_ticks = 18;
+    let mut proto = engine::session::protocol::ProtocolSession::new(setup, 20261219)
+        .expect("新建 10 秒/tick 协议会话必须成功");
+
+    // 跑 6 拍（1 分钟 = 60 秒，tick = 6，对齐 1 分钟/tick 颗粒度）
+    for _ in 0..6 {
+        proto.step_frame().expect("10 秒/tick 前 6 拍推进必须成功");
+    }
+    // 预约热切换为 1 分钟/tick（255/15/3）
+    proto
+        .schedule_next_day_timing(engine::DayTickTiming {
+            ticks_per_day: 255,
+            auction_ticks: 15,
+            closing_auction_ticks: 3,
+        })
+        .expect("预约热切换 1 分钟/tick 必须成功");
+    // 跑完剩余 254 分钟（总计 6 + 254 = 260 帧，不等于 255 也不等于 1530！）
+    for _ in 0..254 {
+        proto.step_frame().expect("热切换后跑完当日剩余 254 拍必须成功");
+    }
+    assert_eq!(proto.game().tick(), 260);
+    // 收盘自然日日结（end_civil_day_update）必须顺利通过，不得报 fault[3009]！
+    let update = proto
+        .end_civil_day_update()
+        .expect("日内热切换后的收盘自然日日结不得报 fault[3009]");
+    assert_eq!(update.tick, 260);
+    assert_eq!(update.refresh.ticks_per_day, 260);
+    // 次日再跑 3 拍确认新交易日正常推进
+    for _ in 0..3 {
+        proto.step_frame().expect("日结后次日推进必须成功");
+    }
+}

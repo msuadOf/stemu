@@ -70,6 +70,7 @@ impl PreparedCivilFields {
             session.state.day_start_tick = session.state.tick;
             session.runtime_driver = None;
         }
+        session.state.day_actual_start_tick = session.state.tick;
         if let Some(retained) = &self.retained {
             session.set_runtime_retained_day(Arc::clone(retained));
         }

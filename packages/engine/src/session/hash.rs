@@ -186,6 +186,7 @@ impl GameSession {
             etf_custody: _,
             stabilization_state: _,
             day_start_tick: _,
+            day_actual_start_tick: _,
             pending_day_timing: _,
         } = state;
         let mut hash = StateHash(0xcbf29ce484222325);
