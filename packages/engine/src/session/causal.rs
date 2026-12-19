@@ -410,11 +410,7 @@ impl GameSession {
                             return Err(fail("auction Execution 缺少真实 Calendar".to_owned()));
                         }
                     }
-                    if qty == 0
-                        || price_cents <= 0
-                        || seller.order == buyer.order
-                        || seller.owner == buyer.owner
-                    {
+                    if qty == 0 || price_cents <= 0 || seller.order == buyer.order {
                         return Err(fail(format!("causal Execution 双腿或价量无效：{fact:?}")));
                     }
                     let gross = price_cents

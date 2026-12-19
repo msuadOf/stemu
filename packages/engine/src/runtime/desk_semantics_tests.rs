@@ -575,11 +575,12 @@ fn odd_lot_sell_allowed_only_as_full_remainder() {
 // "双撤"措辞已过时，资源闭合结论不变（卖侧皆自单时循环自然结束）。
 
 #[test]
-fn p1_auction_self_trade_double_cancel_refunds_and_reports_actual_volume() {
+fn p1_auction_self_trade_allows_self_match_with_fees_and_conservation() {
     use super::group::{GroupScript, PlaceSpec, TickPlan};
     // 拍卖窗（auction_ticks=15 ⇒ 申报 tick<10）内：acct0 挂买+挂卖同价
-    // （同主交叉）+acct1 挂第三方卖。开盘清算：自卖单撤回（退款退股+
-    // Closed/Cancelled），acct0 买与 acct1 第三方卖按实际量配对。
+    // （同主交叉）+acct1 挂第三方卖。允许同账户自成交：按价格时间优先，
+    // acct0 买与先到场的 acct0 卖按清算价 1000 成交 100 股，双边照常计费，
+    // 买入部分 T+1 冻结；acct1 第三方卖余单留簿。
     let script = |_g: super::GroupIdx| -> GroupScript {
         Box::new(|tick, _round| {
             let mut plan = TickPlan::default();
@@ -621,28 +622,23 @@ fn p1_auction_self_trade_double_cancel_refunds_and_reports_actual_volume() {
     .expect("世界构造");
     world.run_ticks(11).expect("跨申报窗触发开盘清算");
     let report = world.shutdown().expect("关停");
-    // P1-1+P1-2 修正后语义：acct0 买 × acct1 卖成交 100（非自单配对——
-    // 第三方流动性不被消耗）；acct0 自卖单撤回（资源闭合）。
     let a0 = &report.group_finals[0].accounts[0];
     assert_eq!(
         a0.cash,
-        1_000_000 - 100_501,
-        "买成交实扣（1000×100+佣金500+过户1）"
+        1_000_000 - 501 - 551,
+        "同账户自成交净现金减少双边实收费用（买 501 + 卖 551）"
     );
-    assert_eq!(a0.shares[0], 1_100, "买入 100 股入账（T+1 冻结）");
-    assert_eq!(a0.frozen_today[0], 100, "当日买入冻结");
+    assert_eq!(a0.shares[0], 1_000, "自成交前后总股数不变");
+    assert_eq!(a0.frozen_today[0], 100, "当日买入 100 股 T+1 冻结");
     assert!(
         a0.foreign_active.iter().all(|&x| x == 0),
         "在途全闭合（P1-1）"
     );
-    // 自卖撤回：acct1 卖 100 给 acct0 ⇒ acct1 shares=900；acct0 自卖
-    // 单 Cancelled（资源退回已含在上列）。
     let a1 = &report.group_finals[0].accounts[1];
-    assert_eq!(a1.shares[0], 900, "第三方卖成交扣股");
-    // P1-2：实际成交量 100（选择量 200 含自单对——剔除后按实际）。
+    assert_eq!(a1.shares[0], 1_000, "排在后面的第三方卖未成交，日终退股复原");
     assert_eq!(
         report.desk_finals[0].market.volume_today, 100,
-        "实际成交量（P1-2）"
+        "实际成交量 100 股"
     );
 }
 
@@ -1481,7 +1477,7 @@ fn r09_fully_filled_cancel_returns_already_filled_receipt() {
 }
 
 #[test]
-fn sealed_book_respects_fifo_before_cancelling_self_cross() {
+fn sealed_book_respects_fifo_and_allows_self_cross() {
     for down in [true, false] {
         let limit = if down { 900 } else { 1100 };
         let script = move |_g: GroupIdx| -> GroupScript {
@@ -1497,7 +1493,7 @@ fn sealed_book_respects_fifo_before_cancelling_self_cross() {
                 }
             })
         };
-        // 集合竞价先形成单边封单，连续竞价再按真实价格笼子申报。
+        // 集合竞价先形成单边封单，连续竞价按严格价格时间优先（含同账户自成交）逐笔吃单。
         let spec = auction_spec(1, 1, 3, Box::new(script));
         let mut world = World::spawn(
             spec,
@@ -1511,24 +1507,21 @@ fn sealed_book_respects_fifo_before_cancelling_self_cross() {
             .flat_map(|r| &r.desk_trades)
             .map(|f| (f.price, f.qty))
             .collect();
-        assert_eq!(fills, [(limit, 100), (limit, 100)]);
+        assert_eq!(fills, [(limit, 100), (limit, 200), (limit, 100)]);
         let view = &world.public_views()[0];
-        assert_eq!(
-            (view.best_bid, view.best_ask),
-            if down {
-                (None, Some(limit))
-            } else {
-                (Some(limit), None)
-            }
-        );
+        assert_eq!((view.best_bid, view.best_ask), (None, None));
         let report = world.shutdown().unwrap();
-        assert_eq!(report.group_finals[0].accounts[1].shares[0], 1000);
+        // acct1 先与 acct0 成交 100（方向取决于 down），余 200 与自己自成交净股数不变。
+        assert_eq!(
+            report.group_finals[0].accounts[1].shares[0],
+            if down { 1100 } else { 900 }
+        );
     }
 }
 
-/// 连续竞价遇到队首自单，撤销新单余量并保留原单。
+/// 连续竞价遇到队首自单，允许同账户自成交，双边计费并遵守 T+1 冻结。
 #[test]
-fn r07_continuous_self_cross_terminates_without_self_trade() {
+fn r07_continuous_self_cross_matches_with_fees_and_t1_lock() {
     let script = |_g: GroupIdx| -> GroupScript {
         Box::new(|tick, _round| match tick {
             // 卖单先入簿（maker 候选）。
@@ -1544,7 +1537,7 @@ fn r07_continuous_self_cross_terminates_without_self_trade() {
             .expect("显式 raw Calendar 政策合法"),
     )
     .expect("世界构造");
-    // 同账户（acct1）买入同价——taker 交叉档=自单 ⇒ 终止撮合。
+    // 同账户（acct1）买入同价——允许自成交，成交价=maker 价 1000。
     world.broadcast_external_plan(
         vec![PendingOp {
             local: 1,
@@ -1558,19 +1551,29 @@ fn r07_continuous_self_cross_terminates_without_self_trade() {
     );
     world.run_ticks(1).expect("收敛");
     let rec = &world.report_log[0];
-    assert!(
-        rec.desk_trades.is_empty(),
-        "同主交叉档不得自成交：{:?}",
-        rec.desk_trades
+    assert_eq!(rec.desk_trades.len(), 1, "同主交叉档允许自成交");
+    assert_eq!(
+        (
+            rec.desk_trades[0].maker,
+            rec.desk_trades[0].taker,
+            rec.desk_trades[0].price,
+            rec.desk_trades[0].qty
+        ),
+        ((0, 1), (0, 1), 1000, 100)
     );
     let views = world.public_views().to_vec();
-    assert_eq!(views[0].best_ask, Some(1000), "自单（卖）原位保留在簿");
-    assert_eq!(views[0].best_bid, None, "自成交被阻止后新单余量不得挂簿");
+    assert_eq!(views[0].best_ask, None, "卖单已全部自成交消化");
+    assert_eq!(views[0].best_bid, None, "买单已全部自成交消化");
     let report = world.shutdown().expect("关停");
-    assert_eq!(report.desk_finals[0].market.volume_today, 0, "零成交量");
+    assert_eq!(report.desk_finals[0].market.volume_today, 100, "成交量 100 股");
     let a1 = &report.group_finals[0].accounts[1];
-    assert_eq!(a1.cash, 1_000_000, "现金不动（无成交）");
-    assert_eq!(a1.shares[0], 1_000, "Drain 后持仓复原");
+    assert_eq!(
+        a1.cash,
+        1_000_000 - 501 - 551,
+        "现金净减双边实收费用（买 501 + 卖 551）"
+    );
+    assert_eq!(a1.shares[0], 1_000, "总持仓不变");
+    assert_eq!(a1.frozen_today[0], 100, "当日自成交买入的 100 股受 T+1 冻结");
 }
 
 /// A 股制度级（sol-103 上报项 1 修复·红测试先行）：**集合竞价单一价格
@@ -2532,7 +2535,9 @@ fn chinext_low_price_seal_only_moves_after_top_bid_is_consumed() {
         .flat_map(|r| &r.desk_trades)
         .map(|f| (f.price, f.qty))
         .collect();
-    assert_eq!(fills, [(55, 100), (55, 200), (55, 100), (45, 100)]);
+    // tick2 acct0 低价卖 100 先按涨停买1(55)自成交，买1仍封死(剩200)；
+    // tick4 acct2 低价卖 100 仍按 55 成交；tick5 acct2 卖 400 吃光买1余量(100+100)后才打到买2(45)。
+    assert_eq!(fills, [(55, 100), (55, 100), (55, 100), (55, 100), (45, 200)]);
     world.shutdown().unwrap();
 }
 
@@ -2563,14 +2568,15 @@ fn final_call_orders_join_clearing_before_continuous_quotes() {
         .enumerate()
         .flat_map(|(i, r)| r.desk_trades.iter().map(move |f| (i + 1, f.price, f.qty)))
         .collect();
-    assert_eq!(fills, [(4, 137, 100), (8, 137, 100)]);
+    // tick4 集合竞价成交 100，tick7 acct0 自成交 100，tick8 acct1 吃掉最后 100。
+    assert_eq!(fills, [(4, 137, 100), (7, 137, 100), (8, 137, 100)]);
     let view = &world.public_views()[0];
-    assert_eq!((view.best_bid, view.best_ask), (Some(137), None));
+    assert_eq!((view.best_bid, view.best_ask), (None, None));
     world.shutdown().unwrap();
 }
 
 #[test]
-fn opening_self_exclusion_cannot_strand_a_crossed_third_party_ask() {
+fn opening_clearing_matches_lowest_ask_including_self_cross() {
     let script = |_g: GroupIdx| -> GroupScript {
         Box::new(|tick, _| match tick {
             1 => place_at(
@@ -2592,14 +2598,15 @@ fn opening_self_exclusion_cannot_strand_a_crossed_third_party_ask() {
     .unwrap();
     world.run_ticks(6).unwrap();
     let view = &world.public_views()[0];
-    assert_eq!((view.best_bid, view.best_ask), (None, None));
+    // sell(0, 900) 价格优于 sell(1, 1050)，按价格优先与 buy(0, 1100) 自成交，sell(1, 1050) 留簿。
+    assert_eq!((view.best_bid, view.best_ask), (None, Some(1050)));
     let fills = &world.report_log[3].desk_trades;
     assert_eq!(fills.len(), 1);
     assert_eq!(
         (fills[0].maker, fills[0].taker, fills[0].qty),
-        ((0, 1), (0, 0), 100)
+        ((0, 0), (0, 0), 100)
     );
-    assert!((1050..=1100).contains(&fills[0].price));
+    assert!((900..=1100).contains(&fills[0].price));
     world.shutdown().unwrap();
 }
 

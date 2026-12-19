@@ -1531,7 +1531,7 @@ impl DeskState {
             }
             DeskPhase::PreOpen | DeskPhase::Continuous => {
                 let mut order = order;
-                let self_cross = self.match_incoming(
+                self.match_incoming(
                     tick,
                     &mut order,
                     #[cfg(feature = "simulation-diagnostics")]
@@ -1544,28 +1544,18 @@ impl DeskState {
                 if order.qty == 0 {
                     // 全成：purse slack（最坏情况预留 − 实际扣费）退款 + Closed。
                     self.close_order_entities(&order);
-                } else if rest_remainder && !self_cross {
+                } else if rest_remainder {
                     self.trim_buy_purse_to_exact(&mut order)?;
                     self.rest(order);
                 } else {
                     self.note_terminated(&order, super::protocol::LifecycleKind::Cancelled);
                     #[cfg(feature = "simulation-diagnostics")]
                     {
-                        use super::diagnostics::DeskCausalKind;
-                        let fact = if self_cross {
-                            DeskCausalKind::SelfCross {
-                                order: order.order_ref,
-                                owner,
-                                qty: order.qty,
-                            }
-                        } else {
-                            DeskCausalKind::MarketRemainder {
-                                order: order.order_ref,
-                                owner,
-                                qty: order.qty,
-                            }
-                        };
-                        self.note_causal(fact);
+                        self.note_causal(super::diagnostics::DeskCausalKind::MarketRemainder {
+                            order: order.order_ref,
+                            owner,
+                            qty: order.qty,
+                        });
                     }
                     self.close_order_entities(&order);
                     self.cancelled_orders += 1;
@@ -1685,7 +1675,7 @@ impl DeskState {
     }
 
     /// 连续竞价撮合：逐档吃对面最优（价格时间优先），成交价取 maker 价。
-    /// 返回是否遇到队首自单。此时只撤新单余量，避免同价或倒挂双边留簿。
+    /// 允许同账户自成交，双边照常计费并遵守 T+1 买入冻结。
     fn match_incoming(
         &mut self,
         _tick: u64,
@@ -1693,7 +1683,7 @@ impl DeskState {
         #[cfg(feature = "simulation-diagnostics")] causal_before: Option<
             super::diagnostics::DeskQuote,
         >,
-    ) -> Result<bool, RuntimeError> {
+    ) -> Result<(), RuntimeError> {
         loop {
             if order.qty == 0 {
                 break;
@@ -1721,9 +1711,6 @@ impl DeskState {
                     .and_then(|level| level.front().cloned())
                     .expect("crossed => 档非空")
             };
-            if maker.owner == order.owner {
-                return Ok(true);
-            }
             let fill_qty = order.qty.min(maker.qty);
             // 连续竞价：成交价=maker 价（对手档申报价，价格改善归 taker）。
             let maker_price = maker.price;
@@ -1736,7 +1723,7 @@ impl DeskState {
                 causal_before,
             )?;
         }
-        Ok(false)
+        Ok(())
     }
 
     /// 单笔成交结算：实体互换 + 费用 + FillFact 双边 + 行情更新（全部记撤销日志）。
@@ -2551,43 +2538,19 @@ impl DeskState {
         }
     }
 
-    /// 按价格、时间顺序预演同主排除。只从选价量中扣除会被撤回的卖单余量，
-    /// 先遇到第三方买单的部分仍参与统一定价。买卖游标各走一遍。
+    /// 汇总当前簿内全部有效买卖申报用于集合竞价统一定价（允许同账户自成交）。
     fn auction_orders(&self) -> Vec<ClearingOrder> {
         let mut orders = Vec::with_capacity(self.resting_count as usize);
-        let bids = self.bids.values().rev().flatten();
-        orders.extend(bids.clone().map(|buy| ClearingOrder {
+        orders.extend(self.bids.values().rev().flatten().map(|buy| ClearingOrder {
             side: Side::Buy,
             limit: Money::from_cents(buy.price),
             qty: buy.qty,
         }));
-        let mut buyers = bids.map(|buy| (buy, buy.qty)).peekable();
-        for sell in self.asks.values().flatten() {
-            let mut left = sell.qty;
-            let mut eligible = sell.qty;
-            while let Some((buy, available)) = buyers.peek_mut() {
-                if left == 0 || buy.price < sell.price {
-                    break;
-                }
-                if buy.owner == sell.owner {
-                    eligible -= left;
-                    break;
-                }
-                let qty = left.min(*available);
-                left -= qty;
-                *available -= qty;
-                if *available == 0 {
-                    buyers.next();
-                }
-            }
-            if eligible > 0 {
-                orders.push(ClearingOrder {
-                    side: Side::Sell,
-                    limit: Money::from_cents(sell.price),
-                    qty: eligible,
-                });
-            }
-        }
+        orders.extend(self.asks.values().flatten().map(|sell| ClearingOrder {
+            side: Side::Sell,
+            limit: Money::from_cents(sell.price),
+            qty: sell.qty,
+        }));
         orders
     }
 
@@ -2651,7 +2614,6 @@ impl DeskState {
                 .map(|o| (o.side, o.limit, o.qty)),
         );
         let Some(sel) = selection else {
-            self.cancel_auction_self_crosses();
             let opening_book = (!decisions.is_empty()).then(|| {
                 opening_book.orders = Some(decisions.into_values().collect());
                 opening_book
@@ -2730,39 +2692,9 @@ impl DeskState {
         result
     }
 
-    /// 选价时已排除的卖单在实际到达队首时释放，含最后一笔成交后的自单。
-    fn cancel_auction_self_crosses(&mut self) {
-        while let (Some(buy), Some(sell)) = (
-            self.bids
-                .values()
-                .next_back()
-                .and_then(|level| level.front()),
-            self.asks.values().next().and_then(|level| level.front()),
-        ) {
-            if buy.price < sell.price || buy.owner != sell.owner {
-                break;
-            }
-            let sell = sell.clone();
-            #[cfg(feature = "simulation-diagnostics")]
-            self.note_causal(super::diagnostics::DeskCausalKind::Unsupported {
-                detail: "auction 自成交排除终止尚未接通",
-                source: super::diagnostics::UnsupportedSource::AuctionSelfTradeExcluded {
-                    sell: sell.order_ref,
-                    buy: buy.order_ref,
-                    owner: sell.owner,
-                    qty: sell.qty,
-                },
-            });
-            self.note_terminated(&sell, super::protocol::LifecycleKind::Cancelled);
-            self.remove_order(&sell);
-            self.close_order_entities(&sell);
-        }
-    }
-
     fn execute_clearing_inner(&mut self, price: i64, volume: u64) -> Result<u64, RuntimeError> {
         let mut matched = 0u64;
         loop {
-            self.cancel_auction_self_crosses();
             if matched == volume {
                 break;
             }
@@ -3453,7 +3385,6 @@ impl DeskState {
                 self.drain_remaining_orders();
                 return cleared;
             }
-            self.cancel_auction_self_crosses();
             // 空簿清算也产 Completed（清算发生、量恰为零——开盘清算
             // 空簿分支同语义）。
             self.auction_facts.push(super::protocol::DeskAuctionFact {

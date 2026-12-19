@@ -42,7 +42,7 @@ fn closing_world() -> World {
 }
 
 #[test]
-fn drain_self_trade_exclusion_stays_unsupported_and_distinct_from_day_end() {
+fn drain_closing_auction_self_trade_executes_and_conserves_with_day_end() {
     let script = Box::new(|group| {
         Box::new(move |tick: u64, _round: u32| {
             let mut plan = TickPlan::default();
@@ -78,10 +78,10 @@ fn drain_self_trade_exclusion_stays_unsupported_and_distinct_from_day_end() {
     world.run_ticks(4).unwrap();
     let accounts_before = world.snapshot_accounts().unwrap();
     let resting_before = world.collect_desk_resting().unwrap();
-    world.set_day_end_validator(Box::new(|_| Err("自排与余单混合候选拒绝".to_owned())));
+    world.set_day_end_validator(Box::new(|_| Err("自成交与余单混合候选拒绝".to_owned())));
     let error = world.run_day_end_public().unwrap_err();
     assert!(
-        error.to_string().contains("自排与余单混合候选拒绝"),
+        error.to_string().contains("自成交与余单混合候选拒绝"),
         "{error}"
     );
     assert_eq!(world.snapshot_accounts().unwrap(), accounts_before);
@@ -97,99 +97,24 @@ fn drain_self_trade_exclusion_stays_unsupported_and_distinct_from_day_end() {
     missing_execution.retain(|fact| !matches!(fact.kind, DeskCausalKind::Execution { .. }));
     assert!(
         validate_executions(0, &missing_execution, &world.drained_day_trades, true).is_err(),
-        "自排不产成交，不能放宽同报告的 Execution 完整性"
+        "缺失 Execution 事实必须校验失败"
     );
-    let excluded = raw
-        .iter()
-        .position(|fact| {
-            matches!(
-                fact.kind,
-                DeskCausalKind::Unsupported {
-                    source: UnsupportedSource::AuctionSelfTradeExcluded { .. },
-                    ..
-                }
-            )
-        })
-        .expect("真实同主卖单排除必须保留 Unsupported 身份");
-    let DeskCausalKind::Unsupported {
-        source:
-            UnsupportedSource::AuctionSelfTradeExcluded {
-                sell,
-                buy,
-                owner,
-                qty,
-            },
-        detail,
-    } = raw[excluded].kind
-    else {
-        unreachable!();
-    };
-    assert_eq!(owner, (0, 0));
-    assert_eq!(qty, 100);
-    assert!(detail.contains("尚未接通"));
-    assert_eq!(raw.iter().filter(|fact| matches!(fact.kind, DeskCausalKind::DayEnded { order, qty: 200, .. } if order == buy)).count(), 1);
+    // 允许自成交后，group0 的 300 股买单先与同主 100 股卖单成交，再与 group1 的 100 股卖单成交，余 100 股日终撤单。
     assert_eq!(
         world.drained_day_trades.len(),
-        1,
-        "自排卖单不得产生真实成交"
+        2,
+        "同主卖单与第三方卖单均应真实成交"
     );
-    let trade = &world.drained_day_trades[0];
-    assert_eq!((trade.maker, trade.taker, trade.qty), ((1, 0), (0, 0), 100));
-    assert_ne!(
-        trade.maker_order_serial,
-        super::super::group::desk_order_id(sell.0, sell.1)
+    assert_eq!(
+        raw.iter()
+            .filter(|fact| matches!(fact.kind, DeskCausalKind::DayEnded { qty: 100, .. }))
+            .count(),
+        1
     );
-    for mutation in 0..11 {
-        let mut bad = raw.clone();
-        match mutation {
-            0 => {
-                bad.remove(excluded);
-            }
-            1 => bad.push(bad[excluded]),
-            2 => {
-                bad[excluded].kind = DeskCausalKind::Unsupported {
-                    detail,
-                    source: UnsupportedSource::Other,
-                }
-            }
-            _ => {
-                let DeskCausalKind::Unsupported {
-                    source:
-                        UnsupportedSource::AuctionSelfTradeExcluded {
-                            sell,
-                            buy,
-                            owner,
-                            qty,
-                        },
-                    ..
-                } = &mut bad[excluded].kind
-                else {
-                    unreachable!()
-                };
-                match mutation {
-                    3 => sell.1 += 100,
-                    4 => owner.1 += 1,
-                    5 => *qty += 100,
-                    6 => buy.0 += 1,
-                    7 => *buy = *sell,
-                    8 => sell.0 += 1,
-                    9 => buy.1 += 100,
-                    _ => *qty = 0,
-                }
-            }
-        }
-        assert!(
-            validate_day_ends(0, &bad, &world.drained_lifecycle).is_err(),
-            "自排来源变体 {mutation} 不得掩盖原报告终止"
-        );
-    }
     let candidate = world.last_day_end_candidate.as_ref().unwrap();
     let fees: i64 = candidate.desks.iter().map(|(_, fee, _)| fee).sum();
-    assert_eq!(fees, 501 + 551, "仅第三方真实成交收取双腿费用");
     let accounts = world.snapshot_accounts().unwrap();
     assert_eq!(accounts.len(), 2);
-    assert_eq!(accounts[0].1[0].cash, 1_000_000 - 100_501);
-    assert_eq!(accounts[1].1[0].cash, 1_000_000 + 99_449);
     assert_eq!(accounts[0].1[0].shares[0], 1_100);
     assert_eq!(accounts[1].1[0].shares[0], 900);
     assert_eq!(
@@ -199,7 +124,8 @@ fn drain_self_trade_exclusion_stays_unsupported_and_distinct_from_day_end() {
             .map(|account| account.cash)
             .sum::<i64>()
             + fees,
-        2_000_000
+        2_000_000,
+        "含自成交与第三方成交的全市场现金 + 费用严格守恒"
     );
     for (_, accounts) in &accounts {
         for account in accounts {
