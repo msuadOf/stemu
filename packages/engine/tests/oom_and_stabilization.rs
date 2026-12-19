@@ -233,3 +233,74 @@ fn stabilization_fund_resets_daily_counters_at_runtime_market_close() {
     );
     assert_eq!(stab.mode, engine::etf::StabilizationMode::Idle);
 }
+
+#[test]
+fn archive_mode_compacts_acquired_announcements_to_prevent_long_run_oom() {
+    let schema = new_game_setup_schema();
+    let mut values = default_setup_values(&schema);
+    values.insert(
+        "tick_granularity".to_owned(),
+        SetupFieldValue::String("1m".to_owned()),
+    );
+    values.insert("company.enabled".to_owned(), SetupFieldValue::Bool(false));
+    values.insert("etf.enabled".to_owned(), SetupFieldValue::Bool(true));
+    values.insert(
+        "etf.stabilization_enabled".to_owned(),
+        SetupFieldValue::Bool(true),
+    );
+    let mut resolved = resolve_new_game_setup(default_market_setup(), &values).expect("解析 setup 失败");
+    resolved.ticks_per_day = 30;
+    resolved.auction_ticks = 3;
+    resolved.closing_auction_ticks = 2;
+    let mut session = ProtocolSession::new(resolved, 42).expect("创建会话失败");
+    session.set_plan_archive(true);
+
+    let mut trading_days = 0;
+    let mut day2_info_bytes = 0usize;
+    let mut day12_info_bytes = 0usize;
+    let mut compacted_accounts = 0usize;
+    while trading_days < 12 {
+        if session.civil_day_ready().expect("检查日结就绪失败") {
+            let _ = session.end_civil_day_update().expect("休市日日结失败");
+            continue;
+        }
+        trading_days += 1;
+        while !session.civil_day_ready().expect("检查日结就绪失败") {
+            session.step_frame().expect("推进 tick 失败");
+        }
+        let _ = session.end_civil_day_update().expect("交易日日结失败");
+        let saved = session.save().expect("导出存档失败");
+        let info_bytes = serde_json::to_string(&saved.information_states)
+            .expect("序列化 information_states 失败")
+            .len();
+        if trading_days == 2 {
+            day2_info_bytes = info_bytes;
+        }
+        if trading_days == 12 {
+            day12_info_bytes = info_bytes;
+            compacted_accounts = saved
+                .information_states
+                .values()
+                .filter(|state| !state.compacted_announcements().is_empty())
+                .count();
+            // 验证含 compacted_announcements 的日终存档可以完整恢复并继续推进下一交易日
+            let mut restored =
+                ProtocolSession::restore(&saved).expect("压缩公告水位后的存档必须可正常恢复");
+            restored.set_plan_archive(true);
+            while restored.civil_day_ready().expect("检查恢复日结就绪失败") {
+                let _ = restored.end_civil_day_update().expect("恢复休市日日结失败");
+            }
+            restored.step_frame().expect("恢复后首拍推进必须成功");
+        }
+    }
+
+    assert!(
+        compacted_accounts > 0,
+        "12 个交易日后必须已有 NPC 的历史公告被压缩为水位，实际 compacted_accounts=0"
+    );
+    // 压缩前 12 天 information_states 会随公告数线性膨胀 ~5-6 倍；压缩后必须保持 O(1) 有界
+    assert!(
+        day12_info_bytes <= day2_info_bytes.saturating_mul(2),
+        "information_states 仍呈线性膨胀：day2={day2_info_bytes}B, day12={day12_info_bytes}B"
+    );
+}

@@ -68,6 +68,16 @@ impl BeliefParticipantState {
         self.watchlist.prune(protected);
         self.price_memory.prune(protected);
     }
+    pub(in crate::session) fn compact_acquired_announcements(
+        &mut self,
+        company_announcements: &std::collections::BTreeMap<
+            crate::company::CompanyId,
+            Vec<crate::information::PublicationId>,
+        >,
+    ) -> bool {
+        self.information
+            .compact_acquired_announcements(company_announcements)
+    }
     #[cfg(test)]
     pub(in crate::session) fn price_memory_mut(&mut self) -> &mut PersonalPriceMemory {
         &mut self.price_memory

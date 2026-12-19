@@ -1,5 +1,5 @@
 import { parsePlanU64 } from "../../../utils/plan-identity.ts"
-import { array, exact, map, record } from "../primitives.ts"
+import { array, exact, integer, map, record } from "../primitives.ts"
 import { accountKey, companyKey, publicationId, type StringMap } from "./common.ts"
 import { parseCivilInstant } from "./experience.ts"
 
@@ -7,6 +7,11 @@ export type AcquisitionRecord = {
   readonly id: number
   readonly observed_at: CivilInstant
   readonly kind: "Report" | "Announcement"
+}
+
+export type CompactedAnnouncements = {
+  readonly through: number
+  readonly count: number
 }
 
 export type CivilInstant = {
@@ -17,6 +22,7 @@ export type CivilInstant = {
 export type InformationState = {
   readonly owner: string
   readonly companies: StringMap<readonly AcquisitionRecord[]>
+  readonly compacted_announcements?: StringMap<CompactedAnnouncements>
 }
 
 export function parseInformationStates(value: unknown, path = "information_states"): StringMap<InformationState> {
@@ -27,10 +33,34 @@ export function parseInformationStates(value: unknown, path = "information_state
 
 export function parseInformationState(value: unknown, path: string): InformationState {
   const parsed = record(value, path)
-  exact(parsed, ["owner", "companies"], path)
+  const hasCompacted = Object.hasOwn(parsed, "compacted_announcements")
+  exact(
+    parsed,
+    hasCompacted ? ["owner", "companies", "compacted_announcements"] : ["owner", "companies"],
+    path,
+  )
   return {
     owner: parsePlanU64(parsed.owner, `${path}.owner`),
     companies: map(parsed.companies, `${path}.companies`, companyKey, parseAcquisitionRecords),
+    ...(hasCompacted
+      ? {
+          compacted_announcements: map(
+            parsed.compacted_announcements,
+            `${path}.compacted_announcements`,
+            companyKey,
+            parseCompactedAnnouncements,
+          ),
+        }
+      : {}),
+  }
+}
+
+function parseCompactedAnnouncements(value: unknown, path: string): CompactedAnnouncements {
+  const parsed = record(value, path)
+  exact(parsed, ["through", "count"], path)
+  return {
+    through: publicationId(parsed.through, `${path}.through`),
+    count: integer(parsed.count, `${path}.count`, 1),
   }
 }
 

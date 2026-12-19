@@ -903,6 +903,33 @@ impl ProtocolSession {
         );
         if self.state.game.archive_terminal_plans {
             self.state.game.state.plans.retire_archived_plans();
+            // 浏览器/WASM 归档模式下，冻结完当日 day_end_save 后立即将已连续获知的历史公告
+            // 折叠为单条水位（保留全部财报与未读公告），防止 20000+ NPC × 数千条公告在长局
+            // （140+ 交易日）耗尽 WASM 2GiB 共享线性内存触发 executor hard trap (OOM)。
+            let company_announcements = self.state.game.state.library.all_company_announcement_ids();
+            let to_compact: Vec<crate::AccountId> = self
+                .state
+                .game
+                .state
+                .belief_participants
+                .iter()
+                .filter_map(|(id, participant)| {
+                    participant
+                        .information()
+                        .has_compactable_announcements(&company_announcements)
+                        .then_some(*id)
+                })
+                .collect();
+            for id in to_compact {
+                if let Some(participant) = self.state.game.state.belief_participants.get_mut(&id) {
+                    participant.compact_acquired_announcements(&company_announcements);
+                }
+            }
+            if let Some(driver_lock) = self.state.game.runtime_driver.as_ref() {
+                if let Ok(mut driver) = driver_lock.lock() {
+                    driver.compact_archived_belief_cache(&company_announcements);
+                }
+            }
             // 浏览器/WASM 归档模式下，冻结完当日 day_end_save 后立即释放 <= 已结算日的非玩家交割单，
             // 防止 MAX 加速下异步写盘回执持续 Stale 导致 135+ 交易日交割单累积至 GB 级触发 WASM OOM。
             // 玩家（AccountId(0)）交割单始终完整保留，当日冻结候选 day_end_save 亦不受影响。

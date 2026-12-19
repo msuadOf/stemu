@@ -250,6 +250,25 @@ pub(crate) struct SharedRuntimePersonal {
     retail_experience: Option<Arc<RetailExperienceState>>,
 }
 
+impl SharedRuntimePersonal {
+    pub(crate) fn compact_acquired_announcements(
+        &mut self,
+        company_announcements: &std::collections::BTreeMap<
+            crate::company::CompanyId,
+            Vec<crate::information::PublicationId>,
+        >,
+    ) {
+        if self
+            .participant
+            .information()
+            .has_compactable_announcements(company_announcements)
+        {
+            Arc::make_mut(&mut self.participant)
+                .compact_acquired_announcements(company_announcements);
+        }
+    }
+}
+
 impl From<BeliefParticipantSnapshot> for SharedRuntimePersonal {
     fn from(value: BeliefParticipantSnapshot) -> Self {
         Self {

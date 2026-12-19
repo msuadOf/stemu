@@ -34,7 +34,7 @@ mod source_tests;
 
 pub use acquisition::{
     discovery_candidates, AcquiredKind, AcquisitionError, AcquisitionOutcome, AcquisitionRecord,
-    NpcInformationState, NpcInformationStateSave,
+    CompactedAnnouncements, NpcInformationState, NpcInformationStateSave,
 };
 pub use npc_view::{AcquiredEntry, NpcObservationContext};
 pub use prehistory::{

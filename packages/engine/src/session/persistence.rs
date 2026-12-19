@@ -1895,6 +1895,25 @@ fn validate_personal_states(context: &SaveValidationContext) -> Result<(), Sessi
                 }
             }
         }
+        for (company, compacted) in state.compacted_announcements() {
+            if !issuer_ids.contains(company) {
+                // fault2114：账户压缩了未知公司的公告水位。
+                return Err(SessionError::InvalidSave(ValidationFault::new(
+                    2114,
+                    vec![id.0, 0],
+                )));
+            }
+            if !save
+                .public_library
+                .has_announcement_for_company(company, compacted.through)
+            {
+                // fault2115：压缩公告水位引用的披露不在该公司公开公告库中。
+                return Err(SessionError::InvalidSave(ValidationFault::new(
+                    2115,
+                    vec![id.0, u64::from(compacted.through.as_u32())],
+                )));
+            }
+        }
     }
     let account_keys: BTreeSet<AccountId> = save.snapshot.accounts.keys().copied().collect();
     if history_read_keys != account_keys {

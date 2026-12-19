@@ -739,7 +739,21 @@ impl GameSession {
                 .map(|(_, _, value)| value)
                 .or(old.as_ref());
             if let Some(snapshot) = snapshot {
-                let mut rebuilt = crate::information::NpcInformationState::new(*id);
+                for (company, compacted) in snapshot.information.compacted_announcements() {
+                    if compacted.count == 0
+                        || !reference_library
+                            .has_announcement_for_company(company, compacted.through)
+                    {
+                        return Err(invalid(format!(
+                            "行政完整个人压缩公告水位不属于同批库：account={id:?} company={company:?} through={:?}",
+                            compacted.through
+                        )));
+                    }
+                }
+                let mut rebuilt = crate::information::NpcInformationState::new(*id)
+                    .with_compacted_announcements(
+                        snapshot.information.compacted_announcements().clone(),
+                    );
                 for (_, records) in snapshot.information.companies() {
                     for record in records {
                         rebuilt

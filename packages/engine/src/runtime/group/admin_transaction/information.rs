@@ -383,6 +383,18 @@ impl GroupState {
         }
         self.library = pending.prepared.library;
         self.current_company_facts = Some(pending.prepared.current_facts);
+        if pending.archive_terminal_plans {
+            // 与 ProtocolSession::end_civil_day_update 使用完全相同的确定性压缩规则，
+            // 防止 20000+ NPC 的历史公告逐条累积导致 WASM 2GiB 共享线性内存 OOM。
+            let company_announcements = self.library.all_company_announcement_ids();
+            for slot in &mut self.belief_states {
+                if let Some(snapshot) = slot.as_mut() {
+                    snapshot
+                        .information
+                        .compact_acquired_announcements(&company_announcements);
+                }
+            }
+        }
     }
     pub(super) fn abort_information(&mut self, pending: PendingInformation) {
         for (local, snapshot, dirty) in pending.before {

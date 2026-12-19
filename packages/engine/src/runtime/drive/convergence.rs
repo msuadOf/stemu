@@ -392,6 +392,20 @@ impl RuntimeDriver {
         }
     }
 
+    pub(crate) fn compact_archived_belief_cache(
+        &mut self,
+        company_announcements: &std::collections::BTreeMap<
+            crate::company::CompanyId,
+            Vec<crate::information::PublicationId>,
+        >,
+    ) {
+        for slot in &mut self.belief_cache {
+            if let Some(personal) = slot.as_mut() {
+                personal.compact_acquired_announcements(company_announcements);
+            }
+        }
+    }
+
     pub(crate) fn finish_mirror_install(&mut self, accounts: usize) {
         #[cfg(test)]
         {

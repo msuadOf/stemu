@@ -39,7 +39,13 @@ export class TradingTimeline {
     Object.freeze(this);
   }
 
-  eventDay(tick: number): number { return Math.floor(this.eventOffset(tick) / this.ticksPerDay); }
+  eventDay(tick: number): number {
+    const raw = this.eventOffset(tick);
+    if (this.dayStartTick > 0 && raw >= this.dayStartTick) {
+      return Math.floor((raw - this.dayStartTick) / this.ticksPerDay);
+    }
+    return Math.floor(raw / this.ticksPerDay);
+  }
 
   auctionSlot(tick: number, completed = false): number {
     const offset = this.eventDayOffset(tick);

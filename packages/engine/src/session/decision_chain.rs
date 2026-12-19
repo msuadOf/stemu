@@ -1079,7 +1079,7 @@ impl GameSession {
                     .belief_participants
                     .get(&account)
                     .map(|participant| participant.information())
-                    .map(|known| known.records_for_company(&company).len())
+                    .map(|known| known.company_acquired_count(&company))
             })
             .unwrap_or(0);
         (
@@ -1138,7 +1138,7 @@ impl GameSession {
                             .belief_participants
                             .get(&account)
                             .map(|participant| participant.information())
-                            .map(|state| state.records_for_company(&company).len())
+                            .map(|state| state.company_acquired_count(&company))
                     })
                     .unwrap_or(0);
                 known > plan.review().last_review_acquired_count as usize

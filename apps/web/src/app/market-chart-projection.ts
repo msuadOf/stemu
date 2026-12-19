@@ -29,6 +29,10 @@ export class MarketChartProjection {
   /** 日内热切换步长：只更新后续帧的时间轴映射，完整保留当日已绘制的分时与竞价曲线。 */
   hotSwitchTiming(timeline: TradingTimeline): void {
     this.timeline = timeline;
+    // 热切换不跨交易日；将当前日锚点同步为新时间轴下当日偏移（0），避免首拍误判跨日清空分时图。
+    if (this.day !== null && timeline.dayStartTick > 0) {
+      this.day = 0;
+    }
   }
 
   upsertFrames(frames: readonly NormalizedTickFrame[]): void {

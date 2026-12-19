@@ -259,6 +259,35 @@ impl PublicLibrary {
             .collect()
     }
 
+    /// 全部公司已登记的公告 `PublicationId` 升序索引（用于日终归档压缩历史公告水位）。
+    pub(crate) fn all_company_announcement_ids(
+        &self,
+    ) -> std::collections::BTreeMap<CompanyId, Vec<PublicationId>> {
+        let mut by_company: std::collections::BTreeMap<CompanyId, Vec<PublicationId>> =
+            std::collections::BTreeMap::new();
+        for announcement in self.announcements.values() {
+            by_company
+                .entry(announcement.company)
+                .or_default()
+                .push(announcement.id);
+        }
+        for ids in by_company.values_mut() {
+            ids.sort_unstable();
+        }
+        by_company
+    }
+
+    /// 检查给定 `PublicationId` 是否存在于公告表中且归属于指定公司。
+    pub(crate) fn has_announcement_for_company(
+        &self,
+        company: &CompanyId,
+        id: PublicationId,
+    ) -> bool {
+        self.announcements
+            .get(&id)
+            .is_some_and(|announcement| announcement.company == *company)
+    }
+
     /// 全部公布 id（id 序；确定性断言/遍历用）。
     pub fn publication_ids(&self) -> Vec<PublicationId> {
         self.reports.keys().copied().collect()

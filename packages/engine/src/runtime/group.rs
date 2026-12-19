@@ -6061,7 +6061,7 @@ fn group_review_acquired(
     let company = facts
         .issuer_of_stock(*code)
         .unwrap_or_else(|error| panic!("组内复审缺发行人 {code:?}: {error:?}"));
-    u32::try_from(information.records_for_company(&company).len())
+    u32::try_from(information.company_acquired_count(&company))
         .expect("publication ids fit in u32")
 }
 
