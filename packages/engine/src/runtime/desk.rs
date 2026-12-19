@@ -1120,20 +1120,22 @@ impl DeskState {
     }
 
     /// 受理价上限/下限：日涨跌停 ∧ 价格笼子（笼子仅连续竞价 + 配置开启时叠加）。
+    /// `rel_tick` 必须为相对当日开盘 `day_start_tick` 的日内 tick（受理路径用 `tick - 1 - day_start_tick`，
+    /// 观察路径用 `tick - day_start_tick`），避免跨日切换 tick 粒度或连续末拍出现相位错位。
     fn price_bound_for(
         &self,
         side: Side,
-        tick: u64,
+        rel_tick: u64,
         cage: bool,
     ) -> Result<(i64, i64), RuntimeError> {
-        self.price_bound_for_close(side, tick, cage, self.market.last_close)
+        self.price_bound_for_close(side, rel_tick, cage, self.market.last_close)
     }
 
     /// 共用同一选价规则，只显式指定昨收；用于尚未 roll 的下一 Start 观察基。
     fn price_bound_for_close(
         &self,
         side: Side,
-        tick: u64,
+        rel_tick: u64,
         cage: bool,
         last_close: i64,
     ) -> Result<(i64, i64), RuntimeError> {
@@ -1147,7 +1149,7 @@ impl DeskState {
                 false,
             )?
             .cents();
-        if !cage || !self.setup.cage_applies(tick) {
+        if !cage || !self.setup.cage_applies(rel_tick) {
             return Ok((down, up));
         }
         let cage = self.cage_bound(side)?;
@@ -1167,10 +1169,10 @@ impl DeskState {
         &self,
         rp: RoutedPrice,
         side: Side,
-        tick: u64,
+        rel_tick: u64,
     ) -> Result<(i64, bool), RuntimeError> {
         let cage = self.config.price_cage_enabled;
-        let (down, up) = self.price_bound_for(side, tick, cage)?;
+        let (down, up) = self.price_bound_for(side, rel_tick, cage)?;
         let (price, rest_remainder) = match rp {
             RoutedPrice::Fixed(p) => (p, true),
             RoutedPrice::Highest => match side {
@@ -1180,7 +1182,7 @@ impl DeskState {
             RoutedPrice::Lowest => (down, true),
             RoutedPrice::Market => {
                 // 市价：保护=纯日涨跌停带（笼子不钳——Sol 复审修复 1）。
-                let (band_down, band_up) = self.price_bound_for(side, tick, false)?;
+                let (band_down, band_up) = self.price_bound_for(side, rel_tick, false)?;
                 match side {
                     Side::Buy => (band_up, false),
                     Side::Sell => (band_down, false),
@@ -1321,9 +1323,8 @@ impl DeskState {
         // 的相位窗——旧管线 step(N) 的受理判定用 phase(N-1)（PreOpen 拒
         // 收等门禁在边界拍生效）；desk 的 begin_tick 相位推导用 N，此处
         // 与旧管线同基准取 N-1（开盘清算切换检测同用 prev_phase 式）。
-        let phase = self
-            .setup
-            .phase_at(tick.saturating_sub(1).saturating_sub(self.day_start_tick));
+        let rel_prev = tick.saturating_sub(1).saturating_sub(self.day_start_tick);
+        let phase = self.setup.phase_at(rel_prev);
         let is_market = matches!(rp, RoutedPrice::Market);
         // 相位门禁：盘前拒收；竞价阶段只收限价。
         if phase == DeskPhase::PreOpen || (phase == DeskPhase::CallAuction && self.opening_cleared)
@@ -1395,7 +1396,7 @@ impl DeskState {
             return Ok(());
         }
         // 价格：正数 + tick 整数倍（最小价位 0.01 元）。
-        let (price, rest_remainder) = self.resolve_price(rp, side, tick)?;
+        let (price, rest_remainder) = self.resolve_price(rp, side, rel_prev)?;
         if price <= 0 {
             self.reject(
                 owner,
@@ -1413,15 +1414,15 @@ impl DeskState {
         // 修复 1：保护边界不含笼子——笼子内限价与带外拒收口径不变）。
         let cage = self.config.price_cage_enabled;
         let (down, up) = if is_market {
-            self.price_bound_for(side, tick, false)?
+            self.price_bound_for(side, rel_prev, false)?
         } else {
-            self.price_bound_for(side, tick, cage)?
+            self.price_bound_for(side, rel_prev, cage)?
         };
         if price < down || price > up {
             // Sol 终审四审价格族：笼子内限价的带内越界=笼子拒收（区别
             // 于涨跌停带外）——两 kind 分开映射引擎事件域的两个
             // RejectionReason（PriceCageExceeded/LimitExceeded）。
-            let band = self.price_bound_for(side, tick, false)?;
+            let band = self.price_bound_for(side, rel_prev, false)?;
             let kind = if price >= band.0 && price <= band.1 {
                 ReceiptKind::PriceCageExceeded
             } else {
@@ -2282,8 +2283,10 @@ impl DeskState {
     /// 对齐撤单：撤该 owner 全部挂单（实体原路回流）。撤单窗口门禁在组端不知相位，
     /// 由交易部统一裁决。
     fn cancel_all_for(&mut self, tick: u64, owner: Owner) -> Result<(), RuntimeError> {
-        // D5 off-by-one 对齐：撤单门禁与受理同窗（phase(tick-1)）。
-        let allowed = self.setup.allows_cancel(tick.saturating_sub(1));
+        // D5 off-by-one 对齐：撤单门禁与受理同窗（phase(tick-1 - day_start_tick)）。
+        let allowed = self
+            .setup
+            .allows_cancel(tick.saturating_sub(1).saturating_sub(self.day_start_tick));
         let targets: Vec<DeskOrder> = self
             .bids
             .values()
@@ -2347,7 +2350,10 @@ impl DeskState {
         // （旧管线相位门禁在路由层先拒——PreOpen 的 Cancel 不论单存否
         // 一律 NotCancelable；desk 先查存在会把窗口关闭误报成
         // OrderNotFound/已全成）。
-        if !self.setup.allows_cancel(tick.saturating_sub(1)) {
+        if !self
+            .setup
+            .allows_cancel(tick.saturating_sub(1).saturating_sub(self.day_start_tick))
+        {
             self.receipts_out[owner.0 as usize].push(DeskReceipt {
                 order,
                 owner,
@@ -3016,16 +3022,17 @@ impl DeskState {
         let next_close = self.market.last_close;
         // 不走缓存：清算、清余单、桶提取均已结束，必须构建完整的新观察基。
         let mut view = self.build_public(next_tick)?;
-        let (lower, upper) = self.price_bound_for_close(Side::Buy, next_tick, false, next_close)?;
+        let next_rel = next_tick.saturating_sub(self.day_start_tick);
+        let (lower, upper) = self.price_bound_for_close(Side::Buy, next_rel, false, next_close)?;
         let (_, max_buy) = self.price_bound_for_close(
             Side::Buy,
-            next_tick,
+            next_rel,
             self.config.price_cage_enabled,
             next_close,
         )?;
         let (min_sell, _) = self.price_bound_for_close(
             Side::Sell,
-            next_tick,
+            next_rel,
             self.config.price_cage_enabled,
             next_close,
         )?;
@@ -3038,17 +3045,17 @@ impl DeskState {
 
     /// 本收束点公共态（协调者安装进下一 tick 广播）。
     fn build_public(&self, tick: u64) -> Result<super::protocol::StockPublic, RuntimeError> {
+        let day_tick = tick.saturating_sub(self.day_start_tick);
         // 买向取日涨停与买笼子的较低上界，卖向取日跌停与卖笼子的较高下界。
         // 不得复用买向下界充当卖向下限——连续竞价阶段卖笼子下界高于日跌停。
-        let (_, up_buy) = self.price_bound_for(Side::Buy, tick, self.config.price_cage_enabled)?;
+        let (_, up_buy) = self.price_bound_for(Side::Buy, day_tick, self.config.price_cage_enabled)?;
         let (down_sell, _) =
-            self.price_bound_for(Side::Sell, tick, self.config.price_cage_enabled)?;
+            self.price_bound_for(Side::Sell, day_tick, self.config.price_cage_enabled)?;
         // D5 attention 公开可见性门禁（A 股制度面）：开盘集合竞价申报窗
         // 公开簿=空（不揭示买卖盘）；收盘竞价只揭示截点前老单；盘前/
         // 连续全公开（竞价清算后的揭示=簿全量）。desk 广播是组内观察
         // （signal/imbalance）与路由（best/depth）的输入——公开面与
         // 真实簿分离。
-        let day_tick = tick.saturating_sub(self.day_start_tick);
         let phase = phase_at_tick(
             self.setup.ticks_per_day,
             self.setup.auction_ticks,

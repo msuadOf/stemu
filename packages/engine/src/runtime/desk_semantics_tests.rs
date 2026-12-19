@@ -2688,3 +2688,42 @@ fn sweep_then_seal_only_allows_lower_fills_before_the_bid_rests() {
     assert_eq!(world.public_views()[0].last_price, 2880);
     world.shutdown().unwrap();
 }
+
+#[test]
+fn final_continuous_tick_still_enforces_sell_price_cage_on_limit_up_seal() {
+    // ticks_per_day=10, auction_ticks=3, closing_auction_ticks=3 =>
+    // 开盘竞价 day_tick 0..2（tick 1 涨停 1100 封单无笼子限制），盘前 day_tick=2，
+    // 连续竞价 day_tick 3..7（tick 4..=7）；tick 7 时 rel_prev=6(Continuous)、
+    // rel_now=7(ClosingAuction)，价格笼子必须仍按 rel_prev=Continuous 生效，
+    // 拒绝跌破 2% 卖笼子（1078）的低价卖单 1000。
+    let script = |_group: GroupIdx| -> GroupScript {
+        Box::new(|tick, _| match tick {
+            1 => place_at(tick, vec![buy(0, 0, 1100, 500)]),
+            7 => place_at(tick, vec![sell(1, 0, 1000, 100)]),
+            _ => TickPlan::default(),
+        })
+    };
+    let mut spec = basic_spec(1, 1, 2, Box::new(script));
+    spec.ticks_per_day = 10;
+    spec.auction_ticks = 3;
+    spec.closing_auction_ticks = 3;
+    spec.config = config_with_cage(true);
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .unwrap();
+    world.run_ticks(7).unwrap();
+    let rec = world.report_log.last().unwrap();
+    assert!(
+        rec.desk_trades.is_empty(),
+        "连续竞价末拍跌破 2% 卖笼子的卖单不得成交：{:?}",
+        rec.desk_trades
+    );
+    assert_eq!(world.public_views()[0].depth_bids, [(1100, 500)]);
+    let report = world.shutdown().unwrap();
+    assert_eq!(
+        report.desk_finals[0].skipped_orders, 1,
+        "连续竞价末拍跌破 2% 卖笼子的卖单必须被拒收"
+    );
+}
