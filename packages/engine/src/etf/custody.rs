@@ -1249,31 +1249,31 @@ mod kani_proofs {
     fn kani_proof_in_kind_creation_preserves_equity_and_zero_cash() {
         let basket_lots: u8 = kani::any();
         kani::assume(basket_lots >= 1 && basket_lots <= 64);
-        let basket_unit = u32::from(basket_lots) * 100;
+        let basket_unit = u64::from(basket_lots) * 100;
 
         let pcf0_lots: u8 = kani::any();
         let pcf1_lots: u8 = kani::any();
         kani::assume(pcf0_lots >= 1 && pcf0_lots <= 64);
         kani::assume(pcf1_lots >= 1 && pcf1_lots <= 64);
-        let pcf = [u32::from(pcf0_lots) * 100, u32::from(pcf1_lots) * 100];
+        let pcf = [u64::from(pcf0_lots) * 100, u64::from(pcf1_lots) * 100];
 
         let init_baskets: u8 = kani::any();
         let create_baskets: u8 = kani::any();
         kani::assume(init_baskets <= 32);
         kani::assume(create_baskets >= 1 && create_baskets <= 16);
-        let init_b = u32::from(init_baskets);
-        let create_b = u32::from(create_baskets);
+        let init_b = u64::from(init_baskets);
+        let create_b = u64::from(create_baskets);
 
         let extra0: u16 = kani::any();
         let extra1: u16 = kani::any();
         let acct_c = [
-            create_b * pcf[0] + u32::from(extra0),
-            create_b * pcf[1] + u32::from(extra1),
+            create_b * pcf[0] + u64::from(extra0),
+            create_b * pcf[1] + u64::from(extra1),
         ];
         let vault_c = [init_b * pcf[0], init_b * pcf[1]];
         let vault_etf = init_b * basket_unit;
         let acct_etf: u16 = kani::any();
-        let acct_etf_u32 = u32::from(acct_etf);
+        let acct_etf_u64 = u64::from(acct_etf);
 
         let (next_acct_c, next_vault_c, next_acct_etf, next_vault_etf) =
             apply_in_kind_creation_kernel(
@@ -1282,7 +1282,7 @@ mod kani_proofs {
                 create_b,
                 acct_c,
                 vault_c,
-                acct_etf_u32,
+                acct_etf_u64,
                 vault_etf,
             )
             .unwrap();
@@ -1293,7 +1293,7 @@ mod kani_proofs {
         // 公理 3: ETF 100% 物理篮子抵押守恒
         let next_baskets = init_b + create_b;
         assert_eq!(next_vault_etf, next_baskets * basket_unit);
-        assert_eq!(next_acct_etf - acct_etf_u32, create_b * basket_unit);
+        assert_eq!(next_acct_etf - acct_etf_u64, create_b * basket_unit);
         assert_eq!(next_vault_etf - vault_etf, create_b * basket_unit);
         assert_eq!(next_vault_c[0], next_baskets * pcf[0]);
         assert_eq!(next_vault_c[1], next_baskets * pcf[1]);
@@ -1306,24 +1306,24 @@ mod kani_proofs {
     fn kani_proof_in_kind_redemption_preserves_equity_and_zero_cash() {
         let basket_lots: u8 = kani::any();
         kani::assume(basket_lots >= 1 && basket_lots <= 64);
-        let basket_unit = u32::from(basket_lots) * 100;
+        let basket_unit = u64::from(basket_lots) * 100;
 
         let pcf0_lots: u8 = kani::any();
         let pcf1_lots: u8 = kani::any();
         kani::assume(pcf0_lots >= 1 && pcf0_lots <= 64);
         kani::assume(pcf1_lots >= 1 && pcf1_lots <= 64);
-        let pcf = [u32::from(pcf0_lots) * 100, u32::from(pcf1_lots) * 100];
+        let pcf = [u64::from(pcf0_lots) * 100, u64::from(pcf1_lots) * 100];
 
         let init_baskets: u8 = kani::any();
         let redeem_baskets: u8 = kani::any();
         kani::assume(init_baskets >= 1 && init_baskets <= 32);
         kani::assume(redeem_baskets >= 1 && redeem_baskets <= init_baskets);
-        let init_b = u32::from(init_baskets);
-        let redeem_b = u32::from(redeem_baskets);
+        let init_b = u64::from(init_baskets);
+        let redeem_b = u64::from(redeem_baskets);
 
         let vault_c = [init_b * pcf[0], init_b * pcf[1]];
         let vault_etf = init_b * basket_unit;
-        let acct_c = [0u32, 0u32];
+        let acct_c = [0u64, 0u64];
         let acct_etf = vault_etf;
 
         let (next_acct_c, next_vault_c, next_acct_etf, next_vault_etf) =
@@ -1351,10 +1351,10 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(4)]
     fn kani_proof_pcf_iopv_is_positive_and_overflow_free() {
-        let basket_unit: u32 = kani::any();
+        let basket_unit: u64 = kani::any();
         kani::assume(basket_unit >= 100 && basket_unit <= 10_000_000);
-        let pcf0: u32 = kani::any();
-        let pcf1: u32 = kani::any();
+        let pcf0: u64 = kani::any();
+        let pcf1: u64 = kani::any();
         kani::assume(pcf0 >= 100 && pcf0 <= 1_000_000);
         kani::assume(pcf1 >= 100 && pcf1 <= 1_000_000);
         let px0: i64 = kani::any();

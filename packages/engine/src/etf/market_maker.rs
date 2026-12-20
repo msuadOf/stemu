@@ -538,6 +538,18 @@ pub fn compute_pass_through_constituent_buys(
     intents
 }
 
+/// 有 ETF 盘口真实买单深度作依据的整篮数：`min(depth / basket_unit_shares, cap)`。
+///
+/// 不变量（见 `formal/etf_hedge_backing.smt2` 与 `kani_backing_proofs`）：
+/// - 结果 × `basket_unit_shares` ≤ `depth`（绝不超出真实买单深度）；
+/// - `depth < basket_unit_shares`（凑不满一整篮）或 `basket_unit_shares == 0` 时结果为 0。
+pub fn backed_whole_baskets(depth: u64, basket_unit_shares: u64, cap: u64) -> u64 {
+    if basket_unit_shares == 0 {
+        return 0;
+    }
+    (depth / basket_unit_shares).min(cap)
+}
+
 /// 基于真实 PCF 篮子与实时 ETF 盘口折溢价的双向套利对冲引擎。
 ///
 /// 双向传导机制：
@@ -600,7 +612,7 @@ pub fn compute_pcf_arbitrage_intents(
     //    - 做市商不持有自有库存，不存在“平价补库”；
     //    - 对冲篮子数 = 盘口真实溢价买单深度可对应的**整篮**数，凑不满一整篮则不挂单。
     if is_premium_arb {
-        let mut target_baskets: u64 = (arb_bid_depth / basket_unit_shares).min(50);
+        let mut target_baskets: u64 = backed_whole_baskets(arb_bid_depth, basket_unit_shares, 50);
         if target_baskets == 0 {
             return Vec::new();
         }
@@ -1041,7 +1053,7 @@ mod tests {
     #[test]
     fn pcf_arbitrage_buys_exact_shortfall_at_aggressive_price_on_premium() {
         let cfg = sample_config();
-        // 即使库存尚未偏离（current == target），只要 ETF 溢价 +15%（4.00 vs 4.60），
+        // 即使库存尚未偏离（current == target），只要 ETF 溢价 +15%（4.00 vs 4.60）且盘口有 1 整篮真实买单，
         // 做市商应立即按 PCF 比例追价买成份股（直冲涨停价），且扣除已持有的 600101 部分
         let snaps = vec![
             ConstituentPcfSnap {
@@ -1075,7 +1087,8 @@ mod tests {
             Money::from_cents(400),
             Some(Money::from_cents(460)),
             None,
-            0,
+            // 盘口真实溢价买单深度恰为 1 整篮（1_000_000 份）：无买单依据则不买（见 etf_hedge_backing 测试）
+            1_000_000,
             Money::from_cents(500_000_000),
             1_000_000,
             &snaps,
@@ -1230,5 +1243,33 @@ mod tests {
             .ask
             .expect("超 u32::MAX 溢价买盘深度应正常生成对应卖单");
         assert_eq!(ask_qty, five_billion);
+    }
+}
+
+/// 源码级形式化验证入口（仅在 `cargo kani` 编译时启用，生产构建零开销）。
+#[allow(unexpected_cfgs)]
+#[cfg(kani)]
+mod kani_backing_proofs {
+    use super::backed_whole_baskets;
+
+    /// 证明（有界域内）：整篮数不超出真实深度，且凑不满一整篮时为 0。
+    #[kani::proof]
+    fn kani_backed_baskets_never_exceed_depth_and_zero_when_short() {
+        let depth: u64 = kani::any();
+        let basket: u64 = kani::any();
+        let cap: u64 = kani::any();
+        // 有界域验证真实代码：全称 u64 版在 25 分钟内无法由 SAT 求解完成（64 位除法 + u128 乘法），
+        // 任意输入的全称性质由 formal/etf_hedge_backing.smt2 的 Z3 证明覆盖。
+        kani::assume(depth <= (1 << 24) && basket <= (1 << 12) && cap <= 64);
+        let n = backed_whole_baskets(depth, basket, cap);
+        assert!(n <= cap);
+        if basket == 0 {
+            assert!(n == 0);
+        } else {
+            assert!(u128::from(n) * u128::from(basket) <= u128::from(depth));
+            if depth < basket {
+                assert!(n == 0);
+            }
+        }
     }
 }

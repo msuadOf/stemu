@@ -944,6 +944,15 @@ native 日终 restore 以公司 book／finance／binding／canonical Plan／curs
     - 一级市场实物申购（Creation：账户扣成份股 → 托管专户锁仓 → 铸造 ETF）与实物赎回（Redemption：账户扣 ETF → 托管专户注销 → 释放成份股）均为纯实物划转、零现金变动；实时 IOPV 按真实 PCF 篮子精确计算；
     - 做市商专户（`AccountKind::EtfMarketMaker`）在二级市场围绕 PCF-IOPV 双边报价并提供流动性，日终静点自动将凑齐的成份股篮子申购为 ETF、将超额 ETF 篮子赎回为成份股；普通玩家与 NPC 买卖股票型 ETF 仍严格执行 **T+1**（显式简化：PCF 未包含现金替代成分，一级市场自动申赎归拢在日终静点执行）。
     - **零运行时开销守恒验证**：全市场现金守恒、成份股股权守恒（账户 + 托管专户）与 ETF 100% 物理篮子抵押守恒通过离线 **Z3 SMT-LIB2 归纳证明**（`packages/engine/formal/etf_conservation.smt2`）、**Kani 源码级符号验证**（`#[cfg(kani)]`）、**Miri UB 检测**与测试套件逐拍断言（`tests/etf_conservation.rs`）验证，生产运行路径不增加任何全市场扫描开销。
+    - **做市商零自有库存与对冲“有依据”规则**：做市商不为备货而持有 ETF 或成份股，禁止“平价补库”。
+      - 成份股对冲买单与盘中 ETF 铸造**只**由 ETF 盘口真实溢价买单（买价 > IOPV）驱动，数量取 `backed_whole_baskets(买单深度, 篮子单位, 上限)`，即只买/铸买单深度能对应的**整篮**，凑不满一整篮则不挂单、不铸造；
+      - 唯一的“补库”场景是成份股涨停买不进、跌停卖不出时的现金替代，之后按托管专户 `substituted_constituents` 的真实欠账补买/补卖；
+      - 成份股涨停价买单只吃盘口真实卖盘深度，不留超出卖盘的剩余买单，避免封单“一拍有、一拍无”的闪烁；
+      - 验证：`formal/etf_hedge_backing.smt2`（Z3）、`kani_backing_proofs`（Kani）、`tests/etf_hedge_backing.rs`（20000 组属性测试）、`tests/etf_conservation.rs` 回归；一键运行 `scripts/formal-verify.sh`，手动 workflow 为 `.github/workflows/formal-verification.yml`（与 `ci.yml` 一致仅手动触发，Kani 步骤尚未在 GitHub 上实跑）。
+      - 盘中 ETF 铸造同样只由真实溢价买单深度驱动且只铸整篮（不再按 `quote_order_qty` 预先铸造常规卖单库存）；
+      - 已知缺口（已登记，未在本批处理）：开启价格笼子（`price_cage_enabled`）时，折价缩容路径中“卖出释放的成份股”报价会超出 2% 笼子被拒，缩容会卡住；游戏宿主默认关闭笼子，故不影响现行玩法。此前该缺口被“预先铸造的多余库存”掩盖。
+      - Kani 证明 `kani_proofs`（custody.rs）已随 ADR-0049 迁移到 `u64`（此前因编译失败已失效却无人发现）；`kani_backing_proofs` 为有界域验证，全称性质由 Z3 模型覆盖。
+      - 显式简化/未覆盖：`market_maker_initial_etf_shares` / `target_inventory` 配置仍允许开局给做市商初始库存，本规则不改变开局配置语义。
 - **平准基金 / 国家队（`AccountKind::StabilizationFund`）**：
   - 绑定已启用的宽基 ETF（未启用 ETF 时显式拒绝），独立现货多头专户（隔离普通 NPC 决策），所有买卖均走真实订单簿撮合、T+1 与资金/股份守恒。
   - **非对称滞回状态机（`Idle` / `Support` / `CoolDown` / `Rebalance`）与可选仓位策略**：大跌或深幅低于中期 20 日 EMA 锚时分批买入托底（`Support`），过热急涨且存在可卖库存（可选成本保护）时分批卖出降温（`CoolDown`），**可卖库存归零即自然停止卖出（绝不裸空）**。开局可选择仓位策略：默认 `CounterCyclicalHoldCash`（逆周期持现，高位横盘绝不回补，现金沉淀为储备）；或选择 `RebalanceToTarget`（市场企稳非急跌/非过热且持仓低于目标底仓时，进入 `Rebalance` 温和分批回补至目标底仓）。

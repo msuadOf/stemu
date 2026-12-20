@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 use crate::account::{AccountKind, StockCode};
 use crate::etf::market_maker::ConstituentHedgeSnap;
 use crate::etf::{
-    calculate_iopv, calculate_pcf_iopv, calculate_premium_bp, compute_hedge_intents,
-    compute_market_maker_quotes_with_book, compute_pass_through_constituent_buys,
-    compute_pcf_arbitrage_intents, evaluate_stabilization_step, ConstituentPcfSnap, CustodyError,
-    EtfCustodyVault, EtfMarketView, IopvConstituentInput, StabilizationFundView,
-    StabilizationObservation, ARB_TRIGGER_BP,
+    backed_whole_baskets, calculate_iopv, calculate_pcf_iopv, calculate_premium_bp,
+    compute_hedge_intents, compute_market_maker_quotes_with_book,
+    compute_pass_through_constituent_buys, compute_pcf_arbitrage_intents,
+    evaluate_stabilization_step, ConstituentPcfSnap, CustodyError, EtfCustodyVault, EtfMarketView,
+    IopvConstituentInput, StabilizationFundView, StabilizationObservation, ARB_TRIGGER_BP,
 };
 use crate::money::Money;
 use crate::orderbook::{AccountId, OrderId, Side};
@@ -530,14 +530,17 @@ impl GameSession {
                                 u64::from(acc.position(&etf_id).map_or(0, |p| p.sellable()));
                             let reserved_etf = mm_reserved_sell.get(&etf_id).copied().unwrap_or(0);
                             let avail_sell = sellable_etf.saturating_sub(reserved_etf);
+                            // 做市商零自有库存：只有 ETF 盘口存在真实溢价买单时才铸造，
+                            // 且仅铸造买单深度能对应的整篮；无买单或凑不满一整篮则不铸造。
                             let desired_sell = if bid_premium_bp >= ARB_TRIGGER_BP {
-                                arb_bid_depth.max(etf_cfg.quote_order_qty)
+                                arb_bid_depth
                             } else {
-                                etf_cfg.quote_order_qty
+                                0
                             };
                             if avail_sell < desired_sell {
                                 let shortfall = desired_sell - avail_sell;
-                                let need = shortfall.div_ceil(vault.basket_unit_shares).min(100);
+                                let need =
+                                    backed_whole_baskets(shortfall, vault.basket_unit_shares, 100);
                                 let mut max_headroom: u64 = u64::MAX;
                                 for comp in &vault.pcf {
                                     let max_float =

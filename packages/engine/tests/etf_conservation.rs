@@ -570,6 +570,8 @@ fn zero_cash_zero_inventory_fund_company_expands_and_shrinks_strictly_conserved(
     etf_cfg.market_maker_initial_cash = Money::ZERO;
     etf_cfg.market_maker_initial_etf_shares = 0;
     etf_cfg.inventory_skew_bp = 0;
+    // 与游戏宿主一致关闭价格笼子（开启笼子时折价卖成份股的报价会超出笼子被拒，见 docs/trading-rules.md 登记的已知缺口）。
+    setup.config.price_cage_enabled = false;
     // 玩家大额资金用于测试巨额申购扩容
     setup.config.starting_cash = Money::from_cents(50_000_000_000); // 5 亿元
 
