@@ -1082,6 +1082,29 @@ impl GameSession {
                                     // 卖单在 compute_pcf_arbitrage_intents 中已扣除 reserved_sell，故直接发增量
                                     hedge.qty
                                 };
+                                // 涨停价买单只吃盘口真实卖盘深度，绝不在涨停价挂超出卖盘的剩余买单：
+                                // 否则剩余部分会形成巨额虚假封单，下一拍该股被判为“封死涨停”后又被整笔撤掉，
+                                // 盘口封单出现“一拍有、一拍无”的闪烁。
+                                let at_upper = views.get(cid.0 as usize).is_some_and(|v| {
+                                    hedge.price.cents() >= v.daily_upper_limit.max(1)
+                                });
+                                let add_qty = if hedge.side == Side::Buy && at_upper {
+                                    let ask_depth: u64 =
+                                        self.state.desk_book_mirror.get(&cid).map_or(0, |m| {
+                                            m.orders
+                                                .iter()
+                                                .filter(|(owner, side, price, ..)| {
+                                                    *owner != mm_account_id
+                                                        && *side == Side::Sell
+                                                        && price.cents() <= hedge.price.cents()
+                                                })
+                                                .map(|(_, _, _, qty, ..)| u64::from(*qty))
+                                                .sum()
+                                        });
+                                    add_qty.min(ask_depth) / lot_size * lot_size
+                                } else {
+                                    add_qty
+                                };
                                 if add_qty >= lot_size {
                                     push_chunked_limit_orders(
                                         &mut out,

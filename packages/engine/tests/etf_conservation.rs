@@ -887,3 +887,67 @@ fn protocol_session_intraday_hot_switch_settles_civil_day_without_fault_3009() {
         proto.step_frame().expect("日结后次日推进必须成功");
     }
 }
+
+/// 回归：做市商成份股对冲买单不得在涨停价形成“一拍有、一拍无”的巨额封单。
+/// 旧行为：涨停价挂出超过卖盘深度的买单，下一拍该股被判封死后整笔撤掉，盘口封单闪烁。
+#[test]
+fn constituent_hedge_does_not_flicker_giant_seal_wall_at_limit_up() {
+    let mut setup = build_conservation_setup();
+    setup.stabilization_fund = None;
+    setup.config.price_cage_enabled = false;
+    setup.npcs.retail_count = 40;
+    setup.npcs.inst_count = 8;
+    setup.npcs.retail_cash_median = Money::from_cents(2_000_000);
+    setup.strategy_params.inst.order_size = 100_000;
+    setup.strategy_params.retail.order_size_mean = 2_000;
+    setup.config.starting_cash = Money::from_cents(5_000_000_000);
+    let mut session = GameSession::new(setup.clone(), 42).expect("初始化会话必须成功");
+    for _ in 0..=setup.auction_ticks {
+        session.step().expect("推进至连续竞价必须成功");
+    }
+    let etf_id = session.stock_id("510300").expect("必须存在 510300");
+    let last_close = session.snapshot().markets[&etf_id].last_close.cents();
+    let limit_up = Money::from_cents((last_close * 110 + 50) / 100);
+    for _ in 0..6 {
+        session
+            .enqueue_player_intent(
+                AccountId(0),
+                engine::Intent::PlaceLimit {
+                    code: etf_id,
+                    side: engine::Side::Buy,
+                    price: engine::LimitPrice::Fixed(limit_up),
+                    qty: 1_000_000,
+                },
+            )
+            .expect("玩家大额涨停买单必须受理");
+    }
+    let constituents = [
+        session.stock_id("600101").expect("600101"),
+        session.stock_id("002156").expect("002156"),
+    ];
+    // 涨停价 = 昨收 * 1.1（setup 中 limit_pct = 0.10）
+    let uppers: Vec<i64> = constituents
+        .iter()
+        .map(|id| (session.snapshot().markets[id].last_close.cents() * 110 + 50) / 100)
+        .collect();
+    let mut prev: Vec<u64> = vec![0; constituents.len()];
+    for tick in 1..=60 {
+        session.step().expect("连续竞价推进不得失败");
+        let snap = session.snapshot();
+        for (i, id) in constituents.iter().enumerate() {
+            let m = &snap.markets[id];
+            let at_limit_depth = m
+                .bids
+                .iter()
+                .filter(|(p, _)| p.cents() >= uppers[i])
+                .map(|(_, q)| *q)
+                .sum::<u64>();
+            assert!(
+                !(prev[i] >= 100_000 && at_limit_depth * 10 < prev[i]),
+                "tick {tick} 成份股 #{i} 涨停价封单从 {} 骤降到 {at_limit_depth}（封单闪烁）",
+                prev[i]
+            );
+            prev[i] = at_limit_depth;
+        }
+    }
+}
