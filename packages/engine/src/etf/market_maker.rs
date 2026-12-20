@@ -586,7 +586,6 @@ pub fn compute_pcf_arbitrage_intents(
         .unwrap_or(0);
 
     let lot = lot_size.max(1);
-    let inv_shortfall = target_inventory.saturating_sub(current_etf_inventory);
     let inv_excess = current_etf_inventory.saturating_sub(target_inventory);
     let total_sellable_comp: u64 = constituents
         .iter()
@@ -595,34 +594,21 @@ pub fn compute_pcf_arbitrage_intents(
 
     let is_premium_arb = bid_premium_bp >= ARB_TRIGGER_BP;
     let is_discount_arb = ask_discount_bp >= ARB_TRIGGER_BP;
-
-    // 1. 优先响应显著溢价或 ETF 库存缺口 → 严格按 PCF 市值比例买入成份股凑篮子申购 ETF
     let min_inv_trigger = lot.saturating_mul(10);
-    if is_premium_arb || (!is_discount_arb && inv_shortfall >= min_inv_trigger) {
-        let arb_baskets: u64 = if is_premium_arb {
-            let bp_baskets = u64::from(((bid_premium_bp / 100).clamp(1, 20)) as u32);
-            let depth_baskets = arb_bid_depth.div_ceil(basket_unit_shares);
-            bp_baskets.max(depth_baskets)
-        } else {
-            0
-        };
-        let shortfall_baskets: u64 = if inv_shortfall > 0 {
-            inv_shortfall.div_ceil(basket_unit_shares)
-        } else {
-            0
-        };
-        let mut target_baskets = arb_baskets.max(shortfall_baskets).max(1);
-        // 溢价套利且买盘汹涌时单拍最高按严格 PCF 市值比例冲刺 50 篮子；平价补库单拍最多 4 篮子
-        target_baskets = target_baskets.min(if is_premium_arb { 50 } else { 4 });
+
+    // 1. 仅当 ETF 盘口存在真实溢价买单时，才按 PCF 比例买入成份股凑篮子申购 ETF：
+    //    - 做市商不持有自有库存，不存在“平价补库”；
+    //    - 对冲篮子数 = 盘口真实溢价买单深度可对应的**整篮**数，凑不满一整篮则不挂单。
+    if is_premium_arb {
+        let mut target_baskets: u64 = (arb_bid_depth / basket_unit_shares).min(50);
+        if target_baskets == 0 {
+            return Vec::new();
+        }
 
         // 追价幅度随溢价线性提升（按 120% 溢价幅度积极扫货，最高 2000 bp 直达涨停板，避免短板成份股滞涨凑不齐篮子）
-        let chase_bp: i128 = if is_premium_arb {
-            i128::from((bid_premium_bp * 120 / 100).clamp(50, 2000))
-        } else {
-            30
-        };
-        // 溢价套利动用最多 70% 可用现金，平价补库 30%，始终保留 ETF 买盘流动性
-        let budget_pct: i128 = if is_premium_arb { 70 } else { 30 };
+        let chase_bp: i128 = i128::from((bid_premium_bp * 120 / 100).clamp(50, 2000));
+        // 溢价套利动用最多 70% 可用现金，始终保留 ETF 买盘流动性
+        let budget_pct: i128 = 70;
         let buy_budget = i128::from(available_cash.cents().max(0)) * budget_pct / 100;
         if buy_budget <= 0 {
             return Vec::new();

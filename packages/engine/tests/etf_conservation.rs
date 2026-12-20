@@ -951,3 +951,54 @@ fn constituent_hedge_does_not_flicker_giant_seal_wall_at_limit_up() {
         }
     }
 }
+
+/// 回归：成份股对冲买单必须以 ETF 盘口真实溢价买单深度为依据、按整篮买入；
+/// 做市商不持有自有库存，库存低于目标时不得“平价补库”，凑不满一整篮则不挂单。
+#[test]
+fn constituent_hedge_buys_only_whole_baskets_backed_by_etf_bid_depth() {
+    use engine::etf::{compute_pcf_arbitrage_intents, ConstituentPcfSnap};
+
+    let cfg = build_conservation_setup().etf_market.expect("setup 含 ETF");
+    let basket: u64 = 1_000_000;
+    let snap = |code: &str, per_basket: u64, px: i64| ConstituentPcfSnap {
+        code: StockCode(code.into()),
+        shares_per_basket: per_basket,
+        last_price: Money::from_cents(px),
+        best_bid: Some(Money::from_cents(px)),
+        best_ask: Some(Money::from_cents(px + 1)),
+        lower_limit: Money::from_cents(px * 90 / 100),
+        upper_limit: Money::from_cents(px * 110 / 100),
+        held_shares: 0,
+        sellable_shares: 0,
+    };
+    let comps = vec![snap("600101", 500_000, 1000), snap("002156", 250_000, 2000)];
+    let iopv = Money::from_cents(400);
+    let run = |bid: Option<Money>, depth: u64, inventory: u64| {
+        compute_pcf_arbitrage_intents(
+            &cfg,
+            2_000_000, // 目标库存（旧“平价补库”依据）
+            inventory,
+            iopv,
+            bid,
+            None,
+            depth,
+            Money::from_cents(10_000_000_000),
+            basket,
+            &comps,
+            100,
+        )
+    };
+    // 平价（无溢价买单）且库存低于目标：不得补库买入
+    assert!(run(Some(iopv), 0, 0).is_empty(), "平价不得补库");
+    // 有溢价但盘口买单深度为 0：无依据，不买
+    assert!(run(Some(Money::from_cents(440)), 0, 0).is_empty());
+    // 买单深度不足一整篮：凑不满则不挂
+    assert!(run(Some(Money::from_cents(440)), basket - 100, 0).is_empty());
+    // 深度恰为 2 整篮：成份股买入量不超过 2 篮对应股数
+    let intents = run(Some(Money::from_cents(440)), 2 * basket + 500, 0);
+    assert!(!intents.is_empty());
+    for h in &intents {
+        let per = if h.code.0 == "600101" { 500_000 } else { 250_000 };
+        assert!(h.qty <= 2 * per, "{:?} 买入 {} 超过 2 篮 {}", h.code, h.qty, 2 * per);
+    }
+}
