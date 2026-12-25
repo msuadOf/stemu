@@ -34,12 +34,7 @@ fn cfg() -> EtfMarketConfig {
                 weight_bp: 5000,
             },
         ],
-        half_spread_bp: 20,
-        quote_order_qty: 2000,
-        inventory_skew_bp: 40,
         hedging_enabled: true,
-        market_maker_initial_cash: Money::from_cents(0),
-        market_maker_initial_etf_shares: 0,
     }
 }
 
@@ -64,9 +59,6 @@ fn constituent_buys_are_always_backed_by_whole_baskets_of_etf_bid_depth() {
         let ask_c = bid_c + 1 + rng.below(3) as i64;
         let depth = rng.below(60) * basket / 3;
         let cash = Money::from_cents(rng.below(1_000_000_000_000) as i64);
-        let target_inv = rng.below(5) * basket;
-        let inv_a = rng.below(5) * basket;
-        let inv_b = rng.below(5) * basket;
         let blocked0 = rng.below(4) == 0; // 25% 概率首只成份股涨停封死
         let comps: Vec<ConstituentPcfSnap> = (0..2)
             .map(|i| {
@@ -90,11 +82,9 @@ fn constituent_buys_are_always_backed_by_whole_baskets_of_etf_bid_depth() {
                 }
             })
             .collect();
-        let run = |inv: u64| {
+        let run = || {
             compute_pcf_arbitrage_intents(
                 &cfg,
-                target_inv,
-                inv,
                 Money::from_cents(iopv),
                 Some(Money::from_cents(bid_c)),
                 Some(Money::from_cents(ask_c)),
@@ -105,20 +95,17 @@ fn constituent_buys_are_always_backed_by_whole_baskets_of_etf_bid_depth() {
                 lot,
             )
         };
-        let a = run(inv_a);
-        let b = run(inv_b);
+        let a = run();
         let ctx = format!(
-            "case={case} basket={basket} pcf={pcf:?} iopv={iopv} bid={bid_c} ask={ask_c} depth={depth} cash={cash:?} target_inv={target_inv} blocked0={blocked0}"
+            "case={case} basket={basket} pcf={pcf:?} iopv={iopv} bid={bid_c} ask={ask_c} depth={depth} cash={cash:?} blocked0={blocked0}"
         );
         let buys_a = buys(&a);
-        // 1. 买单与做市商自有 ETF 库存无关（零库存：不得因库存缺口买成份股）
-        assert_eq!(buys_a, buys(&b), "买单随库存变化 {ctx}");
-        // 2. 没有溢价买单（买一价 ≤ IOPV）或深度凑不满一整篮 → 一笔买单都没有
+        // 1. 没有溢价买单（买一价 ≤ IOPV）或深度凑不满一整篮 → 一笔买单都没有
         let backed = backed_whole_baskets(depth, basket, 50);
         if bid_c <= iopv || backed == 0 {
             assert!(buys_a.is_empty(), "无依据却下了买单 {buys_a:?} {ctx}");
         }
-        // 3. 每只成份股买入量 ≤ 依据整篮数 × 每篮股数，且为手数整数倍
+        // 2. 每只成份股买入量 ≤ 依据整篮数 × 每篮股数，且为手数整数倍
         for (code, qty, _) in &buys_a {
             let per = if code == "600101" { pcf[0] } else { pcf[1] };
             assert!(
@@ -127,7 +114,7 @@ fn constituent_buys_are_always_backed_by_whole_baskets_of_etf_bid_depth() {
             );
             assert_eq!(qty % lot, 0, "{code} 买入量 {qty} 非手数整数倍 {ctx}");
         }
-        // 4. 涨停封死的成份股不得挂买单
+        // 3. 涨停封死的成份股不得挂买单
         if blocked0 {
             assert!(
                 buys_a.iter().all(|(c, _, _)| c != "600101"),

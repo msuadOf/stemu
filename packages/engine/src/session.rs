@@ -1981,18 +1981,6 @@ impl SessionSetup {
                     vec![weight_sum, u64::from(crate::etf::ETF_WEIGHT_TOTAL_BP)],
                 )));
             }
-            if etf.half_spread_bp == 0
-                || etf.half_spread_bp > 500
-                || etf.inventory_skew_bp > 500
-                || etf.quote_order_qty == 0
-                || etf.quote_order_qty % u64::from(lot) != 0
-                || etf.market_maker_initial_cash.cents() < 0
-                || etf.market_maker_initial_etf_shares % u64::from(lot) != 0
-                || etf.market_maker_initial_etf_shares > u64::from(etf_spec.float_shares)
-            {
-                // fault1067: ETF 做市商参数非法或初始底仓超过 ETF 流通盘。
-                return Err(SessionError::InvalidSetup(ValidationFault::bare(1067)));
-            }
         }
 
         if let Some(stab) = &self.stabilization_fund {
@@ -2010,9 +1998,7 @@ impl SessionSetup {
                 .iter()
                 .find(|s| s.code == stab.target_code)
                 .ok_or_else(|| SessionError::InvalidSetup(ValidationFault::bare(1060)))?;
-            let total_reserved_etf = etf
-                .market_maker_initial_etf_shares
-                .saturating_add(stab.initial_shares);
+            let total_reserved_etf = stab.initial_shares;
             let exit_bp = i32::try_from(stab.hysteresis_exit_bp).unwrap_or(i32::MAX);
             if stab.initial_cash.cents() <= 0
                 || stab.initial_shares % u64::from(lot) != 0
@@ -3102,11 +3088,6 @@ impl GameSession {
             );
         }
         if let Some(etf_cfg) = sess.state.setup.etf_market.clone() {
-            let etf_id = sess
-                .state
-                .stocks
-                .id(&etf_cfg.etf_code.0)
-                .expect("setup 校验已保证 ETF 代码入目录");
             let etf_spec = sess
                 .state
                 .setup
@@ -3167,22 +3148,10 @@ impl GameSession {
 
             let mm_id = AccountId(next_special_account_id);
             next_special_account_id = next_special_account_id.saturating_add(1);
-            let mut mm_acc = Account::new(
-                mm_id,
-                AccountKind::EtfMarketMaker,
-                etf_cfg.market_maker_initial_cash,
-            );
-            if etf_cfg.market_maker_initial_etf_shares > 0 {
-                mm_acc.grant_position(
-                    etf_id,
-                    etf_cfg.market_maker_initial_etf_shares,
-                    etf_initial_price,
-                )?;
-            }
+            // 基金公司零自有现金、零自有库存：代持代管，涨跌差价由 ETF 持有人承担。
+            let mm_acc = Account::new(mm_id, AccountKind::EtfMarketMaker, Money::ZERO);
             sess.accounts_insert_with_history_reads(mm_id, mm_acc);
-            sess.state.etf_market_maker = Some(crate::etf::EtfMarketMakerState::new(
-                etf_cfg.market_maker_initial_etf_shares,
-            ));
+            sess.state.etf_market_maker = Some(crate::etf::EtfMarketMakerState::new());
         }
         if let Some(stab_cfg) = sess.state.setup.stabilization_fund.clone() {
             let target_id = sess

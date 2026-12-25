@@ -9,13 +9,12 @@
 use std::collections::BTreeMap;
 
 use crate::account::{AccountKind, StockCode};
-use crate::etf::market_maker::ConstituentHedgeSnap;
 use crate::etf::{
     backed_whole_baskets, calculate_iopv, calculate_pcf_iopv, calculate_premium_bp,
-    compute_hedge_intents, compute_market_maker_quotes_with_book,
-    compute_pass_through_constituent_buys, compute_pcf_arbitrage_intents,
-    evaluate_stabilization_step, ConstituentPcfSnap, CustodyError, EtfCustodyVault, EtfMarketView,
-    IopvConstituentInput, StabilizationFundView, StabilizationObservation, ARB_TRIGGER_BP,
+    compute_market_maker_quotes_with_book, compute_pass_through_constituent_buys,
+    compute_pcf_arbitrage_intents, evaluate_stabilization_step, ConstituentPcfSnap, CustodyError,
+    EtfCustodyVault, EtfMarketView, IopvConstituentInput, StabilizationFundView,
+    StabilizationObservation, ARB_TRIGGER_BP,
 };
 use crate::money::Money;
 use crate::orderbook::{AccountId, OrderId, Side};
@@ -419,6 +418,24 @@ impl GameSession {
             }
         }
 
+        // 折溢价只有在盘口真实深度凑得满一整篮时才可操作：基金公司只做整篮申赎，
+        // 凑不满一整篮的零碎折/溢价单无法套利，不得触发任何申赎、入库或释放流程（否则会卡死在永远消不掉的零碎折价上）。
+        let basket_unit = self
+            .state
+            .etf_custody
+            .as_ref()
+            .map_or(0, |v| v.basket_unit_shares);
+        let bid_premium_bp = if basket_unit > 0 && arb_bid_depth >= basket_unit {
+            bid_premium_bp
+        } else {
+            0
+        };
+        let ask_discount_bp = if basket_unit > 0 && arb_ask_depth >= basket_unit {
+            ask_discount_bp
+        } else {
+            0
+        };
+
         let float_by_code: BTreeMap<StockCode, u64> = self
             .state
             .setup
@@ -429,13 +446,7 @@ impl GameSession {
 
         // 3. 连续竞价期：基金公司代持代管实时入库、按需扩容铸造、按需缩容注销与零现金预释放
         if matches!(phase, TradingPhase::Continuous) {
-            if let (Some(mm_account_id), Some(target_inv)) = (
-                mm_id,
-                self.state
-                    .etf_market_maker
-                    .as_ref()
-                    .map(|m| m.target_inventory),
-            ) {
+            if let Some(mm_account_id) = mm_id {
                 // 3a. 识别涨停封死 / 跌停封死的成份股
                 let mut limit_up_blocked: BTreeMap<StockCode, Money> = BTreeMap::new();
                 let mut limit_down_blocked_count: usize = 0;
@@ -489,8 +500,7 @@ impl GameSession {
                     self.state.accounts.get(&mm_account_id),
                 ) {
                     (Some(vault), Some(acc)) => {
-                        let mm_etf_qty = u64::from(acc.position(&etf_id).map_or(0, |p| p.qty()));
-                        if bid_premium_bp > 0 || mm_etf_qty < target_inv {
+                        if bid_premium_bp > 0 {
                             vault.max_creatable_baskets_excluding_reserved(
                                 acc,
                                 &stock_ids,
@@ -608,14 +618,10 @@ impl GameSession {
                                 .min(50)
                                 .min(max_burnable)
                         } else if bid_premium_bp == 0 || arb_bid_depth == 0 {
-                            let keep = target_inv.max(vault.basket_unit_shares);
-                            if free_etf >= keep.saturating_add(vault.basket_unit_shares) {
-                                ((free_etf - keep) / vault.basket_unit_shares)
-                                    .min(50)
-                                    .min(max_burnable)
-                            } else {
-                                0
-                            }
+                            // 基金公司零库存：没有真实溢价买单时，所有整篮 ETF 立即赎回，不留敞口。
+                            (free_etf / vault.basket_unit_shares)
+                                .min(50)
+                                .min(max_burnable)
                         } else {
                             0
                         }
@@ -746,11 +752,13 @@ impl GameSession {
                     .sum();
                 let available_sell_etf = mm_sellable_etf.saturating_sub(reserved_sell_etf);
 
+                let basket_unit_shares = self
+                    .state
+                    .etf_custody
+                    .as_ref()
+                    .map_or(0, |v| v.basket_unit_shares);
                 let plan = compute_market_maker_quotes_with_book(
-                    &etf_cfg,
-                    mm_state.target_inventory,
                     iopv,
-                    mm_qty,
                     available_sell_etf,
                     mm_free_cash,
                     etf_lower,
@@ -759,6 +767,7 @@ impl GameSession {
                     etf_best_ask,
                     arb_bid_depth,
                     arb_ask_depth,
+                    basket_unit_shares,
                     lot_size,
                 );
 
@@ -812,32 +821,6 @@ impl GameSession {
                                 lot_size,
                                 etf_max_order_qty,
                             );
-                            // 连续竞价期在外侧 1 分处加挂二档 2x 厚度护城河买单，防止散户/游资常规单打穿盘口扎针
-                            if matches!(phase, TradingPhase::Continuous)
-                                && bid_price.cents() > etf_lower.cents()
-                            {
-                                let bid2_price = Money::from_cents(bid_price.cents() - 1);
-                                let bid2_target = etf_cfg.quote_order_qty.saturating_mul(2);
-                                let unit2 = i128::from(bid2_price.cents()) * 1005 / 1000 + 1;
-                                let max_aff2 = (cash_after_etf_quote.max(0) / unit2)
-                                    .min(i128::from(crate::orderbook::js_safe_u64::MAX))
-                                    as u64;
-                                let bid2_qty = (bid2_target.min(max_aff2) / lot_size) * lot_size;
-                                if bid2_qty >= lot_size {
-                                    cash_after_etf_quote = cash_after_etf_quote
-                                        .saturating_sub(i128::from(bid2_qty) * unit2);
-                                    push_chunked_limit_orders(
-                                        &mut out,
-                                        mm_account_id,
-                                        etf_id,
-                                        Side::Buy,
-                                        bid2_price,
-                                        bid2_qty,
-                                        lot_size,
-                                        etf_max_order_qty,
-                                    );
-                                }
-                            }
                         }
                     }
                     if !has_ask_resting || matches!(phase, TradingPhase::Continuous) {
@@ -852,27 +835,6 @@ impl GameSession {
                                 lot_size,
                                 etf_max_order_qty,
                             );
-                            // 连续竞价期在外侧 1 分处加挂二档 2x 厚度护城河卖单，防止情绪追高轻易拉飞脱离 IOPV
-                            if matches!(phase, TradingPhase::Continuous)
-                                && ask_price.cents() < etf_upper.cents()
-                            {
-                                let ask2_price = Money::from_cents(ask_price.cents() + 1);
-                                let remain_sell = available_sell_etf.saturating_sub(ask_qty);
-                                let ask2_target = etf_cfg.quote_order_qty.saturating_mul(2);
-                                let ask2_qty = (ask2_target.min(remain_sell) / lot_size) * lot_size;
-                                if ask2_qty >= lot_size {
-                                    push_chunked_limit_orders(
-                                        &mut out,
-                                        mm_account_id,
-                                        etf_id,
-                                        Side::Sell,
-                                        ask2_price,
-                                        ask2_qty,
-                                        lot_size,
-                                        etf_max_order_qty,
-                                    );
-                                }
-                            }
                         }
                     }
                     mm_state.last_quoted_iopv = Some(iopv);
@@ -972,8 +934,6 @@ impl GameSession {
                             } else {
                                 compute_pcf_arbitrage_intents(
                                     &etf_cfg,
-                                    mm_state.target_inventory,
-                                    mm_qty,
                                     iopv,
                                     etf_best_bid,
                                     etf_best_ask,
@@ -985,41 +945,8 @@ impl GameSession {
                                 )
                             }
                         } else {
-                            let mut hedge_snaps = Vec::with_capacity(etf_cfg.constituents.len());
-                            for item in &etf_cfg.constituents {
-                                let Some(&cid) = stock_ids.get(&item.code) else {
-                                    continue;
-                                };
-                                let Some(cpub) = views.get(cid.0 as usize) else {
-                                    continue;
-                                };
-                                let px = if cpub.last_price > 0 {
-                                    Money::from_cents(cpub.last_price)
-                                } else {
-                                    Money::from_cents(cpub.last_close.max(1))
-                                };
-                                let reserved_c = mm_reserved_sell.get(&cid).copied().unwrap_or(0);
-                                let sellable_c =
-                                    u64::from(mm_acc.position(&cid).map_or(0, |p| p.sellable()))
-                                        .saturating_sub(reserved_c);
-                                hedge_snaps.push(ConstituentHedgeSnap {
-                                    code: item.code.clone(),
-                                    weight_bp: item.weight_bp,
-                                    last_price: px,
-                                    lower_limit: Money::from_cents(cpub.daily_lower_limit.max(1)),
-                                    upper_limit: Money::from_cents(cpub.daily_upper_limit.max(1)),
-                                    sellable_shares: sellable_c,
-                                });
-                            }
-                            compute_hedge_intents(
-                                &etf_cfg,
-                                mm_state.target_inventory,
-                                mm_qty,
-                                iopv,
-                                cash_for_hedge,
-                                &hedge_snaps,
-                                lot_size,
-                            )
+                            // 启用 ETF 的会话必然带托管专户；缺失时没有 PCF 依据，不发出任何对冲单。
+                            Vec::new()
                         };
 
                         // 智能增量同步成份股对冲挂单：方向与价格已对齐的挂单直接保留（不“挂一拍撤一拍”），
@@ -1177,11 +1104,12 @@ impl GameSession {
                     // 平准基金救的是大盘指数（实体成份股系统性暴跌），而非 ETF 二级市场高溢价炒作泡沫：
                     // 统一以「昨日收盘 IOPV」作为基准，与「当日实时 IOPV」（或盘口折价跌破 IOPV 的成交价）同口径比较。
                     let prev_close = prev_close_iopv;
-                    let observed_price = if etf_pub.last_price > 0 && etf_pub.last_price < iopv.cents() {
-                        Money::from_cents(etf_pub.last_price)
-                    } else {
-                        iopv
-                    };
+                    let observed_price =
+                        if etf_pub.last_price > 0 && etf_pub.last_price < iopv.cents() {
+                            Money::from_cents(etf_pub.last_price)
+                        } else {
+                            iopv
+                        };
                     // 集合竞价期仅在出现明显跳空（>= 1.5%）且尚无在途平抑单时出手一次，避免开盘前耗尽全日预算
                     let allow_this_tick = if matches!(phase, TradingPhase::CallAuction) {
                         let gap_bp = ((observed_price.cents() - prev_close.cents()).abs() * 10_000)

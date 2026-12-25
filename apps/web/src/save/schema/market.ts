@@ -75,9 +75,15 @@ function floatAllocation(value: unknown, path: string): FloatAllocation {
 const STABILIZATION_PRESETS = ["Mild", "Standard", "Strong", "Custom"] as const
 const STABILIZATION_INVENTORY_POLICIES = ["CounterCyclicalHoldCash", "RebalanceToTarget"] as const
 
-function parseEtfMarketConfig(value: unknown, path: string): EtfMarketConfig {
+const LEGACY_ETF_MARKET_MAKER_KEYS = ["half_spread_bp", "quote_order_qty", "inventory_skew_bp", "market_maker_initial_cash", "market_maker_initial_etf_shares"] as const
+
+export function parseEtfMarketConfig(value: unknown, path: string): EtfMarketConfig {
   const parsed = record(value, path)
-  exact(parsed, ["etf_code", "constituents", "half_spread_bp", "quote_order_qty", "inventory_skew_bp", "hedging_enabled", "market_maker_initial_cash", "market_maker_initial_etf_shares"], path)
+  // 旧存档含已移除的做市商库存/资金/报价字段（half_spread_bp、quote_order_qty、inventory_skew_bp、
+  // market_maker_initial_cash、market_maker_initial_etf_shares）：允许其存在但完全不读取，不拒绝也不迁移；
+  // 新存档不含这些字段也必须正常通过。
+  const presentLegacy = LEGACY_ETF_MARKET_MAKER_KEYS.filter((key) => Object.hasOwn(parsed, key))
+  exact(parsed, ["etf_code", "constituents", "hedging_enabled", ...presentLegacy], path)
   const constituents: EtfConstituentWeight[] = array(parsed.constituents, `${path}.constituents`).map((item, index) => {
     const entry = record(item, `${path}.constituents[${index}]`)
     exact(entry, ["code", "weight_bp"], `${path}.constituents[${index}]`)
@@ -89,12 +95,7 @@ function parseEtfMarketConfig(value: unknown, path: string): EtfMarketConfig {
   return {
     etf_code: string(parsed.etf_code, `${path}.etf_code`),
     constituents,
-    half_spread_bp: integer(parsed.half_spread_bp, `${path}.half_spread_bp`, 1),
-    quote_order_qty: integer(parsed.quote_order_qty, `${path}.quote_order_qty`, 1),
-    inventory_skew_bp: integer(parsed.inventory_skew_bp, `${path}.inventory_skew_bp`, 0),
     hedging_enabled: boolean(parsed.hedging_enabled, `${path}.hedging_enabled`),
-    market_maker_initial_cash: money(parsed.market_maker_initial_cash, `${path}.market_maker_initial_cash`),
-    market_maker_initial_etf_shares: integer(parsed.market_maker_initial_etf_shares, `${path}.market_maker_initial_etf_shares`, 0),
   }
 }
 

@@ -112,12 +112,7 @@ fn build_conservation_setup() -> SessionSetup {
                     weight_bp: 5000,
                 },
             ],
-            half_spread_bp: 20,
-            quote_order_qty: 2000,
-            inventory_skew_bp: 40,
             hedging_enabled: true,
-            market_maker_initial_cash: Money::from_cents(2_000_000_000),
-            market_maker_initial_etf_shares: 4_000_000,
         }),
         stabilization_fund: Some(StabilizationFundConfig::from_preset(
             StockCode("510300".into()),
@@ -249,38 +244,7 @@ fn full_trading_day_and_in_kind_creation_redemption_conserve_all_invariants_ever
     let initial_cash = sum_all_cash(&session);
     assert_full_market_conservation(&session, &setup, initial_cash, "tick 0");
 
-    // 显式测试一级市场实物赎回 + 实物申购：全市场现金严格不变，股权与篮子严格守恒
-    let mm_id = all_account_ids(&setup)
-        .into_iter()
-        .find(|&id| {
-            session
-                .account(id)
-                .is_some_and(|a| a.kind() == AccountKind::EtfMarketMaker)
-        })
-        .expect("必须存在做市商专户");
-    let cash_before_redeem = sum_all_cash(&session);
-    let burned = session
-        .etf_redeem_baskets(mm_id, 2)
-        .expect("做市商实物赎回 2 篮子必须成功");
-    assert_eq!(burned, 2_000_000);
-    let cash_after_redeem = sum_all_cash(&session);
-    assert_eq!(
-        cash_before_redeem, cash_after_redeem,
-        "一级市场实物赎回不得改变全市场现金"
-    );
-    assert_full_market_conservation(&session, &setup, initial_cash, "after redeem 2 baskets");
-
-    let minted = session
-        .etf_create_baskets(mm_id, 1)
-        .expect("做市商实物申购 1 篮子必须成功");
-    assert_eq!(minted, 1_000_000);
-    let cash_after_create = sum_all_cash(&session);
-    assert_eq!(
-        cash_before_redeem, cash_after_create,
-        "一级市场实物申购不得改变全市场现金"
-    );
-    assert_full_market_conservation(&session, &setup, initial_cash, "after create 1 basket");
-
+    // 基金公司零自有库存/零自有现金：开局即无可赎回的 ETF，一级市场申赎只会由盘口真实买卖单驱动（见套利测试）。
     // 跑完整个 255-tick 交易日，每推进 1 拍都在测试中校验全市场三公理守恒
     for tick in 1..=setup.ticks_per_day {
         session.step().expect("交易拍推进不得失败");
@@ -479,7 +443,8 @@ fn large_etf_limit_down_sell_drives_iopv_down_and_triggers_intraday_redemption()
     let last_close_d2 = snap_before.markets[&etf_id].last_close.cents();
     let limit_down_d2 = Money::from_cents((last_close_d2 * 90 + 50) / 100);
 
-    // 为小型测试夹具的成份股提供低位承接买单（模拟市场下方买盘），验证做市商赎回后卖出成份股能真实砸低成交价与 IOPV
+    // 为小型测试夹具的成份股提供低位承接买单（模拟市场下方买盘，约 3 篮对应股数）：基金公司零现金，
+    // 必须先把托管释放的成份股卖给这些买盘回笼现金，才能买入折价 ETF 并赎回，同时真实砸低成交价与 IOPV
     let c0_id = session.stock_id("600101").expect("600101");
     let c1_id = session.stock_id("002156").expect("002156");
     let c0_bid = Money::from_cents((snap_before.markets[&c0_id].last_close.cents() * 94) / 100);
@@ -491,7 +456,7 @@ fn large_etf_limit_down_sell_drives_iopv_down_and_triggers_intraday_redemption()
                 code: c0_id,
                 side: engine::Side::Buy,
                 price: engine::LimitPrice::Fixed(c0_bid),
-                qty: 100_000,
+                qty: 600_000,
             },
         )
         .expect("成份股 600101 下方承接买单必须受理");
@@ -502,7 +467,7 @@ fn large_etf_limit_down_sell_drives_iopv_down_and_triggers_intraday_redemption()
                 code: c1_id,
                 side: engine::Side::Buy,
                 price: engine::LimitPrice::Fixed(c1_bid),
-                qty: 50_000,
+                qty: 300_000,
             },
         )
         .expect("成份股 002156 下方承接买单必须受理");
@@ -567,9 +532,6 @@ fn zero_cash_zero_inventory_fund_company_expands_and_shrinks_strictly_conserved(
     setup.stabilization_fund = None;
     // 基金公司纯代持代管：0 自有现金、0 自有 ETF 持仓
     let etf_cfg = setup.etf_market.as_mut().unwrap();
-    etf_cfg.market_maker_initial_cash = Money::ZERO;
-    etf_cfg.market_maker_initial_etf_shares = 0;
-    etf_cfg.inventory_skew_bp = 0;
     // 与游戏宿主一致关闭价格笼子（开启笼子时折价卖成份股的报价会超出笼子被拒，见 docs/trading-rules.md 登记的已知缺口）。
     setup.config.price_cage_enabled = false;
     // 玩家大额资金用于测试巨额申购扩容
@@ -975,11 +937,9 @@ fn constituent_hedge_buys_only_whole_baskets_backed_by_etf_bid_depth() {
     };
     let comps = vec![snap("600101", 500_000, 1000), snap("002156", 250_000, 2000)];
     let iopv = Money::from_cents(400);
-    let run = |bid: Option<Money>, depth: u64, inventory: u64| {
+    let run = |bid: Option<Money>, depth: u64| {
         compute_pcf_arbitrage_intents(
             &cfg,
-            2_000_000, // 目标库存（旧“平价补库”依据）
-            inventory,
             iopv,
             bid,
             None,
@@ -991,13 +951,13 @@ fn constituent_hedge_buys_only_whole_baskets_backed_by_etf_bid_depth() {
         )
     };
     // 平价（无溢价买单）且库存低于目标：不得补库买入
-    assert!(run(Some(iopv), 0, 0).is_empty(), "平价不得补库");
+    assert!(run(Some(iopv), 0).is_empty(), "平价不得补库");
     // 有溢价但盘口买单深度为 0：无依据，不买
-    assert!(run(Some(Money::from_cents(440)), 0, 0).is_empty());
+    assert!(run(Some(Money::from_cents(440)), 0).is_empty());
     // 买单深度不足一整篮：凑不满则不挂
-    assert!(run(Some(Money::from_cents(440)), basket - 100, 0).is_empty());
+    assert!(run(Some(Money::from_cents(440)), basket - 100).is_empty());
     // 深度恰为 2 整篮：成份股买入量不超过 2 篮对应股数
-    let intents = run(Some(Money::from_cents(440)), 2 * basket + 500, 0);
+    let intents = run(Some(Money::from_cents(440)), 2 * basket + 500);
     assert!(!intents.is_empty());
     for h in &intents {
         let per = if h.code.0 == "600101" { 500_000 } else { 250_000 };

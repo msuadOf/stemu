@@ -1961,11 +1961,6 @@ pub fn resolve_new_game_setup_for(
         setup.etf_market = Some(EtfMarketConfig {
             etf_code: etf_code.clone(),
             constituents,
-            half_spread_bp: 10,
-            quote_order_qty: 500_000,
-            inventory_skew_bp: 0,
-            market_maker_initial_cash: Money::ZERO,
-            market_maker_initial_etf_shares: 0,
             hedging_enabled: true,
         });
         let stab_enabled = get_bool(values, &defaults, "etf.stabilization_enabled")?;

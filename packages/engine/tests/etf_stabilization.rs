@@ -64,12 +64,7 @@ fn build_etf_setup(
                 weight_bp: 5000,
             },
         ],
-        half_spread_bp: 25,
-        quote_order_qty: 10_000,
-        inventory_skew_bp: 50,
         hedging_enabled: true,
-        market_maker_initial_cash: Money::from_cents(500_000_000),
-        market_maker_initial_etf_shares: 2_000_000,
     };
     let stabilization_fund = StabilizationFundConfig::from_preset(
         StockCode("510300".to_string()),
@@ -198,7 +193,10 @@ fn etf_float_allocation_is_conserved_across_special_accounts_and_npcs() {
     let etf_view = snap.etf_market.expect("快照必须暴露 ETF IOPV 视图");
     assert_eq!(etf_view.code, StockCode("510300".to_string()));
     assert_eq!(etf_view.iopv, Money::from_cents(400));
-    assert_eq!(etf_view.market_maker_inventory, 2_000_000);
+    assert_eq!(
+        etf_view.market_maker_inventory, 0,
+        "基金公司零自有库存：开局不持有任何 ETF"
+    );
 
     let stab_view = snap
         .stabilization_fund
@@ -216,6 +214,9 @@ fn minute_tick_trading_day_runs_market_maker_and_roundtrips_save_slot() {
     let catalog = setup.stock_catalog().unwrap();
     let etf_id = catalog.id("510300").unwrap();
 
+    let mut setup = setup;
+    // 玩家需有足够现金买入 1 整篮 ETF（100 万份 × 4.40 元）
+    setup.config.starting_cash = Money::from_cents(10_000_000_000);
     let mut session = GameSession::new(setup, 7).expect("分钟级 Tick 建局必须成功");
     assert_eq!(session.phase(), TradingPhase::CallAuction);
 
@@ -225,7 +226,7 @@ fn minute_tick_trading_day_runs_market_maker_and_roundtrips_save_slot() {
     }
     assert_eq!(session.phase(), TradingPhase::Continuous);
 
-    // 做市商已在连续竞价对 ETF 挂出双边报价，玩家以卖一价买入 1000 份 ETF 应能成交
+    // 基金公司零库存、不做常驻双边报价：玩家挂出 1 整篮（100 万份）溢价买单，基金公司应铸造整篮并卖出成交
     session
         .enqueue_player_intent(
             AccountId(0),
@@ -233,12 +234,12 @@ fn minute_tick_trading_day_runs_market_maker_and_roundtrips_save_slot() {
                 code: etf_id,
                 side: Side::Buy,
                 price: LimitPrice::Fixed(Money::from_cents(440)),
-                qty: 1000,
+                qty: 1_000_000,
             },
         )
         .expect("玩家买入 ETF 意图入队成功");
 
-    for _ in 0..5 {
+    for _ in 0..10 {
         session.step().expect("连续竞价步进成功");
     }
     let snap_mid = session.snapshot();
@@ -248,8 +249,8 @@ fn minute_tick_trading_day_runs_market_maker_and_roundtrips_save_slot() {
         .and_then(|a| a.positions.get(&etf_id))
         .map_or(0, |p| p.qty);
     assert_eq!(
-        player_etf_qty, 1000,
-        "玩家应在做市商双边盘口上买到 1000 份 ETF"
+        player_etf_qty, 1_000_000,
+        "玩家的整篮溢价买单应由基金公司铸造整篮承接成交"
     );
 
     // 跑完剩余当日 ticks 直至日终
