@@ -618,6 +618,129 @@ where
     }
 }
 
+fn fail_with_committed_prefix<P: AuthorityPort, T>(
+    port: &mut P,
+    error: SessionError,
+    frames: Vec<std::sync::Arc<super::protocol::TickFrame>>,
+) -> ManualOutcome<T>
+where
+    P::Error: Into<HostFailure>,
+{
+    let mut unpublished = runner::CommittedRange::from_frames(&frames);
+    // 封装/暂存失败仍保留原首错，适配器不会用已失效的会话重试封装。
+    if unpublished.is_some() {
+        if let Ok(batch) = port.session().freeze_committed_frames(frames) {
+            if port.stage_tick_batch(batch).is_ok() {
+                unpublished = None;
+            }
+        }
+    }
+    let mut failure = HostFailure::civil(&error);
+    if let Some(range) = unpublished {
+        range.describe(&mut failure.message);
+    }
+    reject_manual(error, Some(failure))
+}
+
+/// 原子暂停当前自动节拍、跑完当日剩余 ticks 并冻结发布 `TickBatch`，随后提交自然日日界并发布 `CivilUpdate`。
+///
+/// 完成后节拍器停在新自然日起点（`is_running() == false`）；若当日已就绪（`civil_day_ready() == true`），
+/// 则跳过日内推进直接提交日界。既有 `manual_civil` 的 `3009` 拒绝契约保持不变。
+pub fn complete_and_advance_civil_day<P: AuthorityPort>(
+    port: &mut P,
+    pause: super::protocol::PausePreferences,
+) -> ManualOutcome<super::protocol::CivilUpdate>
+where
+    P::Error: Into<HostFailure>,
+{
+    use runner::manual::ManualCivilError;
+    if let Err(error) = require_port(port) {
+        let failure = match &error {
+            SessionError::Step(fatal) => Some(HostFailure::step(fatal)),
+            _ => None,
+        };
+        return reject_manual(error, failure);
+    }
+    if port.archive_backpressured() {
+        return reject_manual(
+            SessionError::InvalidSave(crate::error::ValidationFault::bare(1291)),
+            None,
+        );
+    }
+    if port.authority().is_running() {
+        let tick = port.session().tick();
+        let now = port.now();
+        if let Err(error) = port.authority().control_running(false, tick, now, None) {
+            return reject_manual(error, None);
+        }
+    }
+
+    let mut frames = Vec::new();
+    for _ in 0..runner::MAX_BATCH_TICKS {
+        match port.session().civil_day_ready() {
+            Ok(true) => break,
+            Ok(false) => (),
+            Err(source) => return fail_with_committed_prefix(port, source, frames),
+        }
+        match port.step_frame() {
+            Ok(frame) => frames.push(frame),
+            Err(fatal) => {
+                return fail_with_committed_prefix(port, SessionError::Step(fatal), frames);
+            }
+        }
+    }
+    if !frames.is_empty() {
+        let unpublished =
+            runner::CommittedRange::from_frames(&frames).expect("批次至少包含一个 tick");
+        let batch = match port.session().tick_batch(frames) {
+            Ok(batch) => batch,
+            Err(fatal) => {
+                let mut failure = HostFailure::step(&fatal);
+                unpublished.describe(&mut failure.message);
+                return reject_manual(SessionError::Step(fatal), Some(failure));
+            }
+        };
+        if let Err(stage_error) = port.stage_tick_batch(batch) {
+            return reject_manual(
+                SessionError::InvalidSave(crate::error::ValidationFault::bare(1291)),
+                Some(stage_error.into()),
+            );
+        }
+    }
+
+    if port.archive_backpressured() {
+        return reject_manual(
+            SessionError::InvalidSave(crate::error::ValidationFault::bare(1291)),
+            None,
+        );
+    }
+    match runner::manual::manual_civil(port.session_mut(), pause) {
+        Ok((update, _paused)) => {
+            let tick = port.session().tick();
+            let now = port.now();
+            port.authority().civil_committed();
+            port.authority().pause_at_civil_boundary(tick, now);
+            let failure = port
+                .stage_civil(update.clone(), true)
+                .err()
+                .map(Into::into);
+            ManualOutcome {
+                result: Ok(update),
+                failure,
+            }
+        }
+        Err(ManualCivilError::Rejected(error)) => reject_manual(error, None),
+        Err(ManualCivilError::Retryable(error)) => {
+            let failure = HostFailure::correction_prepare_rejected(&error);
+            reject_manual(error, Some(failure))
+        }
+        Err(ManualCivilError::Fatal(error)) => {
+            let failure = HostFailure::civil(&error);
+            reject_manual(error, Some(failure))
+        }
+    }
+}
+
 impl Authority {
     pub fn control_running(
         &mut self,

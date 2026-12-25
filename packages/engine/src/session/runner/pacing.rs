@@ -40,7 +40,7 @@ pub enum RequestedSpeed {
     Fastest,
 }
 
-#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, serde::Serialize, PartialEq)]
 pub struct SpeedMetrics {
     pub requested: RequestedSpeed,
     pub actual_multiplier: Option<f64>,

@@ -70,23 +70,40 @@ struct Fixture {
     session: ProtocolSession,
     authority: Authority,
     blocked: bool,
+    backpressured: bool,
     delivered: usize,
     staged: Vec<super::super::protocol::TickBatch>,
+    staged_civils: Vec<(super::super::protocol::CivilUpdate, bool)>,
     staged_frames_ptr: Option<*const std::sync::Arc<super::super::protocol::TickFrame>>,
     stage_failure: Option<HostFailure>,
+    fail_step_after: Option<usize>,
 }
 impl Fixture {
     fn new() -> Self {
         let mut setup = super::super::npc_working_quote_tests::quote_setup(0);
         setup.ticks_per_day = 1;
+        Self::from_setup(setup)
+    }
+
+    fn with_trading_day(ticks_per_day: u64) -> Self {
+        let mut setup = super::super::npc_working_quote_tests::quote_setup(0);
+        setup.start_date = crate::CivilDate::from_iso("2030-01-02").unwrap();
+        setup.ticks_per_day = ticks_per_day;
+        Self::from_setup(setup)
+    }
+
+    fn from_setup(setup: crate::SessionSetup) -> Self {
         Self {
             session: ProtocolSession::new(setup, 7).unwrap(),
             authority: Authority::new(1_000, 0, Instant::now()),
             blocked: false,
+            backpressured: false,
             delivered: 0,
             staged: Vec::new(),
+            staged_civils: Vec::new(),
             staged_frames_ptr: None,
             stage_failure: None,
+            fail_step_after: None,
         }
     }
 
@@ -94,15 +111,7 @@ impl Fixture {
         let mut setup = super::super::npc_working_quote_tests::quote_setup(0);
         setup.ticks_per_day = 4;
         setup.runtime_sync_policy = crate::RuntimeSyncPolicy::OnDemand;
-        Self {
-            session: ProtocolSession::new(setup, 7).unwrap(),
-            authority: Authority::new(1_000, 0, Instant::now()),
-            blocked: false,
-            delivered: 0,
-            staged: Vec::new(),
-            staged_frames_ptr: None,
-            stage_failure: None,
-        }
+        Self::from_setup(setup)
     }
 }
 impl DrivePort for Fixture {
@@ -116,6 +125,22 @@ impl DrivePort for Fixture {
     fn command_pending(&self) -> bool {
         false
     }
+    fn archive_backpressured(&self) -> bool {
+        self.backpressured
+    }
+    fn step_frame(&mut self) -> Result<std::sync::Arc<super::super::protocol::TickFrame>, StepFatal> {
+        if let Some(remaining) = &mut self.fail_step_after {
+            if *remaining == 0 {
+                let failure = StepFatal::InvariantViolation {
+                    location: "authority.complete_day.test".to_owned(),
+                    description: "模拟盘中步进致命故障".to_owned(),
+                };
+                return Err(self.session.game_mut().poison_runtime_step(failure));
+            }
+            *remaining -= 1;
+        }
+        self.session.step_frame()
+    }
     fn stage_tick_batch(
         &mut self,
         batch: super::super::protocol::TickBatch,
@@ -127,10 +152,11 @@ impl DrivePort for Fixture {
     }
     fn stage_civil(
         &mut self,
-        _: super::super::protocol::CivilUpdate,
-        _: bool,
+        update: super::super::protocol::CivilUpdate,
+        barrier_paused: bool,
     ) -> Result<(), HostFailure> {
         self.delivered += 1;
+        self.staged_civils.push((update, barrier_paused));
         Ok(())
     }
 }
@@ -352,4 +378,202 @@ fn successful_civil_commit_clears_correction_warning_but_resume_alone_does_not()
         fixture.authority.latest_failure().is_none(),
         "成功日界后的baseline不再报告旧更正失败"
     );
+}
+
+#[test]
+fn complete_and_advance_civil_day_from_open_midday_running_and_ready() {
+    use super::super::protocol::PausePreferences;
+
+    let mut fixture = Fixture::with_trading_day(20);
+    let pause = PausePreferences {
+        pause_after_close: false,
+        pause_before_open: false,
+    };
+
+    // 确认既有 manual_civil 在未跑完当日时仍返回 3009（向后兼容）。
+    let early_manual = manual_civil(&mut fixture, pause);
+    assert!(matches!(
+        early_manual.result,
+        Err(SessionError::InvalidSave(ref fault)) if fault.code == 3009
+    ));
+    assert!(early_manual.failure.is_none());
+
+    // 场景 1：09:15（tick 0，暂停态）一键完结当日并切到下一自然日。
+    let outcome_open = complete_and_advance_civil_day(&mut fixture, pause);
+    assert_eq!(outcome_open.failure, None);
+    let update_open = outcome_open.result.unwrap();
+    assert!(update_open.validate().is_ok());
+    assert_eq!(update_open.tick, 20);
+    assert_eq!(fixture.session.day(), 1);
+    assert_eq!(fixture.session.civil_date().to_string(), "2030-01-03");
+    assert!(!fixture.authority.is_running());
+    assert_eq!(fixture.staged.len(), 1);
+    assert_eq!(
+        fixture.staged[0]
+            .frames
+            .iter()
+            .map(|f| f.tick)
+            .collect::<Vec<_>>(),
+        (1..=20).collect::<Vec<_>>()
+    );
+    assert_eq!(fixture.staged_civils.len(), 1);
+    assert!(fixture.staged_civils[0].1);
+
+    // 场景 2：盘中（推进 10 ticks 后，暂停态）一键完结剩余 10 ticks 并切日。
+    for _ in 0..10 {
+        manual_tick(&mut fixture).result.unwrap();
+    }
+    let staged_before = fixture.staged.len();
+    let outcome_midday = complete_and_advance_civil_day(&mut fixture, pause);
+    assert_eq!(outcome_midday.failure, None);
+    let update_midday = outcome_midday.result.unwrap();
+    assert!(update_midday.validate().is_ok());
+    assert_eq!(update_midday.tick, 40);
+    assert_eq!(fixture.session.day(), 2);
+    assert_eq!(fixture.session.civil_date().to_string(), "2030-01-04");
+    assert!(!fixture.authority.is_running());
+    assert_eq!(fixture.staged.len(), staged_before + 1);
+    assert_eq!(
+        fixture.staged[staged_before]
+            .frames
+            .iter()
+            .map(|f| f.tick)
+            .collect::<Vec<_>>(),
+        (31..=40).collect::<Vec<_>>()
+    );
+    assert_eq!(fixture.staged_civils.len(), 2);
+    assert!(fixture.staged_civils[1].1);
+
+    // 场景 3：运行态（running == true）且已推进 5 ticks 时调用，原子暂停并跑完剩余时段切日。
+    for _ in 0..5 {
+        manual_tick(&mut fixture).result.unwrap();
+    }
+    let tick = fixture.session.tick();
+    fixture.authority.set_running(true, tick, Instant::now());
+    assert!(fixture.authority.is_running());
+    let staged_before_running = fixture.staged.len();
+    let outcome_running = complete_and_advance_civil_day(&mut fixture, pause);
+    assert_eq!(outcome_running.failure, None);
+    let update_running = outcome_running.result.unwrap();
+    assert!(update_running.validate().is_ok());
+    assert_eq!(update_running.tick, 60);
+    assert_eq!(fixture.session.day(), 3);
+    assert_eq!(fixture.session.civil_date().to_string(), "2030-01-05");
+    assert!(!fixture.authority.is_running());
+    assert_eq!(fixture.staged.len(), staged_before_running + 1);
+    assert_eq!(
+        fixture.staged[staged_before_running]
+            .frames
+            .iter()
+            .map(|f| f.tick)
+            .collect::<Vec<_>>(),
+        (46..=60).collect::<Vec<_>>()
+    );
+
+    // 场景 4：当日已就绪（civil_day_ready() == true，例如周末或已跑满收盘 ticks）时直接提交日界。
+    assert!(fixture.session.civil_day_ready().unwrap());
+    let staged_before_ready = fixture.staged.len();
+    let outcome_ready = complete_and_advance_civil_day(&mut fixture, pause);
+    assert_eq!(outcome_ready.failure, None);
+    let update_ready = outcome_ready.result.unwrap();
+    assert!(update_ready.validate().is_ok());
+    assert_eq!(fixture.staged.len(), staged_before_ready);
+    assert_eq!(fixture.session.civil_date().to_string(), "2030-01-06");
+    assert!(!fixture.authority.is_running());
+}
+
+#[test]
+fn complete_and_advance_civil_day_when_trading_day_already_ready_commits_directly() {
+    use super::super::protocol::PausePreferences;
+
+    let mut fixture = Fixture::with_trading_day(6);
+    for _ in 0..6 {
+        manual_tick(&mut fixture).result.unwrap();
+    }
+    assert!(fixture.session.civil_day_ready().unwrap());
+    let staged_before = fixture.staged.len();
+
+    let outcome = complete_and_advance_civil_day(&mut fixture, PausePreferences::default());
+    assert_eq!(outcome.failure, None);
+    let update = outcome.result.unwrap();
+    assert!(update.validate().is_ok());
+    assert_eq!(update.tick, 6);
+    assert_eq!(fixture.staged.len(), staged_before);
+    assert_eq!(fixture.staged_civils.len(), 1);
+    assert!(fixture.staged_civils[0].1);
+    assert_eq!(fixture.session.civil_date().to_string(), "2030-01-03");
+    assert!(!fixture.authority.is_running());
+}
+
+#[test]
+fn complete_and_advance_civil_day_preserves_committed_prefix_on_step_fatal() {
+    use super::super::protocol::PausePreferences;
+
+    // 场景 A：前缀冻结并成功交接，不丢失已提交 3 帧。
+    let mut fixture = Fixture::with_trading_day(10);
+    fixture.fail_step_after = Some(3);
+    let outcome = complete_and_advance_civil_day(&mut fixture, PausePreferences::default());
+    assert!(matches!(outcome.result, Err(SessionError::Step(_))));
+    let failure = outcome.failure.expect("StepFatal 必须返回权威故障");
+    assert_eq!(failure.code, "STEP_FATAL");
+    assert!(!failure.message.contains("尚未交付"));
+    assert_eq!(fixture.staged.len(), 1);
+    assert_eq!(
+        fixture.staged[0]
+            .frames
+            .iter()
+            .map(|f| f.tick)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert!(fixture.staged[0].validate().is_ok());
+    assert!(fixture.staged_civils.is_empty());
+
+    // 场景 B：前缀交接也失败时，保留原首错并在消息中报告未交付成功前缀范围。
+    let mut unstageable = Fixture::with_trading_day(10);
+    unstageable.fail_step_after = Some(2);
+    unstageable.stage_failure = Some(HostFailure::archive("模拟暂存失败"));
+    let outcome = complete_and_advance_civil_day(&mut unstageable, PausePreferences::default());
+    assert!(matches!(outcome.result, Err(SessionError::Step(_))));
+    let failure = outcome.failure.expect("StepFatal 必须返回权威故障");
+    assert_eq!(failure.code, "STEP_FATAL");
+    assert!(failure.message.contains("tick_from=1"));
+    assert!(failure.message.contains("tick_to=2"));
+    assert!(unstageable.staged_civils.is_empty());
+}
+
+#[test]
+fn complete_and_advance_civil_day_respects_archive_block_backpressure_and_stage_error() {
+    use super::super::protocol::PausePreferences;
+
+    // 归档阻塞与背压返回 1291，不推进、不修改状态。
+    let mut blocked = Fixture::with_trading_day(5);
+    blocked.blocked = true;
+    let outcome = complete_and_advance_civil_day(&mut blocked, PausePreferences::default());
+    assert!(matches!(
+        outcome.result,
+        Err(SessionError::InvalidSave(ref fault)) if fault.code == 1291
+    ));
+    assert!(outcome.failure.is_none());
+    assert_eq!(blocked.session.tick(), 0);
+
+    let mut pressured = Fixture::with_trading_day(5);
+    pressured.backpressured = true;
+    let outcome = complete_and_advance_civil_day(&mut pressured, PausePreferences::default());
+    assert!(matches!(
+        outcome.result,
+        Err(SessionError::InvalidSave(ref fault)) if fault.code == 1291
+    ));
+    assert!(outcome.failure.is_none());
+    assert_eq!(pressured.session.tick(), 0);
+
+    // stage_tick_batch 失败时停止切日并显式返回 stage 故障。
+    let mut stage_err = Fixture::with_trading_day(5);
+    let expected_failure = HostFailure::archive("tick 批交接失败");
+    stage_err.stage_failure = Some(expected_failure.clone());
+    let outcome = complete_and_advance_civil_day(&mut stage_err, PausePreferences::default());
+    assert!(outcome.result.is_err());
+    assert_eq!(outcome.failure, Some(expected_failure));
+    assert!(stage_err.staged_civils.is_empty());
+    assert_eq!(stage_err.session.civil_date().to_string(), "2030-01-02");
 }

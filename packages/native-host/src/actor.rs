@@ -51,6 +51,14 @@ mod protocol_tests;
 #[cfg(test)]
 const UI_PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
 
+/// 权威节拍器的当前运行态、日界暂停偏好与实时测速快照。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct PacingStatus {
+    pub running: bool,
+    pub pause_preferences: PausePreferences,
+    pub speed_metrics: SpeedMetrics,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RestoreResult {
     pub snapshot: Snapshot,
@@ -293,6 +301,15 @@ pub enum SessionCommand {
     /// 读取设定速度与最近完成的实际 tick/现实秒采样。
     SpeedMetrics {
         reply: oneshot::Sender<SpeedMetrics>,
+    },
+    /// 读取权威节拍器的运行态、日界暂停偏好与实时测速采样。
+    PacingStatus {
+        reply: oneshot::Sender<PacingStatus>,
+    },
+    /// 原子暂停、跑完当前自然日剩余时段并提交日界推进至下一自然日。
+    CompleteAndAdvanceCivilDay {
+        generation: u64,
+        reply: oneshot::Sender<Result<CivilUpdate, SessionError>>,
     },
     /// 生成可持久化存档。actor 独占会话，因此读取与 step 严格串行。
     Save {
@@ -764,6 +781,32 @@ impl SessionHandles {
             .send(SessionCommand::SpeedMetrics { reply: tx })
             .map_err(|_| SendCommandError::ActorGone)?;
         rx.await.map_err(|_| SendCommandError::ActorGone)
+    }
+
+    /// 读取权威节拍器的当前运行态、日界暂停偏好与实时测速采样。
+    pub async fn pacing_status(&self) -> Result<PacingStatus, SendCommandError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::PacingStatus { reply: tx })
+            .map_err(|_| SendCommandError::ActorGone)?;
+        rx.await.map_err(|_| SendCommandError::ActorGone)
+    }
+
+    /// 原子暂停、跑完当前自然日剩余时段并提交日界推进至下一自然日。
+    pub async fn complete_and_advance_civil_day(
+        &self,
+        generation: u64,
+    ) -> Result<CivilUpdate, SendCommandError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::CompleteAndAdvanceCivilDay {
+                generation,
+                reply: tx,
+            })
+            .map_err(|_| SendCommandError::ActorGone)?;
+        rx.await
+            .map_err(|_| SendCommandError::ActorGone)?
+            .map_err(|error| SendCommandError::Rejected(error.to_string()))
     }
 
     /// Captures only the latest completed day when no key is supplied, or the exact
@@ -1779,6 +1822,32 @@ impl<S: HostEventSink> SessionActor<S> {
                     .refresh_metrics(self.game.tick(), native_async::now());
                 let _ = reply.send(metrics);
             }
+            SessionCommand::PacingStatus { reply } => {
+                let speed_metrics = self
+                    .pacing
+                    .refresh_metrics(self.game.tick(), native_async::now());
+                let status = PacingStatus {
+                    running: self.pacing.is_running(),
+                    pause_preferences: self.pause_preferences,
+                    speed_metrics,
+                };
+                let _ = reply.send(status);
+            }
+            SessionCommand::CompleteAndAdvanceCivilDay { generation, reply } => {
+                let result = if generation != self.generation {
+                    Err(SessionError::InvalidSave(
+                        engine::error::ValidationFault::bare(1290),
+                    ))
+                } else {
+                    let pause = self.pause_preferences;
+                    let outcome = authority::complete_and_advance_civil_day(self, pause);
+                    if let Some(failure) = outcome.failure {
+                        self.stop_after_host_failure(failure);
+                    }
+                    outcome.result
+                };
+                let _ = reply.send(result);
+            }
             SessionCommand::Save {
                 generation,
                 candidate,
@@ -2578,5 +2647,172 @@ mod tests {
             compacted[2],
             Event::AuctionCompleted { seq: 4, .. }
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn complete_and_advance_civil_day_handles_open_midday_running_ready_and_stale_generation()
+    {
+        use engine::session::protocol::{EngineUpdate, PausePreferences, ReplayGuard};
+
+        let sink = crate::MemoryEventSink::new();
+        let (event_tx, mut event_rx) = libos::native_async::mpsc::unbounded_channel();
+        sink.listen(crate::ENGINE_EVENT_NAME, move |payload| {
+            let _ = event_tx.send(payload);
+        });
+
+        let manager = SessionManager::default();
+        let mut setup = diagnostic_setup();
+        setup.start_date = engine::CivilDate::from_iso("2030-01-02").unwrap();
+        setup.ticks_per_day = 20;
+        let session_id = manager
+            .new_session(setup, 11, sink.clone())
+            .await
+            .unwrap();
+        let handles = manager.lookup(&session_id).await.unwrap();
+
+        // 过期世代被 1290 拒绝，且不推进状态。
+        let stale = handles.complete_and_advance_civil_day(0).await.unwrap_err();
+        assert!(
+            matches!(stale, super::SendCommandError::Rejected(ref message) if message.contains("1290")),
+            "过期世代必须返回 1290 拒绝，实际：{stale:?}"
+        );
+        assert_eq!(handles.runtime_snapshot().await.unwrap().tick, 0);
+
+        // 场景 1：09:15（tick 0，暂停态）直接一键完结当日并进入下一自然日。
+        let update_day1 = handles.complete_and_advance_civil_day(1).await.unwrap();
+        assert!(update_day1.validate().is_ok());
+        assert_eq!(update_day1.tick, 20);
+        assert_eq!(update_day1.civil_date, "2030-01-03");
+        assert_eq!(handles.runtime_snapshot().await.unwrap().day, 1);
+        let status_day1 = handles.pacing_status().await.unwrap();
+        assert!(!status_day1.running);
+        assert!(!status_day1.speed_metrics.running);
+
+        // 校验观察流严格按序收到当日 TickBatch(1..=20) 与 CivilUpdate。
+        let mut guard = ReplayGuard::new(0, 0);
+        let mut saw_ticks = Vec::new();
+        let mut saw_civil = false;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !saw_civil {
+                let raw = event_rx.recv().await.expect("观察流不应关闭");
+                let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                let update: EngineUpdate =
+                    serde_json::from_value(value["update"].clone()).unwrap();
+                guard.ingest(&update).unwrap();
+                match update {
+                    EngineUpdate::TickBatch(batch) => {
+                        saw_ticks.extend(batch.frames.iter().map(|f| f.tick));
+                    }
+                    EngineUpdate::CivilUpdate(civil) => {
+                        assert_eq!(civil.civil_date, "2030-01-03");
+                        saw_civil = true;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("未在超时内收到日界前的完整 TickBatch 与 CivilUpdate");
+        assert_eq!(saw_ticks, (1..=20).collect::<Vec<_>>());
+
+        // 场景 2：运行态（running == true）下调用一键切日，原子暂停并推进到下一自然日。
+        handles
+            .set_pause_preferences(PausePreferences {
+                pause_after_close: false,
+                pause_before_open: false,
+            })
+            .await
+            .unwrap();
+        handles.set_speed(1.0).await.unwrap();
+        handles.set_running(true).await.unwrap();
+        assert!(handles.pacing_status().await.unwrap().running);
+
+        let update_day2 = handles.complete_and_advance_civil_day(1).await.unwrap();
+        assert!(update_day2.validate().is_ok());
+        assert_eq!(update_day2.tick, 40);
+        assert_eq!(update_day2.civil_date, "2030-01-04");
+        assert_eq!(handles.runtime_snapshot().await.unwrap().day, 2);
+        let status_day2 = handles.pacing_status().await.unwrap();
+        assert!(!status_day2.running);
+        assert!(!status_day2.speed_metrics.running);
+
+        manager
+            .remove(&session_id)
+            .await
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pacing_status_reflects_continuous_cross_day_run_and_auto_pause_after_close() {
+        use engine::session::protocol::PausePreferences;
+
+        let sink = crate::MemoryEventSink::new();
+        let manager = SessionManager::default();
+        let mut setup = diagnostic_setup();
+        setup.start_date = engine::CivilDate::from_iso("2030-01-02").unwrap();
+        setup.ticks_per_day = 15;
+        let session_id = manager
+            .new_session(setup, 13, sink.clone())
+            .await
+            .unwrap();
+        let handles = manager.lookup(&session_id).await.unwrap();
+
+        let continuous = PausePreferences {
+            pause_after_close: false,
+            pause_before_open: false,
+        };
+        handles.set_pause_preferences(continuous).await.unwrap();
+        handles.set_speed(f64::INFINITY).await.unwrap();
+        handles.set_running(true).await.unwrap();
+
+        // Fastest 自动跨日连跑至 day >= 2 时，权威节拍状态保持 running == true。
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if handles.runtime_snapshot().await.unwrap().day >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Fastest 跨日连跑未推进到 day >= 2");
+
+        let running_status = handles.pacing_status().await.unwrap();
+        assert!(running_status.running);
+        assert!(running_status.speed_metrics.running);
+        assert_eq!(running_status.pause_preferences, continuous);
+
+        // 切换为日终自动暂停后，引擎跑到下一个日界自动停机，pacing_status().running 变为 false。
+        let pause_close = PausePreferences {
+            pause_after_close: true,
+            pause_before_open: false,
+        };
+        handles.set_pause_preferences(pause_close).await.unwrap();
+
+        let paused_status = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let status = handles.pacing_status().await.unwrap();
+                if !status.running {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("开启 pause_after_close 后未在日终自动暂停");
+
+        assert!(!paused_status.running);
+        assert!(!paused_status.speed_metrics.running);
+        assert_eq!(paused_status.pause_preferences, pause_close);
+
+        manager
+            .remove(&session_id)
+            .await
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
     }
 }
