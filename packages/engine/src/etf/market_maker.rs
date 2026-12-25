@@ -315,6 +315,7 @@ pub fn compute_pcf_arbitrage_intents(
     basket_unit_shares: u64,
     constituents: &[ConstituentPcfSnap],
     lot_size: u64,
+    price_cage_enabled: bool,
 ) -> Vec<HedgeIntent> {
     if !config.hedging_enabled
         || etf_iopv.cents() <= 0
@@ -384,20 +385,30 @@ pub fn compute_pcf_arbitrage_intents(
             return Vec::new();
         }
 
-        // 预先算出每只成份股的买入限价
+        // 预先算出每只成份股的买入限价（开启大 A 价格笼子时，按上交所规则 3.3.14 基准价约束至笼子上沿，
+        // 避免 PriceCageExceeded 拒单；关闭笼子时按 chase_bp 积极追价直达涨停板）
         let buy_prices: Vec<i64> = constituents
             .iter()
             .map(|item| {
+                let low = item.lower_limit.cents().max(1);
+                let high = item.upper_limit.cents().max(low);
                 let ref_px = item
                     .best_ask
                     .filter(|p| p.cents() > 0)
                     .map(|p| p.cents().max(item.last_price.cents()))
                     .unwrap_or(item.last_price.cents());
                 let raw = (i128::from(ref_px.max(1)) * (10_000 + chase_bp) + 5_000) / 10_000;
-                raw.clamp(
-                    i128::from(item.lower_limit.cents().max(1)),
-                    i128::from(item.upper_limit.cents().max(1)),
-                ) as i64
+                let mut px = raw.clamp(i128::from(low), i128::from(high)) as i64;
+                if price_cage_enabled {
+                    let cage_ref = item
+                        .best_ask
+                        .filter(|p| p.cents() > 0)
+                        .or_else(|| item.best_bid.filter(|p| p.cents() > 0))
+                        .map(|p| p.cents())
+                        .unwrap_or(item.last_price.cents().max(1));
+                    px = px.min(a_share_buy_cage_ceil(cage_ref, low, high));
+                }
+                px
             })
             .collect();
 
@@ -481,16 +492,26 @@ pub fn compute_pcf_arbitrage_intents(
             if qty < lot || item.last_price.cents() <= 0 {
                 continue;
             }
+            let low = item.lower_limit.cents().max(1);
+            let high = item.upper_limit.cents().max(low);
             let ref_px = item
                 .best_bid
                 .filter(|p| p.cents() > 0)
                 .map(|p| p.cents().min(item.last_price.cents()))
                 .unwrap_or(item.last_price.cents());
             let raw = (i128::from(ref_px.max(1)) * (10_000 - chase_bp)) / 10_000;
-            let px = raw.clamp(
-                i128::from(item.lower_limit.cents().max(1)),
-                i128::from(item.upper_limit.cents().max(1)),
-            ) as i64;
+            let mut px = raw.clamp(i128::from(low), i128::from(high)) as i64;
+            if price_cage_enabled {
+                // 开启大 A 价格笼子时，按上交所规则 3.3.14 基准价（买一→卖一→最新价）约束至笼子下沿，
+                // 避免折价缩容卖出成份股触发 PriceCageExceeded 拒单导致缩容卡死。
+                let cage_ref = item
+                    .best_bid
+                    .filter(|p| p.cents() > 0)
+                    .or_else(|| item.best_ask.filter(|p| p.cents() > 0))
+                    .map(|p| p.cents())
+                    .unwrap_or(item.last_price.cents().max(1));
+                px = px.max(a_share_sell_cage_floor(cage_ref, low, high));
+            }
             intents.push(HedgeIntent {
                 code: item.code.clone(),
                 side: Side::Sell,
@@ -595,6 +616,7 @@ mod tests {
             1_000_000,
             &constituents,
             100,
+            false,
         );
 
         assert_eq!(
@@ -805,6 +827,7 @@ mod tests {
             1_000_000,
             &snaps,
             100,
+            false,
         );
         assert_eq!(intents.len(), 2);
         assert_eq!(intents[0].side, Side::Buy);
@@ -853,6 +876,7 @@ mod tests {
             1_000_000,
             &snaps,
             100,
+            false,
         );
         assert_eq!(intents.len(), 2);
         assert_eq!(intents[0].side, Side::Sell);
@@ -861,6 +885,66 @@ mod tests {
         assert_eq!(intents[1].side, Side::Sell);
         assert_eq!(intents[1].price, Money::from_cents(1800));
         assert_eq!(intents[1].qty, 100_000);
+    }
+
+    #[test]
+    fn pcf_arbitrage_respects_a_share_price_cage_when_enabled() {
+        let cfg = sample_config();
+        let buy_snaps = vec![ConstituentPcfSnap {
+            code: StockCode("600101".to_string()),
+            shares_per_basket: 200_000,
+            last_price: Money::from_cents(1000),
+            best_bid: Some(Money::from_cents(999)),
+            best_ask: Some(Money::from_cents(1000)),
+            lower_limit: Money::from_cents(900),
+            upper_limit: Money::from_cents(1100),
+            held_shares: 0,
+            sellable_shares: 0,
+        }];
+        // 开启价格笼子：即使 ETF 溢价 +15%，买入成份股限价也严格约束在卖一 1000 的 +2% 笼子上沿（1020 分）
+        let buy_intents = compute_pcf_arbitrage_intents(
+            &cfg,
+            Money::from_cents(400),
+            Some(Money::from_cents(460)),
+            None,
+            1_000_000,
+            Money::from_cents(500_000_000),
+            1_000_000,
+            &buy_snaps,
+            100,
+            true,
+        );
+        assert_eq!(buy_intents.len(), 1);
+        assert_eq!(buy_intents[0].side, Side::Buy);
+        assert_eq!(buy_intents[0].price, Money::from_cents(1020));
+
+        // 开启价格笼子：即使 ETF 折价 -12.5%，卖出释放成份股限价也严格约束在买一 1000 的 -2% 笼子下沿（980 分）
+        let sell_snaps = vec![ConstituentPcfSnap {
+            code: StockCode("600101".to_string()),
+            shares_per_basket: 200_000,
+            last_price: Money::from_cents(1000),
+            best_bid: Some(Money::from_cents(1000)),
+            best_ask: Some(Money::from_cents(1001)),
+            lower_limit: Money::from_cents(900),
+            upper_limit: Money::from_cents(1100),
+            held_shares: 200_000,
+            sellable_shares: 200_000,
+        }];
+        let sell_intents = compute_pcf_arbitrage_intents(
+            &cfg,
+            Money::from_cents(400),
+            None,
+            Some(Money::from_cents(350)),
+            0,
+            Money::ZERO,
+            1_000_000,
+            &sell_snaps,
+            100,
+            true,
+        );
+        assert_eq!(sell_intents.len(), 1);
+        assert_eq!(sell_intents[0].side, Side::Sell);
+        assert_eq!(sell_intents[0].price, Money::from_cents(980));
     }
 
     #[test]

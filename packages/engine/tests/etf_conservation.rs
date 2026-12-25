@@ -530,10 +530,8 @@ fn large_etf_limit_down_sell_drives_iopv_down_and_triggers_intraday_redemption()
 fn zero_cash_zero_inventory_fund_company_expands_and_shrinks_strictly_conserved() {
     let mut setup = build_conservation_setup();
     setup.stabilization_fund = None;
-    // 基金公司纯代持代管：0 自有现金、0 自有 ETF 持仓
-    let etf_cfg = setup.etf_market.as_mut().unwrap();
-    // 与游戏宿主一致关闭价格笼子（开启笼子时折价卖成份股的报价会超出笼子被拒，见 docs/trading-rules.md 登记的已知缺口）。
-    setup.config.price_cage_enabled = false;
+    // 基金公司纯代持代管：0 自有现金、0 自有 ETF 持仓；显式开启大 A 价格笼子，验证笼子下扩容与折价缩容均无拒单卡死
+    setup.config.price_cage_enabled = true;
     // 玩家大额资金用于测试巨额申购扩容
     setup.config.starting_cash = Money::from_cents(50_000_000_000); // 5 亿元
 
@@ -948,6 +946,7 @@ fn constituent_hedge_buys_only_whole_baskets_backed_by_etf_bid_depth() {
             basket,
             &comps,
             100,
+            true,
         )
     };
     // 平价（无溢价买单）且库存低于目标：不得补库买入
