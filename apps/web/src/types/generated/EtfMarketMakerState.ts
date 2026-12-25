@@ -2,13 +2,9 @@
 import type { Money } from "./Money";
 
 /**
- * 做市商运行态（写入 `SaveSlot`，保证读档确定性）。
+ * 基金公司运行态（写入 `SaveSlot`，保证读档确定性）。
  */
 export type EtfMarketMakerState = {
-  /**
-   * 初始目标 ETF 底仓份数（用于库存倾斜与对冲偏离基准）。
-   */
-  target_inventory: number;
   /**
    * 上次重报时的 IOPV（用于避免 IOPV 未变动时频繁撤挂）。
    */

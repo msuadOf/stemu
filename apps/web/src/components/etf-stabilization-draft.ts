@@ -178,12 +178,7 @@ export function applyEtfStabilizationDraft(
   const etfMarket: EtfMarketConfig = {
     etf_code: DEFAULT_BROAD_ETF_CODE,
     constituents,
-    half_spread_bp: 15,
-    quote_order_qty: 50_000,
-    inventory_skew_bp: 50,
     hedging_enabled: draft.hedgingEnabled,
-    market_maker_initial_cash: "500000000000", // 50 亿元做市资金（分）
-    market_maker_initial_etf_shares: 200_000_000, // 2 亿份做市底仓
   };
 
   if (!draft.stabilizationEnabled) {

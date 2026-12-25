@@ -19,7 +19,7 @@ pub use custody::{
 };
 pub use iopv::{calculate_iopv, calculate_premium_bp, IopvConstituentInput, IopvError};
 pub use market_maker::{
-    compute_hedge_intents, compute_market_maker_quotes, compute_market_maker_quotes_with_book,
+    backed_whole_baskets, compute_market_maker_quotes_with_book,
     compute_pass_through_constituent_buys, compute_pcf_arbitrage_intents, ConstituentPcfSnap,
     EtfMarketMakerState, HedgeIntent, MarketMakerQuotePlan, ARB_TRIGGER_BP,
 };
@@ -49,22 +49,8 @@ pub struct EtfMarketConfig {
     pub etf_code: StockCode,
     /// 成份股权重表，权重之和必须严格等于 10000 bp。
     pub constituents: Vec<EtfConstituentWeight>,
-    /// 做市商双边半点差（基点，例如 15 = 0.15%，合法域 1..=500）。
-    pub half_spread_bp: u32,
-    /// 做市商单边挂单份数（须为 100 的正整数倍）。
-    #[serde(with = "crate::orderbook::js_safe_u64")]
-    #[ts(type = "number")]
-    pub quote_order_qty: u64,
-    /// 库存偏离倾斜系数（基点，例如 50 = 满偏离时中价偏移 0.50%，合法域 0..=500）。
-    pub inventory_skew_bp: u32,
     /// 是否开启成份股联动对冲（将 ETF 的净买压/卖压传导至一篮子成份股）。
     pub hedging_enabled: bool,
-    /// 做市商专户初始现金（分，必须 > 0）。
-    pub market_maker_initial_cash: Money,
-    /// 做市商专户初始 ETF 底仓份数（须为 100 的正整数倍，且不超过 ETF 流通盘）。
-    #[serde(with = "crate::orderbook::js_safe_u64")]
-    #[ts(type = "number")]
-    pub market_maker_initial_etf_shares: u64,
 }
 
 /// 平准基金干预强度预设。
