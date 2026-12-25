@@ -942,6 +942,7 @@ impl GameSession {
                                     vault.basket_unit_shares,
                                     &pcf_snaps,
                                     lot_size,
+                                    self.state.setup.config.price_cage_enabled,
                                 )
                             }
                         } else {

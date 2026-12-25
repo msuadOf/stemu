@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
+import { TradingTimeline } from "../components/trading-timeline.ts";
 import { MarketChartProjection } from "./market-chart-projection.ts";
 import { baseState } from "../host/protocol-test-fixtures.ts";
 import type { NormalizedTickFrame } from "../host/protocol/index.ts";
@@ -315,4 +316,48 @@ test("缺口重同步基线携带当日压缩分时帧时，恢复开盘集合�
   // 紧接着到达的实时连续竞价帧应无缝衔接累计量
   owner.upsertFrames([{ ...quote(16202, 476000) }]);
   assert.equal(owner.pricePointsFor("000812")[0]?.volume, 6000);
+});
+
+test("非 ticks_per_day 整数倍的 day_start_tick 在 14:00 附近跨模边界时不得清空日内分时图", { timeout: 10000 }, () => {
+  // 模拟第 144 日 1分/t（255 ticks/day），且历史上切换过步长使 day_start_tick = 100020（100020 % 255 = 60）：
+  // 在当日第 195 拍（约 14:00）时 tick - 1 = 100214 恰好跨过 255 的整数倍 100215；
+  // 旧逻辑 Math.floor((tick - 1) / 255) 会在此处误判跨日清空上午至 14:00 的全部分时与量柱。
+  const dayStartTick = 100020;
+  const timing = { ticks_per_day: 255, auction_ticks: 15, closing_auction_ticks: 3, day_start_tick: dayStartTick };
+  const owner = new MarketChartProjection(timing);
+  // 从 09:30（offset 15）推进至 14:24（offset 219），横跨 14:00（offset 195）
+  const frames: NormalizedTickFrame[] = [];
+  for (let offset = 15; offset <= 219; offset += 1) {
+    const tick = dayStartTick + offset + 1;
+    frames.push(quote(tick, (offset - 14) * 100, "600101"));
+  }
+  owner.upsertFrames(frames);
+  const points = owner.pricePointsFor("600101");
+  assert.ok(points.length >= 200, `14:24 时应完整保留 09:30~14:24 全部日内分时点，实际仅剩 ${points.length} 个`);
+  assert.equal(points[0]?.time, 0, "09:30 首分钟记录不得在 14:00 附近被清空");
+  assert.ok((points.at(-1)?.time ?? 0) >= 200, "应持续推进到下午 14:20 之后");
+});
+
+test("日内热切换步长后继续推进至下午 14:30，完整保留切换前的当日分时记录", { timeout: 10000 }, () => {
+  const dayStart1m = 100020;
+  const owner = new MarketChartProjection({ ticks_per_day: 255, auction_ticks: 15, closing_auction_ticks: 3, day_start_tick: dayStart1m });
+  // 上午 09:30 ~ 10:30（offset 15..75）
+  for (let offset = 15; offset <= 75; offset += 1) {
+    owner.upsertFrames([quote(dayStart1m + offset + 1, (offset - 14) * 100, "600101")]);
+  }
+  const beforeSwitch = owner.pricePointsFor("600101").length;
+  assert.ok(beforeSwitch >= 60);
+  // 10:30 热切换为 10s/t（ticks_per_day = 1530, auction_ticks = 90, closing_auction_ticks = 18）
+  const alignedDayStart10s = 100020 + 76 - 456;
+  owner.hotSwitchTiming(new TradingTimeline({
+    ticks_per_day: 1530,
+    auction_ticks: 90,
+    closing_auction_ticks: 18,
+    day_start_tick: alignedDayStart10s,
+  }));
+  // 推进至 14:30（offset 1350）
+  owner.upsertFrames([quote(alignedDayStart10s + 1350 + 1, 9000, "600101")]);
+  const afterSwitch = owner.pricePointsFor("600101");
+  assert.ok(afterSwitch.length > beforeSwitch, "热切换后当日已有分时记录必须保留");
+  assert.equal(afterSwitch[0]?.time, 0, "热切换后 09:30 起点必须仍在");
 });

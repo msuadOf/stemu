@@ -953,7 +953,7 @@ native 日终 restore 以公司 book／finance／binding／canonical Plan／curs
       - 成份股涨停价买单只吃盘口真实卖盘深度，不留超出卖盘的剩余买单，避免封单“一拍有、一拍无”的闪烁；
       - **存档兼容**：旧存档中已删除的字段一律忽略、不读取、不迁移、不拒绝（Rust 反序列化不开 `deny_unknown_fields`，网页端存档 schema 允许这些旧键存在但不读取）；
       - **验证**：`formal/etf_hedge_backing.smt2`（Z3，全称）、`kani_backing_proofs`（Kani，有界域）、`kani_proofs`（custody.rs，已随 ADR-0049 迁到 `u64`）、`tests/etf_hedge_backing.rs`（20000 组属性测试）、`tests/etf_conservation.rs` / `etf_stabilization.rs` 回归；一键运行 `scripts/formal-verify.sh`，手动 workflow 为 `.github/workflows/formal-verification.yml`（与 `ci.yml` 一致仅手动触发，Kani 步骤尚未在 GitHub 上实跑）。
-      - **已知缺口（已登记，未处理）**：开启价格笼子（`price_cage_enabled`）时，折价缩容路径中“卖出释放的成份股”报价会超出 2% 笼子被拒，缩容会卡住；游戏宿主默认关闭笼子，故不影响现行玩法。折价缩容的速度还受成份股盘口承接深度限制：基金公司零现金，只能靠卖出释放的成份股回笼现金。
+      - **价格笼子与承接约束**：开启价格笼子（`price_cage_enabled`）时，成份股套利对冲买卖报价严格按上交所规则 3.3.14 基准价约束至大 A ±2%（与 ±0.10 元取宽）笼子边界，避免 `PriceCageExceeded` 拒单；折价缩容的速度仍受成份股盘口真实买盘承接深度限制（基金公司零现金，只能靠卖出释放的成份股回笼现金）。
       - **行为变化**：ETF 不再有基金公司常驻挂单提供流动性，二级市场流动性仅来自 NPC、玩家与平准基金；基金公司只在出现可套利的整篮折溢价单时出手。
 - **平准基金 / 国家队（`AccountKind::StabilizationFund`）**：
   - 绑定已启用的宽基 ETF（未启用 ETF 时显式拒绝），独立现货多头专户（隔离普通 NPC 决策），所有买卖均走真实订单簿撮合、T+1 与资金/股份守恒。

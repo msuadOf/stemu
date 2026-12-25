@@ -82,6 +82,7 @@ fn constituent_buys_are_always_backed_by_whole_baskets_of_etf_bid_depth() {
                 }
             })
             .collect();
+        let cage = rng.below(2) == 1;
         let run = || {
             compute_pcf_arbitrage_intents(
                 &cfg,
@@ -93,6 +94,7 @@ fn constituent_buys_are_always_backed_by_whole_baskets_of_etf_bid_depth() {
                 basket,
                 &comps,
                 lot,
+                cage,
             )
         };
         let a = run();
@@ -120,6 +122,52 @@ fn constituent_buys_are_always_backed_by_whole_baskets_of_etf_bid_depth() {
                 buys_a.iter().all(|(c, _, _)| c != "600101"),
                 "封死股被挂买单 {ctx}"
             );
+        }
+        // 4. 开启价格笼子时，每笔成份股买卖对冲价均不得越出大 A ±2% / ±0.10 元笼子边界
+        if cage {
+            for h in &a {
+                let comp = comps.iter().find(|c| c.code == h.code).unwrap();
+                let low = comp.lower_limit.cents().max(1);
+                let high = comp.upper_limit.cents().max(low);
+                match h.side {
+                    Side::Buy => {
+                        let ref_px = comp
+                            .best_ask
+                            .filter(|p| p.cents() > 0)
+                            .or_else(|| comp.best_bid.filter(|p| p.cents() > 0))
+                            .map(|p| p.cents())
+                            .unwrap_or(comp.last_price.cents().max(1));
+                        let ceil = ((i128::from(ref_px) * 102) / 100)
+                            .max(i128::from(ref_px) + 10)
+                            .clamp(i128::from(low), i128::from(high))
+                            as i64;
+                        assert!(
+                            h.price.cents() <= ceil,
+                            "开启笼子时买单价 {} 超出上沿 {} {ctx}",
+                            h.price.cents(),
+                            ceil
+                        );
+                    }
+                    Side::Sell => {
+                        let ref_px = comp
+                            .best_bid
+                            .filter(|p| p.cents() > 0)
+                            .or_else(|| comp.best_ask.filter(|p| p.cents() > 0))
+                            .map(|p| p.cents())
+                            .unwrap_or(comp.last_price.cents().max(1));
+                        let floor = ((i128::from(ref_px) * 98 + 99) / 100)
+                            .min((i128::from(ref_px) - 10).max(1))
+                            .clamp(i128::from(low), i128::from(high))
+                            as i64;
+                        assert!(
+                            h.price.cents() >= floor,
+                            "开启笼子时卖单价 {} 低于下沿 {} {ctx}",
+                            h.price.cents(),
+                            floor
+                        );
+                    }
+                }
+            }
         }
     }
 }
