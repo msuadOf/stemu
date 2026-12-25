@@ -40,7 +40,7 @@ pub enum RequestedSpeed {
     Fastest,
 }
 
-#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, serde::Serialize, PartialEq)]
 pub struct SpeedMetrics {
     pub requested: RequestedSpeed,
     pub actual_multiplier: Option<f64>,
@@ -148,7 +148,7 @@ impl Pacing {
             self.sample_started = now;
             self.sample_start_tick = tick;
         }
-        self.stats.clone()
+        self.stats
     }
 
     pub const fn requested_speed(&self) -> RequestedSpeed {

@@ -167,7 +167,7 @@ pub struct CommittedRange {
 }
 
 impl CommittedRange {
-    fn from_frames(frames: &[std::sync::Arc<TickFrame>]) -> Option<Self> {
+    pub(super) fn from_frames(frames: &[std::sync::Arc<TickFrame>]) -> Option<Self> {
         frames.first().zip(frames.last()).map(|(first, last)| Self {
             tick_from: first.tick,
             tick_to: last.tick,

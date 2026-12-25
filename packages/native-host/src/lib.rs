@@ -8,6 +8,7 @@
 //! - **防御式（铁律二）**：所有投递、归档与协议错误均显式返回，绝不静默吞错。
 
 pub mod actor;
+pub use actor::PacingStatus;
 
 use serde::Serialize;
 use std::sync::Arc;
