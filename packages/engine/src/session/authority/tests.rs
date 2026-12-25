@@ -577,3 +577,99 @@ fn complete_and_advance_civil_day_respects_archive_block_backpressure_and_stage_
     assert!(stage_err.staged_civils.is_empty());
     assert_eq!(stage_err.session.civil_date().to_string(), "2030-01-02");
 }
+
+#[test]
+fn complete_and_advance_civil_day_chunks_batches_beyond_limit_and_handles_hot_timing() {
+    use super::super::protocol::{EngineUpdate, PausePreferences, ReplayGuard};
+
+    // 场景 A：当日剩余 ticks 超过单批上限时，按批分段冻结并暂存多个 TickBatch 后完成切日，绝不半途报 3009 或丢帧。
+    let mut fixture = Fixture::with_trading_day(20);
+    let pause = PausePreferences::default();
+    let outcome = complete_and_advance_civil_day_with_batch_limit(&mut fixture, pause, 7);
+    assert_eq!(outcome.failure, None);
+    let civil = outcome
+        .result
+        .expect("超过单批上限的交易日必须分段跑完并切日");
+    assert!(civil.validate().is_ok());
+    assert_eq!(civil.tick, 20);
+    assert_eq!(fixture.session.civil_date().to_string(), "2030-01-03");
+    assert!(!fixture.authority.is_running());
+    assert_eq!(fixture.staged.len(), 3);
+    let batch_ticks: Vec<Vec<u64>> = fixture
+        .staged
+        .iter()
+        .map(|batch| batch.frames.iter().map(|f| f.tick).collect())
+        .collect();
+    assert_eq!(
+        batch_ticks,
+        vec![
+            (1..=7).collect::<Vec<_>>(),
+            (8..=14).collect::<Vec<_>>(),
+            (15..=20).collect::<Vec<_>>(),
+        ]
+    );
+    let mut guard = ReplayGuard::new(0, 0);
+    for batch in &fixture.staged {
+        guard
+            .ingest(&EngineUpdate::TickBatch(Box::new(batch.clone())))
+            .expect("分段 TickBatch 序列与 runtime_delta 必须严格连续");
+    }
+    guard
+        .ingest(&EngineUpdate::CivilUpdate(Box::new(civil)))
+        .expect("分段 TickBatch 后的 CivilUpdate 游标必须严格连续");
+
+    // 场景 B：分段推进中后续批次发生 StepFatal 时，前序已暂存批次与当前批次成功前缀均完整保留。
+    let mut mid_chunk_fatal = Fixture::with_trading_day(20);
+    mid_chunk_fatal.fail_step_after = Some(9);
+    let fatal_outcome =
+        complete_and_advance_civil_day_with_batch_limit(&mut mid_chunk_fatal, pause, 7);
+    assert!(matches!(fatal_outcome.result, Err(SessionError::Step(_))));
+    let failure = fatal_outcome.failure.expect("StepFatal 必须返回权威故障");
+    assert_eq!(failure.code, "STEP_FATAL");
+    assert!(!failure.message.contains("尚未交付"));
+    let fatal_batches: Vec<Vec<u64>> = mid_chunk_fatal
+        .staged
+        .iter()
+        .map(|batch| batch.frames.iter().map(|f| f.tick).collect())
+        .collect();
+    assert_eq!(fatal_batches, vec![(1..=7).collect::<Vec<_>>(), vec![8, 9]]);
+    assert!(mid_chunk_fatal.staged_civils.is_empty());
+
+    // 场景 C：日内热切换（255 -> 1530 ticks/day）中途扩大当日总 tick 数时，预算不被旧 ticks_per_day 截断。
+    let mut hot_fixture = Fixture::with_trading_day(15_300);
+    for _ in 0..120 {
+        manual_tick_without_update(&mut hot_fixture).result.unwrap();
+    }
+    hot_fixture
+        .session
+        .schedule_next_day_timing(crate::DayTickTiming {
+            ticks_per_day: 255,
+            auction_ticks: 0,
+            closing_auction_ticks: 0,
+        })
+        .unwrap();
+    manual_tick_without_update(&mut hot_fixture).result.unwrap();
+    assert_eq!(hot_fixture.session.snapshot_day_timing().ticks_per_day, 255);
+    hot_fixture
+        .session
+        .schedule_next_day_timing(crate::DayTickTiming {
+            ticks_per_day: 1_530,
+            auction_ticks: 0,
+            closing_auction_ticks: 0,
+        })
+        .unwrap();
+    let staged_before = hot_fixture.staged.len();
+    let hot_outcome = complete_and_advance_civil_day_with_batch_limit(&mut hot_fixture, pause, 500);
+    assert_eq!(hot_outcome.failure, None);
+    let hot_civil = hot_outcome
+        .result
+        .expect("日内热切换扩容后必须完整跑完当日并切日");
+    assert!(hot_civil.validate().is_ok());
+    assert_eq!(
+        hot_fixture.session.snapshot_day_timing().ticks_per_day,
+        1_530
+    );
+    assert_eq!(hot_fixture.session.day(), 1);
+    assert_eq!(hot_fixture.session.civil_date().to_string(), "2030-01-03");
+    assert_eq!(hot_fixture.staged.len() - staged_before, 4);
+}

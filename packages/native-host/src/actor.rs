@@ -2696,6 +2696,16 @@ mod tests {
             while !saw_civil {
                 let raw = event_rx.recv().await.expect("观察流不应关闭");
                 let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                let lease: u64 = value["observer_lease"].as_str().unwrap().parse().unwrap();
+                let ordinal: u64 = value["publication_ordinal"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                handles
+                    .acknowledge_observer(1, lease, ordinal)
+                    .await
+                    .unwrap();
                 let update: EngineUpdate =
                     serde_json::from_value(value["update"].clone()).unwrap();
                 guard.ingest(&update).unwrap();
@@ -2734,6 +2744,53 @@ mod tests {
         let status_day2 = handles.pacing_status().await.unwrap();
         assert!(!status_day2.running);
         assert!(!status_day2.speed_metrics.running);
+
+        // 场景 3：完结周五（2030-01-04 -> 2030-01-05 周六休市日）后，在非交易日（civil_day_ready == true）
+        // 调用一键切日，不产生虚假交易 tick，直接推进自然日至周日并保持 ReplayGuard 严格连续。
+        let update_fri = handles.complete_and_advance_civil_day(1).await.unwrap();
+        assert!(update_fri.validate().is_ok());
+        assert_eq!(update_fri.tick, 60);
+        assert_eq!(update_fri.civil_date, "2030-01-05");
+
+        let update_sat = handles.complete_and_advance_civil_day(1).await.unwrap();
+        assert!(update_sat.validate().is_ok());
+        assert_eq!(update_sat.tick, 60);
+        assert_eq!(update_sat.civil_date, "2030-01-06");
+        assert_eq!(handles.runtime_snapshot().await.unwrap().day, 3);
+
+        let mut saw_sunday_civil = false;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !saw_sunday_civil {
+                let raw = event_rx.recv().await.expect("观察流不应关闭");
+                let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                let lease: u64 = value["observer_lease"].as_str().unwrap().parse().unwrap();
+                let ordinal: u64 = value["publication_ordinal"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                handles
+                    .acknowledge_observer(1, lease, ordinal)
+                    .await
+                    .unwrap();
+                let update: EngineUpdate =
+                    serde_json::from_value(value["update"].clone()).unwrap();
+                guard.ingest(&update).unwrap();
+                match update {
+                    EngineUpdate::TickBatch(batch) => {
+                        saw_ticks.extend(batch.frames.iter().map(|f| f.tick));
+                    }
+                    EngineUpdate::CivilUpdate(civil) => {
+                        if civil.civil_date == "2030-01-06" {
+                            saw_sunday_civil = true;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("未在超时内收到完整的后续交易日与休市日更新流");
+        assert_eq!(saw_ticks, (1..=60).collect::<Vec<_>>());
 
         manager
             .remove(&session_id)

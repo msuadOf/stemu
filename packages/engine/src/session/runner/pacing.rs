@@ -148,7 +148,7 @@ impl Pacing {
             self.sample_started = now;
             self.sample_start_tick = tick;
         }
-        self.stats.clone()
+        self.stats
     }
 
     pub const fn requested_speed(&self) -> RequestedSpeed {
