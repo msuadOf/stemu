@@ -448,6 +448,30 @@ impl ProtocolSession {
         Ok((*self.state.market_monitor).clone())
     }
 
+    /// 在干净开盘前边界动态挂牌新股（IPO），同步刷新协议层缓存与已存档快照。
+    pub fn list_stock(
+        &mut self,
+        spec: crate::StockSpec,
+        initial_holders: &[(crate::AccountId, u64)],
+    ) -> Result<crate::StockId, SessionError> {
+        let stock_id = self.state.game.list_stock(spec, initial_holders)?;
+        self.state.committed_runtime = None;
+        *self.state.published_runtime.borrow_mut() = None;
+        if self.state.day_end_save.is_some() {
+            let refreshed = self.state.game.save()?;
+            self.state.day_end_save = Some(Arc::new(refreshed));
+        }
+        let baseline = self
+            .state
+            .game
+            .compute_market_monitor(None, crate::session::MarketMonitorPhase::InitialBaseline)?;
+        self.state.market_monitor = Arc::new(crate::session::MarketMonitorSnapshot {
+            initial_total_cash: self.state.initial_total_cash,
+            ..baseline
+        });
+        Ok(stock_id)
+    }
+
     /// 显式同步后返回当前 Snapshot；不构造市场 TickFrame。
     pub fn flush_now(&mut self) -> Result<crate::Snapshot, StepFatal> {
         self.state.game.flush_now()?;

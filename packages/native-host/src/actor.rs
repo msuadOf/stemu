@@ -311,6 +311,14 @@ pub enum SessionCommand {
         generation: u64,
         reply: oneshot::Sender<Result<CivilUpdate, SessionError>>,
     },
+    /// 动态挂牌一只新股（IPO）：若当前处于盘中则先完成当日并推进至次日开盘前空盘边界，
+    /// 原子更新会话与观察流 `timeline_id` 后返回最新 `RestoreResult` 围栏基线。
+    ListStock {
+        generation: u64,
+        spec: engine::session::StockSpec,
+        initial_holders: Vec<(engine::AccountId, u64)>,
+        reply: oneshot::Sender<Result<RestoreResult, BaselineError>>,
+    },
     /// 生成可持久化存档。actor 独占会话，因此读取与 step 严格串行。
     Save {
         generation: u64,
@@ -807,6 +815,27 @@ impl SessionHandles {
         rx.await
             .map_err(|_| SendCommandError::ActorGone)?
             .map_err(|error| SendCommandError::Rejected(error.to_string()))
+    }
+
+    /// 动态挂牌新股（IPO）并拉取带新 `stock_catalog` 与围栏游标的 `RestoreResult` 基线。
+    pub async fn list_stock(
+        &self,
+        generation: u64,
+        spec: engine::session::StockSpec,
+        initial_holders: Vec<(engine::AccountId, u64)>,
+    ) -> Result<RestoreResult, BaselineRequestError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::ListStock {
+                generation,
+                spec,
+                initial_holders,
+                reply: tx,
+            })
+            .map_err(|_| BaselineRequestError::Command(SendCommandError::ActorGone))?;
+        rx.await
+            .map_err(|_| BaselineRequestError::Command(SendCommandError::ActorGone))?
+            .map_err(BaselineRequestError::Baseline)
     }
 
     /// Captures only the latest completed day when no key is supplied, or the exact
@@ -1848,6 +1877,15 @@ impl<S: HostEventSink> SessionActor<S> {
                 };
                 let _ = reply.send(result);
             }
+            SessionCommand::ListStock {
+                generation,
+                spec,
+                initial_holders,
+                reply,
+            } => {
+                let result = self.handle_list_stock(generation, spec, &initial_holders);
+                let _ = reply.send(result);
+            }
             SessionCommand::Save {
                 generation,
                 candidate,
@@ -2050,6 +2088,45 @@ impl<S: HostEventSink> SessionActor<S> {
                     timeline_id: self.timeline_id.to_string(),
                 }
             })
+    }
+
+    fn handle_list_stock(
+        &mut self,
+        generation: u64,
+        spec: engine::session::StockSpec,
+        initial_holders: &[(engine::AccountId, u64)],
+    ) -> Result<RestoreResult, BaselineError> {
+        if generation != self.generation {
+            return Err(BaselineError::Session(SessionError::InvalidSave(
+                engine::error::ValidationFault::bare(1290),
+            )));
+        }
+        // 若当前处于盘中、已收盘待日结或休市日，先推进至下一个交易日开盘前空盘边界（上限 32 日防死循环）。
+        let mut advances = 0u32;
+        while !self.game.game().is_at_pre_open_boundary() {
+            if advances >= 32 {
+                return Err(BaselineError::Session(SessionError::InvalidSetup(
+                    engine::error::ValidationFault::new(1036, vec![7]),
+                )));
+            }
+            advances += 1;
+            let pause = self.pause_preferences;
+            let outcome = authority::complete_and_advance_civil_day(self, pause);
+            if let Some(failure) = outcome.failure {
+                self.stop_after_host_failure(failure);
+            }
+            outcome.result?;
+        }
+        self.game.list_stock(spec, initial_holders)?;
+        self.game.prepare_public_baseline();
+        let next_timeline = uuid::Uuid::new_v4().to_string();
+        self.timeline_id = Arc::from(next_timeline.as_str());
+        self.delivery.replace(
+            self.session_id.to_string(),
+            next_timeline,
+            self.generation,
+        );
+        self.baseline_candidate("list_stock", "desktop.actor.list_stock")
     }
 
     fn baseline_candidate(
@@ -2863,6 +2940,105 @@ mod tests {
         assert!(!paused_status.running);
         assert!(!paused_status.speed_metrics.running);
         assert_eq!(paused_status.pause_preferences, pause_close);
+
+        manager
+            .remove(&session_id)
+            .await
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn list_stock_advances_midday_lists_new_stock_and_rotates_baseline() {
+        let sink = crate::MemoryEventSink::new();
+        let manager = SessionManager::default();
+        let mut setup = diagnostic_setup();
+        setup.start_date = engine::CivilDate::from_iso("2030-01-02").unwrap();
+        setup.ticks_per_day = 24;
+        setup.auction_ticks = 6;
+        setup.closing_auction_ticks = 2;
+        let setup_max_code = setup
+            .stocks
+            .iter()
+            .map(|s| s.code.0.clone())
+            .max()
+            .unwrap();
+        assert!(setup_max_code.as_str() < "605901");
+
+        let session_id = manager
+            .new_session(setup, 9, sink.clone())
+            .await
+            .unwrap();
+        let handles = manager.lookup(&session_id).await.unwrap();
+        let initial_baseline = handles.query_baseline(1).await.unwrap();
+        let initial_timeline = initial_baseline.timeline_id.clone();
+
+        // 推进至盘中，再发起 IPO 挂牌（应自动完结当日并切到次日开盘前空盘边界）
+        handles.set_speed(f64::INFINITY).await.unwrap();
+        handles.set_running(true).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if handles.runtime_snapshot().await.unwrap().tick >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("未推进至盘中 tick >= 2");
+        handles.set_running(false).await.unwrap();
+
+        let spec = engine::session::StockSpec {
+            code: engine::StockCode("605901".to_owned()),
+            exchange: engine::session::StockExchange::Shanghai,
+            initial_price: engine::Money::from_cents(1500),
+            category: engine::session::SecurityCategory::MainBoard,
+            limit_pct: 0.10,
+            tick: engine::Money::from_cents(1),
+            total_shares: 100_000_000,
+            float_shares: 30_000_000,
+        };
+        let listed = handles
+            .list_stock(1, spec, vec![(engine::AccountId(0), 70_000_000)])
+            .await
+            .expect("盘中通过 native-host 发起 IPO 动态挂牌必须成功");
+
+        assert_ne!(listed.timeline_id, initial_timeline, "IPO 挂牌后应轮换 timeline_id");
+        assert!(
+            listed
+                .stock_catalog
+                .iter()
+                .any(|entry| entry.code == "605901"),
+            "返回基线的 stock_catalog 必须包含新上市股票 605901"
+        );
+        let new_id = listed
+            .stock_catalog
+            .iter()
+            .find(|entry| entry.code == "605901")
+            .expect("stock_catalog 必须分配有效 StockId")
+            .id;
+        assert_eq!(listed.snapshot.daily_candles[&new_id].len(), 0);
+        assert!(listed.snapshot.markets.contains_key(&new_id));
+        assert_eq!(
+            listed.snapshot.accounts[&engine::AccountId(0)].positions[&new_id].qty,
+            70_000_000
+        );
+
+        // 继续步进应能按新股票表正常重建 RuntimeDriver 且推进至次日撮合
+        let post_ipo_tick = listed.snapshot.tick;
+        handles.set_running(true).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if handles.runtime_snapshot().await.unwrap().tick >= post_ipo_tick + 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("IPO 后次日推进卡住");
 
         manager
             .remove(&session_id)

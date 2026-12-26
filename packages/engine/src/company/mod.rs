@@ -192,6 +192,10 @@ impl Company {
         })
     }
 
+    pub(crate) fn reassign_id(&mut self, id: CompanyId) {
+        self.id = id;
+    }
+
     /// 登记经营合同：数据验证 + 对手方已登记 + 借款授信占用检查
     /// （无授信/超授信 ⇒ 类型化拒绝；恰好用满授信合法）。
     pub fn register_contract(&mut self, contract: OperatingContract) -> Result<(), CompanyError> {
@@ -294,6 +298,47 @@ impl CompanyRegistry {
             companies.insert(id, company);
         }
         Ok(Self { catalog, companies })
+    }
+
+    /// 追加一家代码严格大于既有全部公司的新上市发行人（保持既有 `CompanyId` 不漂移）。
+    pub(crate) fn append_company(
+        &self,
+        mut company: Company,
+    ) -> Result<(CompanyId, Self), CompanyError> {
+        if self
+            .catalog
+            .iter()
+            .any(|(_, meta)| company.spec.code <= meta.code)
+        {
+            return Err(CompanyError::SpecInvalid {
+                detail: format!(
+                    "appended company code {} must be greater than all existing company codes",
+                    company.spec.code
+                ),
+            });
+        }
+        let mut metas: Vec<crate::company::spec::CompanyMeta> = self
+            .catalog
+            .iter()
+            .map(|(_, meta)| meta.clone())
+            .collect();
+        metas.push(crate::company::spec::CompanyMeta {
+            code: company.spec.code.clone(),
+            name: company.spec.name.clone(),
+        });
+        let catalog =
+            CompanyCatalog::from_metas(metas).map_err(|err| CompanyError::SpecInvalid {
+                detail: err.to_string(),
+            })?;
+        let new_id = catalog
+            .id(&company.spec.code)
+            .ok_or_else(|| CompanyError::SpecInvalid {
+                detail: format!("appended company missing from catalog: {}", company.spec.code),
+            })?;
+        company.reassign_id(new_id);
+        let mut companies = self.companies.clone();
+        companies.insert(new_id, company);
+        Ok((new_id, Self { catalog, companies }))
     }
 
     /// 公司目录（数值 id ↔ 字符串代码/公司名 翻译层）。
