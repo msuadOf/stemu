@@ -3106,15 +3106,26 @@ impl GameSession {
                 .map(|s| (s.code.clone(), s.initial_price))
                 .collect();
             let etf_float_u64 = u64::from(etf_spec.float_shares);
-            let basket_unit_shares = if etf_float_u64 >= crate::etf::DEFAULT_BASKET_UNIT_SHARES
-                && etf_float_u64 % crate::etf::DEFAULT_BASKET_UNIT_SHARES == 0
-            {
-                crate::etf::DEFAULT_BASKET_UNIT_SHARES
-            } else if etf_float_u64 >= 10_000 && etf_float_u64 % 10_000 == 0 {
-                10_000
-            } else {
-                100
-            };
+            let constituent_floats: std::collections::BTreeMap<StockCode, u64> = sess
+                .state
+                .setup
+                .stocks
+                .iter()
+                .map(|s| (s.code.clone(), u64::from(s.float_shares)))
+                .collect();
+            let basket_unit_shares = crate::etf::derive_min_basket_unit_shares(
+                &etf_cfg.constituents,
+                &initial_prices,
+                &constituent_floats,
+                etf_initial_price,
+                etf_float_u64,
+            )
+            .map_err(|err| match err {
+                crate::etf::CustodyError::InsufficientShares => {
+                    SessionError::InvalidSave(ValidationFault::bare(3024))
+                }
+                _ => SessionError::InvalidSave(ValidationFault::bare(3023)),
+            })?;
             let initial_baskets = etf_float_u64 / basket_unit_shares;
             let pcf = crate::etf::derive_pcf_from_weights(
                 &etf_cfg.constituents,

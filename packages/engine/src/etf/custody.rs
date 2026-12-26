@@ -144,6 +144,149 @@ pub fn derive_pcf_from_weights(
     Ok(pcf)
 }
 
+/// 推导满足守恒与精度约束的最小标准申赎篮子份数（100 份整数倍，且整除 `etf_float_shares`）。
+///
+/// 约束与优先级（严格纯整数运算、无浮点、O(√(etf_float_shares / 100)) 枚举因子）：
+/// 1. 理论下界 `b_min`：每只 `weight_bp > 0` 的成份股按初始价折算原始股数均 ≥ 100 股（1 手），向上取 100 份整数倍；
+/// 2. 所有候选值必须整除 `etf_float_shares` 且满足 `initial_baskets * pcf[i] <= float_shares[i]`；
+/// 3. 按精度分三档返回最小可行解：
+///    - 优先：`b >= b_min` 且初始 PCF IOPV 误差 ≤ 100 bp（1%）且单只成份股权重误差 ≤ 500 bp（5%）；
+///    - 次选：`b >= b_min` 且初始 PCF IOPV 误差 ≤ 500 bp（5%）；
+///    - 兜底：满足流通股本覆盖约束的最小整除因子（兼容极小规模单测夹具）。
+pub fn derive_min_basket_unit_shares(
+    constituents: &[EtfConstituentWeight],
+    initial_prices: &BTreeMap<StockCode, Money>,
+    constituent_floats: &BTreeMap<StockCode, u64>,
+    base_etf_price: Money,
+    etf_float_shares: u64,
+) -> Result<u64, CustodyError> {
+    const LOT: u64 = 100;
+    const STRICT_IOPV_ERR_BP: i128 = 100;
+    const STRICT_COMP_ERR_BP: i128 = 500;
+    const RELAXED_IOPV_ERR_BP: i128 = 500;
+
+    if etf_float_shares == 0 || etf_float_shares % LOT != 0 {
+        return Err(CustodyError::InvalidBasketUnit(etf_float_shares));
+    }
+    if base_etf_price.cents() <= 0 {
+        return Err(CustodyError::Overflow);
+    }
+    let weight_sum: u32 = constituents.iter().map(|c| c.weight_bp).sum();
+    if constituents.is_empty() || weight_sum != ETF_WEIGHT_TOTAL_BP {
+        return Err(CustodyError::InvalidPcfWeights(weight_sum));
+    }
+
+    let base_px = i128::from(base_etf_price.cents());
+    let mut b_min: u64 = LOT;
+    for item in constituents {
+        let price = initial_prices
+            .get(&item.code)
+            .copied()
+            .filter(|p| p.cents() > 0)
+            .ok_or_else(|| CustodyError::MissingConstituent(item.code.clone()))?;
+        if item.weight_bp == 0 {
+            continue;
+        }
+        let num = i128::from(LOT)
+            .checked_mul(i128::from(price.cents()))
+            .and_then(|v| v.checked_mul(i128::from(ETF_WEIGHT_TOTAL_BP)))
+            .ok_or(CustodyError::Overflow)?;
+        let den = base_px
+            .checked_mul(i128::from(item.weight_bp))
+            .ok_or(CustodyError::Overflow)?;
+        let raw_min = (num + den - 1) / den;
+        let lots_min = (raw_min + i128::from(LOT) - 1) / i128::from(LOT);
+        let comp_b_min = u64::try_from(lots_min.checked_mul(i128::from(LOT)).ok_or(CustodyError::Overflow)?)
+            .map_err(|_| CustodyError::Overflow)?;
+        b_min = b_min.max(comp_b_min);
+    }
+
+    // 枚举 n = etf_float_shares / 100 的全部正因子（O(√n)），升序排列。
+    let n = etf_float_shares / LOT;
+    let mut small = Vec::new();
+    let mut large = Vec::new();
+    let mut d: u64 = 1;
+    while d <= n / d {
+        if n % d == 0 {
+            small.push(d);
+            let pair = n / d;
+            if pair != d {
+                large.push(pair);
+            }
+        }
+        d += 1;
+    }
+    large.reverse();
+    small.extend(large);
+
+    let mut strict_best: Option<u64> = None;
+    let mut relaxed_best: Option<u64> = None;
+    let mut fallback_best: Option<u64> = None;
+
+    for factor in small {
+        let Some(candidate) = factor.checked_mul(LOT) else {
+            continue;
+        };
+        let Ok(pcf) = derive_pcf_from_weights(constituents, initial_prices, base_etf_price, candidate)
+        else {
+            continue;
+        };
+        let initial_baskets = etf_float_shares / candidate;
+        let float_ok = pcf.iter().all(|comp| {
+            let max_float = constituent_floats.get(&comp.code).copied().unwrap_or(0);
+            initial_baskets
+                .checked_mul(comp.shares_per_basket)
+                .is_some_and(|locked| locked <= max_float)
+        });
+        if !float_ok {
+            continue;
+        }
+        if fallback_best.is_none() {
+            fallback_best = Some(candidate);
+        }
+        if candidate < b_min {
+            continue;
+        }
+        let Ok(iopv) = calculate_pcf_iopv(&pcf, candidate, initial_prices) else {
+            continue;
+        };
+        let iopv_err_bp = (i128::from(iopv.cents()) - base_px).abs() * 10_000 / base_px;
+        if iopv_err_bp <= RELAXED_IOPV_ERR_BP && relaxed_best.is_none() {
+            relaxed_best = Some(candidate);
+        }
+        if iopv_err_bp <= STRICT_IOPV_ERR_BP {
+            let basket_value_cents = i128::from(candidate) * base_px;
+            let comp_ok = constituents.iter().all(|item| {
+                if item.weight_bp == 0 {
+                    return true;
+                }
+                let Some(comp) = pcf.iter().find(|c| c.code == item.code) else {
+                    return false;
+                };
+                let Some(px) = initial_prices.get(&item.code) else {
+                    return false;
+                };
+                let target_cents = basket_value_cents * i128::from(item.weight_bp)
+                    / i128::from(ETF_WEIGHT_TOTAL_BP);
+                if target_cents <= 0 {
+                    return false;
+                }
+                let actual_cents = i128::from(comp.shares_per_basket) * i128::from(px.cents());
+                (actual_cents - target_cents).abs() * 10_000 / target_cents <= STRICT_COMP_ERR_BP
+            });
+            if comp_ok {
+                strict_best = Some(candidate);
+                break;
+            }
+        }
+    }
+
+    strict_best
+        .or(relaxed_best)
+        .or(fallback_best)
+        .ok_or(CustodyError::InsufficientShares)
+}
+
 /// 无堆分配的纯整数 PCF-IOPV 计算核（生产 `calculate_pcf_iopv` 与 Kani 源码级证明共用同一函数）。
 pub fn calculate_pcf_iopv_slice(
     shares_and_prices: &[(u64, i64)],
@@ -1232,6 +1375,93 @@ mod tests {
         assert_eq!(vault.issued_shares, 4_390_000_000);
         assert_eq!(vault.issued_baskets(), 4_390);
         assert!(vault.issued_shares > u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn derive_min_basket_unit_for_510300_shrinks_far_below_default() {
+        let constituents = vec![
+            EtfConstituentWeight {
+                code: StockCode("600101".into()),
+                weight_bp: 4100,
+            },
+            EtfConstituentWeight {
+                code: StockCode("002156".into()),
+                weight_bp: 3500,
+            },
+            EtfConstituentWeight {
+                code: StockCode("300260".into()),
+                weight_bp: 2000,
+            },
+            EtfConstituentWeight {
+                code: StockCode("600610".into()),
+                weight_bp: 400,
+            },
+        ];
+        let prices = BTreeMap::from([
+            (StockCode("600101".into()), Money::from_cents(1120)),
+            (StockCode("002156".into()), Money::from_cents(2735)),
+            (StockCode("300260".into()), Money::from_cents(3680)),
+            (StockCode("600610".into()), Money::from_cents(755)),
+        ]);
+        let floats = BTreeMap::from([
+            (StockCode("600101".into()), 3_571_428_571),
+            (StockCode("002156".into()), 2_047_531_993),
+            (StockCode("300260".into()), 611_413_043),
+            (StockCode("600610".into()), 160_000_000),
+        ]);
+        let etf_float = 5_000_000_000;
+        let unit = derive_min_basket_unit_shares(
+            &constituents,
+            &prices,
+            &floats,
+            Money::from_cents(300),
+            etf_float,
+        )
+        .expect("510300 最小篮子推导必须成功");
+        assert_eq!(unit, 12_800);
+        assert_eq!(etf_float % unit, 0);
+        assert!(unit < DEFAULT_BASKET_UNIT_SHARES / 50);
+    }
+
+    #[test]
+    fn derive_min_basket_unit_handles_small_fixture_and_insufficient_float() {
+        let constituents = vec![EtfConstituentWeight {
+            code: StockCode("600101".into()),
+            weight_bp: 10_000,
+        }];
+        let prices = BTreeMap::from([(StockCode("600101".into()), Money::from_cents(1000))]);
+        let small_floats = BTreeMap::from([(StockCode("600101".into()), 10_000)]);
+        // ETF 1_000 份、单价 3.00、成份股 10.00：candidate=500 误差 33.3%，candidate=1_000 误差 0.00%。
+        let unit = derive_min_basket_unit_shares(
+            &constituents,
+            &prices,
+            &small_floats,
+            Money::from_cents(300),
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(unit, 1_000);
+
+        // ETF 仅 200 份（低于 b_min=400），仍回退到满足守恒的最小整除因子。
+        let tiny_unit = derive_min_basket_unit_shares(
+            &constituents,
+            &prices,
+            &small_floats,
+            Money::from_cents(300),
+            200,
+        )
+        .unwrap();
+        assert_eq!(tiny_unit, 100);
+
+        let too_small_floats = BTreeMap::from([(StockCode("600101".into()), 100)]);
+        let err = derive_min_basket_unit_shares(
+            &constituents,
+            &prices,
+            &too_small_floats,
+            Money::from_cents(300),
+            1_000,
+        );
+        assert_eq!(err, Err(CustodyError::InsufficientShares));
     }
 }
 

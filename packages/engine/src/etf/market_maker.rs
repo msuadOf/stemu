@@ -63,7 +63,7 @@ pub struct HedgeIntent {
 pub const ARB_TRIGGER_BP: i32 = 1;
 
 /// 按现行大 A 连续竞价 2% 有效申报价格范围（价格笼子，兼顾 0.10 元最小跳档）计算买单最高合法价。
-fn a_share_buy_cage_ceil(ref_cents: i64, low: i64, high: i64) -> i64 {
+pub(crate) fn a_share_buy_cage_ceil(ref_cents: i64, low: i64, high: i64) -> i64 {
     let base = ref_cents.max(1);
     let pct_ceil = (i128::from(base) * 102) / 100;
     let abs_ceil = i128::from(base) + 10;
@@ -88,8 +88,8 @@ fn a_share_sell_cage_floor(ref_cents: i64, low: i64, high: i64) -> i64 {
 /// - 盘口买一高于 IOPV（溢价）：在 IOPV + 1 分（不超涨停、遵守卖出价格笼子）挂卖单，
 ///   数量 = min(溢价买单深度 `arb_bid_depth`, 可卖 ETF `sellable_inventory`)；
 /// - 盘口卖一低于 IOPV（折价）：在 IOPV - 1 分（不低于跌停、遵守买入价格笼子）挂买单，
-///   数量 = min(折价卖单深度 `arb_ask_depth`, 现金可承受份数)，且**只买整篮**（`basket_unit_shares`），
-///   凑不满一整篮则不挂；买到的 ETF 随即赎回，不留库存。
+///   数量 = min(折价卖单深度 `arb_ask_depth`, 现金可承受份数)，允许按整手（`lot_size`）承接零碎折价买盘；
+///   零头暂存通道账户（与 `substituted_constituents` 等额对冲），攒满 1 个最小篮子后即刻实物赎回。
 /// - 其余情况不报价。
 #[allow(clippy::too_many_arguments)]
 pub fn compute_market_maker_quotes_with_book(
@@ -153,12 +153,8 @@ pub fn compute_market_maker_quotes_with_book(
             0
         };
         let qty = if basket_unit_shares > 0 {
-            // 只买整篮：买到的 ETF 立即赎回，凑不满一整篮不挂。
-            backed_whole_baskets(
-                arb_ask_depth.min(max_affordable),
-                basket_unit_shares,
-                u64::MAX,
-            ) * basket_unit_shares
+            // 允许零碎折价买盘（按整手向下取整）：凑满 1 个最小篮子后由控制器实物赎回，未满部分净零敞口暂存。
+            (arb_ask_depth.min(max_affordable) / lot) * lot
         } else {
             0
         };
@@ -691,8 +687,8 @@ mod tests {
     }
 
     #[test]
-    fn discount_bid_buys_only_whole_baskets() {
-        // 折价卖单深度 1_800_000：只买 1 整篮（1_000_000），零头 800_000 不挂
+    fn discount_bid_allows_odd_lot_orders_rounded_to_lot() {
+        // 折价卖单深度 1_800_050：按整手（100）向下取整承接 1_800_000，不因非整篮拒挂
         let plan = quote(
             400,
             0,
@@ -702,13 +698,13 @@ mod tests {
             None,
             Some(360),
             0,
-            1_800_000,
+            1_800_050,
             1_000_000,
         );
-        assert_eq!(plan.bid.unwrap().1, 1_000_000);
+        assert_eq!(plan.bid.unwrap().1, 1_800_000);
         assert_eq!(plan.ask, None);
-        // 深度不足 1 整篮：不挂
-        let short = quote(
+        // 深度不足 1 整篮但 ≥ 1 手：仍挂出零碎折价买单
+        let odd_lot = quote(
             400,
             0,
             10_000_000_000,
@@ -717,11 +713,25 @@ mod tests {
             None,
             Some(360),
             0,
-            900_000,
+            784_300,
             1_000_000,
         );
-        assert_eq!(short.bid, None);
-        // 现金只够 1.5 篮：按现金向下取整到整篮
+        assert_eq!(odd_lot.bid.unwrap().1, 784_300);
+        // 深度不足 1 手：不挂
+        let dust = quote(
+            400,
+            0,
+            10_000_000_000,
+            360,
+            440,
+            None,
+            Some(360),
+            0,
+            99,
+            1_000_000,
+        );
+        assert_eq!(dust.bid, None);
+        // 现金限制（6_000_000 元，单价 3.70 元 + 手续费余量）：按现金可承受整手数向下取整
         let cash_limited = quote(
             400,
             0,
@@ -734,7 +744,9 @@ mod tests {
             5_000_000,
             1_000_000,
         );
-        assert_eq!(cash_limited.bid.unwrap().1, 1_000_000);
+        let qty = cash_limited.bid.unwrap().1;
+        assert_eq!(qty % 100, 0);
+        assert!(qty > 1_000_000 && qty < 1_700_000);
     }
 
     #[test]

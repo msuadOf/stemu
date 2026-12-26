@@ -14,8 +14,8 @@ use crate::account::StockCode;
 use crate::money::Money;
 
 pub use custody::{
-    calculate_pcf_iopv, derive_pcf_from_weights, CustodyError, EtfCustodyVault, PcfComponent,
-    DEFAULT_BASKET_UNIT_SHARES,
+    calculate_pcf_iopv, derive_min_basket_unit_shares, derive_pcf_from_weights, CustodyError,
+    EtfCustodyVault, PcfComponent, DEFAULT_BASKET_UNIT_SHARES,
 };
 pub use iopv::{calculate_iopv, calculate_premium_bp, IopvConstituentInput, IopvError};
 pub use market_maker::{
