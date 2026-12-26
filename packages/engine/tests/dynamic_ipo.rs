@@ -208,3 +208,45 @@ fn list_stock_after_day1_trades_conserves_shares_and_roundtrips_save() {
             && restored_player_acc.position(&ipo_id).map_or(0, |p| p.qty()) >= 70_000_000
     );
 }
+
+/// 回归：动态 IPO 新股（如 605901）跨过 2030-08-15~08-31 半年报披露窗口（含 2030-08-21）时，
+/// 机构 NPC 重估必须具备本公司前史年报锚点，不得触发 CIVIL_DAY_SETTLEMENT_FAILED / fault[1203]。
+#[test]
+fn dynamic_ipo_survives_half_year_report_disclosure_without_fault_1203() {
+    let mut setup = base_setup();
+    setup.start_date = CivilDate::from_ymd(2030, 8, 14).unwrap();
+    setup.ticks_per_day = 24;
+    setup.auction_ticks = 6;
+    setup.closing_auction_ticks = 2;
+
+    let mut session = GameSession::new(setup, 42).expect("初始化会话必须成功");
+    let ipo_id = session
+        .list_stock(ipo_spec("605901"), &[(AccountId(0), 70_000_000)])
+        .expect("动态挂牌 605901 必须成功");
+
+    // 确认挂牌后公开库已合并本公司前史年报（避免季报/半年报重估报 NoOwnAnnualMaterial / fault[1203]）。
+    let pre_save = session.save().expect("挂牌后立即存档成功");
+    let pre_lib = pre_save.public_library.save();
+    let has_ipo_annual = pre_lib.reports.iter().any(|r| {
+        r.reports.kind == engine::accounting::reports::ReportKind::Annual
+            && r.company.0 == 2
+    });
+    assert!(has_ipo_annual, "动态 IPO 挂牌后公开库必须包含本公司前史年报");
+
+    // 连续推进覆盖整个 2030-08-15 ~ 2030-08-31 半年报窗口（含 2030-08-21）
+    while session.civil_date() <= CivilDate::from_ymd(2030, 9, 1).unwrap() {
+        let start_day = session.day();
+        if session.is_at_pre_open_boundary() {
+            while session.day() == start_day {
+                session.step().expect("推进交易日不得失败");
+            }
+        }
+        session
+            .end_civil_day()
+            .unwrap_or_else(|err| panic!("日期 {:?} 日结失败：{err}", session.civil_date()));
+    }
+
+    let saved = session.save().expect("跨过半年报窗口后存档必须成功");
+    let restored = GameSession::restore(&saved).expect("跨过半年报窗口后读档必须成功");
+    assert_eq!(restored.stock_id("605901"), Some(ipo_id));
+}

@@ -78,16 +78,28 @@ impl CompanyOperations {
         assemble_companies(&ctx)
     }
 
-    /// 仅装配一只动态 IPO 新上市发行人并追加至现有公司注册表与经营账套（不改动任何既有公司）。
+    /// 仅装配一只动态 IPO 新上市发行人并追加至现有公司注册表、经营账套、结账簿与公开前史库
+    /// （不改动任何既有公司），确保后续半年报/季报重估具备本公司的历史年报锚点。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn append_dynamic_listed_company(
         registry: &CompanyRegistry,
         operations: &CompanyOperations,
+        closing: &crate::accounting::closing::ClosingEngine,
+        library: &crate::information::PublicLibrary,
         stock: IssuerFacts<'_>,
         start_date: CivilDate,
         report_frequency: crate::information::ReportFrequency,
         seed: u64,
         event_multiplier_bp: u16,
-    ) -> Result<(CompanyRegistry, CompanyOperations), CompanyAssemblyError> {
+    ) -> Result<
+        (
+            CompanyRegistry,
+            CompanyOperations,
+            crate::accounting::closing::ClosingEngine,
+            crate::information::PublicLibrary,
+        ),
+        CompanyAssemblyError,
+    > {
         let single = [stock];
         let assembled = assemble_companies(&CompanyAssemblyContext {
             issuers: &single,
@@ -137,7 +149,20 @@ impl CompanyOperations {
             next_ops.industry_rngs.entry(industry).or_insert(rng);
         }
         next_ops.clear_hash_cache();
-        Ok((next_registry, next_ops))
+
+        let next_closing = closing.merge_rekeyed_company(
+            &assembled.prehistory.closing,
+            crate::accounting::consolidation::MemberId(0),
+            crate::accounting::consolidation::MemberId(new_id.0),
+        );
+        let next_library = library
+            .merge_rekeyed_company(
+                &assembled.prehistory.library,
+                crate::company::CompanyId(0),
+                new_id,
+            )
+            .map_err(|_| CompanyAssemblyError(ValidationFault::new(1152, vec![u64::from(new_id.0)])))?;
+        Ok((next_registry, next_ops, next_closing, next_library))
     }
 }
 

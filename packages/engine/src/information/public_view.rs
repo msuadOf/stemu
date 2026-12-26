@@ -188,6 +188,51 @@ pub struct PublicLibrarySave {
 }
 
 impl PublicLibrary {
+    /// 将单公司预装配公开库中属于 `old_company` 的历史报告（含前史年报/季报）重编号为 `new_company`
+    /// 与新连续 `PublicationId`，经 `PublicLibrary::from_parts` 全量校验后合并返回。
+    pub(crate) fn merge_rekeyed_company(
+        &self,
+        other: &Self,
+        old_company: CompanyId,
+        new_company: CompanyId,
+    ) -> Result<Self, InformationError> {
+        let mut save = self.save();
+        let mut next_seq = save.next_seq;
+        let mut id_map: BTreeMap<PublicationId, PublicationId> = BTreeMap::new();
+        let new_member = crate::accounting::consolidation::MemberId(new_company.0);
+        let old_member = crate::accounting::consolidation::MemberId(old_company.0);
+
+        for report in other.reports.values() {
+            if report.company != old_company {
+                continue;
+            }
+            let new_id = PublicationId::new(next_seq);
+            next_seq = next_seq.checked_add(1).ok_or_else(|| {
+                InformationError::InconsistentLibrary {
+                    detail: format!("publication id space exhausted at {new_id:?}"),
+                }
+            })?;
+            let mut cloned = report.clone();
+            let old_pub = cloned.id;
+            cloned.id = new_id;
+            cloned.company = new_company;
+            if let crate::accounting::consolidation::ScopeId::Standalone(m) = &cloned.reports.scope
+            {
+                if *m == old_member {
+                    cloned.reports.scope =
+                        crate::accounting::consolidation::ScopeId::Standalone(new_member.clone());
+                }
+            }
+            cloned.supersedes = cloned
+                .supersedes
+                .map(|prior| id_map.get(&prior).copied().unwrap_or(prior));
+            id_map.insert(old_pub, new_id);
+            save.reports.push(cloned);
+        }
+        save.next_seq = next_seq;
+        Self::from_parts(save)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

@@ -3911,12 +3911,14 @@ impl GameSession {
         let next_calendar_source =
             Self::calendar_source_for(&next_setup, &next_catalog, &self.state.civil_clock)?;
 
-        let next_companies = match &self.state.companies {
+        let (next_companies, next_library) = match &self.state.companies {
             SessionCompanies::LegacyOperations(legacy) => {
-                let (next_registry, next_ops) =
+                let (next_registry, next_ops, next_closing, next_library) =
                     crate::company::operations::CompanyOperations::append_dynamic_listed_company(
                         &legacy.registry,
                         &legacy.operations,
+                        &legacy.closing,
+                        &self.state.library,
                         crate::company::assembly::IssuerFacts {
                             code: &spec.code,
                             total_shares: spec.total_shares,
@@ -3930,12 +3932,15 @@ impl GameSession {
                         10_000,
                     )
                     .map_err(|source| SessionError::InvalidSetup(source.0))?;
-                SessionCompanies::LegacyOperations(company_state::LegacyCompanyState {
-                    registry: std::sync::Arc::new(next_registry),
-                    operations: std::sync::Arc::new(next_ops),
-                    closing: legacy.closing.clone(),
-                    groups: legacy.groups.clone(),
-                })
+                (
+                    SessionCompanies::LegacyOperations(company_state::LegacyCompanyState {
+                        registry: std::sync::Arc::new(next_registry),
+                        operations: std::sync::Arc::new(next_ops),
+                        closing: std::sync::Arc::new(next_closing),
+                        groups: legacy.groups.clone(),
+                    }),
+                    std::sync::Arc::new(next_library),
+                )
             }
             SessionCompanies::CompanySystem(_) => {
                 return Err(SessionError::InvalidSetup(ValidationFault::new(1036, vec![6])));
@@ -3945,6 +3950,7 @@ impl GameSession {
         self.state.setup = next_setup;
         self.state.stocks = next_catalog;
         self.state.companies = next_companies;
+        self.state.library = next_library;
         self.market_calendar_source = next_calendar_source;
         self.market_calendar_day = None;
 
