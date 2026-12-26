@@ -912,6 +912,10 @@ pub struct SaveSlot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pending_day_timing: Option<DayTickTiming>,
+    /// 盘中动态 IPO 上市证券 → 上市前该市场已完成的交易日会话数（无 360 日模拟前史）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(type = "Record<string, number>")]
+    pub dynamic_listings: BTreeMap<StockId, u64>,
 }
 
 impl SaveSlot {
@@ -2390,6 +2394,8 @@ struct CommittableSessionState {
     etf_custody: Option<crate::etf::EtfCustodyVault>,
     /// 平准基金（国家队）三态滞回运行态（与 `setup.stabilization_fund` 同在场）。
     stabilization_state: Option<crate::etf::StabilizationState>,
+    /// 盘中动态 IPO 上市证券 → 上市前该市场已完成的交易日会话数（无 360 日模拟前史）。
+    dynamic_listings: BTreeMap<StockId, u64>,
 }
 
 /// commit_from 逐字段移交的字段身份（Luna 修复1 + Astra 修复2升级 + 增量五复检收窄）。
@@ -3058,6 +3064,7 @@ impl GameSession {
                 etf_market_maker: None,
                 etf_custody: None,
                 stabilization_state: None,
+                dynamic_listings: BTreeMap::new(),
             },
         };
         let mode = pipeline::phase::PhasePolicy::capture(&sess).matching_mode();
@@ -3722,6 +3729,301 @@ impl GameSession {
             experience.prune_watchlist(&held);
         }
         Ok(())
+    }
+
+    /// 当前是否处于可开始交易且尚未撮合的干净开盘前边界（非已收盘待日结、非休市日）。
+    pub fn is_at_pre_open_boundary(&self) -> bool {
+        if self.day_tick() != 0 {
+            return false;
+        }
+        let Ok(day) = self.prepare_market_calendar_day() else {
+            return false;
+        };
+        let model = day.day_model();
+        model.shared_trading_on_date()
+            && u64::from(self.state.day) == model.shared_sessions_before_date()
+    }
+
+    /// 在干净的开盘前边界（`is_at_pre_open_boundary()`、无活动日 K、无在途委托）动态挂牌一只新股（IPO）。
+    ///
+    /// 核心约束（不破坏既有 `StockId` 序与全市场守恒）：
+    /// - 新证券代码必须严格大于既有全部证券代码，确保既有 `StockId` 永不漂移；
+    /// - 暂不支持通过该入口动态挂牌 ETF（ETF 需托管专户与 PCF）；
+    /// - 暂不支持限售股锁仓字段与 IPO 首 5 日无涨跌幅（首日起按所属板块常规涨跌幅撮合）；
+    /// - 初始定向持仓（`initial_holders`）之和加上 `spec.float_shares` 不得超过 `spec.total_shares`；
+    /// - `spec.float_shares` 按本局 `float_allocation` 规则分配给现有 NPC（散户/机构/游资），确保上市首日有真实撮合流动性。
+    pub fn list_stock(
+        &mut self,
+        spec: StockSpec,
+        initial_holders: &[(AccountId, u64)],
+    ) -> Result<StockId, SessionError> {
+        self.require_healthy()?;
+        if self.has_current_external_runtime_authority() {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(1036, vec![1])));
+        }
+        if !self.is_at_pre_open_boundary() || !self.state.candle_book.active().is_empty() {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(1036, vec![2])));
+        }
+        if self
+            .state
+            .markets
+            .values()
+            .any(|m| !m.resting_orders().is_empty())
+        {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(1036, vec![3])));
+        }
+        if self.state.setup.stocks.len() >= (1usize << 21) - 1 {
+            return Err(SessionError::InvalidSetup(ValidationFault::bare(1035)));
+        }
+        // 新代码必须严格大于既有最大代码，确保 StockCatalog 按代码排序时既有 StockId 不发生位移。
+        if self
+            .state
+            .setup
+            .stocks
+            .iter()
+            .any(|existing| spec.code.0 <= existing.code.0)
+        {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(1016, vec![0])));
+        }
+        if spec.initial_price.cents() <= 0 {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(1036, vec![4])));
+        }
+        if spec.tick != Money::from_cents(1) {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(1017, vec![0])));
+        }
+        if spec.total_shares == 0 {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(1018, vec![0])));
+        }
+        if spec.float_shares > spec.total_shares {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(
+                1019,
+                vec![0, spec.float_shares, spec.total_shares],
+            )));
+        }
+        if spec.category.is_etf() {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(
+                1022,
+                vec![0, spec.category as u64],
+            )));
+        }
+        let inferred_exchange = StockExchange::from_a_share_code(&spec.code)
+            .map_err(|_| SessionError::InvalidSetup(ValidationFault::new(1020, vec![0])))?;
+        if spec.exchange != inferred_exchange {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(
+                1021,
+                vec![0, spec.exchange as u64, inferred_exchange as u64],
+            )));
+        }
+        let is_chinext_code = matches!(&spec.code.0[..3], "300" | "301");
+        if (spec.category == SecurityCategory::ChiNext) != is_chinext_code {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(
+                1022,
+                vec![0, spec.category as u64],
+            )));
+        }
+        if (spec.limit_pct - spec.category.limit_pct()).abs() > f64::EPSILON {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(
+                1023,
+                vec![0, spec.category as u64],
+            )));
+        }
+        // 新股所属交易所必须已被本局冻结日历覆盖。
+        let cal_exchange = session_calendar_exchange(spec.exchange);
+        let exchange_covered = self.state.setup.stocks.iter().any(|s| s.exchange == spec.exchange);
+        if !exchange_covered {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(
+                1021,
+                vec![0, spec.exchange as u64, u64::from(u8::MAX)],
+            )));
+        }
+        // 校验定向持仓账户均存在且总股本守恒。
+        let mut holder_total: u64 = 0;
+        for &(acc_id, qty) in initial_holders {
+            if !self.state.accounts.contains_key(&acc_id) {
+                return Err(SessionError::InvalidSetup(ValidationFault::new(
+                    1036,
+                    vec![5, u64::from(acc_id.0)],
+                )));
+            }
+            holder_total = holder_total.checked_add(qty).ok_or_else(|| {
+                SessionError::InvalidSetup(ValidationFault::new(1019, vec![0, qty, spec.total_shares]))
+            })?;
+        }
+        let allocated_total = holder_total.checked_add(spec.float_shares).ok_or_else(|| {
+            SessionError::InvalidSetup(ValidationFault::new(
+                1019,
+                vec![0, spec.float_shares, spec.total_shares],
+            ))
+        })?;
+        if allocated_total > spec.total_shares {
+            return Err(SessionError::InvalidSetup(ValidationFault::new(
+                1019,
+                vec![0, allocated_total, spec.total_shares],
+            )));
+        }
+
+        // 先停止旧 RuntimeDriver（确认与会话 progress 一致且无 poison），随后惰性按新股票数重建。
+        if let Some(cell) = self.runtime_driver.take() {
+            let (old, lock_poisoned) = match cell.into_inner() {
+                Ok(driver) => (driver, false),
+                Err(poison) => (poison.into_inner(), true),
+            };
+            let stopped = old.stop_prepared_without_drain();
+            if lock_poisoned || stopped.is_err() {
+                let description = match stopped {
+                    Ok(()) => "IPO 挂牌前旧 driver 锁 poison；已回收全部旧 worker".to_owned(),
+                    Err(error) => {
+                        format!("IPO 挂牌前旧 driver 退役失败，锁 poison={lock_poisoned}：{error}")
+                    }
+                };
+                return Err(self
+                    .poison_runtime_step(StepFatal::InvariantViolation {
+                        location: "GameSession::list_stock".to_owned(),
+                        description,
+                    })
+                    .into());
+            }
+        }
+        self.state.runtime_information_authority = false;
+        self.state.desk_book_mirror.clear();
+
+        // 计算该交易所自 start_date 至 current_date 之前已完成的交易日会话数。
+        let cal = self.state.civil_clock.calendar();
+        let current_date = self.state.civil_clock.current_date();
+        let mut listed_after: u64 = 0;
+        let mut probe = self.state.setup.start_date;
+        if !cal.is_trading_day(cal_exchange, probe)? {
+            probe = cal.next_trading_day(cal_exchange, probe)?;
+        }
+        while probe < current_date {
+            listed_after = listed_after
+                .checked_add(1)
+                .ok_or_else(|| SessionError::InvalidSetup(ValidationFault::bare(1036)))?;
+            probe = cal.next_trading_day(cal_exchange, probe)?;
+        }
+
+        let mut next_setup = self.state.setup.clone();
+        next_setup.stocks.push(spec.clone());
+        let next_catalog = next_setup.stock_catalog()?;
+        let new_id = next_catalog
+            .id(&spec.code.0)
+            .ok_or_else(|| SessionError::InvalidSetup(ValidationFault::bare(1002)))?;
+        let next_calendar_source =
+            Self::calendar_source_for(&next_setup, &next_catalog, &self.state.civil_clock)?;
+
+        let next_companies = match &self.state.companies {
+            SessionCompanies::LegacyOperations(legacy) => {
+                let (next_registry, next_ops) =
+                    crate::company::operations::CompanyOperations::append_dynamic_listed_company(
+                        &legacy.registry,
+                        &legacy.operations,
+                        crate::company::assembly::IssuerFacts {
+                            code: &spec.code,
+                            total_shares: spec.total_shares,
+                        },
+                        self.state.setup.start_date,
+                        self.state
+                            .setup
+                            .report_frequency
+                            .unwrap_or(crate::information::ReportFrequency::Quarterly),
+                        self.state.seed,
+                        10_000,
+                    )
+                    .map_err(|source| SessionError::InvalidSetup(source.0))?;
+                SessionCompanies::LegacyOperations(company_state::LegacyCompanyState {
+                    registry: std::sync::Arc::new(next_registry),
+                    operations: std::sync::Arc::new(next_ops),
+                    closing: legacy.closing.clone(),
+                    groups: legacy.groups.clone(),
+                })
+            }
+            SessionCompanies::CompanySystem(_) => {
+                return Err(SessionError::InvalidSetup(ValidationFault::new(1036, vec![6])));
+            }
+        };
+
+        self.state.setup = next_setup;
+        self.state.stocks = next_catalog;
+        self.state.companies = next_companies;
+        self.market_calendar_source = next_calendar_source;
+        self.market_calendar_day = None;
+
+        self.state.markets.insert(
+            new_id,
+            Market::new(new_id, spec.initial_price, spec.limit_pct, spec.tick)?,
+        );
+        self.state.price_history.insert(new_id, VecDeque::new());
+        self.state.market_minute_closes.insert(new_id, Vec::new());
+        self.state.market_minute_bars.insert(new_id, Vec::new());
+        self.state.candle_book.insert_empty_history(new_id);
+        self.state
+            .ingress_receipt_cursors
+            .next_stock_ordinal
+            .insert(new_id, 0);
+        self.state
+            .runtime_desk_serial_cursors
+            .resize(self.state.setup.stocks.len(), 0);
+        self.state.dynamic_listings.insert(new_id, listed_after);
+
+        // 发放创始人/定向持仓。
+        for &(acc_id, qty) in initial_holders {
+            if qty == 0 {
+                continue;
+            }
+            let acc = self
+                .state
+                .accounts
+                .get_mut(&acc_id)
+                .expect("已校验定向持仓账户存在");
+            acc.grant_position(new_id, qty, spec.initial_price)?;
+        }
+
+        // 将公众流通股按本局 float_allocation 分配给现有普通 NPC（排除玩家、做市商与平准基金）。
+        if spec.float_shares > 0 {
+            let npc_ids: Vec<AccountId> = self
+                .state
+                .accounts
+                .iter()
+                .filter(|(id, acc)| {
+                    id.0 != 0
+                        && matches!(
+                            acc.kind(),
+                            AccountKind::Retail | AccountKind::Inst | AccountKind::Hot
+                        )
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            if !npc_ids.is_empty() {
+                let allocation = self.state.setup.float_allocation.clone();
+                let alloc = self.split_float(spec.float_shares, &npc_ids, &allocation);
+                let moment = crate::experience::ExperienceMoment {
+                    civil_date: self.state.civil_clock.current_date(),
+                    market_minute: self.current_market_minute(),
+                    trading_day: u64::from(self.state.day),
+                };
+                for (id, qty) in alloc {
+                    if qty == 0 {
+                        continue;
+                    }
+                    let acc = self.state.accounts.get_mut(&id).expect("分配对象已入册");
+                    acc.grant_position(new_id, qty, spec.initial_price)?;
+                    if acc.kind() == AccountKind::Retail {
+                        if let Some(experience) = self.state.retail_experience.get_mut(&id) {
+                            experience.initialize_holding_dated(
+                                &new_id,
+                                Some(spec.initial_price),
+                                spec.initial_price,
+                                moment,
+                            )?;
+                        }
+                    }
+                }
+                self.reconcile_institutional_holdings()?;
+            }
+        }
+
+        self.mark_external_mutation();
+        Ok(new_id)
     }
 
     /// 分配流通盘给 NPC（按 setup.float_allocation）。float_shares==0 或无 NPC 则跳过。
@@ -5516,6 +5818,7 @@ impl GameSession {
             day_start_tick: Some(self.state.day_start_tick),
             day_index: Some(self.state.day),
             pending_day_timing: self.state.pending_day_timing,
+            dynamic_listings: self.state.dynamic_listings.clone(),
         }
     }
 
@@ -5588,6 +5891,7 @@ impl GameSession {
         sess.state.etf_market_maker = save.etf_market_maker.clone();
         sess.state.etf_custody = save.etf_custody.clone();
         sess.state.stabilization_state = save.stabilization_state.clone();
+        sess.state.dynamic_listings = save.dynamic_listings.clone();
         for member in save.market_memberships.members.values() {
             if !sess.state.accounts.contains_key(&member.account_id) {
                 sess.state.accounts.insert(
@@ -8686,6 +8990,7 @@ impl CommittableSessionState {
             etf_market_maker,
             etf_custody,
             stabilization_state,
+            dynamic_listings,
         } = self;
         let accounts =
             accounts
@@ -8770,6 +9075,7 @@ impl CommittableSessionState {
             etf_market_maker: etf_market_maker.clone(),
             etf_custody: etf_custody.clone(),
             stabilization_state: stabilization_state.clone(),
+            dynamic_listings: dynamic_listings.clone(),
         })
     }
 
@@ -8852,6 +9158,7 @@ impl CommittableSessionState {
             etf_market_maker,
             etf_custody,
             stabilization_state,
+            dynamic_listings,
         } = shadow;
         // 专用析构线程（E7 复活路径）：旧权威值的析构整体移交池外线程，
         // actor 只做字段交接。四个分页容器原先走 rayon 池内 par drop，
@@ -9005,6 +9312,7 @@ impl CommittableSessionState {
         self.etf_market_maker = etf_market_maker;
         self.etf_custody = etf_custody;
         self.stabilization_state = stabilization_state;
+        self.dynamic_listings = dynamic_listings;
     }
 }
 

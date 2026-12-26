@@ -77,6 +77,68 @@ impl CompanyOperations {
         crate::company::source_probe::record(crate::company::source_probe::Call::LegacyAssembly);
         assemble_companies(&ctx)
     }
+
+    /// 仅装配一只动态 IPO 新上市发行人并追加至现有公司注册表与经营账套（不改动任何既有公司）。
+    pub(crate) fn append_dynamic_listed_company(
+        registry: &CompanyRegistry,
+        operations: &CompanyOperations,
+        stock: IssuerFacts<'_>,
+        start_date: CivilDate,
+        report_frequency: crate::information::ReportFrequency,
+        seed: u64,
+        event_multiplier_bp: u16,
+    ) -> Result<(CompanyRegistry, CompanyOperations), CompanyAssemblyError> {
+        let single = [stock];
+        let assembled = assemble_companies(&CompanyAssemblyContext {
+            issuers: &single,
+            custom: None,
+            groups: &[],
+            start_date,
+            report_frequency,
+            seed,
+            event_multiplier_bp,
+        })?;
+        let company = assembled
+            .registry
+            .get(&crate::company::CompanyId(0))
+            .cloned()
+            .ok_or_else(|| CompanyAssemblyError(ValidationFault::new(1151, vec![0])))?;
+        let op_company = assembled
+            .prehistory
+            .ops
+            .companies
+            .get(&crate::company::CompanyId(0))
+            .cloned()
+            .ok_or_else(|| CompanyAssemblyError(ValidationFault::new(1152, vec![0])))?;
+        let (new_id, next_registry) = registry
+            .append_company(company)
+            .map_err(company_error("append registry"))?;
+
+        let mut metas: Vec<crate::company::spec::CompanyMeta> = operations
+            .catalog
+            .iter()
+            .map(|(_, meta)| meta.clone())
+            .collect();
+        metas.push(crate::company::spec::CompanyMeta {
+            code: op_company.spec.code.clone(),
+            name: op_company.spec.name.clone(),
+        });
+        let next_catalog =
+            crate::company::spec::CompanyCatalog::from_metas(metas).map_err(|_| {
+                CompanyAssemblyError(ValidationFault::new(1151, vec![0]))
+            })?;
+        if next_catalog.id(&op_company.spec.code) != Some(new_id) {
+            return Err(CompanyAssemblyError(ValidationFault::new(1151, vec![u64::from(new_id.0)])));
+        }
+        let mut next_ops = operations.clone();
+        next_ops.catalog = next_catalog;
+        next_ops.companies.insert(new_id, op_company);
+        for (industry, rng) in assembled.prehistory.ops.industry_rngs {
+            next_ops.industry_rngs.entry(industry).or_insert(rng);
+        }
+        next_ops.clear_hash_cache();
+        Ok((next_registry, next_ops))
+    }
 }
 
 /// 单只上市公司的装配产物：CompanyConfig 注册表配置与 OperatingCompanyConfig 经营配置。

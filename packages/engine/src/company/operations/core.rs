@@ -157,6 +157,9 @@ pub struct CompanyOperations {
 }
 
 impl CompanyOperations {
+    pub(crate) fn clear_hash_cache(&mut self) {
+        self.hash_projection_cache = CompanyOperationsHashCache::default();
+    }
     #[cfg(test)]
     pub(crate) fn correct_company_report_for_session(
         &mut self,

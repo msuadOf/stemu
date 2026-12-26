@@ -188,12 +188,16 @@ impl GameSession {
             day_start_tick: _,
             day_actual_start_tick: _,
             pending_day_timing: _,
+            dynamic_listings: _,
         } = state;
         let mut hash = StateHash(0xcbf29ce484222325);
         hash.field(&self.state.setup)?;
         hash.field(&self.state.etf_market_maker)?;
         hash.field(&self.state.etf_custody)?;
         hash.field(&self.state.stabilization_state)?;
+        if !self.state.dynamic_listings.is_empty() {
+            hash.field(&self.state.dynamic_listings)?;
+        }
         hash.field(&self.state.seed)?;
         hash.field(&self.state.rng.state)?;
         for (id, account) in &self.state.accounts {

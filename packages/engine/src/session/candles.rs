@@ -143,6 +143,11 @@ impl SessionCandleBook {
         self.active.insert(code, candle);
     }
 
+    /// 为动态 IPO 新挂牌证券建立空日 K 历史簿（不包含 360 日模拟前史）。
+    pub(super) fn insert_empty_history(&mut self, code: StockId) {
+        self.histories.entry(code).or_default();
+    }
+
     /// T4（ADR-0042 §6-T4 行情面）：安装股票 owner 收尾产出的活动日 K 终值
     /// （与 record_trade_or_mark 的 entry().or_insert() 语义一致：缺席即建立）。
     /// 历史 K 追加（runtime 驱动器回写面）。

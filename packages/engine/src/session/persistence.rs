@@ -497,8 +497,19 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
                 0
             };
         // 本所历史完整会话 + 当日一次进度；TradingCompleted 不能重复计入完整会话。
-        let completed_continuous_ticks = stock_day
+        // 动态 IPO 新股仅累计上市后的真实交易会话（无上市前历史）。
+        let listed_after = save.dynamic_listings.get(code).copied().unwrap_or(0);
+        let effective_sessions = stock_day
             .sessions_before_date()
+            .checked_sub(listed_after)
+            .ok_or_else(|| {
+                // fault2010：上市前会话数大于当前已完成会话数。
+                SessionError::InvalidSave(ValidationFault::new(
+                    2010,
+                    vec![u64::from(code.0), prices.len() as u64, 0],
+                ))
+            })?;
+        let completed_continuous_ticks = effective_sessions
             .checked_mul(continuous_ticks_per_day)
             .and_then(|ticks| ticks.checked_add(current_stock_ticks))
             .ok_or_else(|| {
@@ -994,17 +1005,32 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
                 vec![u64::from(code.0)],
             )));
         }
+        let listed_after = save.dynamic_listings.get(code).copied();
         let completed_stock_sessions = clock_projection
             .stock(*code)
             .map_err(saved_calendar_error)?
             .completed_session_count();
-        let expected_candles = usize::try_from(completed_stock_sessions)
-            .ok()
-            .and_then(|completed_days| completed_days.checked_add(360))
-            .ok_or_else(|| {
-                // fault2063：日 K 历史长度计算溢出。
+        let expected_candles = if let Some(listed_n) = listed_after {
+            let live_sessions = completed_stock_sessions
+                .checked_sub(listed_n)
+                .ok_or_else(|| {
+                    SessionError::InvalidSave(ValidationFault::new(
+                        2064,
+                        vec![u64::from(code.0), candles.len() as u64, 0],
+                    ))
+                })?;
+            usize::try_from(live_sessions).map_err(|_| {
                 SessionError::InvalidSave(ValidationFault::bare(2063))
-            })?;
+            })?
+        } else {
+            usize::try_from(completed_stock_sessions)
+                .ok()
+                .and_then(|completed_days| completed_days.checked_add(360))
+                .ok_or_else(|| {
+                    // fault2063：日 K 历史长度计算溢出。
+                    SessionError::InvalidSave(ValidationFault::bare(2063))
+                })?
+        };
         if candles.len() != expected_candles {
             // fault2064：日 K 长度与期望不符；ctx[0]=StockId，ctx[1]=实际长度，ctx[2]=期望长度。
             return Err(SessionError::InvalidSave(ValidationFault::new(
@@ -1028,10 +1054,14 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
             })
             .expect("daily candle market is validated against setup");
         let exchange = session_calendar_exchange(stock.exchange);
-        let mut expected_dates =
-            candles::preset_candle_dates(candle_calendar, save.setup.start_date, stock.exchange)?;
+        let mut expected_dates = if listed_after.is_some() {
+            Vec::with_capacity(expected_candles)
+        } else {
+            candles::preset_candle_dates(candle_calendar, save.setup.start_date, stock.exchange)?
+        };
         // 零已完成会话时只检查前史，不查询 ceiling 之外尚未发生的首个交易日。
         if completed_stock_sessions > 0 {
+            let skip_sessions = listed_after.unwrap_or(0);
             let mut live_date = save.setup.start_date;
             if !candle_calendar.is_trading_day(exchange, live_date)? {
                 live_date = candle_calendar.next_trading_day(exchange, live_date)?;
@@ -1040,12 +1070,14 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
                 if completed > 0 {
                     live_date = candle_calendar.next_trading_day(exchange, live_date)?;
                 }
-                expected_dates.push(live_date);
+                if completed >= skip_sessions {
+                    expected_dates.push(live_date);
+                }
             }
         }
         let mut previous_time = None;
         for (index, candle) in candles.iter().enumerate() {
-            validate_candle(code, candle, index >= 360)?;
+            validate_candle(code, candle, listed_after.is_some() || index >= 360)?;
             if previous_time.is_some_and(|time| candle.time <= time) {
                 // fault2065：日 K 时间非严格递增；ctx[0]=StockId。
                 return Err(SessionError::InvalidSave(ValidationFault::new(
