@@ -963,3 +963,96 @@ fn constituent_hedge_buys_only_whole_baskets_backed_by_etf_bid_depth() {
         assert!(h.qty <= 2 * per, "{:?} 买入 {} 超过 2 篮 {}", h.code, h.qty, 2 * per);
     }
 }
+
+/// 回归：零碎折价卖盘（不足 1 个最小篮子但 ≥ 1 手）必须能被做市商吸收成交，不发生折价死锁，且全程守恒。
+#[test]
+fn odd_lot_discount_sell_below_one_basket_is_absorbed_without_deadlock() {
+    let mut setup = build_conservation_setup();
+    setup.stabilization_fund = None;
+    setup.config.price_cage_enabled = false;
+    setup.config.starting_cash = Money::from_cents(5_000_000_000);
+    let mut session = GameSession::new(setup.clone(), 88).expect("初始化会话必须成功");
+    let initial_cash: i128 = all_account_ids(&setup)
+        .into_iter()
+        .filter_map(|id| session.account(id).map(|a| i128::from(a.cash().cents())))
+        .sum();
+
+    let etf_id = session.stock_id("510300").expect("必须存在 510300");
+    let basket_unit = session
+        .snapshot()
+        .etf_market
+        .as_ref()
+        .and_then(|v| v.basket_unit_shares)
+        .expect("必须存在最小篮子单位");
+    assert!(basket_unit >= 200, "测试需要最小篮子 >= 200 份，实际 {basket_unit}");
+    let odd_lot_qty = basket_unit - 100;
+    assert!(odd_lot_qty < basket_unit && odd_lot_qty % 100 == 0);
+
+    // 第 1 日先买进 1 个最小篮子，完成 T+1 解冻后第 2 日抛售零头
+    for _ in 0..=setup.auction_ticks {
+        session.step().expect("推进至连续竞价必须成功");
+    }
+    let last_close_d1 = session.snapshot().markets[&etf_id].last_close.cents();
+    let limit_up_d1 = Money::from_cents((last_close_d1 * 110 + 50) / 100);
+    session
+        .enqueue_player_intent(
+            AccountId(0),
+            engine::Intent::PlaceLimit {
+                code: etf_id,
+                side: engine::Side::Buy,
+                price: engine::LimitPrice::Fixed(limit_up_d1),
+                qty: basket_unit,
+            },
+        )
+        .expect("第 1 日买入 1 最小篮子 ETF 必须受理");
+    for _ in (setup.auction_ticks + 1)..setup.ticks_per_day {
+        session.step().expect("第 1 日推进必须成功");
+    }
+    session
+        .end_civil_day()
+        .expect("第 1 日日结进入第 2 日必须成功");
+    for _ in 0..=setup.auction_ticks {
+        session.step().expect("推进至第 2 日连续竞价必须成功");
+    }
+
+    let qty_before = session
+        .account(AccountId(0))
+        .and_then(|a| a.position(&etf_id))
+        .map_or(0, |p| p.sellable());
+    assert!(qty_before >= odd_lot_qty, "第 2 日可卖持仓 {qty_before} 不足 {odd_lot_qty}");
+
+    let last_close_d2 = session.snapshot().markets[&etf_id].last_close.cents();
+    let limit_down_d2 = Money::from_cents((last_close_d2 * 90 + 50) / 100);
+    session
+        .enqueue_player_intent(
+            AccountId(0),
+            engine::Intent::PlaceLimit {
+                code: etf_id,
+                side: engine::Side::Sell,
+                price: engine::LimitPrice::Fixed(limit_down_d2),
+                qty: odd_lot_qty,
+            },
+        )
+        .expect("挂出零碎折价卖单必须受理");
+
+    for tick in 1..=40 {
+        session.step().expect("零碎折价卖单推进不得失败");
+        assert_full_market_conservation(
+            &session,
+            &setup,
+            initial_cash,
+            &format!("odd-lot discount tick {tick}"),
+        );
+    }
+
+    let qty_after = session
+        .account(AccountId(0))
+        .and_then(|a| a.position(&etf_id))
+        .map_or(0, |p| p.qty());
+    assert_eq!(
+        qty_before - qty_after,
+        odd_lot_qty,
+        "不足 1 最小篮子（{basket_unit}）的零碎折价卖单（{odd_lot_qty}）必须被完全承接，实际成交 {}",
+        qty_before - qty_after
+    );
+}

@@ -418,8 +418,8 @@ impl GameSession {
             }
         }
 
-        // 折溢价只有在盘口真实深度凑得满一整篮时才可操作：基金公司只做整篮申赎，
-        // 凑不满一整篮的零碎折/溢价单无法套利，不得触发任何申赎、入库或释放流程（否则会卡死在永远消不掉的零碎折价上）。
+        // 溢价申购侧继续按最小整篮深度触发（与 `backed_whole_baskets` 对冲依据保持一致）；
+        // 折价买盘侧允许按最小交易单位（1 手 `lot_size`）承接零碎折价卖单，消除小深度折价死锁。
         let basket_unit = self
             .state
             .etf_custody
@@ -430,7 +430,7 @@ impl GameSession {
         } else {
             0
         };
-        let ask_discount_bp = if basket_unit > 0 && arb_ask_depth >= basket_unit {
+        let ask_discount_bp = if basket_unit > 0 && arb_ask_depth >= lot_size.max(1) {
             ask_discount_bp
         } else {
             0
@@ -549,8 +549,15 @@ impl GameSession {
                             };
                             if avail_sell < desired_sell {
                                 let shortfall = desired_sell - avail_sell;
-                                let need =
-                                    backed_whole_baskets(shortfall, vault.basket_unit_shares, 100);
+                                let max_mint_baskets =
+                                    (100u64.saturating_mul(crate::etf::DEFAULT_BASKET_UNIT_SHARES)
+                                        / vault.basket_unit_shares)
+                                        .max(1);
+                                let need = backed_whole_baskets(
+                                    shortfall,
+                                    vault.basket_unit_shares,
+                                    max_mint_baskets,
+                                );
                                 let mut max_headroom: u64 = u64::MAX;
                                 for comp in &vault.pcf {
                                     let max_float =
@@ -613,17 +620,22 @@ impl GameSession {
                         let max_burnable = vault.issued_baskets().saturating_sub(1);
                         if vault.basket_unit_shares == 0 || max_burnable == 0 {
                             0
-                        } else if ask_discount_bp >= ARB_TRIGGER_BP {
-                            (free_etf / vault.basket_unit_shares)
-                                .min(50)
-                                .min(max_burnable)
-                        } else if bid_premium_bp == 0 || arb_bid_depth == 0 {
-                            // 基金公司零库存：没有真实溢价买单时，所有整篮 ETF 立即赎回，不留敞口。
-                            (free_etf / vault.basket_unit_shares)
-                                .min(50)
-                                .min(max_burnable)
                         } else {
-                            0
+                            let max_redeem_baskets =
+                                (50u64.saturating_mul(crate::etf::DEFAULT_BASKET_UNIT_SHARES)
+                                    / vault.basket_unit_shares)
+                                    .max(1);
+                            if ask_discount_bp >= ARB_TRIGGER_BP
+                                || bid_premium_bp == 0
+                                || arb_bid_depth == 0
+                            {
+                                // 折价套利收到 ETF 立即注销，无溢价买单时整篮 ETF 也立即赎回不留敞口。
+                                (free_etf / vault.basket_unit_shares)
+                                    .min(max_redeem_baskets)
+                                    .min(max_burnable)
+                            } else {
+                                0
+                            }
                         }
                     }
                     _ => 0,
@@ -676,14 +688,34 @@ impl GameSession {
                                 max_locked_baskets =
                                     max_locked_baskets.min(locked / comp.shares_per_basket.max(1));
                             }
-                            let need_cash = i128::from(arb_ask_depth) * iopv_cents;
+                            // 按实际买入上限价（min(IOPV - 1 分, 买入 2% 价格笼子)）与手续费余量估算现金需求，
+                            // 避免深度折价时按 IOPV 高估数百倍而超额释放成份股。
+                            let iopv_bid = (iopv.cents().saturating_sub(1))
+                                .clamp(etf_lower.cents(), etf_upper.cents());
+                            let cage_ceil = etf_best_ask
+                                .map(|a| {
+                                    crate::etf::market_maker::a_share_buy_cage_ceil(
+                                        a.cents(),
+                                        etf_lower.cents(),
+                                        etf_upper.cents(),
+                                    )
+                                })
+                                .unwrap_or(etf_upper.cents());
+                            let est_buy_px = iopv_bid.min(cage_ceil).max(1);
+                            let unit_cost_with_buffer = i128::from(est_buy_px) * 1005 / 1000 + 1;
+                            let need_cash = i128::from(arb_ask_depth) * unit_cost_with_buffer;
                             let shortfall =
                                 need_cash.saturating_sub(free_cash.saturating_add(held_comp_val));
                             let basket_val =
                                 (i128::from(vault.basket_unit_shares) * iopv_cents).max(1);
                             if shortfall > 0 && max_locked_baskets > 0 {
-                                let raw =
-                                    ((shortfall + basket_val - 1) / basket_val).min(20) as u64;
+                                let max_release_baskets =
+                                    (20u64.saturating_mul(crate::etf::DEFAULT_BASKET_UNIT_SHARES)
+                                        / vault.basket_unit_shares)
+                                        .max(1);
+                                let raw = ((shortfall + basket_val - 1) / basket_val)
+                                    .min(i128::from(max_release_baskets))
+                                    as u64;
                                 raw.min(max_locked_baskets)
                             } else {
                                 0
