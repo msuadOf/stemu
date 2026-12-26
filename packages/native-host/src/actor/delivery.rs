@@ -107,7 +107,10 @@ impl AckRoute {
             endpoint
                 .sender
                 .try_send(control(reply))
-                .map_err(|_| "OBSERVER_CONTROL_UNAVAILABLE".to_owned())?;
+                .map_err(|err| match err {
+                    mpsc::error::TrySendError::Closed(_) => "OBSERVER_CLOSED".to_owned(),
+                    mpsc::error::TrySendError::Full(_) => "OBSERVER_CONTROL_UNAVAILABLE".to_owned(),
+                })?;
             endpoint.signal.notify();
         }
         response.await.map_err(|_| "OBSERVER_CLOSED".to_owned())?

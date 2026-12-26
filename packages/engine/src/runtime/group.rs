@@ -2205,11 +2205,18 @@ impl GroupState {
         if ticket.order_id.is_none() {
             let order_id = order_id_of(&fill.order);
             let child_qty = ticket.qty;
-            self.plan_book
+            let adopted = self
+                .plan_book
                 .record_child_submitted(account, &code, fill.side, order_id, child_qty, day)
                 .unwrap_or_else(|error| {
                     panic!("组内子单身份登记失败 {account:?} {code:?}: {error}")
                 });
+            if !adopted {
+                // 计划已无执行腿或方向已不匹配（例如修订/暂停后残留的在途单成交），
+                // 不得强行登记 ticket.order_id，避免后续解包执行腿触发 panic 杀死组线程。
+                self.non_plan_orders.insert(order_id.0);
+                return Ok(());
+            }
             ticket.order_id = Some(order_id);
             self.push_undo(GroupUndo::ChildInFlight {
                 account,
@@ -2243,8 +2250,15 @@ impl GroupState {
             let Some(plan) = self.plan_book.active_investor_plan(account, &code) else {
                 return Ok(());
             };
-            plan.active_child_remaining_qty()
-                .unwrap_or_else(|| plan.execution().expect("在途腿存在").child_qty())
+            let Some(remaining) = plan
+                .active_child_remaining_qty()
+                .or_else(|| plan.execution().map(|leg| leg.child_qty()))
+            else {
+                // 计划在受理后、成交前被撤销/暂停清空了执行腿，按脱钩单安全跳过。
+                self.non_plan_orders.insert(order_id.0);
+                return Ok(());
+            };
+            remaining
         };
         let pushed = self
             .plan_book
@@ -2403,9 +2417,15 @@ impl GroupState {
                 detail: "closed 证券收到子单生命周期".to_owned(),
             })?;
         self.save_plan_book_undo();
-        self.plan_book
+        let adopted = self
+            .plan_book
             .record_child_submitted(account, &code, side, order_id, qty, day)
             .unwrap_or_else(|error| panic!("组内受理身份登记失败 {account:?} {code:?}: {error}"));
+        if !adopted {
+            // 计划已无执行腿或方向已变化，不绑定至计划且登记为非计划单。
+            self.non_plan_orders.insert(order_serial);
+            return Ok(());
+        }
         ticket.order_id = Some(order_id);
         self.push_undo(GroupUndo::ChildInFlight {
             account,
@@ -10346,6 +10366,143 @@ mod roster_offset_tests {
             "本组（roster_offset=1）local0 的成交须推进**本组账户 9** 的计划：\
              漏 roster_offset 会解析成组 0 的账户 7（无在途票 ⇒ 静默跳过，filled=0）"
         );
+    }
+
+    /// 回归测试：计划已无执行腿（`execution == None`）时，残留的未登记在途票
+    /// 收到成交或受理回报不得忽略 `record_child_submitted` 返回的 `Ok(false)` 并 panic（`在途腿存在`）。
+    #[test]
+    fn detached_child_fill_and_accept_without_execution_leg_do_not_panic() {
+        let mine = crate::AccountId(7);
+        let code = crate::StockId(0);
+        let mut state = GroupState::new(GroupSetup {
+            group: 0,
+            accounts: vec![GroupAccount::new(10_000_000, 1)],
+            chunk: 8,
+            lot: 100,
+            config: std::sync::Arc::new(crate::config::GameConfig::proposed_defaults()),
+            ticks_per_day: 240,
+            decision: None,
+            plans: Vec::new(),
+            script: Box::new(|_t, _r| TickPlan::default()),
+        });
+        state.roster_offset = 0;
+        state.root_projection = Some(std::sync::Arc::new(crate::runtime::world::RootProjection {
+            catalog: crate::stock::StockCatalog::from_metas(vec![crate::stock::StockMeta::new(
+                "600000",
+            )])
+            .expect("目录构造"),
+            initial_company_facts: Arc::new(
+                crate::company::CompanyReadFacts::new(
+                    (0..1)
+                        .map(|id| (crate::StockId(id), crate::company::CompanyId(id)))
+                        .collect(),
+                    (0..1)
+                        .map(|id| {
+                            (
+                                crate::company::CompanyId(id),
+                                (crate::company::CompanyKind::Industrial, 1_000_000),
+                            )
+                        })
+                        .collect(),
+                )
+                .expect("fixture 发行人事实合法"),
+            ),
+            account_ids: vec![mine],
+            auction_ticks: 0,
+            closing_auction_ticks: 3,
+            chain_params: vec![None],
+            session_seed: 1,
+            urgency_policy: crate::plans::UrgencyPolicy::default(),
+            max_order_qty_limit: Default::default(),
+            tick_size_cents: Default::default(),
+        }));
+        state
+            .install_initial_company_facts(Arc::clone(
+                &state
+                    .root_projection
+                    .as_ref()
+                    .expect("fixture root 在位")
+                    .initial_company_facts,
+            ))
+            .expect("fixture 构造静点安装公司事实");
+        state.cur_tick = 1;
+        state.cur_round = 0;
+        let date = crate::CivilDate::from_iso("2026-01-05").unwrap();
+        state.snapshot = Some(Arc::new(TickSnapshot {
+            repurchase_eligibility: Default::default(),
+            tick: 1,
+            market_minute: 0,
+            civil_date: date,
+            stocks: Arc::new(Vec::new()),
+            calendar: crate::runtime::calendar_test_support::open_tick(
+                1,
+                state.ticks_per_day,
+                state.auction_ticks,
+                state.closing_auction_ticks,
+                1,
+                date,
+            ),
+        }));
+        let order_id = order_id_of(&(0, 9));
+
+        state
+            .plan_book
+            .create(crate::plans::PlanOpen {
+                account: mine,
+                code,
+                direction: Side::Buy,
+                target: crate::plans::PlanTarget::ShareCount(200),
+                opinion: crate::plans::PlanOpinion {
+                    signal_score_bp: 3_000,
+                    source: crate::plans::OpinionSource::Blended,
+                },
+                confidence_bp: 8_000,
+                urgency: crate::plans::Urgency::Normal,
+                horizon_trading_days: 5,
+                created_trading_day: 0,
+            })
+            .expect("计划创建");
+        // 刻意不安装 execution leg（模拟修订/暂停清空了执行腿，但票仍在途）
+        state.child_in_flight.insert(
+            (mine, code),
+            ChildTicket {
+                qty: 200,
+                side: Side::Buy,
+                price: 1_000,
+                order_id: None,
+                remaining: 200,
+                charged_cents: 0,
+                repurchase: None,
+            },
+        );
+        let fill = FillFact {
+            order: (0, 9),
+            owner: (0, 0),
+            side: Side::Buy,
+            price: 1_000,
+            qty: 100,
+            commission: 0,
+            stamp_tax: 0,
+            transfer_fee: 0,
+        };
+        state
+            .apply_fill_plan_progress(0, &fill)
+            .expect("无执行腿时的脱钩成交不应 panic");
+        assert!(
+            state.non_plan_orders.contains(&order_id.0),
+            "被拒绝收养的脱钩单应记入 non_plan_orders"
+        );
+        assert_eq!(
+            state.child_in_flight.get(&(mine, code)).unwrap().order_id,
+            None,
+            "未成功登记至计划的票不得强行写入 order_id"
+        );
+
+        let serial_2 = order_id_of(&(0, 10)).0;
+        state
+            .adopt_child_on_accepted(0, 0, serial_2)
+            .expect("无执行腿时的脱钩受理不应 panic");
+        assert!(state.non_plan_orders.contains(&serial_2));
     }
 
     /// 组 g≥1 的链参数须取**本组**投影值，不得与组 0 相同（钉住
