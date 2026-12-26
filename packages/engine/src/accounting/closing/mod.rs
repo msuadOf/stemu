@@ -181,6 +181,49 @@ fn correction_failure(reason: String, cause: impl Into<ClosingError>) -> Closing
 }
 
 impl ClosingEngine {
+    /// 将单公司预装配结账簿中的 `old_id` 独立口径版本与重述底稿重编号为 `new_id` 并合并进来。
+    pub(crate) fn merge_rekeyed_company(
+        &self,
+        other: &Self,
+        old_id: MemberId,
+        new_id: MemberId,
+    ) -> Self {
+        let rekey_scope = |scope: &ScopeId| -> ScopeId {
+            match scope {
+                ScopeId::Standalone(m) if *m == old_id => ScopeId::Standalone(new_id.clone()),
+                _ => scope.clone(),
+            }
+        };
+        let mut versions = self.versions.clone();
+        for ((scope, period, kind), sets) in &other.versions {
+            if !matches!(scope, ScopeId::Standalone(m) if *m == old_id) {
+                continue;
+            }
+            let next_scope = rekey_scope(scope);
+            let next_sets: Vec<ReportSet> = sets
+                .iter()
+                .cloned()
+                .map(|mut set| {
+                    set.scope = next_scope.clone();
+                    set
+                })
+                .collect();
+            versions.insert((next_scope, *period, *kind), next_sets);
+        }
+        let mut scopes = self.restatements.scopes.clone();
+        for (scope, worksheet) in &other.restatements.scopes {
+            if !matches!(scope, ScopeId::Standalone(m) if *m == old_id) {
+                continue;
+            }
+            scopes.insert(rekey_scope(scope), worksheet.clone());
+        }
+        Self {
+            versions,
+            restatements: RestatementRegister { scopes },
+            hash_projection_cache: OnceLock::new(),
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
