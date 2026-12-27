@@ -1352,32 +1352,38 @@ impl GameSession {
             }
         }
         let previous_floor = self.information_check_floor();
-        let (information_due, information_check_floor) =
-            match information_now.filter(|now| previous_floor.is_none_or(|floor| *now >= floor)) {
-                Some(now) => {
-                    let mut floor = None;
-                    let mut due = false;
-                    for (_, state) in npc_attention.iter() {
-                        if state.information_cadence
-                            == crate::session::notices::NpcInformationCadence::Immediate
-                        {
-                            continue;
-                        }
-                        let check = state.next_information_check;
-                        if floor.is_none_or(|prior| check < prior) {
-                            floor = Some(check);
-                        }
-                        due |= check <= now;
+        let (information_due, information_check_floor) = match information_now
+            .filter(|now| previous_floor.is_none_or(|floor| *now >= floor))
+        {
+            // 组回执给出的最近检查已到期，Session 的个人镜像可能滞后。
+            // 交给组按真实 cadence 复核，不能用镜像中的更晚时间跳过投递。
+            Some(_) if previous_floor.is_some() && driver.has_information_delivery_baseline() => {
+                (true, previous_floor)
+            }
+            Some(now) => {
+                let mut floor = None;
+                let mut due = false;
+                for (_, state) in npc_attention.iter() {
+                    if state.information_cadence
+                        == crate::session::notices::NpcInformationCadence::Immediate
+                    {
+                        continue;
                     }
-                    let floor = if due && !driver.has_information_delivery_baseline() {
-                        GameSession::no_information_check_instant()
-                    } else {
-                        floor.unwrap_or_else(GameSession::no_information_check_instant)
-                    };
-                    (due, Some(floor))
+                    let check = state.next_information_check;
+                    if floor.is_none_or(|prior| check < prior) {
+                        floor = Some(check);
+                    }
+                    due |= check <= now;
                 }
-                None => (false, previous_floor),
-            };
+                let floor = if due && !driver.has_information_delivery_baseline() {
+                    GameSession::no_information_check_instant()
+                } else {
+                    floor.unwrap_or_else(GameSession::no_information_check_instant)
+                };
+                (due, Some(floor))
+            }
+            None => (false, previous_floor),
+        };
         driver.set_information_due_after_prepare(information_due);
         #[cfg(test)]
         if self.runtime_install_failure {
