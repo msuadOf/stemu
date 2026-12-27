@@ -43,6 +43,37 @@ impl NpcInformationCadence {
         }
     }
 
+    /// 仅错开跨日检查的首个日期，沿用账户原有频率和午夜起点。
+    /// 独立流只在建局抽样，恢复沿用已存的 cadence 和下次检查时点。
+    pub(super) fn initial_schedule(
+        profile: &crate::strategy::StrategyProfile,
+        seed: u64,
+        account: AccountId,
+        start: crate::CivilDate,
+    ) -> Result<(Self, CivilInstant), CivilDateError> {
+        let cadence = Self::for_profile(profile, account);
+        let midnight = CivilInstant::new(start, 0)?;
+        if matches!(
+            cadence,
+            Self::Immediate | Self::Daily { .. } | Self::EveryDays { days: 1 }
+        ) {
+            return Ok((cadence, midnight));
+        }
+        // 自然月按真实周期抽取偏移，闰年和月末截短规则与后续检查相同。
+        let end = cadence.next_after(midnight)?.date();
+        let span = u32::try_from(end.days_since(start)).expect("跨日首检周期为正");
+        let mut rng = SplitMix64::new(decision_chain::derived_stream(
+            seed,
+            "information-check",
+            account,
+        ));
+        let mut date = start;
+        for _ in 0..rng.next_range_u32(0, span) {
+            date = date.next()?;
+        }
+        Ok((cadence, CivilInstant::new(date, 0)?))
+    }
+
     pub(super) fn validate(self) -> Result<(), String> {
         match self {
             Self::Daily { checks } if !(1..=2).contains(&checks) => {
@@ -734,6 +765,160 @@ mod tests {
                 participant.belief()
             );
         }
+    }
+
+    #[test]
+    fn initial_schedule_only_shifts_multiday_dates_and_keeps_account_cadence() {
+        use crate::strategy::{RetailStyle, StrategyProfile};
+        use NpcInformationCadence::{Daily, EveryDays, Immediate, Monthly};
+        let start = crate::CivilDate::from_ymd(2032, 1, 31).unwrap();
+        let midnight = CivilInstant::new(start, 0).unwrap();
+        let mut monthly_dates = std::collections::BTreeSet::new();
+        for seed in [7, 42] {
+            for index in 1..=32 {
+                let weekly_or_monthly = if index % 2 == 0 {
+                    Monthly
+                } else {
+                    EveryDays { days: 7 }
+                };
+                let daily = Daily {
+                    checks: 1 + (index % 2) as u8,
+                };
+                for (style, expected) in [
+                    (RetailStyle::Dormant, weekly_or_monthly),
+                    (
+                        RetailStyle::LongTerm,
+                        EveryDays {
+                            days: 1 + (index % 5) as u16,
+                        },
+                    ),
+                    (RetailStyle::Noise, daily),
+                    (RetailStyle::DipBuyer, daily),
+                    (RetailStyle::Momentum, Immediate),
+                    (RetailStyle::Panic, Immediate),
+                ] {
+                    let (cadence, first) = NpcInformationCadence::initial_schedule(
+                        &StrategyProfile::Retail(style),
+                        seed,
+                        AccountId(index),
+                        start,
+                    )
+                    .unwrap();
+                    assert_eq!(cadence, expected, "不可重新抽取检查频率");
+                    assert_eq!(first.second_of_day(), 0, "首检只分散日期");
+                    match expected {
+                        Immediate | Daily { .. } | EveryDays { days: 1 } => {
+                            assert_eq!(first, midnight)
+                        }
+                        EveryDays { days } => {
+                            assert!((0..i64::from(days)).contains(&first.date().days_since(start)))
+                        }
+                        Monthly => {
+                            assert!(
+                                (0..29).contains(&first.date().days_since(start)),
+                                "跨闰年二月的首检必须落在首个自然月周期内"
+                            );
+                            monthly_dates.insert(first);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(monthly_dates.len() > 1, "月度账户不得都在同日检查");
+    }
+
+    #[test]
+    fn initial_information_schedule_spreads_disclosure_across_closed_days_and_restore() {
+        let mut setup = crate::session::npc_working_quote_tests::retail_quote_setup();
+        setup.npcs.retail_count = 64;
+        setup.start_date = crate::CivilDate::from_ymd(2030, 1, 5).unwrap();
+        let mut game = GameSession::new(setup.clone(), 42).unwrap();
+        let same = GameSession::new(setup, 42).unwrap();
+        let code = StockId(0);
+        let first = game.civil_date();
+        let second = first.next().unwrap();
+        let mut subscribed = Vec::new();
+        let mut delayed = Vec::new();
+        for (&id, state) in &game.state.npc_attention {
+            let replay = &same.state.npc_attention[&id];
+            assert_eq!(state.information_cadence, replay.information_cadence);
+            assert_eq!(state.next_information_check, replay.next_information_check);
+            if state.information_cadence == NpcInformationCadence::Immediate {
+                subscribed.push(id);
+            } else if state.next_information_check.date() == second {
+                delayed.push(id);
+            }
+            game.state
+                .belief_participants
+                .get_mut(&id)
+                .unwrap()
+                .watchlist_mut()
+                .record_attention(&code, 0, 0)
+                .unwrap();
+        }
+        assert!(!subscribed.is_empty(), "须覆盖即时订阅者");
+        assert!(
+            !delayed.is_empty(),
+            "须有自然分散至次日的首检，不得全员在开局午夜到期"
+        );
+        let company = game.state.issuer_of_stock(code).unwrap();
+        std::sync::Arc::make_mut(&mut game.state.companies.legacy_mut().unwrap().operations)
+            .apply_company_shock(
+                &company,
+                crate::company::ActiveShock {
+                    kind: crate::company::ShockKind::ContractWon,
+                    amplitude_bp: 500,
+                    starts_on: first,
+                    expires_on: second,
+                },
+            )
+            .unwrap();
+        let saturday = game.end_civil_day().unwrap();
+        let publication = saturday
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Event::CompanyDisclosurePublished {
+                    publication_id,
+                    company: issuer,
+                    kind: CompanyDisclosureKind::Announcement,
+                    ..
+                } if issuer == &company => Some(*publication_id),
+                _ => None,
+            })
+            .expect("周六必须真实发布公告");
+        let save = game.save().unwrap();
+        let mut resumed = GameSession::restore(&save).unwrap();
+        for &id in &subscribed {
+            assert_eq!(
+                resumed.state.belief_participants[&id]
+                    .information()
+                    .observed_at_of(publication),
+                Some(saturday.disclosure_instant)
+            );
+        }
+        for &id in &delayed {
+            assert_eq!(
+                resumed.state.npc_attention[&id].next_information_check,
+                same.state.npc_attention[&id].next_information_check
+            );
+            assert_eq!(
+                resumed.state.belief_participants[&id]
+                    .information()
+                    .observed_at_of(publication),
+                None
+            );
+        }
+        let sunday = resumed.end_civil_day().unwrap();
+        for id in delayed {
+            assert_eq!(
+                resumed.state.belief_participants[&id]
+                    .information()
+                    .observed_at_of(publication),
+                Some(sunday.disclosure_instant)
+            );
+        }
+        assert_eq!(resumed.tick(), 0, "周末获知消息不应生成行情拍");
     }
 
     #[test]

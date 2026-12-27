@@ -659,11 +659,20 @@ mod tests {
     use crate::strategy::{AnalysisProfile, AnalysisWeights, FundamentalMethod};
 
     fn session() -> GameSession {
-        GameSession::new(
+        let mut session = GameSession::new(
             crate::session::npc_working_quote_tests::retail_quote_setup(),
             41,
         )
-        .unwrap()
+        .unwrap();
+        // 这里验证本人获得材料后的分析，明确设置首拍到期，避免依赖开局抽到的检查日。
+        let now = session.observation_civil_instant();
+        session
+            .state
+            .npc_attention
+            .get_mut(&AccountId(1))
+            .unwrap()
+            .next_information_check = now;
+        session
     }
 
     #[test]

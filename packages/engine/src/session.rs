@@ -4314,6 +4314,14 @@ impl GameSession {
                 // 个人信息集 + 关注列表。RNG 纪律（extraction_replay 教训）：
                 // 全部使用 seed ^ FNV1a(账户派生标签) 的独立流，绝不用 self.state.rng。
                 let profile = acc.strategy().expect("just set").profile();
+                let (information_cadence, next_information_check) =
+                    NpcInformationCadence::initial_schedule(
+                        &profile,
+                        self.state.seed,
+                        id,
+                        self.state.civil_clock.current_date(),
+                    )
+                    .map_err(CivilClockError::CivilDate)?;
                 if kind == AccountKind::Retail
                     || (kind == AccountKind::Inst
                         && matches!(
@@ -4382,15 +4390,8 @@ impl GameSession {
                 self.state.npc_attention.insert(
                     id,
                     NpcAttentionState {
-                        information_cadence: NpcInformationCadence::for_profile(
-                            &acc.strategy().expect("NPC strategy exists").profile(),
-                            id,
-                        ),
-                        next_information_check: crate::CivilInstant::new(
-                            self.state.civil_clock.current_date(),
-                            0,
-                        )
-                        .expect("午夜有效"),
+                        information_cadence,
+                        next_information_check,
                         base_probability,
                         next_attention_candidate_tick: first_candidate_tick,
                         rng_state: attention_rng.state,
