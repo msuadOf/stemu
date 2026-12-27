@@ -385,6 +385,12 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
         let fear = (-sentiment).max(0.0);
         let intensity = sentiment.abs();
         let near_span = (9.0 - 5.0 * intensity).max(3.0);
+        // 远端挂单按本方一档至当日边界的剩余空间分层，仍偏向近端。
+        // 空间不足时保留最小等待距离，交给下方的个人限价检查决定是否放弃。
+        let far_ticks = |room: i64| {
+            let start = near_span as i64;
+            start + (spread_u * spread_u * (room - start).max(0) as f64).round() as i64
+        };
         if decision.executable_delta_shares > 0 {
             // 仅实际跌停卖队列影响主动意愿。封单撤走后，最新成交价仍可能停在跌停价。
             let sealed_down =
@@ -405,7 +411,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                 let ticks = if tier < 0.90 {
                     (spread_u * (near_span + 2.0 * fear)).floor() as i64
                 } else {
-                    (near_span as i64) + (spread_u * spread_u * 18.0).round() as i64
+                    far_ticks(anchor - stock.effective_lower_limit().cents())
                 };
                 // 不抬高个人最高买价。价格笼子只约束买入上限，卖出下限不约束买入。
                 let price =
@@ -443,7 +449,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                 let ticks = if tier < 0.90 {
                     (spread_u * near_span).floor() as i64
                 } else {
-                    (near_span as i64) + (spread_u * spread_u * 18.0).round() as i64
+                    far_ticks(stock.daily_upper_limit.cents() - anchor)
                 };
                 // 不压低个人最低卖价，也不让单边盘口中的旧成交价把等待变为主动成交。
                 let price =
