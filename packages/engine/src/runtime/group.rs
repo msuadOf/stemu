@@ -6188,6 +6188,12 @@ impl GroupState {
                 detail: format!("机构底仓交易信念簿与名册不符：{account_id:?} tick={tick}"),
             });
         }
+        // 与其他策略分流，同一账户不因线程分组与组内座次变化而改抽样。
+        let personal_seed = crate::session::npc_rng_seed(
+            projection.session_seed ^ u64::from_le_bytes(*b"inst-t0!"),
+            tick,
+            account_id,
+        );
         let clock = snapshot.calendar.before_projection();
         let moment = crate::experience::ExperienceMoment {
             civil_date: snapshot.civil_date,
@@ -6233,9 +6239,7 @@ impl GroupState {
                 || behavior.risk_pressure_pause == Some(true)
                 || behavior.adverse_selection_pause;
             let mut qrng = crate::session::SplitMix64::new(
-                tick.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ (local as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
-                    ^ (stock_idx as u64).wrapping_mul(0x94D0_49BB_1331_11EB),
+                personal_seed ^ (stock_idx as u64).wrapping_mul(0x94D0_49BB_1331_11EB),
             );
             // 计算日内参考锚（昨收与近期均价各半）及短周期速度
             let recent_avg = if view.recent_prices.is_empty() {
@@ -9447,6 +9451,34 @@ mod sol_recheck1_tests {
             )
             .unwrap();
         assert!(!buys(&state), "无需活动计划也须尊重账户风险暂停");
+    }
+
+    #[test]
+    fn intraday_draws_are_personal_and_replayable() {
+        let (mut state, snapshot) = intraday_fixture(1020);
+        state.plan_book = crate::plans::PlanBook::default();
+        let orders = |state: &GroupState| {
+            (12..44)
+                .flat_map(|tick| {
+                    state
+                        .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = orders(&state);
+        assert_eq!(first, orders(&state));
+        Arc::get_mut(state.root_projection.as_mut().unwrap())
+            .unwrap()
+            .session_seed += 1;
+        let second = orders(&state);
+        assert_ne!(first, second, "不同局的随机流不能只看组内编号");
+        let id = crate::AccountId(10);
+        Arc::get_mut(state.root_projection.as_mut().unwrap())
+            .unwrap()
+            .account_ids[0] = id;
+        state.belief_states[0].as_mut().unwrap().belief = personal(id).belief;
+        assert_ne!(second, orders(&state), "不同组的同一 local 也不能共用抽样");
     }
 
     #[test]
