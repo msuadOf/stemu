@@ -139,7 +139,24 @@ fn d3_seed_real_external_book(driver: &mut crate::runtime::drive::RuntimeDriver)
 fn d3_causal_real_institution_submit_resolves_full_plan_and_current_decision() {
     use crate::diagnostics::causal::CausalFactKind;
     let (mut session, mut driver, institutions) = d3_causal_quote_fixture();
-    let mut automatic_origins = 0;
+    use crate::runtime::diagnostics::{DeskCausalKind, OperationSource};
+    use std::sync::{Arc, Mutex};
+
+    // 在 Session 翻译前按真实 desk 来源分类，防止用被测的 origin.plan 自证归因正确。
+    let raw = Arc::new(Mutex::new(BTreeMap::new()));
+    let captured = Arc::clone(&raw);
+    driver.set_world_validator_for_test(Box::new(move |evidence| {
+        let mut orders = captured.lock().unwrap();
+        for fact in &evidence.desk_causal {
+            if let DeskCausalKind::Submitted { order, owner, source, side, qty, .. } = fact.kind {
+                let id = crate::OrderId(crate::runtime::group::desk_order_id(order.0, order.1));
+                assert!(orders.insert(id, (owner, source, order.0, side, qty)).is_none(), "重复的 desk 委托 {id:?}");
+            }
+        }
+        Ok(())
+    }));
+    let mut plan_origins = 0;
+    let mut intraday_origins = 0;
     for tick in 1..=6 {
         d3_seed_real_external_book(&mut driver);
         driver.force_due_for_test_at(&institutions, tick);
@@ -180,23 +197,45 @@ fn d3_causal_real_institution_submit_resolves_full_plan_and_current_decision() {
             assert_eq!(decisions.keys().copied().collect::<BTreeSet<_>>(), institutions.iter().copied().collect(),
                 "每个强制真实 observe 必须有当次 Decision，不能只给有 quote 的账户补根");
         }
+        let mut orders = std::mem::take(&mut *raw.lock().unwrap());
         for fact in new_facts {
             let CausalFactKind::Submitted(origin) = &fact.kind else { continue; };
+            let (owner, source, stock, side, qty) = orders.remove(&origin.order).expect("公开提交须有原始 desk 记录");
+            assert_eq!(driver.account_by_owner(owner), Some(origin.account));
+            assert_eq!((origin.code, origin.side, origin.qty), (StockId(u32::from(stock)), side, qty));
             if !institutions.contains(&origin.account) { continue; }
-            automatic_origins += 1;
-            let plan_id = origin.plan.expect("机构自动子单必须有完整 PlanId");
-            assert_eq!(plan_id.owner, origin.account);
-            let plan = session.state.plans.plan(plan_id).unwrap();
-            assert_eq!((plan.code(), plan.direction()), (&origin.code, origin.side));
-            let sequence = origin.decision.expect("真实本次 observe 的子单必须关联 Decision");
+            match source {
+                OperationSource::InstitutionPlan { plan: expected, observed_tick } => {
+                    plan_origins += 1;
+                    assert_eq!(observed_tick, tick);
+                    let plan_id = origin.plan.expect("机构自动子单必须有完整 PlanId");
+                    assert_eq!(plan_id, expected);
+                    assert_eq!(plan_id.owner, origin.account);
+                    let plan = session.state.plans.plan(plan_id).unwrap();
+                    assert_eq!((plan.code(), plan.direction()), (&origin.code, origin.side));
+                }
+                OperationSource::ObservedNpc { kind: AccountKind::Inst, observed_tick } => {
+                    intraday_origins += 1;
+                    assert_eq!(observed_tick, tick);
+                    assert!(origin.plan.is_none(), "底仓做 T 不得借用母单");
+                    let traces = session.npc_decision_trace(origin.account).unwrap();
+                    let trace = traces.last().unwrap();
+                    assert_eq!(trace.tick, tick);
+                    assert!(trace.codes.contains(&origin.code));
+                }
+                _ => panic!("机构委托来源错配：{source:?}"),
+            }
+            let sequence = origin.decision.expect("真实本次 observe 的两类委托都必须关联 Decision");
             assert_eq!(Some(&sequence), decisions.get(&origin.account), "不得继承本账户旧 Decision");
             let decision = facts.iter().find(|prior| prior.sequence == sequence).unwrap();
             assert!(decision.sequence < fact.sequence);
             assert!(matches!(decision.kind, CausalFactKind::Decision { account } if account == origin.account));
             assert_eq!(decision.time.civil.date(), fact.time.civil.date());
         }
+        assert!(orders.is_empty(), "不能遗漏实际 desk 申报：{orders:?}");
     }
-    assert!(automatic_origins > 0, "不能以空机构报价通过归因门禁");
+    assert!(plan_origins > 0, "不能以空机构报价通过归因门禁");
+    assert!(intraday_origins > 0, "必须有真实做 T 委托与母单分别验证");
     assert!(session.causal_facts().iter().any(|fact| matches!(&fact.kind,
         CausalFactKind::Budget { account, available_cents, allocated_cents }
             if institutions.contains(account) && *available_cents > 0 && allocated_cents.iter().any(|cents| *cents > 0))),
