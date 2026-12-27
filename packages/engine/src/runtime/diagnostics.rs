@@ -3,9 +3,23 @@
 use super::{OrderRef, Owner, StockIdx};
 use crate::Side;
 
+/// 当拍决策的真实分支。散户可只观察而不下单，目标证券允许为空。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservedChoice {
+    Retail {
+        code: Option<crate::StockId>,
+        style: crate::strategy::RetailStyle,
+        action: crate::behavior::PositionAction,
+        reason: crate::behavior::DecisionReason,
+    },
+    Hot(crate::strategy::HotStyle),
+    Institution,
+}
+
 /// 本轮真实 NPC 观察；Owner 与 kind 由 Session 对真实名册再次校验。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupDecisionTrace {
+    pub choice: ObservedChoice,
     pub owner: Owner,
     pub kind: crate::AccountKind,
     pub record: std::sync::Arc<crate::diagnostics::NpcDecisionTraceRecord>,
@@ -31,6 +45,7 @@ pub enum OperationSource {
         observed_tick: u64,
     },
     InstitutionCancel,
+    OwnerCancelAll,
     NonPlayerUnresolved,
 }
 

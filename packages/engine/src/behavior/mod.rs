@@ -21,6 +21,7 @@ pub struct BehaviorMarketObservation {
 
 /// 判断层的动作；`Hold` 与 `Watch` 都不会自动生成委托，但语义不同。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "simulation-diagnostics", derive(serde::Serialize))]
 pub enum PositionAction {
     Hold,
     Watch,
@@ -32,6 +33,7 @@ pub enum PositionAction {
 
 /// 从实际输入生成的主要判断理由，不是事后编造的心理描述。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "simulation-diagnostics", derive(serde::Serialize))]
 pub enum DecisionReason {
     PersonalAnalysis,
     PositionRisk,

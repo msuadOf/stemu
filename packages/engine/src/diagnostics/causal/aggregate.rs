@@ -77,6 +77,14 @@ impl<'a> CausalReportBuilder<'a> {
         Ok(())
     }
 
+    // consume_fact 已逐一校验前缀序号。直接按序号定位，避免每笔委托重扫全部历史。
+    fn has_decision(facts: &[CausalFact], sequence: u64, owner: AccountId) -> bool {
+        usize::try_from(sequence)
+            .ok()
+            .and_then(|index| facts.get(index))
+            .is_some_and(|source| matches!(source.kind, CausalFactKind::Decision { account } if account == owner))
+    }
+
     fn accept_submission(
         &mut self,
         fact: &CausalFact,
@@ -84,10 +92,7 @@ impl<'a> CausalReportBuilder<'a> {
     ) -> Result<(), CausalError> {
         if let Some(decision) = origin.decision {
             if decision >= fact.sequence
-                || !self.facts.iter().any(|source| {
-                    source.sequence == decision
-                        && matches!(source.kind, CausalFactKind::Decision { account } if account == origin.account)
-                })
+                || !Self::has_decision(self.facts, decision, origin.account)
             {
                 return Err(CausalError::OrderMismatch(origin.order));
             }
@@ -102,6 +107,9 @@ impl<'a> CausalReportBuilder<'a> {
                 submitted_at: fact.time,
                 source_sequence: fact.sequence,
                 filled_qty: 0,
+                active_qty: 0,
+                passive_qty: 0,
+                auction_qty: 0,
                 canceled_qty: 0,
                 aborted_qty: 0,
                 open_qty: origin.qty,
@@ -186,12 +194,21 @@ impl<'a> CausalReportBuilder<'a> {
         if row.origin.account != *account || row.origin.code != *code {
             return Err(CausalError::OrderMismatch(*order));
         }
+        if let Termination::RetailReview { decision, .. } = reason {
+            if *decision <= row.source_sequence
+                || *decision >= fact.sequence
+                || !Self::has_decision(self.facts, *decision, *account)
+            {
+                return Err(CausalError::OrderMismatch(*order));
+            }
+        }
         if row.open_qty != *qty || row.open_qty == 0 {
             return Err(CausalError::Conservation(*order));
         }
         match reason {
             Termination::Aborted => row.aborted_qty = *qty,
-            Termination::Voluntary
+            Termination::RetailReview { .. }
+            | Termination::Voluntary
             | Termination::Reprice
             | Termination::Expired
             | Termination::DayEnd
@@ -229,29 +246,24 @@ impl<'a> CausalReportBuilder<'a> {
             .orders
             .get(taker)
             .ok_or(CausalError::OrderMismatch(*taker))?;
-        // 腿方向语义（ADR-0042，2026-10-16）：maker≡卖腿/taker≡买腿——
-        // 主动腿（side=触发意图方向）按 side 选：Buy 查 taker（买腿）、
-        // Sell 查 maker（卖腿）；两腿反向不变量保留。
-        if maker_row.origin.side == taker_row.origin.side
-            || side.is_some_and(|side| {
-                let active_leg_side = if side == crate::orderbook::Side::Buy {
-                    taker_row.origin.side
-                } else {
-                    maker_row.origin.side
-                };
-                side != active_leg_side
-            })
-        {
+        // ADR-0042：maker 恒为卖腿、taker 恒为买腿。竞价没有主动方，也须核对腿方向。
+        if maker_row.origin.side != Side::Sell || taker_row.origin.side != Side::Buy {
             return Err(CausalError::ExecutionMismatch);
         }
         for id in [maker, taker] {
-            if self
+            let row = self
                 .orders
-                .get(id)
-                .is_none_or(|row| row.origin.code != *code)
-            {
+                .get_mut(id)
+                .ok_or(CausalError::OrderMismatch(*id))?;
+            if row.origin.code != *code {
                 return Err(CausalError::OrderMismatch(*id));
             }
+            let volume = match side {
+                None => &mut row.auction_qty,
+                Some(active) if *active == row.origin.side => &mut row.active_qty,
+                Some(_) => &mut row.passive_qty,
+            };
+            *volume = volume.checked_add(*qty).ok_or(CausalError::Overflow)?;
             let pending = self
                 .unmatched_fills
                 .get_mut(id)
@@ -379,6 +391,7 @@ mod tests {
             company: None,
             plan: None,
             decision: None,
+            motive: None,
             side,
             qty: 100,
         }
@@ -440,6 +453,112 @@ mod tests {
                 before: quote,
             },
         ])
+    }
+
+    #[test]
+    fn execution_roles_follow_incoming_side_and_auction_has_no_aggressor() {
+        for (side, seller, buyer) in [
+            (Some(Side::Buy), [0, 100, 0], [100, 0, 0]),
+            (Some(Side::Sell), [100, 0, 0], [0, 100, 0]),
+            (None, [0, 0, 100], [0, 0, 100]),
+        ] {
+            let mut facts = bilateral_fill_facts();
+            if let CausalFactKind::Execution { side: actual, .. } = &mut facts[4].kind {
+                *actual = side;
+            }
+            let report = CausalReport::from_facts(7, &facts).unwrap();
+            for (row, expected) in report.orders.iter().zip([seller, buyer]) {
+                let json = serde_json::to_value(row).unwrap();
+                for (key, qty) in ["active_qty", "passive_qty", "auction_qty"]
+                    .into_iter()
+                    .zip(expected)
+                {
+                    assert_eq!(
+                        json[key],
+                        qty.to_string(),
+                        "订单 {:?} 的 {key}",
+                        row.origin.order
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn auction_rejects_swapped_seller_and_buyer_even_without_active_side() {
+        let mut facts = bilateral_fill_facts();
+        if let CausalFactKind::Execution {
+            maker, taker, side, ..
+        } = &mut facts[4].kind
+        {
+            *side = None;
+            std::mem::swap(maker, taker);
+        }
+        assert_eq!(
+            CausalReport::from_facts(7, &facts).unwrap_err(),
+            CausalError::ExecutionMismatch
+        );
+    }
+
+    #[test]
+    fn retail_review_cannot_borrow_the_submission_decision() {
+        let mut order = origin(1, Side::Buy);
+        order.decision = Some(0);
+        let facts = facts(vec![
+            CausalFactKind::Decision {
+                account: order.account,
+            },
+            CausalFactKind::Submitted(order.clone()),
+            CausalFactKind::Terminated {
+                order: order.order,
+                account: order.account,
+                code: order.code,
+                qty: 100,
+                reason: Termination::RetailReview {
+                    decision: 0,
+                    reason: crate::behavior::DecisionReason::PositionRisk,
+                },
+            },
+        ]);
+        assert_eq!(
+            CausalReport::from_facts(7, &facts).unwrap_err(),
+            CausalError::OrderMismatch(order.order)
+        );
+    }
+
+    #[test]
+    fn retail_review_records_a_fresh_decision_and_keeps_original_order_reason() {
+        let mut order = origin(1, Side::Buy);
+        order.decision = Some(0);
+        order.motive = Some(OrderMotive::Retail {
+            style: crate::strategy::RetailStyle::DipBuyer,
+            action: crate::behavior::PositionAction::TryBuy,
+            reason: crate::behavior::DecisionReason::Pullback,
+        });
+        let reason = Termination::RetailReview {
+            decision: 2,
+            reason: crate::behavior::DecisionReason::PositionRisk,
+        };
+        let facts = facts(vec![
+            CausalFactKind::Decision {
+                account: order.account,
+            },
+            CausalFactKind::Submitted(order.clone()),
+            CausalFactKind::Decision {
+                account: order.account,
+            },
+            CausalFactKind::Terminated {
+                order: order.order,
+                account: order.account,
+                code: order.code,
+                qty: 100,
+                reason,
+            },
+        ]);
+        let report = CausalReport::from_facts(7, &facts).unwrap();
+        assert_eq!(report.orders[0].origin, order);
+        assert_eq!(report.orders[0].terminal_reason, Some(reason));
+        assert_eq!(report.canceled_qty, 100);
     }
 
     #[test]

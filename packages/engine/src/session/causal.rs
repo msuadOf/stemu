@@ -3,9 +3,10 @@ mod stock_clock_calendar_tests;
 
 use super::*;
 use crate::diagnostics::causal::{
-    CausalError, CausalFact, CausalFactKind, CausalReport, FactTime, OrderOrigin, Quote,
-    StockFactClock, Termination,
+    CausalError, CausalFact, CausalFactKind, CausalReport, FactTime, OrderMotive, OrderOrigin,
+    Quote, StockFactClock, Termination,
 };
+use crate::runtime::diagnostics::ObservedChoice;
 use std::sync::Arc;
 
 /// 仅含已校验的本拍增量，最外层全部成功后才可发布。
@@ -199,8 +200,10 @@ impl GameSession {
                         return Err(fail("Drain 不得含 Submitted".to_owned()));
                     }
                     let (order, account) = identity(order, owner)?;
-                    let (plan, decision) = match source {
-                        OperationSource::PlayerExternal => (None, None),
+                    let (plan, decision, motive) = match source {
+                        OperationSource::PlayerExternal => {
+                            (None, None, OrderMotive::PlayerExternal)
+                        }
                         OperationSource::IssuerRepurchase { plan } => {
                             let entry = plans.entry(plan).map_err(|error| {
                                 fail(format!("回购 Submitted 缺少 canonical 计划：{error}"))
@@ -212,7 +215,7 @@ impl GameSession {
                             {
                                 return Err(fail("回购 Submitted 身份、证券或方向不一致".into()));
                             }
-                            (Some(plan), None)
+                            (Some(plan), None, OrderMotive::IssuerRepurchase)
                         }
 
                         OperationSource::ObservedNpc {
@@ -223,14 +226,51 @@ impl GameSession {
                                 fail(format!("causal NPC 自动单缺当次真实 Decision：{account:?}"))
                             })?;
                             // 机构日内做 T 与散户、游资一样只关联真实 Decision，计划子单另走 InstitutionPlan。
-                            if !matches!(kind, AccountKind::Retail | AccountKind::Hot | AccountKind::Inst)
-                                || trace.kind != kind
+                            if !matches!(
+                                kind,
+                                AccountKind::Retail | AccountKind::Hot | AccountKind::Inst
+                            ) || trace.kind != kind
                                 || observed_tick != tick
                                 || !trace.record.codes.contains(&code)
                             {
                                 return Err(fail(format!("causal NPC 自动单 kind、观察 tick 或证券错配：{account:?} {kind:?} {observed_tick} {code:?}")));
                             }
-                            (None, Some(*sequence))
+                            let motive = match (kind, trace.choice) {
+                                (
+                                    AccountKind::Retail,
+                                    ObservedChoice::Retail {
+                                        code: Some(selected),
+                                        style,
+                                        action,
+                                        reason,
+                                    },
+                                ) if selected == code => {
+                                    use crate::behavior::PositionAction::*;
+                                    if !matches!(
+                                        (action, side),
+                                        (TryBuy | Add, Side::Buy) | (Reduce | Exit, Side::Sell)
+                                    ) {
+                                        return Err(fail(format!("散户委托与当拍仓位动作错配：{account:?} {action:?} {side:?}")));
+                                    }
+                                    OrderMotive::Retail {
+                                        style,
+                                        action,
+                                        reason,
+                                    }
+                                }
+                                (AccountKind::Hot, ObservedChoice::Hot(style)) => {
+                                    OrderMotive::Hot { style }
+                                }
+                                (AccountKind::Inst, ObservedChoice::Institution) => {
+                                    OrderMotive::InstitutionIntraday
+                                }
+                                _ => {
+                                    return Err(fail(format!(
+                                        "委托与当拍决策分支或目标证券错配：{account:?} {code:?}"
+                                    )))
+                                }
+                            };
+                            (None, Some(*sequence), motive)
                         }
                         OperationSource::InstitutionPlan {
                             plan,
@@ -242,6 +282,7 @@ impl GameSession {
                                 ))
                             })?;
                             if observed_tick != tick
+                                || trace.choice != ObservedChoice::Institution
                                 || plan.owner != account
                                 || !trace.record.plan_ids.contains(&plan)
                             {
@@ -255,7 +296,13 @@ impl GameSession {
                             if *current.code() != code || current.direction() != side {
                                 return Err(fail(format!("causal 机构子单 PlanId 证券或方向错配：{plan:?} {code:?} {side:?}")));
                             }
-                            (Some(plan), Some(*sequence))
+                            (
+                                Some(plan),
+                                Some(*sequence),
+                                OrderMotive::InstitutionPlan {
+                                    opinion: current.opinion(),
+                                },
+                            )
                         }
                         _ => {
                             return Err(fail(format!(
@@ -272,6 +319,7 @@ impl GameSession {
                         account,
                         code,
                         company: self.state.issuer_of_stock(code),
+                        motive: Some(motive),
                         plan,
                         decision,
                         side,
@@ -350,27 +398,56 @@ impl GameSession {
                     if drain {
                         return Err(fail("Drain 不得含 Voluntary Cancelled".to_owned()));
                     }
-                    if !matches!(
-                        source,
-                        OperationSource::PlayerExternal | OperationSource::InstitutionCancel
-                    ) {
-                        return Err(fail(format!(
-                            "causal Cancelled 来源尚未接通：{source:?} order={order:?}"
-                        )));
-                    }
                     let (order, account) = identity(order, owner)?;
-                    if source == OperationSource::InstitutionCancel
-                        && self.account(account).map(|account| account.kind())
-                            != Some(AccountKind::Inst)
-                    {
-                        return Err(fail(format!("causal 机构撤单 owner 非机构：{account:?}")));
-                    }
+                    let reason = match source {
+                        OperationSource::OwnerCancelAll => {
+                            let (decision, trace) = decisions.get(&account).ok_or_else(|| {
+                                fail(format!("该股全撤缺当拍真实散户观察：{account:?}"))
+                            })?;
+                            match trace.choice {
+                                ObservedChoice::Retail {
+                                    code: Some(selected),
+                                    reason,
+                                    ..
+                                } if trace.kind == AccountKind::Retail
+                                    && selected == code
+                                    && trace.record.codes.contains(&code) =>
+                                {
+                                    Termination::RetailReview {
+                                        decision: *decision,
+                                        reason,
+                                    }
+                                }
+                                _ => {
+                                    return Err(fail(format!(
+                                        "该股全撤与当拍散户观察错配：{account:?} {code:?}"
+                                    )))
+                                }
+                            }
+                        }
+                        OperationSource::InstitutionCancel => {
+                            if self.account(account).map(|account| account.kind())
+                                != Some(AccountKind::Inst)
+                            {
+                                return Err(fail(format!(
+                                    "causal 机构撤单 owner 非机构：{account:?}"
+                                )));
+                            }
+                            Termination::Voluntary
+                        }
+                        OperationSource::PlayerExternal => Termination::Voluntary,
+                        _ => {
+                            return Err(fail(format!(
+                                "causal Cancelled 来源尚未接通：{source:?} order={order:?}"
+                            )))
+                        }
+                    };
                     kinds.push(CausalFactKind::Terminated {
                         order,
                         account,
                         code,
                         qty,
-                        reason: Termination::Voluntary,
+                        reason,
                     });
                 }
                 DeskCausalKind::Execution {
@@ -846,6 +923,7 @@ impl GameSession {
             account,
             code: code.clone(),
             company: self.state.issuer_of_stock(*code),
+            motive: None,
             plan,
             decision: self.state.causal.decision_for(account),
             side,
@@ -1083,6 +1161,7 @@ mod tests {
             let root = GroupDecisionTrace {
                 owner,
                 kind: AccountKind::Inst,
+                choice: ObservedChoice::Institution,
                 record: std::sync::Arc::new(crate::diagnostics::NpcDecisionTraceRecord {
                     account,
                     tick,
@@ -1222,6 +1301,18 @@ mod tests {
                 let root = GroupDecisionTrace {
                     owner,
                     kind,
+                    choice: match kind {
+                        AccountKind::Retail => ObservedChoice::Retail {
+                            code: Some(StockId(0)),
+                            style: crate::strategy::RetailStyle::DipBuyer,
+                            action: crate::behavior::PositionAction::TryBuy,
+                            reason: crate::behavior::DecisionReason::Pullback,
+                        },
+                        AccountKind::Hot => {
+                            ObservedChoice::Hot(crate::strategy::HotStyle::Reversal)
+                        }
+                        _ => unreachable!(),
+                    },
                     record: std::sync::Arc::new(crate::diagnostics::NpcDecisionTraceRecord {
                         account,
                         tick,
@@ -1273,6 +1364,44 @@ mod tests {
                 let kinds = translate(submitted(kind, tick), std::slice::from_ref(&root)).unwrap();
                 assert!(matches!(&kinds[2], CausalFactKind::Submitted(origin)
                 if origin.account == account && origin.plan.is_none() && origin.decision == Some(0)));
+                let CausalFactKind::Submitted(origin) = &kinds[2] else {
+                    unreachable!()
+                };
+                let motive = &serde_json::to_value(origin).unwrap()["motive"];
+                if kind == AccountKind::Retail {
+                    assert_eq!(motive["Retail"]["reason"], "Pullback");
+                    assert_eq!(motive["Retail"]["action"], "TryBuy");
+                } else {
+                    assert_eq!(motive["Hot"]["style"], "Reversal");
+                }
+                let mut cancel = submitted(kind, tick);
+                cancel.kind = DeskCausalKind::Cancelled {
+                    order: (0, 1),
+                    owner,
+                    qty: 100,
+                    source: OperationSource::OwnerCancelAll,
+                };
+                assert!(translate(cancel, &[]).is_err(), "撤单不得借用上拍观察");
+                let cancel_result = translate(cancel, std::slice::from_ref(&root));
+                if kind == AccountKind::Retail {
+                    assert!(matches!(
+                        cancel_result.unwrap()[1],
+                        CausalFactKind::Terminated {
+                            reason: Termination::RetailReview {
+                                decision: 0,
+                                reason: crate::behavior::DecisionReason::Pullback,
+                            },
+                            ..
+                        }
+                    ));
+                    let mut wrong_side = submitted(kind, tick);
+                    if let DeskCausalKind::Submitted { side, .. } = &mut wrong_side.kind {
+                        *side = Side::Sell;
+                    }
+                    assert!(translate(wrong_side, std::slice::from_ref(&root)).is_err());
+                } else {
+                    assert!(cancel_result.is_err(), "游资观察不能充作散户撤单动机");
+                }
                 let other_kind = if kind == AccountKind::Retail {
                     AccountKind::Hot
                 } else {

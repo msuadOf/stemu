@@ -2332,7 +2332,7 @@ impl DeskState {
                     order: o.order_ref,
                     owner,
                     qty: o.qty,
-                    source: super::diagnostics::OperationSource::NonPlayerUnresolved,
+                    source: super::diagnostics::OperationSource::OwnerCancelAll,
                 });
                 self.note_causal(super::diagnostics::DeskCausalKind::Quote(
                     self.causal_quote()?,

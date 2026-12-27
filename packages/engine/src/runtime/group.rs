@@ -3508,6 +3508,13 @@ impl GroupState {
                     threshold_bp: threshold.map(bp),
                 }
             });
+        #[cfg(feature = "simulation-diagnostics")]
+        let choice = super::diagnostics::ObservedChoice::Retail {
+            code: position.code,
+            style: retail_style,
+            action: position.action,
+            reason: position.reason,
+        };
         // trace 收集（本拍缓冲——驱动器段投影 session）。
         self.retail_traces
             .push(crate::session::RetailDecisionTrace {
@@ -3544,6 +3551,7 @@ impl GroupState {
             self.round_decision_traces
                 .push(super::diagnostics::GroupDecisionTrace {
                     owner: (group, local),
+                    choice,
                     kind: crate::AccountKind::Retail,
                     record: Arc::new(record),
                     causal_facts,
@@ -4072,6 +4080,7 @@ impl GroupState {
                 self.round_decision_traces
                     .push(super::diagnostics::GroupDecisionTrace {
                         owner: (group, local),
+                        choice: super::diagnostics::ObservedChoice::Institution,
                         kind: crate::AccountKind::Inst,
                         record: Arc::new(record),
                         causal_facts,
@@ -5030,6 +5039,7 @@ impl GroupState {
                                     self.round_decision_traces.push(
                                         super::diagnostics::GroupDecisionTrace {
                                             owner: (group, local),
+                                            choice: super::diagnostics::ObservedChoice::Hot(profiles[local as usize].strategy.hot_style),
                                             kind: crate::AccountKind::Hot,
                                             record: Arc::new(
                                                 crate::diagnostics::NpcDecisionTraceRecord {

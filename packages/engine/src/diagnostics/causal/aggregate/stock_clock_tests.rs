@@ -24,6 +24,7 @@ fn d3_aggregate_rejects_unclocked_security_facts_even_when_shared_lifetime_is_va
         company: None,
         plan: None,
         decision: None,
+        motive: None,
         side: Side::Buy,
         qty: 100,
     };
@@ -87,6 +88,7 @@ fn d3_aggregate_checks_every_fact_clock_domain_before_order_arithmetic() {
             company: None,
             plan: None,
             decision: None,
+            motive: None,
             side: Side::Buy,
             qty: 100,
         }),
@@ -178,6 +180,7 @@ fn d3_aggregate_uses_stock_lifetime_and_rejects_only_local_regression_explicitly
         company: None,
         plan: None,
         decision: None,
+        motive: None,
         side: Side::Buy,
         qty: 100,
     };
