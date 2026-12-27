@@ -3197,8 +3197,7 @@ impl GroupState {
         let mut positions: std::collections::BTreeMap<crate::StockId, crate::Position> =
             std::collections::BTreeMap::new();
         for idx in 0..acct.shares.len() {
-            let qty = acct.shares[idx]
-                .saturating_add(acct.pending_sell_qty.get(idx).copied().unwrap_or(0));
+            let qty = account_held_qty(acct, idx);
             let invested = acct.invested_cents.get(idx).copied().unwrap_or(0);
             let recovered = acct.recovered_cents.get(idx).copied().unwrap_or(0);
             if qty > 0 {
@@ -3229,7 +3228,7 @@ impl GroupState {
         let ctx = crate::session::RetailAnalysisCtx {
             account,
             held: held.clone(),
-            cash: crate::Money::from_cents(acct.cash + acct.buy_purse_held_cents),
+            cash: crate::Money::from_cents(cash_with_pending_at(acct)),
             positions,
             minute,
             day,
@@ -3342,6 +3341,16 @@ impl GroupState {
         };
         // P2-3a：behavior 观察面=本轮共享引用（原每位 paths BTreeMap 克隆
         // 一次——下游 decide_* 直接消费共享引用）。
+        // 原工作单仍属于本人的仓位意愿和权益。新申报不能预支退款，或复用已挂卖的股。
+        // 无在途占用时共用同一视图，避免每次观察再复制一份持仓。
+        let mut available = std::borrow::Cow::Borrowed(&own);
+        if acct.buy_purse_held_cents != 0 || acct.pending_sell_qty.iter().any(|qty| *qty != 0) {
+            let view = available.to_mut();
+            view.cash = Money::from_cents(acct.cash);
+            for (code, position) in &mut view.positions {
+                position.sellable_qty = acct.sellable(StockIdx::try_from(code.0).expect("组内持仓须有交易部"));
+            }
+        }
         let mut risk_inputs = std::collections::BTreeMap::new();
         for (code, position) in &ctx.positions {
             let stock = observation.market.stocks.get(code).ok_or_else(|| {
@@ -3386,14 +3395,15 @@ impl GroupState {
         let data = profile.strategy.clone();
         // 决策组装（ZiNoiseStrategy::decide_with_experience 等价——
         // PositionDecision → intents/reviewed/trace 三面）。
-        let original = crate::behavior::decide_retail_position_with_experience(
+        let original = crate::behavior::decide_retail_position_inner(
             &data,
             retail_style,
             market,
             &own,
+            &available,
             behavior,
             &risk,
-            &dated,
+            Some(&dated),
             minute,
             &mut rng,
         );
@@ -3448,7 +3458,7 @@ impl GroupState {
             &data,
             &position,
             market,
-            &own,
+            &available,
             &self.config,
             opening,
             quote_ctx,
@@ -3484,7 +3494,7 @@ impl GroupState {
                         Some(-2. * data.stop_loss_threshold),
                     ),
                     LiquidityNeed => (
-                        Some(own.cash.cents() as f64 / risk.equity.cents() as f64),
+                        Some(available.cash.cents() as f64 / risk.equity.cents() as f64),
                         Some(f64::from(data.position_step_bp) / 10_000.),
                     ),
                     ProfitGiveback => (held.and_then(|row| row.drawdown_from_position_peak), None),

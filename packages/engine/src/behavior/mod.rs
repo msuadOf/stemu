@@ -85,6 +85,7 @@ pub fn decide_retail_position(
         style,
         market,
         own,
+        own,
         observations,
         account_risk,
         None,
@@ -111,6 +112,7 @@ pub fn decide_retail_position_with_experience(
         style,
         market,
         own,
+        own,
         observations,
         account_risk,
         Some(experience),
@@ -123,4 +125,4 @@ mod decision;
 mod heuristics;
 mod liquidity;
 
-use decision::decide_retail_position_inner;
+pub(crate) use decision::decide_retail_position_inner;

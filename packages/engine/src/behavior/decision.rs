@@ -8,11 +8,13 @@ use super::*;
 use super::heuristics::*;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn decide_retail_position_inner(
+/// own 包括当前工作单对应的仓位意愿，available 仅含能用于新申报的资源。
+pub(crate) fn decide_retail_position_inner(
     strategy: &StrategyData,
     style: RetailStyle,
     market: &MarketView,
     own: &SelfView,
+    available: &SelfView,
     observations: &BehaviorMarketObservation,
     account_risk: &AccountRiskObservation,
     experience: Option<&RetailExperienceState>,
@@ -333,7 +335,9 @@ pub(super) fn decide_retail_position_inner(
     };
     // 备款属于普通调仓动机，共用一次到达抽样。未触发时保留后续策略的随机序列。
     let arrival = rng.next_f64();
-    if let Some(decision) = liquidity::prepare_cash(strategy, own, market, account_risk, arrival) {
+    if let Some(decision) =
+        liquidity::prepare_cash(strategy, own, available, market, account_risk, arrival)
+    {
         return decision;
     }
     let Some(short_return) = path.thirty_minute.return_ratio else {
@@ -901,6 +905,7 @@ mod limit_psychology_tests {
                     RetailStyle::Noise,
                     &market,
                     &own,
+                    &own,
                     &obs,
                     &risk,
                     None,
@@ -979,6 +984,7 @@ mod limit_psychology_tests {
                     &strategy,
                     RetailStyle::DipBuyer,
                     &market,
+                    &own,
                     &own,
                     &obs,
                     &risk,

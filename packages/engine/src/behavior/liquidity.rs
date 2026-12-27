@@ -7,6 +7,7 @@ use super::*;
 /// 这是可检验的游戏假设，不是执行层的最低现金比例。
 pub(super) fn prepare_cash(
     strategy: &StrategyData,
+    total: &SelfView,
     own: &SelfView,
     market: &MarketView,
     risk: &AccountRiskObservation,
@@ -30,6 +31,10 @@ pub(super) fn prepare_cash(
         .positions
         .iter()
         .filter_map(|(code, position)| {
+            // 已全部挂出的可卖股不能再次承担备款，也不能记作 T+1 锁定。
+            if position.sellable_qty == 0 && total.positions[code].sellable_qty > 0 {
+                return None;
+            }
             let price = i128::from(market.stocks[code].last_price.cents());
             assert!(price > 0, "持仓 {code:?} 备款时观察价必须为正");
             let lots = (shortfall / price / 100).min(i128::from(position.qty / 100));
