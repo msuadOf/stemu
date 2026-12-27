@@ -818,6 +818,7 @@ fn d3a3_group_first_child_quote_matches_shared_decide_plan_quote() {
             apply_price_cage: false,
             per_share: per_share.as_ref(),
             urgency: plan.urgency(),
+            deadline_only: false, // 该夹具只观察新建计划的首笔竞价子单。
             pause: crate::plans::PauseAssessment::Unavailable {
                 reason: "红证：组内首子单的 initial urgency 口径".to_owned(),
             },

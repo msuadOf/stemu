@@ -152,6 +152,7 @@ impl GameSession {
                 apply_price_cage,
                 per_share: per_share.as_ref(),
                 urgency: urgency.urgency,
+                deadline_only: urgency.reason == crate::plans::UrgencyReason::HorizonDeadline,
                 pause: urgency.pause,
                 remaining,
                 order_size: u64::from(chain_params.order_size),

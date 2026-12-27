@@ -4274,6 +4274,7 @@ impl GroupState {
                 &projection,
                 &out,
                 &snapshot,
+                &observation.market,
                 &existing_before,
             )?
         } else {
@@ -4565,6 +4566,7 @@ impl GroupState {
     /// （session 版报价前重估——含风险观察/behavior 的完整面提取随 D3b
     /// urgency 域）；pause=Unavailable（无暂停判定）。frozen_cash=0
     /// （组内所有权模型：现金已扣在途——保守预算）。
+    #[allow(clippy::too_many_arguments)]
     fn chain_quote_children(
         &mut self,
         local: LocalIdx,
@@ -4572,6 +4574,7 @@ impl GroupState {
         projection: &std::sync::Arc<crate::runtime::world::RootProjection>,
         personal: &crate::session::PlanPersonalState,
         snapshot: &std::sync::Arc<TickSnapshot>,
+        market: &crate::strategy::MarketView,
         existing_before: &[crate::plans::PlanId],
     ) -> Result<super::type_aliases::GroupPlanOperations, RuntimeError> {
         let group = self.group;
@@ -4751,7 +4754,7 @@ impl GroupState {
                 .plan_book
                 .plan(plan_id)
                 .unwrap_or_else(|error| panic!("组内计划读取失败 {plan_id:?}: {error}"));
-            if snapshot
+            let Some(stock_day) = snapshot
                 .calendar
                 .before_projection()
                 .stock(*plan.code())
@@ -4759,10 +4762,9 @@ impl GroupState {
                     detail: error.to_string(),
                 })?
                 .date_session_ordinal()
-                .is_none()
-            {
+            else {
                 continue;
-            }
+            };
             // D3b 件 3：Paused 计划放行到报价决策（共享 decide_plan_quote
             // 的暂停分支产出 Cancel——定向撤单路由）；terminal 跳过。
             // 在途票跳过仅对 Active（防重复挂单）——Paused+在途恰是
@@ -4864,6 +4866,22 @@ impl GroupState {
             } else {
                 u64::from(params.order_size)
             };
+            // TradingPlan 保存紧迫级别。报价时依本股时钟和本人的当前风险区分
+            // 临期与风险减仓，风险优先级与 assess_urgency 一致。
+            let deadline_only = plan.urgency() == crate::plans::Urgency::Urgent
+                && plan.horizon_trading_days() > 1
+                && plan.last_valid_trading_day().checked_sub(stock_day).is_some_and(|left| {
+                    left <= u64::from(projection.urgency_policy.urgent_remaining_trading_days)
+                })
+                && !(plan.direction() == Side::Sell && matches!(
+                    group_reduction_risk_at_view(
+                        group_account, &personal.belief, market, plan, &projection.urgency_policy,
+                    ),
+                    crate::plans::urgency::risk::RiskUrgencyAssessment::Assessed {
+                        reason: crate::plans::UrgencyReason::RiskReductionDrawdown,
+                        ..
+                    }
+                ));
             let decision = crate::session::decide_plan_quote(crate::session::PlanQuoteInputs {
                 account,
                 plan,
@@ -4887,6 +4905,7 @@ impl GroupState {
                 apply_price_cage: is_continuous && self.config.price_cage_enabled,
                 per_share: per_share.as_ref(),
                 urgency: plan.urgency(),
+                deadline_only,
                 pause: crate::plans::PauseAssessment::Unavailable {
                     reason: "group first-child quote keeps the initial urgency (D3b
  收口:报价前重估含风险观察/behavior)"
@@ -6296,6 +6315,34 @@ fn account_risk_observation_at_view(
     .expect("组内机构风险观察构建失败")
 }
 
+fn group_reduction_risk_at_view(
+    acct: &GroupAccount,
+    belief: &crate::strategy::BeliefBook,
+    market: &crate::strategy::MarketView,
+    plan: &crate::plans::TradingPlan,
+    policy: &crate::plans::UrgencyPolicy,
+) -> crate::plans::urgency::risk::RiskUrgencyAssessment {
+    use crate::plans::urgency::risk::{assess_existing_reduction_urgency, RiskUrgencyAssessment};
+    // 风险观察/权益读面统一使用账户级在途卖余量镜像。
+    let experience = belief.experience();
+    match experience.peak_equity {
+        None => RiskUrgencyAssessment::Unavailable {
+            reason: "no own-observed institution equity peak".to_owned(),
+        },
+        Some(peak) => {
+            let observed = account_risk_observation_at_view(acct, market, experience, peak);
+            // 在途卖余量仍属可减仓位：纯在途股不得因 shares==0 被排除，
+            // 否则自有减仓计划拿不到风险回撤紧迫度。
+            let held = account_held_qty(acct, plan.code().0 as usize);
+            let reducing = plan.direction() == Side::Sell
+                && plan.remaining_share_qty().is_some_and(|qty| qty > 0)
+                && held > 0;
+            assess_existing_reduction_urgency(reducing, &observed, policy)
+                .expect("组内计划风险紧迫度失败")
+        }
+    }
+}
+
 /// 组内报价/复审期紧迫度+风险评估（session `plan_execution_urgency_at_
 /// view` 的组内等价——字段级显式参数：开仓后复评在簿可变借用旁调用，
 /// 经宿主委托或直接传字段）。
@@ -6315,27 +6362,11 @@ fn group_urgency_at_view(
     crate::plans::UrgencyAssessment,
     crate::plans::urgency::risk::RiskUrgencyAssessment,
 ) {
-    use crate::plans::urgency::risk::{assess_existing_reduction_urgency, RiskUrgencyAssessment};
+    use crate::plans::urgency::risk::RiskUrgencyAssessment;
     use crate::plans::UrgencyInputs;
-    // 风险观察/权益读面统一使用账户级在途卖余量镜像。
-    let acct = &accounts[local as usize];
-    let experience = belief.experience();
-    let risk = match experience.peak_equity {
-        None => RiskUrgencyAssessment::Unavailable {
-            reason: "no own-observed institution equity peak".to_owned(),
-        },
-        Some(peak) => {
-            let observed = account_risk_observation_at_view(acct, market, experience, peak);
-            // 在途卖余量仍属可减仓位：纯在途股不得因 shares==0 被排除，
-            // 否则自有减仓计划拿不到风险回撤紧迫度。
-            let held = account_held_qty(acct, plan.code().0 as usize);
-            let reducing = plan.direction() == Side::Sell
-                && plan.remaining_share_qty().is_some_and(|qty| qty > 0)
-                && held > 0;
-            assess_existing_reduction_urgency(reducing, &observed, &projection.urgency_policy)
-                .expect("组内计划风险紧迫度失败")
-        }
-    };
+    let risk = group_reduction_risk_at_view(
+        accounts[local as usize], belief, market, plan, &projection.urgency_policy,
+    );
     let (risk_reduction_active, account_drawdown_bp) = match &risk {
         RiskUrgencyAssessment::Assessed {
             risk_reduction_active,
@@ -10097,6 +10128,39 @@ mod sol_recheck1_tests {
         }
     }
 
+    #[test]
+    fn deadline_slice_group_only_restricts_due_multiday_children() {
+        let account = crate::AccountId(9);
+        for (horizon, expected) in [(1, 1100), (2, 1002), (5, 1100)] {
+            let mut state = competing_plans_state();
+            state.plan_book = crate::plans::PlanBook::default();
+            let id = state.plan_book.create(crate::plans::PlanOpen {
+                account,
+                code: crate::StockId(0),
+                direction: Side::Buy,
+                target: crate::plans::PlanTarget::ShareCount(100),
+                opinion: crate::plans::PlanOpinion {
+                    signal_score_bp: 5_000,
+                    source: crate::plans::OpinionSource::Blended,
+                },
+                confidence_bp: 8_000,
+                urgency: crate::plans::Urgency::Urgent,
+                horizon_trading_days: horizon,
+                created_trading_day: 0,
+            }).unwrap();
+            let mut snapshot = snapshot_arc();
+            let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+            stock.best_ask = Some(1002);
+            let projection = state.root_projection.clone().unwrap();
+            let (ops, _) = state.chain_quote_children(
+                0, account, &projection, &personal(account), &snapshot,
+                &super::super::decision::build_market_view(&snapshot), &[id],
+            ).unwrap();
+            assert_eq!(ops.len(), 1);
+            assert_eq!(ops[0].1.routed, RoutedPrice::Fixed(expected), "期限 {horizon}");
+        }
+    }
+
     // Sol 二审修复集 1：existing_before 成员在现金受限时优先获预算——
     // 同轮新开（不在集合内）=NewOpportunity 让位；若同轮新开被错误归入
     // existing（修复前调用点的实际行为——采集点在开仓循环之后），平手
@@ -10115,7 +10179,10 @@ mod sol_recheck1_tests {
             .expect("计划 A")
             .plan_id();
         let (ops, _) = correct
-            .chain_quote_children(0, account, &projection, &personal(account), &snapshot, &[a])
+            .chain_quote_children(
+                0, account, &projection, &personal(account), &snapshot,
+                &super::super::decision::build_market_view(&snapshot), &[a],
+            )
             .expect("报价");
         assert!(
             !ops.is_empty() && ops.iter().all(|(_, op)| op.stock == 0),
@@ -10137,6 +10204,7 @@ mod sol_recheck1_tests {
                 &projection,
                 &personal(account),
                 &snapshot,
+                &super::super::decision::build_market_view(&snapshot),
                 &[a, b],
             )
             .expect("报价");
