@@ -6238,6 +6238,16 @@ impl GroupState {
             let buy_paused = paused.is_some()
                 || behavior.risk_pressure_pause == Some(true)
                 || behavior.adverse_selection_pause;
+            // 游戏假设：与本人正在执行的方向相反时，信心越强越愿意等待更好的报价。
+            // 只折减主动成交意愿，保留原有被动报价与持仓、资金约束。
+            let crossing_probability = |side: Side| {
+                let opposing = plan.filter(|p| {
+                    p.status() == crate::plans::PlanStatus::Active && p.direction() != side
+                });
+                opposing.map_or(0.60, |p| {
+                    0.60 * (1.0 - f64::from(p.confidence_bp()) / 10_000.0)
+                })
+            };
             let mut qrng = crate::session::SplitMix64::new(
                 personal_seed ^ (stock_idx as u64).wrapping_mul(0x94D0_49BB_1331_11EB),
             );
@@ -6311,7 +6321,7 @@ impl GroupState {
                 if qty >= lot {
                     let active_sell = (vel_bp >= 35 || dev_bp >= 120)
                         && view.best_bid.is_some()
-                        && qrng.next_f64() < 0.60;
+                        && qrng.next_f64() < crossing_probability(Side::Sell);
                     let price = if active_sell {
                         view.best_bid
                             .unwrap_or(view.last_price)
@@ -6350,7 +6360,7 @@ impl GroupState {
                     (((-dev_bp).max((-vel_bp) * 2) - 35) as f64 / 350.0).clamp(0.15, 1.0);
                 let active_buy = (vel_bp <= -35 || dev_bp <= -120)
                     && view.best_ask.is_some()
-                    && qrng.next_f64() < 0.60;
+                    && qrng.next_f64() < crossing_probability(Side::Buy);
                 let price = if active_buy {
                     view.best_ask
                         .unwrap_or(view.last_price)
@@ -9479,6 +9489,32 @@ mod sol_recheck1_tests {
             .account_ids[0] = id;
         state.belief_states[0].as_mut().unwrap().belief = personal(id).belief;
         assert_ne!(second, orders(&state), "不同组的同一 local 也不能共用抽样");
+    }
+
+    #[test]
+    fn intraday_plan_confidence_reduces_opposite_aggression_without_banning_sales() {
+        let (mut state, snapshot) = intraday_fixture(1020);
+        let orders = |state: &GroupState| {
+            (12..140)
+                .flat_map(|tick| {
+                    state
+                        .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let planned = orders(&state);
+        state.plan_book = crate::plans::PlanBook::default();
+        let free = orders(&state);
+        let crosses = |ops: &[PendingOp]| {
+            ops.iter()
+                .filter(|op| op.routed == RoutedPrice::Fixed(1019))
+                .count()
+        };
+        assert!(crosses(&planned) > 0);
+        assert!(crosses(&planned) < crosses(&free));
+        assert_eq!(planned.len(), free.len());
+        assert!(planned.iter().all(|op| op.side == Side::Sell));
     }
 
     #[test]
