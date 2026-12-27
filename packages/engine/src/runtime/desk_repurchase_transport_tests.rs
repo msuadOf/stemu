@@ -559,6 +559,8 @@ fn repurchase_x_transport_07_cancel_all_ttl_and_drain_return_the_original_purse_
                     1,
                     vec![DeskIn::CancelAll {
                         owner: COMPANY_OWNER,
+                        #[cfg(feature = "simulation-diagnostics")]
+                        source: crate::runtime::diagnostics::OperationSource::NonPlayerUnresolved,
                     }],
                 )
                 .unwrap(),

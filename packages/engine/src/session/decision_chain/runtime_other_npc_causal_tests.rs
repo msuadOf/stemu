@@ -306,3 +306,45 @@ fn hot_motive_uses_observed_strategy_before_real_execution() {
         maker, qty: 100, side: Some(Side::Sell), ..
     } if maker == order.order)));
 }
+
+#[test]
+fn retail_review_cancel_all_links_the_actual_new_observation_to_the_resting_order() {
+    use crate::diagnostics::causal::{CausalFactKind, OrderMotive, Termination};
+    let mut setup = crate::session::npc_working_quote_tests::retail_quote_setup();
+    setup.strategy_params.retail.arrival_rate = 1.0;
+    setup.ticks_per_day = 240;
+    setup.stocks[0].float_shares = 2_000;
+    setup.float_allocation = FloatAllocation::class_percentages(
+        1.0, 0.0, 0.0, crate::session::WithinKindDistribution::EqualPercentage,
+    );
+    // seed 9 下同一散户先考虑补仓，复核转为减仓。没有对手单，原委托可留在簿上。
+    let mut session = GameSession::new(setup, 9).unwrap();
+    let account = AccountId(1);
+    let mut driver = crate::runtime::drive::RuntimeDriver::from_session(&mut session).unwrap();
+    for tick in 1..=16 {
+        driver.force_due_for_test_at(&[account], tick);
+        let prior = session.causal_facts().len();
+        session.runtime_step_with_install(&mut driver).unwrap();
+        let facts = session.causal_facts();
+        let current = &facts[prior..];
+        for fact in current {
+            let CausalFactKind::Terminated {
+                order, account: owner, qty, reason: Termination::RetailReview { decision, reason }, ..
+            } = fact.kind else { continue; };
+            assert_eq!(owner, account);
+            assert_eq!(decision, d3_other_npc_decision(current, account));
+            let review = &session.last_retail_decisions()[0];
+            assert_eq!((review.account, review.decision.reason), (account, reason));
+            assert!(review.decision.desired_delta_shares < 0);
+            let report = session.causal_diagnostics().unwrap();
+            let row = report.orders.iter().find(|row| row.origin.order == order).unwrap();
+            assert!(matches!(row.origin.motive, Some(OrderMotive::Retail { .. })));
+            assert_eq!(row.origin.side, Side::Buy);
+            assert!(row.source_sequence < decision && decision < fact.sequence);
+            assert_eq!(row.canceled_qty, qty);
+            assert_eq!(row.open_qty, 0);
+            return;
+        }
+    }
+    panic!("单散户真实观察必须触发至少一次在途复核撤单");
+}

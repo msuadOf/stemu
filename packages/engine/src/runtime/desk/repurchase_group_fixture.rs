@@ -97,7 +97,14 @@ impl SourceDesk {
 
     pub(crate) fn cancel_company(&mut self) {
         self.state
-            .apply_ops(1, vec![DeskIn::CancelAll { owner: (1, 1) }])
+            .apply_ops(
+                1,
+                vec![DeskIn::CancelAll {
+                    owner: (1, 1),
+                    #[cfg(feature = "simulation-diagnostics")]
+                    source: crate::runtime::diagnostics::OperationSource::NonPlayerUnresolved,
+                }],
+            )
             .unwrap();
     }
 

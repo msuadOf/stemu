@@ -114,14 +114,25 @@ fn desk_in_place_carries_owner_side_price_qty_purse() {
 
 #[test]
 fn desk_in_cancel_all_and_cancel_carry_owner() {
-    let cancel_all = DeskIn::CancelAll { owner: (0, 9) };
+    let cancel_all = DeskIn::CancelAll {
+        owner: (0, 9),
+        #[cfg(feature = "simulation-diagnostics")]
+        source: crate::runtime::diagnostics::OperationSource::NonPlayerUnresolved,
+    };
     let cancel = DeskIn::Cancel {
         owner: (0, 9),
         order: (5, 17),
         #[cfg(feature = "simulation-diagnostics")]
         source: super::diagnostics::OperationSource::PlayerExternal,
     };
-    assert_eq!(cancel_all, DeskIn::CancelAll { owner: (0, 9) });
+    assert_eq!(
+        cancel_all,
+        DeskIn::CancelAll {
+            owner: (0, 9),
+            #[cfg(feature = "simulation-diagnostics")]
+            source: crate::runtime::diagnostics::OperationSource::NonPlayerUnresolved,
+        }
+    );
     assert_eq!(
         cancel,
         DeskIn::Cancel {

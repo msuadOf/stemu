@@ -4967,6 +4967,8 @@ impl GroupState {
             CancelAll {
                 local: LocalIdx,
                 stock: StockIdx,
+                #[cfg(feature = "simulation-diagnostics")]
+                source: super::diagnostics::OperationSource,
             },
         }
         // D4 相位计时：决策段（decide_data 内联/测试脚本产计划）。
@@ -5364,7 +5366,12 @@ impl GroupState {
                             information_anchors,
                         )?;
                         if let Some(stock) = cancel {
-                            pendings.push(Pending::CancelAll { local, stock });
+                            pendings.push(Pending::CancelAll {
+                                local,
+                                stock,
+                                #[cfg(feature = "simulation-diagnostics")]
+                                source: super::diagnostics::OperationSource::RetailCancelAll,
+                            });
                         }
                         for op in ops {
                             pendings.push(Pending::RetailOp(op, motive));
@@ -5381,6 +5388,8 @@ impl GroupState {
                 pendings.push(Pending::CancelAll {
                     local: c.local,
                     stock: c.stock,
+                    #[cfg(feature = "simulation-diagnostics")]
+                    source: super::diagnostics::OperationSource::NonPlayerUnresolved,
                 });
             }
             for p in &plan.places {
@@ -5457,22 +5466,29 @@ impl GroupState {
             crate::session::pipeline::TickPhase::AccountValidation,
         );
         // 对齐撤单先于下单（同批次 FIFO；脚本顺序保证）。
-        for c in pendings.iter().filter_map(|p| match p {
-            Pending::CancelAll { local, stock } => Some((*local, *stock)),
-            _ => None,
-        }) {
-            if !self.stock_is_open(c.1)? {
+        for pending in &pendings {
+            let Pending::CancelAll {
+                local,
+                stock,
+                #[cfg(feature = "simulation-diagnostics")]
+                source,
+            } = *pending else {
+                continue;
+            };
+            if !self.stock_is_open(stock)? {
                 self.round_rejections.push(super::DeskReceipt {
-                    order: (c.1, 0),
-                    owner: (group, c.0),
+                    order: (stock, 0),
+                    owner: (group, local),
                     kind: super::ReceiptKind::ExchangeClosed,
                 });
                 continue;
             }
-            let active = self.accounts[c.0 as usize].foreign_active[c.1 as usize];
+            let active = self.accounts[local as usize].foreign_active[stock as usize];
             if active > 0 {
-                buffers[c.1 as usize].push(DeskIn::CancelAll {
-                    owner: (group, c.0),
+                buffers[stock as usize].push(DeskIn::CancelAll {
+                    owner: (group, local),
+                    #[cfg(feature = "simulation-diagnostics")]
+                    source,
                 });
                 buffered += 1;
             }

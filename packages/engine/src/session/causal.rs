@@ -400,7 +400,7 @@ impl GameSession {
                     }
                     let (order, account) = identity(order, owner)?;
                     let reason = match source {
-                        OperationSource::OwnerCancelAll => {
+                        OperationSource::RetailCancelAll => {
                             let (decision, trace) = decisions.get(&account).ok_or_else(|| {
                                 fail(format!("该股全撤缺当拍真实散户观察：{account:?}"))
                             })?;
@@ -1379,7 +1379,7 @@ mod tests {
                     order: (0, 1),
                     owner,
                     qty: 100,
-                    source: OperationSource::OwnerCancelAll,
+                    source: OperationSource::RetailCancelAll,
                 };
                 assert!(translate(cancel, &[]).is_err(), "撤单不得借用上拍观察");
                 let cancel_result = translate(cancel, std::slice::from_ref(&root));

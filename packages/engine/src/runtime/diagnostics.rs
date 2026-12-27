@@ -45,7 +45,7 @@ pub enum OperationSource {
         observed_tick: u64,
     },
     InstitutionCancel,
-    OwnerCancelAll,
+    RetailCancelAll,
     NonPlayerUnresolved,
 }
 
