@@ -1151,6 +1151,14 @@ fn non_every_tick_info_uses_group_cadence_and_keeps_group_rng() {
     setup.runtime_sync_policy = crate::runtime::sync_policy::RuntimeSyncPolicy::DayEnd;
     let mut session = GameSession::new(setup, 42).unwrap();
     let today = session.civil_date();
+    // Session 保留次日到期的旧镜像，组内随后改为今日 11:00。
+    session
+        .state
+        .npc_attention
+        .get_mut(&AccountId(1))
+        .unwrap()
+        .next_information_check =
+        crate::CivilInstant::new(today.next().unwrap(), 9 * 3600).unwrap();
     let mut driver = crate::runtime::drive::RuntimeDriver::from_session(&mut session).unwrap();
     session.runtime_step_with_install(&mut driver).unwrap();
     let cached = driver.collect_belief().unwrap();

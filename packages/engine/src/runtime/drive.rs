@@ -2467,7 +2467,11 @@ impl RuntimeDriver {
         // 同版本稀疏返回也必须先验证真实 Calendar/World 来源，不能吞掉错日期。
         let (clock, anchors) = self.prepare_delivery_clock(session)?;
         let now = clock.cutoff();
-        let due_non_immediate = session.has_due_non_immediate_information_check(now);
+        // 非逐拍同步时，组回执中的最早到期时间可能早于 Session 个人镜像。
+        let due_non_immediate = session
+            .information_check_floor()
+            .is_some_and(|floor| now >= floor)
+            || session.has_due_non_immediate_information_check(now);
         if Some(version) == self.last_library_version && !due_non_immediate {
             return Ok(0);
         }
