@@ -7,6 +7,8 @@ use super::*;
 
 use super::heuristics::*;
 
+mod price_belief;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn decide_retail_position_inner(
     strategy: &StrategyData,
@@ -599,12 +601,18 @@ pub(super) fn decide_retail_position_inner(
             }
         }
         RetailStyle::Noise => {
-            // 连续动态对手盘：综合 30 分钟变动与当日涨跌幅（防止深跌后横盘忘记抄底）。
-            // 横盘维持 50/50 买卖平衡；拉升时持仓者卖出意愿连续上升（放量卖盘），下跌时买入意愿连续上升（抄底承接）。
-            let intraday_ret = path.intraday.return_ratio.unwrap_or(short_return);
-            let combined_ret = short_return * 0.5 + intraday_ret * 0.5;
-            let rally_bias = (combined_ret / 0.05).clamp(-0.40, 0.40);
-            let buy_prob = (0.50 - rally_bias).clamp(0.10, 0.90);
+            // 缺开盘价时只使用已具备的 30 分钟收益，不把缺失窗口当成横盘。
+            let combined_ret = path
+                .intraday
+                .return_ratio
+                .map_or(short_return, |day| (day + short_return) * 0.5);
+            let stock = &market.stocks[&code];
+            let belief = price_belief::PriceBelief::observe(
+                combined_ret,
+                strategy.dip_threshold,
+                &stock.recent_market_minute_prices,
+            );
+            let buy_prob = belief.buy_probability();
             if rng.next_f64() < buy_prob {
                 (
                     if position.is_some() {
