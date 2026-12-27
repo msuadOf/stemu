@@ -226,6 +226,115 @@ impl GroupAccount {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RetailQuoteReview {
+    Submit,
+    Keep,
+    Cancel(StockIdx),
+}
+
+/// 每次只复核本人本次判断的股票。一个方向可以有多笔（如追势主单与垫单），
+/// 但未收到上一批余单的终结回报前不提交另一批，故在途卖量可辨别方向。
+fn review_retail_quote(
+    account: &GroupAccount,
+    phase: crate::TradingPhase,
+    code: Option<crate::StockId>,
+    desired_delta: i64,
+    wants_immediate_trade: bool,
+) -> RetailQuoteReview {
+    let Some(code) = code else {
+        return RetailQuoteReview::Keep;
+    };
+    let stock = StockIdx::try_from(code.0).expect("已观察股票必须对应真实交易部");
+    if account.foreign_active[stock as usize] == 0 {
+        return RetailQuoteReview::Submit;
+    }
+    if phase != crate::TradingPhase::Continuous || desired_delta == 0 {
+        return RetailQuoteReview::Keep;
+    }
+    let selling = account.pending_sell_qty[stock as usize] > 0;
+    // 本人的方向改变，或同向从等待变为愿意接受对手价，才撤掉原有排队。
+    // 只发撤单，不能预支未退还的资金或股票。下次本人观察时按当时条件重新报价。
+    if selling != (desired_delta < 0) || wants_immediate_trade {
+        RetailQuoteReview::Cancel(stock)
+    } else {
+        RetailQuoteReview::Keep
+    }
+}
+
+struct RetailSubmission {
+    ops: Vec<PendingOp>,
+    motive: Option<OpeningMotive>,
+    cancel: Option<StockIdx>,
+}
+
+#[cfg(test)]
+mod retail_quote_review_tests {
+    use super::*;
+    use crate::TradingPhase::{CallAuction, ClosingAuction, Continuous, PreOpen};
+    use RetailQuoteReview::{Cancel, Keep, Submit};
+
+    #[test]
+    fn pending_direction_change_cancels_only_this_stock_and_waits_for_resource_return() {
+        let mut account = GroupAccount::new(19_000, 2);
+        account.foreign_active[1] = 2;
+        account.buy_purse_held_cents = 105_000;
+        let before = account.clone();
+        let code = Some(crate::StockId(1));
+        assert_eq!(
+            review_retail_quote(&account, Continuous, code, -100, false),
+            Cancel(1)
+        );
+        assert_eq!(
+            review_retail_quote(&account, Continuous, code, 100, false),
+            Keep
+        );
+        assert_eq!(
+            review_retail_quote(&account, Continuous, code, 0, false),
+            Keep
+        );
+        assert_eq!(
+            review_retail_quote(&account, Continuous, Some(crate::StockId(0)), -100, false),
+            Submit
+        );
+        assert_eq!(account, before, "撤单意图不退回买单资金，也不修改在途计数");
+        account.foreign_active[1] = 0;
+        account.cash += account.buy_purse_held_cents;
+        account.buy_purse_held_cents = 0;
+        assert_eq!(
+            review_retail_quote(&account, Continuous, code, -100, false),
+            Submit
+        );
+    }
+
+    #[test]
+    fn resting_sell_reversal_and_noncontinuous_windows_do_not_duplicate_quotes() {
+        let mut account = GroupAccount::new(500_000, 1);
+        account.foreign_active[0] = 1;
+        account.pending_sell_qty[0] = 100;
+        let code = Some(crate::StockId(0));
+        assert_eq!(
+            review_retail_quote(&account, Continuous, code, 100, false),
+            Cancel(0)
+        );
+        assert_eq!(
+            review_retail_quote(&account, Continuous, code, -100, false),
+            Keep
+        );
+        assert_eq!(
+            review_retail_quote(&account, Continuous, code, -100, true),
+            Cancel(0)
+        );
+        assert_eq!(
+            review_retail_quote(&account, Continuous, None, 0, false),
+            Keep
+        );
+        for phase in [CallAuction, PreOpen, ClosingAuction] {
+            assert_eq!(review_retail_quote(&account, phase, code, 100, false), Keep);
+        }
+    }
+}
+
 /// D3a-2 观察基输入（每股）：desk 权威分钟收盘+日 K 条（尾部 250——
 /// desk 侧已按行为窗口截断，组侧不二次截断）。
 #[derive(Clone, Default)]
@@ -3122,7 +3231,7 @@ impl GroupState {
             crate::StockId,
             crate::observation::information_clock::InformationTradingAnchor,
         >,
-    ) -> Result<(Vec<PendingOp>, Option<OpeningMotive>), RuntimeError> {
+    ) -> Result<RetailSubmission, RuntimeError> {
         let group = self.group;
         let company_facts = Arc::clone(self.current_company_facts()?);
         let projection = match self.root_projection.clone() {
@@ -3440,6 +3549,7 @@ impl GroupState {
             let stock_pub = snapshot.stocks.get(code.0 as usize)?;
             let bid_depth_shares = stock_pub.depth_bids.iter().map(|(_, qty)| *qty).sum();
             Some(crate::strategy::RetailQuoteContext {
+                continuous: snapshot.calendar.phase_before() == crate::TradingPhase::Continuous,
                 dispersion_seed: npc_seed ^ 0x9E37_79B9_7F4A_7C15,
                 bid_depth_shares,
             })
@@ -3453,6 +3563,34 @@ impl GroupState {
             opening,
             quote_ctx,
         );
+        let wants_immediate_trade = intents.iter().any(|intent| {
+            let crate::strategy::Intent::PlaceLimit {
+                code,
+                side,
+                price: crate::strategy::LimitPrice::Fixed(price),
+                ..
+            } = intent
+            else {
+                return false;
+            };
+            let stock = &market.stocks[code];
+            match side {
+                Side::Buy => stock.best_ask.is_some_and(|ask| *price >= ask),
+                Side::Sell => stock.best_bid.is_some_and(|bid| *price <= bid),
+            }
+        });
+        let review = review_retail_quote(
+            acct,
+            snapshot.calendar.phase_before(),
+            position.code,
+            position.desired_delta_shares,
+            wants_immediate_trade,
+        );
+        let (intents, cancel) = match review {
+            RetailQuoteReview::Submit => (intents, None),
+            RetailQuoteReview::Keep => (Vec::new(), None),
+            RetailQuoteReview::Cancel(stock) => (Vec::new(), Some(stock)),
+        };
         let reviewed_stocks: std::collections::BTreeSet<crate::StockId> =
             position.code.iter().cloned().collect();
         let urgency = crate::plans::urgency::risk::assess_personal_risk_urgency(
@@ -3567,7 +3705,11 @@ impl GroupState {
         if let Some(flag) = self.belief_dirty.get_mut(local as usize) {
             *flag = true;
         }
-        Ok((ops, motive))
+        Ok(RetailSubmission {
+            ops,
+            motive,
+            cancel,
+        })
     }
 
     /// D3a-3：单 belief 位的决策链一轮（observe 直调 → 组态写回 →
@@ -5201,7 +5343,11 @@ impl GroupState {
                         .as_ref()
                         .expect("非空 retail_due 已准备同批 anchor");
                     for local in retail_due {
-                        let (ops, motive) = self.run_retail_decision(
+                        let RetailSubmission {
+                            ops,
+                            motive,
+                            cancel,
+                        } = self.run_retail_decision(
                             local,
                             tick,
                             &snapshot,
@@ -5210,6 +5356,9 @@ impl GroupState {
                             &behavior,
                             information_anchors,
                         )?;
+                        if let Some(stock) = cancel {
+                            pendings.push(Pending::CancelAll { local, stock });
+                        }
                         for op in ops {
                             pendings.push(Pending::RetailOp(op, motive));
                         }
