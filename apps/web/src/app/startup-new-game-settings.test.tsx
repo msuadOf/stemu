@@ -185,3 +185,19 @@ test("本地新局默认快速初始化，可选同局全量预模拟", { timeou
   fireEvent.click(view.getByRole("button", { name: "启动游戏" }));
   assert.equal((await view.findByTestId("days")).textContent, "360");
 });
+
+test("已有存档时，切换初始化方式同步更新原档覆盖时点", { timeout: 10000 }, async () => {
+  const view = render(<AppRoot
+    renderShell={() => <div />}
+    createCredentialStore={() => { throw new Error("本地测试不访问远程凭据"); }}
+    startup={{ archive: { has: async () => true, remove: async () => {} },
+      selectTarget: () => ({ kind: "wasm" }), setupSchemaClient: makeBackendMockClient() }} />);
+  fireEvent.click(await view.findByRole("button", { name: "开始新游戏" }));
+  assert.ok(view.getByText(/首次日终保存成功后/));
+  fireEvent.click(view.getByRole("radio", { name: /全量初始化/ }));
+  assert.equal(view.queryAllByText(/首次日终保存成功后/).length, 0);
+  assert.ok(view.getByText(/全部预模拟交易日完成并提交成功后/));
+  fireEvent.click(view.getByRole("radio", { name: /快速初始化/ }));
+  assert.equal(view.queryAllByText(/全部预模拟交易日完成并提交成功后/).length, 0);
+  assert.ok(view.getByText(/首次日终保存成功后/));
+});

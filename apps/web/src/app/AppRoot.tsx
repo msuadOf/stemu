@@ -213,6 +213,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
           error={startupError}
           developmentHint={import.meta.env.DEV && (import.meta.env.VITE_ENGINE_HOST !== undefined || import.meta.env.VITE_REMOTE_BASE_URL !== undefined)}
           engineStatusBar={<WasmEngineStatusBar onRetry={localSetupForm.reload} />}
+          fullInitialization={!isDesktopShell(globalThis) && fullInitialization}
           newGameSettings={<>
             {!isDesktopShell(globalThis) && <fieldset className="startup-initialization">
               <legend>行情初始化方式</legend>

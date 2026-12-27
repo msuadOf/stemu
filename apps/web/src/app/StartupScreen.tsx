@@ -18,11 +18,12 @@ interface StartupScreenProps {
   readonly onStart: (choice: "new" | "continue") => void;
   /** 新游戏设置表单（本地无存档或明确选择开始新游戏时展示）。 */
   readonly newGameSettings?: ReactNode;
+  readonly fullInitialization?: boolean;
   /** 常驻的本地 WASM 引擎流式下载进度与重试条。 */
   readonly engineStatusBar?: ReactNode;
 }
 
-export function StartupScreen({ archive, mode, remoteAddress, error, developmentHint, onModeChange, onAddressChange, onStart, newGameSettings, engineStatusBar }: StartupScreenProps) {
+export function StartupScreen({ archive, mode, remoteAddress, error, developmentHint, onModeChange, onAddressChange, onStart, newGameSettings, fullInitialization, engineStatusBar }: StartupScreenProps) {
   const [status, setStatus] = useState<"checking" | "saved" | "empty" | "deleting" | "failed">(archive ? "checking" : "empty");
   const [confirmation, setConfirmation] = useState<"new" | "delete" | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
@@ -100,7 +101,11 @@ export function StartupScreen({ archive, mode, remoteAddress, error, development
             </>}
             {confirmation !== null && <>
               <h2>{confirmation === "new" ? "开始新游戏？" : "删除本地存档？"}</h2>
-              <p>{confirmation === "new" ? "新局首次日终保存成功后，将覆盖当前本地存档。此前可返回继续旧局。" : "当前本地日终存档和旧版快速存档将永久删除。已导出的文件会保留。"}</p>
+              <p>{confirmation === "delete"
+                ? "当前本地日终存档和旧版快速存档将永久删除。已导出的文件会保留。"
+                : fullInitialization
+                  ? "全部预模拟交易日完成并提交成功后，将覆盖当前本地存档。提交前可取消并继续旧局。"
+                  : "新局首次日终保存成功后，将覆盖当前本地存档。此前可返回继续旧局。"}</p>
               {confirmation === "new" && newGameSettings}
               <div className="startup-actions">
                 {confirmation === "new" ? <button type="button" className="startup-primary" onClick={() => onStart("new")}>确认新开局</button>
