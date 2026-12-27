@@ -50,12 +50,29 @@ fn stock_attention_signal(stock: &StockView) -> f64 {
     price_move.max(volume).max(imbalance)
 }
 
+/// 连续竞价的日内 U 型观察节律，以交易所观察时刻计算。
+fn intraday_u_curve_multiplier(second_of_day: u32) -> f64 {
+    // 09:30 = 34200s, 10:15 = 36900s, 14:25 = 51900s, 15:00 = 54000s
+    if (34_200..36_900).contains(&second_of_day) {
+        let progress = f64::from(second_of_day - 34_200) / 2700.0;
+        1.45 - 0.40 * progress
+    } else if (36_900..51_900).contains(&second_of_day) {
+        0.85
+    } else if (51_900..=54_000).contains(&second_of_day) {
+        let progress = f64::from(second_of_day - 51_900) / 2100.0;
+        1.05 + 0.35 * progress
+    } else {
+        1.0
+    }
+}
+
 /// 一轮只计算一次公开异动。持仓按市值加权，自选与全市场分别等权。
 /// 三种信息来源的相对权重为 2、1、1（游戏假设），只纳入本人已有的渠道。
 pub(crate) struct AttentionSignals {
     stocks: BTreeMap<StockId, (i64, f64)>,
     public: f64,
     uniform: bool,
+    rhythm: Option<f64>,
 }
 
 impl AttentionSignals {
@@ -69,7 +86,22 @@ impl AttentionSignals {
             stocks.insert(*code, (stock.last_price.cents(), signal));
             public += (signal - public) / stocks.len() as f64;
         }
-        Self { stocks, public, uniform }
+        Self { stocks, public, uniform, rhythm: None }
+    }
+
+    pub(crate) fn with_rhythm(
+        mut self,
+        enabled: bool,
+        phase: crate::TradingPhase,
+        second_of_day: u32,
+    ) -> Self {
+        self.rhythm = (enabled && phase == crate::TradingPhase::Continuous)
+            .then(|| intraday_u_curve_multiplier(second_of_day));
+        self
+    }
+
+    fn adjusted(&self, signal: f64) -> f64 {
+        self.rhythm.map_or(signal, |factor| (signal * factor).clamp(0.0, 1.0))
     }
 
     pub(crate) fn personal(
@@ -78,7 +110,7 @@ impl AttentionSignals {
         watchlist: Option<&PersonalWatchlist>,
     ) -> f64 {
         if self.uniform {
-            return self.public;
+            return self.adjusted(self.public);
         }
         let mut weighted = self.public;
         let mut weight = 1.0;
@@ -99,7 +131,18 @@ impl AttentionSignals {
                 / list.stock_count() as f64;
             weight += 1.0;
         }
-        (weighted / weight).clamp(0.0, 3.0)
+        self.adjusted((weighted / weight).clamp(0.0, 3.0))
+    }
+
+    pub(super) fn for_session(
+        market: &MarketView,
+        view: &super::pipeline::npc_split::SessionReadView<'_>,
+    ) -> Self {
+        Self::new(market).with_rhythm(
+            view.setup.config.intraday_u_curve_enabled,
+            view.phase(),
+            view.observation_civil_instant().second_of_day(),
+        )
     }
 
     pub(super) fn for_account(
@@ -737,6 +780,22 @@ mod attention_tests {
         let all = AttentionSignals::new(&same);
         assert_eq!(all.personal(std::iter::empty(), None), 2.0);
         assert_eq!(all.personal([(StockId(0), 100)].into_iter(), Some(&watched)), 2.0);
+    }
+
+    #[test]
+    fn session_attention_matches_runtime_intraday_rhythm_only_in_continuous_trading() {
+        let signal = |opening, enabled, imbalance| {
+            let mut setup = crate::session::npc_working_quote_tests::quote_setup(opening);
+            setup.config.intraday_u_curve_enabled = enabled;
+            let game = GameSession::new(setup, 12).unwrap();
+            let market = attention_view(1000, 1000, 1.0, imbalance);
+            AttentionSignals::for_session(&market, &game.read_view())
+                .personal(std::iter::empty(), None)
+        };
+        assert_eq!(signal(0, false, 0.5), 0.5);
+        assert_eq!(signal(6, true, 0.5), 0.5);
+        assert_eq!(signal(0, true, 0.5), 0.725);
+        assert_eq!(signal(0, true, 1.0), 1.0);
     }
 
     #[test]

@@ -1034,7 +1034,7 @@ pub(in crate::session) fn produce_decision_output_on(
     };
     super::decision_snapshot_capture::validate_market_view_inputs_on(view).map_err(capture_err)?;
     let market = crate::session::views::build_market_view_on(view);
-    let signals = crate::session::AttentionSignals::new(&market);
+    let signals = crate::session::AttentionSignals::for_session(&market, view);
     let market_minute = view.current_market_minute();
     let moment = crate::experience::ExperienceMoment {
         civil_date: view.civil_date(),

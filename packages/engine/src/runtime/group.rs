@@ -4854,14 +4854,11 @@ impl GroupState {
                 let group_mix = (self.group as u64).wrapping_mul(0x9E3779B9);
                 // 每组每轮只建一次市场视图和各股公开异动，候选账户按自身敞口与关注列表取信号。
                 let shared_market = super::decision::build_market_view(&snapshot);
-                let signals = crate::session::AttentionSignals::new(&shared_market);
-                let u_curve = (self.config.intraday_u_curve_enabled
-                    && snapshot.calendar.phase_before() == crate::TradingPhase::Continuous)
-                    .then(|| {
-                        intraday_u_curve_multiplier(
-                            snapshot.calendar.observation_instant_before().second_of_day(),
-                        )
-                    });
+                let signals = crate::session::AttentionSignals::new(&shared_market).with_rhythm(
+                    self.config.intraday_u_curve_enabled,
+                    snapshot.calendar.phase_before(),
+                    snapshot.calendar.observation_instant_before().second_of_day(),
+                );
                 // D3a-3：belief 位的决策链轮（observe 直调——方向 A 深移植）
                 // 与 retail 的 decide_data 轮分离：due 判定+重排在 profiles
                 // 借用内完成（Sol 二审修复集 5 的 undo 语义），observe 链
@@ -4926,8 +4923,6 @@ impl GroupState {
                             &signals,
                             participant.map(|person| &person.watchlist),
                         );
-                        let signal =
-                            u_curve.map_or(signal, |factor| (signal * factor).clamp(0.0, 1.0));
                         // D5 #4：链位判定加链参数面——retail 位个人态在位
                         // 但无机构链参数，走 retail 链（观察+behavior 决策）。
                         let chain_params_seeded = self.root_projection.as_ref().is_some_and(|p| {
@@ -6133,22 +6128,6 @@ fn group_max_holdable_shares(
 /// 组簿反手阈值（D3b 件 3 辅助——plan_book.policy() 的只读便捷）。
 fn plan_book_policy_reverse_threshold(state: &GroupState) -> i32 {
     state.plan_book.policy().reverse_revision_threshold_bp
-}
-
-/// 机构日内做 T（高抛低吸）辅助方法与日内 U 型活跃节律曲线。
-fn intraday_u_curve_multiplier(second_of_day: u32) -> f64 {
-    // 09:30 = 34200s, 10:15 = 36900s, 14:25 = 51900s, 15:00 = 54000s
-    if (34_200..36_900).contains(&second_of_day) {
-        let progress = f64::from(second_of_day - 34_200) / 2700.0;
-        1.45 - 0.40 * progress
-    } else if (36_900..51_900).contains(&second_of_day) {
-        0.85
-    } else if (51_900..=54_000).contains(&second_of_day) {
-        let progress = f64::from(second_of_day - 51_900) / 2100.0;
-        1.05 + 0.35 * progress
-    } else {
-        1.0
-    }
 }
 
 impl GroupState {

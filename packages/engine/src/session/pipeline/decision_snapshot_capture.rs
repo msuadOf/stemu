@@ -133,7 +133,7 @@ pub(super) fn capture_decision_snapshot_on(
                 .map(|state| state.next_attention_candidate_tick)
         })
     };
-    let signals = crate::session::AttentionSignals::new(&market);
+    let signals = crate::session::AttentionSignals::for_session(&market, view);
     let participants = &*writes.belief_participants;
     if let Some(account) = popped
         .iter()
