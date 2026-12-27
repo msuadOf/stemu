@@ -552,7 +552,7 @@ fn d2_place(
     stock: u32,
     side: crate::Side,
     price: i64,
-    qty: u32,
+    qty: u64,
 ) {
     game.enqueue_player_intent(
         AccountId(account),
@@ -573,7 +573,7 @@ fn d2_executions(
     OrderId,
     OrderId,
     crate::Side,
-    u32,
+    u64,
     i64,
     crate::diagnostics::causal::Quote,
 )> {

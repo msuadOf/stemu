@@ -890,6 +890,16 @@ export async function createWorkerHost(
       if (disposed || closing || currentGeneration !== requestedGeneration) throw new Error(`Worker ${type} 响应属于已过期 generation`);
     }
 
+    async function archiveFence(initialization?: "begin" | "commit") {
+      const generation = currentGeneration;
+      if (disposed || closing || restoringGeneration !== null) throw new Error("快速槽围栏需要当前 Browser 会话");
+      await requests.request({
+        type: "archiveFence", requestId: requests.nextRequestId(), generation,
+        ...(initialization === undefined ? {} : { initialization }),
+      }, "archiveFenced");
+      if (disposed || closing || currentGeneration !== generation) throw new Error("快速槽围栏属于已过期会话");
+    }
+
     function host(): EngineHost & WorkerE2EHost & CompanyWriteCommands {
       return {
         subscribeRightsOffering: createRightsSubscription(async (eventId, requestedShares) => {
@@ -1307,12 +1317,9 @@ export async function createWorkerHost(
           await requests.request({ type: "endCivilDay", requestId: requests.nextRequestId(), generation: requestedGeneration }, "civilDayEnded");
           if (disposed || closing || currentGeneration !== requestedGeneration) throw new Error("Worker 响应属于已过期或已销毁 generation");
         },
-        async waitCheckpointIdle() {
-          const generation = currentGeneration;
-          if (disposed || closing || restoringGeneration !== null) throw new Error("快速槽围栏需要当前 Browser 会话");
-          await requests.request({ type: "archiveFence", requestId: requests.nextRequestId(), generation }, "archiveFenced");
-          if (disposed || closing || currentGeneration !== generation) throw new Error("快速槽围栏属于已过期会话");
-        },
+        beginInitialization: () => archiveFence("begin"),
+        commitInitialization: () => archiveFence("commit"),
+        waitCheckpointIdle: () => archiveFence(),
         async save(candidate?: { readonly seq: number; readonly settledDate: string }): Promise<unknown> {
           const queryGeneration = currentGeneration;
           // 默认大档浏览器日终候选实测需约 15 秒；仅保存使用独立的 60 秒上限。

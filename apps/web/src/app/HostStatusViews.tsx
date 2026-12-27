@@ -88,7 +88,7 @@ export function HostSpawnFailureReport({ failures, onDismiss, children }: {
   </>;
 }
 
-export function StartupStatus({ startedAt, log }: { startedAt: number; log: readonly { message: string; line: string }[] }) {
+export function StartupStatus({ startedAt, log, canReload = true }: { canReload?: boolean; startedAt: number; log: readonly { message: string; line: string }[] }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - startedAt) / 1000)), 1000);
@@ -101,6 +101,6 @@ export function StartupStatus({ startedAt, log }: { startedAt: number; log: read
     {log.length > 1 && <div role="log" aria-label="启动记录" className="startup-log">
       {log.slice(0, -1).map(({ line }, index) => <div key={index}>{line}</div>)}
     </div>}
-    {seconds >= 5 && <Button onClick={() => window.location.reload()}>刷新页面重试</Button>}
+    {canReload && seconds >= 5 && <Button onClick={() => window.location.reload()}>刷新页面重试</Button>}
   </>;
 }

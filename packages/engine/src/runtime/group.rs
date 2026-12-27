@@ -200,6 +200,19 @@ impl GroupAccount {
         }
     }
 
+    /// 账户持仓列按 StockId 排列。只对有敞口的股票查本轮异动，卖单在途仍计入敞口。
+    fn attention_signal(
+        &self,
+        signals: &crate::session::AttentionSignals,
+        watchlist: Option<&crate::experience::PersonalWatchlist>,
+    ) -> f64 {
+        signals.personal(
+            (0..self.shares.len())
+                .map(|idx| (crate::StockId(idx as u32), account_held_qty(self, idx))),
+            watchlist,
+        )
+    }
+
     /// 可卖（T+1 口径）：持仓 − 当日冻结。
     pub fn sellable(&self, stock: StockIdx) -> u64 {
         self.shares[stock as usize] - self.frozen_today[stock as usize]
@@ -521,7 +534,7 @@ fn equity_cents_with_pending(
 }
 
 /// 账户级总持仓 = 在手 + 在途卖单实时余量（覆盖计划票与外部/无票单）。
-fn account_held_qty(acct: &GroupAccount, stock: usize) -> u64 {
+pub(super) fn account_held_qty(acct: &GroupAccount, stock: usize) -> u64 {
     acct.shares
         .get(stock)
         .copied()
@@ -4839,26 +4852,13 @@ impl GroupState {
                             ),
                         })?;
                 let group_mix = (self.group as u64).wrapping_mul(0x9E3779B9);
-                // P1-B（性能修复）：本轮共享公共视图与 attention signal——
-                // 此前每 due NPC 各自 build_market_view（重建全市场
-                // BTreeMap+复制价格/分钟历史）只为算一个对全组相同的
-                // 公共 signal，observe 通过后 decide 再建一次（构造次数
-                // ≈3.4× 放大，见 .tmp/perf-p0-diff-profile.md）。两者均为
-                // snapshot 的纯函数且不消费 RNG——共享后决策序列/RNG 流
-                // 逐位不变（等价守卫=同种子终态逐字段对比）。
+                // 每组每轮只建一次市场视图和各股公开异动，候选账户按自身敞口与关注列表取信号。
                 let shared_market = super::decision::build_market_view(&snapshot);
-                let base_signal = crate::session::market_attention_signal(&shared_market);
-                let shared_signal = if self.config.intraday_u_curve_enabled
-                    && snapshot.calendar.phase_before() == crate::TradingPhase::Continuous
-                {
-                    let sec = snapshot
-                        .calendar
-                        .observation_instant_before()
-                        .second_of_day();
-                    (base_signal * intraday_u_curve_multiplier(sec)).clamp(0.0, 1.0)
-                } else {
-                    base_signal
-                };
+                let signals = crate::session::AttentionSignals::new(&shared_market).with_rhythm(
+                    self.config.intraday_u_curve_enabled,
+                    snapshot.calendar.phase_before(),
+                    snapshot.calendar.observation_instant_before().second_of_day(),
+                );
                 // D3a-3：belief 位的决策链轮（observe 直调——方向 A 深移植）
                 // 与 retail 的 decide_data 轮分离：due 判定+重排在 profiles
                 // 借用内完成（Sol 二审修复集 5 的 undo 语义），observe 链
@@ -4914,10 +4914,15 @@ impl GroupState {
                         due_locals
                     };
                     for local in due_candidates {
-                        let belief_seeded = self
-                            .belief_states
+                        let participant = self.belief_states
                             .get(local as usize)
-                            .is_some_and(|slot| slot.is_some());
+                            .and_then(Option::as_ref);
+                        let belief_seeded = participant.is_some();
+                        let account = &self.accounts[local as usize];
+                        let signal = account.attention_signal(
+                            &signals,
+                            participant.map(|person| &person.watchlist),
+                        );
                         // D5 #4：链位判定加链参数面——retail 位个人态在位
                         // 但无机构链参数，走 retail 链（观察+behavior 决策）。
                         let chain_params_seeded = self.root_projection.as_ref().is_some_and(|p| {
@@ -4942,7 +4947,7 @@ impl GroupState {
                             // 此前均匀 gap 近似使 epoch 双轨显红）。
                             let (observes, prev_due) = super::decision::evaluate_attention(
                                 &mut profiles[local as usize],
-                                shared_signal,
+                                signal,
                                 tick,
                             );
                             due_npcs += 1;
@@ -4971,12 +4976,11 @@ impl GroupState {
                         if tick < profiles[local as usize].next_due {
                             continue;
                         }
-                        let account = &self.accounts[local as usize];
                         // D5 #2：retail 同式 evaluate 门（observe=false 只
                         // 重排不决策）。
                         let (observes, prev_due) = super::decision::evaluate_attention(
                             &mut profiles[local as usize],
-                            shared_signal,
+                            signal,
                             tick,
                         );
                         due_npcs += 1;
@@ -5126,6 +5130,28 @@ impl GroupState {
                             &snapshot,
                             &new_plan_stocks,
                         ) {
+                            #[cfg(feature = "simulation-diagnostics")]
+                            {
+                                // 做 T 使用本次机构观察，但没有母单。其持仓股可能不在长期分析候选中。
+                                let trace = self.round_decision_traces.last_mut().filter(|trace| {
+                                    trace.owner == (group, op.local)
+                                        && trace.kind == crate::AccountKind::Inst
+                                        && trace.record.tick == tick
+                                }).ok_or_else(|| RuntimeError::ProtocolInvariant {
+                                    detail: format!("机构做 T 缺当次观察：group={group} local={local} tick={tick}"),
+                                })?;
+                                let codes = &mut Arc::make_mut(&mut trace.record).codes;
+                                let code = crate::StockId(u32::from(op.stock));
+                                if let Err(index) = codes.binary_search(&code) {
+                                    codes.insert(index, code);
+                                }
+                                pendings.push(Pending::ObservedNpcOp {
+                                    kind: crate::AccountKind::Inst,
+                                    observed_tick: tick,
+                                    op,
+                                });
+                            }
+                            #[cfg(not(feature = "simulation-diagnostics"))]
                             pendings.push(Pending::Op(op));
                         }
                     }
@@ -6102,22 +6128,6 @@ fn group_max_holdable_shares(
 /// 组簿反手阈值（D3b 件 3 辅助——plan_book.policy() 的只读便捷）。
 fn plan_book_policy_reverse_threshold(state: &GroupState) -> i32 {
     state.plan_book.policy().reverse_revision_threshold_bp
-}
-
-/// 机构日内做 T（高抛低吸）辅助方法与日内 U 型活跃节律曲线。
-fn intraday_u_curve_multiplier(second_of_day: u32) -> f64 {
-    // 09:30 = 34200s, 10:15 = 36900s, 14:25 = 51900s, 15:00 = 54000s
-    if (34_200..36_900).contains(&second_of_day) {
-        let progress = f64::from(second_of_day - 34_200) / 2700.0;
-        1.45 - 0.40 * progress
-    } else if (36_900..51_900).contains(&second_of_day) {
-        0.85
-    } else if (51_900..=54_000).contains(&second_of_day) {
-        let progress = f64::from(second_of_day - 51_900) / 2100.0;
-        1.05 + 0.35 * progress
-    } else {
-        1.0
-    }
 }
 
 impl GroupState {
@@ -9207,7 +9217,6 @@ mod sol_recheck1_tests {
             daily_total_completed: 0,
             daily_total_traded: 0,
             volume_today: 0,
-            relative_volume: 1.0,
             order_book_imbalance: 0.0,
             public_cutoff_serial: 0,
             depth_bids: Vec::new(),
@@ -9257,6 +9266,38 @@ mod sol_recheck1_tests {
             information: crate::information::NpcInformationState::new(account),
             belief: crate::strategy::BeliefBook::new(account, profile, analysis, &mut rng),
         }
+    }
+
+    #[test]
+    fn personal_attention_keeps_pending_sales_and_rng_cadence() {
+        let mut market = super::super::decision::build_market_view(&snapshot_arc());
+        market.stocks.get_mut(&crate::StockId(1)).unwrap().relative_volume = 3.0;
+        let signals = crate::session::AttentionSignals::new(&market);
+        let mut account = GroupAccount::new(10_000, 2);
+        let public = account.attention_signal(&signals, None);
+        account.shares[1] = 200;
+        let held = account.attention_signal(&signals, None);
+        assert!(held > public);
+        account.shares[1] = 0;
+        account.pending_sell_qty[1] = 200;
+        assert_eq!(account.attention_signal(&signals, None), held);
+        let mut changed = false;
+        for seed in 0..64 {
+            let mut a = NpcProfile {
+                strategy: crate::strategy::StrategyData::retail(1.0, 100, 0.5),
+                seed,
+                next_due: 1,
+                attention_base: 0.1,
+                retail_style: None,
+            };
+            let mut b = a.clone();
+            let sees_public = super::super::decision::evaluate_attention(&mut a, public, 1).0;
+            let sees_held = super::super::decision::evaluate_attention(&mut b, held, 1).0;
+            assert_eq!((a.seed, a.next_due), (b.seed, b.next_due));
+            assert!(!sees_public || sees_held);
+            changed |= sees_public != sees_held;
+        }
+        assert!(changed, "同一候选抽样下，持仓异动应能提高本人接受概率");
     }
 
     #[test]

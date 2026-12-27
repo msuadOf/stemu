@@ -26,30 +26,140 @@ pub struct NpcAttentionState {
     pub rng_state: u64,
 }
 
+fn stock_attention_signal(stock: &StockView) -> f64 {
+    let price_move = stock
+        .recent_prices
+        .first()
+        .filter(|price| price.cents() > 0)
+        .map_or(0.0, |first| {
+            ((stock.last_price.cents() - first.cents()).unsigned_abs() as f64
+                / first.cents() as f64
+                / 0.02)
+                .min(3.0)
+        });
+    let volume = if stock.relative_volume.is_finite() {
+        (stock.relative_volume - 1.0).clamp(0.0, 3.0)
+    } else {
+        0.0
+    };
+    let imbalance = if stock.order_book_imbalance.is_finite() {
+        stock.order_book_imbalance.abs().min(1.0)
+    } else {
+        0.0
+    };
+    price_move.max(volume).max(imbalance)
+}
+
+/// 连续竞价的日内 U 型观察节律，以交易所观察时刻计算。
+fn intraday_u_curve_multiplier(second_of_day: u32) -> f64 {
+    // 09:30 = 34200s, 10:15 = 36900s, 14:25 = 51900s, 15:00 = 54000s
+    if (34_200..36_900).contains(&second_of_day) {
+        let progress = f64::from(second_of_day - 34_200) / 2700.0;
+        1.45 - 0.40 * progress
+    } else if (36_900..51_900).contains(&second_of_day) {
+        0.85
+    } else if (51_900..=54_000).contains(&second_of_day) {
+        let progress = f64::from(second_of_day - 51_900) / 2100.0;
+        1.05 + 0.35 * progress
+    } else {
+        1.0
+    }
+}
+
+/// 一轮只计算一次公开异动。持仓按市值加权，自选与全市场分别等权。
+/// 三种信息来源的相对权重为 2、1、1（游戏假设），只纳入本人已有的渠道。
+pub(crate) struct AttentionSignals {
+    stocks: BTreeMap<StockId, (i64, f64)>,
+    public: f64,
+    uniform: bool,
+    rhythm: Option<f64>,
+}
+
+impl AttentionSignals {
+    pub(crate) fn new(market: &MarketView) -> Self {
+        let mut public = 0.0;
+        let mut uniform = true;
+        let mut stocks = BTreeMap::new();
+        for (code, stock) in &market.stocks {
+            let signal = stock_attention_signal(stock);
+            uniform &= stocks.is_empty() || signal == public;
+            stocks.insert(*code, (stock.last_price.cents(), signal));
+            public += (signal - public) / stocks.len() as f64;
+        }
+        Self { stocks, public, uniform, rhythm: None }
+    }
+
+    pub(crate) fn with_rhythm(
+        mut self,
+        enabled: bool,
+        phase: crate::TradingPhase,
+        second_of_day: u32,
+    ) -> Self {
+        self.rhythm = (enabled && phase == crate::TradingPhase::Continuous)
+            .then(|| intraday_u_curve_multiplier(second_of_day));
+        self
+    }
+
+    fn adjusted(&self, signal: f64) -> f64 {
+        self.rhythm.map_or(signal, |factor| (signal * factor).clamp(0.0, 1.0))
+    }
+
+    pub(crate) fn personal(
+        &self,
+        positions: impl Iterator<Item = (StockId, u64)>,
+        watchlist: Option<&PersonalWatchlist>,
+    ) -> f64 {
+        if self.uniform {
+            return self.adjusted(self.public);
+        }
+        let mut weighted = self.public;
+        let mut weight = 1.0;
+        let mut capital = 0.0;
+        let mut pressure = 0.0;
+        for (code, qty) in positions.filter(|(_, qty)| *qty > 0) {
+            let (price, signal) = self.stocks[&code];
+            let value = price as f64 * qty as f64;
+            capital += value;
+            pressure += value * signal;
+        }
+        if capital > 0.0 {
+            weighted += 2.0 * pressure / capital;
+            weight += 2.0;
+        }
+        if let Some(list) = watchlist.filter(|list| list.stock_count() > 0) {
+            weighted += list.stocks.keys().map(|code| self.stocks[code].1).sum::<f64>()
+                / list.stock_count() as f64;
+            weight += 1.0;
+        }
+        self.adjusted((weighted / weight).clamp(0.0, 3.0))
+    }
+
+    pub(super) fn for_session(
+        market: &MarketView,
+        view: &super::pipeline::npc_split::SessionReadView<'_>,
+    ) -> Self {
+        Self::new(market).with_rhythm(
+            view.setup.config.intraday_u_curve_enabled,
+            view.phase(),
+            view.observation_civil_instant().second_of_day(),
+        )
+    }
+
+    pub(super) fn for_account(
+        &self,
+        account: &crate::account::Account,
+        watchlist: Option<&PersonalWatchlist>,
+    ) -> f64 {
+        self.personal(
+            account.positions().iter().map(|(code, position)| (*code, position.qty())),
+            watchlist,
+        )
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn market_attention_signal(market: &MarketView) -> f64 {
-    market.stocks.values().fold(0.0, |strongest, stock| {
-        let price_move = stock
-            .recent_prices
-            .first()
-            .filter(|price| price.cents() > 0)
-            .map_or(0.0, |first| {
-                ((stock.last_price.cents() - first.cents()).unsigned_abs() as f64
-                    / first.cents() as f64
-                    / 0.02)
-                    .min(3.0)
-            });
-        let volume = if stock.relative_volume.is_finite() {
-            (stock.relative_volume - 1.0).clamp(0.0, 3.0)
-        } else {
-            0.0
-        };
-        let imbalance = if stock.order_book_imbalance.is_finite() {
-            stock.order_book_imbalance.abs().min(1.0)
-        } else {
-            0.0
-        };
-        strongest.max(price_move.max(volume).max(imbalance))
-    })
+    AttentionSignals::new(market).public
 }
 
 fn effective_observation_probability(kind: AccountKind, base_probability: f64, signal: f64) -> f64 {
@@ -637,6 +747,55 @@ mod attention_tests {
             ),
             0.10 * (1.0 + 0.75)
         );
+    }
+
+    #[test]
+    fn isolated_move_still_reaches_the_public_without_waking_everyone_at_peak_strength() {
+        let mut market = attention_view(1000, 1000, 1.0, 0.0);
+        let active = attention_view(1000, 1000, 3.0, 0.0);
+        market.stocks.insert(StockId(1), active.stocks[&StockId(0)].clone());
+        assert_eq!(market_attention_signal(&market), 1.0);
+    }
+
+    #[test]
+    fn personal_attention_distinguishes_market_value_and_watched_stock() {
+        let mut market = attention_view(1000, 1000, 1.0, 0.0);
+        let active = attention_view(2000, 2000, 3.0, 0.0);
+        market.stocks.insert(StockId(1), active.stocks[&StockId(0)].clone());
+        let signals = AttentionSignals::new(&market);
+        let mut watched = PersonalWatchlist::new();
+        watched.record_attention(&StockId(1), 0, 0).unwrap();
+        let public = signals.personal(std::iter::empty(), None);
+        let interested = signals.personal(std::iter::empty(), Some(&watched));
+        let invested = signals.personal([(StockId(1), 100)].into_iter(), None);
+        assert!(public < interested && interested < invested);
+        assert_eq!(signals.personal([(StockId(1), 0)].into_iter(), None), public);
+        assert_eq!(
+            signals.personal([(StockId(0), 200), (StockId(1), 100)].into_iter(), None),
+            public,
+        );
+        assert!(signals.personal([(StockId(0), 100), (StockId(1), 100)].into_iter(), None) > public);
+        let mut same = attention_view(1000, 1000, 3.0, 0.0);
+        same.stocks.insert(StockId(1), active.stocks[&StockId(0)].clone());
+        let all = AttentionSignals::new(&same);
+        assert_eq!(all.personal(std::iter::empty(), None), 2.0);
+        assert_eq!(all.personal([(StockId(0), 100)].into_iter(), Some(&watched)), 2.0);
+    }
+
+    #[test]
+    fn session_attention_matches_runtime_intraday_rhythm_only_in_continuous_trading() {
+        let signal = |opening, enabled, imbalance| {
+            let mut setup = crate::session::npc_working_quote_tests::quote_setup(opening);
+            setup.config.intraday_u_curve_enabled = enabled;
+            let game = GameSession::new(setup, 12).unwrap();
+            let market = attention_view(1000, 1000, 1.0, imbalance);
+            AttentionSignals::for_session(&market, &game.read_view())
+                .personal(std::iter::empty(), None)
+        };
+        assert_eq!(signal(0, false, 0.5), 0.5);
+        assert_eq!(signal(6, true, 0.5), 0.5);
+        assert_eq!(signal(0, true, 0.5), 0.725);
+        assert_eq!(signal(0, true, 1.0), 1.0);
     }
 
     #[test]

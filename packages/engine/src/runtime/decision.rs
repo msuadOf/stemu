@@ -7,14 +7,13 @@
 //! - 观察基：tick 开始的行情快照（协调者广播 `Arc<TickSnapshot>` 附带全股
 //!   上一收束点公共态；组端只读）。
 //! - RNG：`SplitMix64(seed ^ tick ^ local)`，同种子同输出（铁律三）。
-//! - 到期调度：attention 简化为每 NPC `next_due` 单变量，due 即决策，
-//!   决策后按间隔上限重排（对齐 spine attention 的"概率驱动观察"，公式简化
-//!   登记：信号加权观察概率随批 5 附属状态下沉接入）。
-//! - 严格所有权：决策读到的 cash/持仓即组端权威（在途实体已扣除）。
+//! - 可用现金和可卖量扣除在途委托，持仓与成本仍计入挂卖未成交的股票。
+//! - 到期调度：候选到期后，按市场、持仓与关注列表的异动决定是否观察。
+//!   观察和等待时间分别抽样，拒绝本次观察也会重排下一次候选。
 //! - `Intent::Cancel` 依赖 OrderRef 账户侧跟踪（FillFact/回执驱动），批 6 计划
 //!   续行接线前以显式计数登记，不静默丢弃。
 
-use super::group::GroupAccount;
+use super::group::{account_held_qty, GroupAccount};
 use super::protocol::{RoutedPrice, TickSnapshot};
 use super::{LocalIdx, StockIdx};
 use crate::config::GameConfig;
@@ -78,11 +77,7 @@ pub struct PendingOp {
 /// with_signal` 同式——共享流续传（profile.seed=注意力 rng_state 同源）+
 /// observe 门 + wait 采样；返回 (observe 判定, 排期前值)。每 due 恰一次。
 pub fn evaluate_attention(profile: &mut NpcProfile, signal: f64, tick: u64) -> (bool, u64) {
-    // P1-B（性能修复）：signal 由调用方**每轮共享传入**——公共视图对全组
-    // NPC 相同（同 snapshot 的纯函数），此前每 due NPC 重建全市场视图
-    // 只为算一个公共 signal（构造次数 ≈3.4× 放大，见
-    // .tmp/perf-p0-diff-profile.md）。signal 构建不消费 RNG——共享后
-    // RNG 流与门判定逐位不变。
+    // 公共行情按轮共享，持仓和关注列表只影响本人的接受概率，不额外消费随机数。
     let kind = profile.strategy.kind;
     let base = profile.attention_base;
     let mut rng = crate::session::SplitMix64::new(profile.seed);
@@ -189,22 +184,26 @@ fn daily_upper(market: &MarketView, code: StockId) -> i64 {
 
 /// 广播快照 → 策略 MarketView（只读转换；StockId 数值直映射）。
 pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
+    use crate::session::exchange_calendar_model::SharedDayProgress;
+
+    // desk 盘口可以跨拍复用，量比则必须按本次观察前已完成的日内进度重新计算。
+    let SharedDayProgress::Trading { completed_ticks } = snapshot.calendar.before_input().progress
+    else {
+        unreachable!("MarketTickContext 只能由 Trading before 构造")
+    };
+    let layout = snapshot.calendar.layout();
+    let elapsed_fraction = crate::session::intraday_expected_volume_fraction(
+        completed_ticks,
+        layout.ticks_per_day,
+        layout.auction_ticks,
+    );
     let mut stocks = BTreeMap::new();
     for (idx, s) in snapshot.stocks.iter().enumerate() {
-        let sample_count = s.daily_bars.len().min(20);
-        let avg_daily_vol = if sample_count == 0 {
-            s.volume_today as f64
-        } else {
-            let hist_avg = s
-                .daily_bars
-                .iter()
-                .rev()
-                .take(sample_count)
-                .map(|bar| bar.4 as f64)
-                .sum::<f64>()
-                / sample_count as f64;
-            hist_avg.max(s.volume_today as f64)
-        };
+        let (relative_volume, seal_reference_volume) = crate::session::observe_volume(
+            s.daily_bars.iter().rev().map(|bar| bar.4),
+            s.volume_today,
+            elapsed_fraction,
+        );
         let best_bid = s.best_bid.map(Money::from_cents);
         let best_ask = s.best_ask.map(Money::from_cents);
         let daily_upper_limit = Money::from_cents(s.daily_upper_limit);
@@ -218,7 +217,7 @@ pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
             ask_top_qty,
             daily_upper_limit,
             daily_lower_limit,
-            avg_daily_vol,
+            seal_reference_volume,
         );
         stocks.insert(
             StockId(idx as u32),
@@ -240,7 +239,7 @@ pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
                     .iter()
                     .map(|&(_, c)| Money::from_cents(c))
                     .collect(),
-                relative_volume: s.relative_volume,
+                relative_volume,
                 order_book_imbalance: s.order_book_imbalance,
                 limit_seal_ratio,
             },
@@ -253,28 +252,26 @@ pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
     }
 }
 
-/// 组账户 → 策略 SelfView（严格所有权口径：余额即所见，在途已扣除）。
+/// 组账户 → 策略 SelfView。挂卖只减少可卖量，成交后才减少持仓。
 pub fn build_self_view(account: &GroupAccount) -> SelfView {
     let mut positions = BTreeMap::new();
-    for (idx, (&qty, &frozen)) in account
-        .shares
-        .iter()
-        .zip(account.frozen_today.iter())
-        .enumerate()
-    {
-        let invested = account.invested_cents.get(idx).copied().unwrap_or(0);
-        let recovered = account.recovered_cents.get(idx).copied().unwrap_or(0);
-        let cost_price = if qty > 0 && invested > 0 {
-            let net_cents = invested.saturating_sub(recovered);
-            (net_cents > 0).then(|| Money::from_cents(net_cents / qty as i64))
-        } else {
-            None
-        };
+    for (idx, &shares) in account.shares.iter().enumerate() {
+        let qty = account_held_qty(account, idx);
+        let frozen = account.frozen_today[idx];
+        let cost_price = crate::account::Position::from_restored_parts(
+            qty,
+            frozen,
+            account.invested_cents[idx],
+            account.recovered_cents[idx],
+        )
+        .cost_price();
         positions.insert(
             StockId(idx as u32),
             PositionView {
                 qty,
-                sellable_qty: qty - frozen,
+                sellable_qty: shares
+                    .checked_sub(frozen)
+                    .expect("当日冻结股数超过在手股数"),
                 cost_price,
             },
         );

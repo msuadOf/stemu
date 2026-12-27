@@ -53,7 +53,6 @@ fn snapshot_one_stock(last: i64, upper: i64, lower: i64) -> TickSnapshot {
             daily_total_completed: 0,
             daily_total_traded: 0,
             volume_today: 0,
-            relative_volume: 1.0,
             order_book_imbalance: 0.0,
             public_cutoff_serial: 0,
             depth_bids: Vec::new(),
@@ -322,6 +321,34 @@ fn shared_view_decision_sequence_golden() {
         }],
         attention_gap_ticks: 0,
     };
+    // 原 P1-B 对照使用固定量比 1。用相同账户和种子重放该输入，单独锁定旧决策流。
+    // 此场景仅有一个空仓买方，不成交、不撤单，每笔买单都成为一笔新的挂单。
+    let mut profile = setup.profiles[0].clone();
+    let account = GroupAccount::new(SHARED_VIEW_GOLDEN_CASH, 1);
+    let config = GameConfig::proposed_defaults();
+    let mut market = build_market_view(&snapshot_one_stock(1000, 1100, 900));
+    let mut resting = 0;
+    for (index, &(_, expected)) in SHARED_VIEW_GOLDEN_RESTING.iter().enumerate() {
+        let tick = index as u64 + 1;
+        market.tick = tick;
+        let stock = market.stocks.get_mut(&StockId(0)).unwrap();
+        stock.relative_volume = 1.0;
+        if resting > 0 {
+            stock.best_bid = Some(stock.daily_upper_limit);
+            stock.order_book_imbalance = 1.0;
+        }
+        let signal = crate::session::market_attention_signal(&market);
+        assert!(profile.next_due <= tick);
+        if evaluate_attention(&mut profile, signal, tick).0 {
+            let (orders, cancels) =
+                decide_account(&mut profile, 0, tick, 0, &market, &account, &config);
+            assert_eq!(cancels, 0);
+            assert!(orders.iter().all(|op| op.side == Side::Buy));
+            resting += orders.len() as u64;
+        }
+        assert_eq!(resting, expected, "固定量比 1 的原始决策序列 tick={tick}");
+    }
+
     let mut spec = basic_spec(
         1,
         1,
@@ -371,8 +398,10 @@ fn shared_view_decision_sequence_golden() {
         group.decide_calls_total, 5,
         "每 tick due（该种子 wait 采样恒 1）——决策次数 golden"
     );
-    let expected_resting: Vec<Vec<(u16, u64)>> = (0..5)
-        .map(|i| vec![SHARED_VIEW_GOLDEN_RESTING[i]])
+    // 生产 World 没有历史日 K 和当日成交，量比为 0，降低了散户下单到达率。
+    let expected_resting: Vec<Vec<(u16, u64)>> = [0, 0, 0, 1, 1]
+        .into_iter()
+        .map(|count| vec![(0, count)])
         .collect();
     assert_eq!(
         resting_per_tick, expected_resting,
@@ -579,4 +608,184 @@ fn sol5_abort_rolls_back_next_due_reschedule() {
         report.group_finals[0].decide_calls_total, 4,
         "两次 tick1 各 2 次 NPC 决策（第一次失败+回滚+重跑）"
     );
+}
+
+#[test]
+fn runtime_hot_style_matches_individual_strategy_in_both_directions() {
+    use super::drive::RuntimeDriver;
+    use crate::account::{AccountKind, StoredStrategy};
+    use crate::session::SplitMix64;
+    use crate::strategy::{HotStyle, StrategyFactory};
+
+    let mut params = super::bridge_tests::setup_fixture().strategy_params;
+    params.hot.order_size = 3_000;
+    let config = GameConfig::proposed_defaults();
+    let mut account = GroupAccount::new(100_000_000, 1);
+    account.shares[0] = 10_000;
+    for (ordinal, style, rising, falling) in [
+        (0, HotStyle::Momentum, Side::Buy, Side::Sell),
+        (1, HotStyle::Reversal, Side::Sell, Side::Buy),
+    ] {
+        for (last, side) in [(1050, rising), (950, falling)] {
+            let mut rng = SplitMix64::new(42);
+            let mut strategy = StrategyFactory::build_for_market_day_with_ordinal(
+                AccountKind::Hot,
+                &params,
+                15_300,
+                ordinal,
+                &mut rng,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(strategy.hot_style(), Some(style));
+            let mut market = build_market_view(&snapshot_one_stock(last, 1100, 900));
+            let stock = market.stocks.get_mut(&StockId(0)).unwrap();
+            stock.recent_market_minute_prices =
+                vec![Money::from_cents(1000), Money::from_cents(last)];
+            stock.best_bid = Some(Money::from_cents(last - 1));
+            stock.best_ask = Some(Money::from_cents(last + 1));
+            stock.relative_volume = 2.0;
+            let expected: Vec<_> = strategy
+                .decide(&market, &build_self_view(&account), &mut rng, &config)
+                .into_iter()
+                .map(|intent| intent_to_pending(intent, &market).unwrap())
+                .collect();
+            assert_eq!(expected[0].side, side, "{style:?} 最新价 {last}");
+            let stored = StoredStrategy::production(strategy);
+            let mut profile = NpcProfile {
+                strategy: RuntimeDriver::individual_strategy_data(&stored).unwrap(),
+                seed: 42,
+                next_due: 0,
+                attention_base: 0.30,
+                retail_style: None,
+            };
+            let (ops, cancels) = decide_account(&mut profile, 0, 1, 0, &market, &account, &config);
+            assert_eq!(cancels, 0);
+            assert_eq!(ops, expected, "{style:?} 最新价 {last}");
+        }
+    }
+}
+
+#[test]
+fn relative_volume_uses_completed_ticks_after_layout_change_even_with_cached_stock() {
+    use crate::session::exchange_calendar_model::{SharedClockInput, SharedDayProgress};
+
+    let mut snapshot = snapshot_one_stock(1000, 1100, 900);
+    let stock = &mut std::sync::Arc::make_mut(&mut snapshot.stocks)[0];
+    stock.volume_today = 1050;
+    stock.daily_bars = vec![(1000, 1000, 1000, 1000, 1000); 20];
+    stock.daily_bars.insert(0, (1000, 1000, 1000, 1000, 99_999));
+    let day = snapshot.calendar.day().clone();
+    // 热切换后的日内基准与全局 tick 不同余。复用相同盘口，量比应随日内进度下降。
+    let base = 37;
+    let layout = crate::session::exchange_calendar_model::SessionTickLayout {
+        ticks_per_day: 255,
+        auction_ticks: 15,
+        closing_auction_ticks: 3,
+    };
+    for (completed_ticks, expected) in [(15, 21.0), (135, 2.0)] {
+        snapshot.tick = base + completed_ticks + 1;
+        snapshot.calendar = day
+            .tick_with_day_start(
+                layout,
+                SharedClockInput {
+                    tick: snapshot.tick - 1,
+                    completed_shared_sessions: 0,
+                    progress: SharedDayProgress::Trading { completed_ticks },
+                },
+                Some(base),
+            )
+            .unwrap();
+        let observed = build_market_view(&snapshot).stocks[&StockId(0)].relative_volume;
+        assert!(
+            (observed - expected).abs() < 1e-9,
+            "量比为 {observed}，预期 {expected}"
+        );
+    }
+}
+
+#[test]
+fn relative_volume_uses_short_history_and_zero_without_a_baseline() {
+    let mut snapshot = snapshot_one_stock(1000, 1100, 900);
+    snapshot.tick = 121;
+    snapshot.calendar =
+        super::calendar_test_support::open_tick(snapshot.tick, 240, 0, 0, 1, snapshot.civil_date);
+    for (history, today, expected) in [
+        (vec![], 100, 0.0),
+        (vec![0], 100, 0.0),
+        (vec![1000], 0, 0.0),
+        (vec![1000, 3000], 500, 0.5),
+    ] {
+        let stock = &mut std::sync::Arc::make_mut(&mut snapshot.stocks)[0];
+        stock.volume_today = today;
+        stock.daily_bars = history
+            .into_iter()
+            .map(|v| (1000, 1000, 1000, 1000, v))
+            .collect();
+        let observed = build_market_view(&snapshot).stocks[&StockId(0)].relative_volume;
+        assert!(
+            (observed - expected).abs() < 1e-9,
+            "量比为 {observed}，预期 {expected}"
+        );
+    }
+}
+
+#[test]
+fn pending_sell_preserves_hot_cost_without_unlocking_shares_or_triggering_rescue() {
+    let mut account = GroupAccount::new(100_000_000, 1);
+    account.shares[0] = 8_000;
+    account.pending_sell_qty[0] = 2_000;
+    account.frozen_today[0] = 300;
+    account.invested_cents[0] = 10_000_000;
+    let mut market = build_market_view(&snapshot_one_stock(1_090, 1_332, 1_090));
+    let stock = market.stocks.get_mut(&StockId(0)).unwrap();
+    stock.recent_market_minute_prices = vec![Money::from_cents(1_200), Money::from_cents(1_090)];
+    stock.best_ask = Some(Money::from_cents(1_090));
+    stock.order_book_imbalance = -1.0;
+    stock.limit_seal_ratio = 0.4;
+    stock.relative_volume = 1.0;
+    let mut strategy = StrategyData::hot(2, 0.03, 1_000);
+    strategy.hot_style = crate::strategy::HotStyle::Reversal;
+    let mut profile = NpcProfile {
+        strategy,
+        seed: 42,
+        next_due: 0,
+        attention_base: 0.30,
+        retail_style: None,
+    };
+    let config = GameConfig::proposed_defaults();
+    let (ops, _) = decide_account(&mut profile, 0, 1, 0, &market, &account, &config);
+    assert!(
+        ops.is_empty(),
+        "挂卖未成交不能让盈利持仓误触发深套自救：{ops:?}"
+    );
+    let own = build_self_view(&account);
+    let pos = &own.positions[&StockId(0)];
+    assert_eq!(pos.qty, 10_000);
+    assert_eq!(pos.sellable_qty, 7_700);
+    assert_eq!(pos.cost_price, Some(Money::from_cents(1_000)));
+    account.invested_cents[0] = 12_500_000;
+    let (ops, _) = decide_account(&mut profile, 0, 1, 0, &market, &account, &config);
+    assert_eq!(ops[0].side, Side::Buy, "实际深套时仍可发起自救");
+}
+
+#[test]
+fn self_view_cost_rounds_odd_lots_and_large_holdings_like_position() {
+    let mut account = GroupAccount::new(0, 1);
+    for (shares, pending, invested, recovered, expected) in [
+        (0, 50, 50_125, 50, Some(1_002)),
+        (50, 0, 50_125, 0, Some(1_002)),
+        (i64::MAX as u64, 1, i64::MAX, 0, Some(1)),
+        (0, 0, 1_000, 1_000, None),
+    ] {
+        account.shares[0] = shares;
+        account.pending_sell_qty[0] = pending;
+        account.invested_cents[0] = invested;
+        account.recovered_cents[0] = recovered;
+        let own = build_self_view(&account);
+        let pos = &own.positions[&StockId(0)];
+        assert_eq!(pos.qty, shares + pending);
+        assert_eq!(pos.sellable_qty, shares);
+        assert_eq!(pos.cost_price, expected.map(Money::from_cents));
+    }
 }

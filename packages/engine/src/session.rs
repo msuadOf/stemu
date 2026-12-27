@@ -305,9 +305,11 @@ pub(crate) use decision_chain::{ratio_to_bp, PlanLifecycleReview, PlanReviewHost
 // D5 #2：组线程 attention evaluate 共用面（signal 概率+observe 门+wait
 /// 采样——旧管线 evaluate_candidate_with_signal 同式，字段不得分叉）。
 pub(crate) use attention::{
-    attention_candidate_is_observation, market_attention_signal, maximum_observation_probability,
-    sample_attention_wait,
+    attention_candidate_is_observation, maximum_observation_probability, sample_attention_wait,
+    AttentionSignals,
 };
+#[cfg(test)]
+pub(crate) use attention::market_attention_signal;
 pub use disclosures::{
     disclosure_phase_observer, DayEndDisclosureCtx, DayEndDisclosures, DisclosureDispatch,
     DisclosureError,
@@ -6494,9 +6496,28 @@ fn json_canonical_f64(value: f64) -> Result<f64, SessionError> {
     })
 }
 
+/// 已完成日 K 从近到远，最多取 20 日。无历史或同期预期量为零时，按无量能信号处理。
+/// 封单强度另用当日累计量保底，不能把这个保底值用作量比的分母。
+pub(crate) fn observe_volume(
+    history: impl ExactSizeIterator<Item = u64>,
+    volume_today: u64,
+    elapsed_fraction: f64,
+) -> (f64, f64) {
+    let count = history.len().min(20);
+    let average = if count == 0 {
+        0.0
+    } else {
+        history.take(count).map(|qty| qty as f64).sum::<f64>() / count as f64
+    };
+    let expected = average * elapsed_fraction;
+    let today = volume_today as f64;
+    let relative_volume = if expected > 0.0 { today / expected } else { 0.0 };
+    (relative_volume, average.max(today))
+}
+
 /// A 股日内成交通常在开盘和尾盘更活跃。集合竞价分配 5% 的日量预期，连续竞价
 /// 使用平滑 U 型累计曲线；该函数只定义观测基准，不生成任何成交量。
-fn intraday_expected_volume_fraction(
+pub(crate) fn intraday_expected_volume_fraction(
     elapsed_ticks: u64,
     ticks_per_day: u64,
     auction_ticks: u64,

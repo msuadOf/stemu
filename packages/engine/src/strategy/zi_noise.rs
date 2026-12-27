@@ -385,11 +385,16 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
         let fear = (-sentiment).max(0.0);
         let intensity = sentiment.abs();
         let near_span = (9.0 - 5.0 * intensity).max(3.0);
+        // 远端挂单按本方一档至当日边界的剩余空间分层，仍偏向近端。
+        // 空间不足时保留最小等待距离，交给下方的个人限价检查决定是否放弃。
+        let far_ticks = |room: i64| {
+            let start = near_span as i64;
+            start + (spread_u * spread_u * (room - start).max(0) as f64).round() as i64
+        };
         if decision.executable_delta_shares > 0 {
-            // 跌停封死时：想在更低价位被动接盘的买方无法挂出低于跌停价的委托，应等待次日而非被夹紧去主动吃跌停卖盘。
+            // 仅实际跌停卖队列影响主动意愿。封单撤走后，最新成交价仍可能停在跌停价。
             let sealed_down =
-                stock.is_sealed_lower_limit() && stock.effective_limit_seal_ratio() >= 0.15;
-            // 贪婪时买方积极主动吃卖一；恐慌或跌停封死时买方克制，不盲目主动接飞刀。
+                stock.best_bid.is_none() && stock.best_ask == Some(stock.effective_lower_limit());
             let buy_taker_prob = if sealed_down {
                 (0.15 * (1.0 - 0.80 * stock.effective_limit_seal_ratio().sqrt())).clamp(0.02, 0.15)
             } else {
@@ -401,26 +406,26 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                     .unwrap_or_else(|| Money::from_cents(last.saturating_add(1)))
                     .min(stock.max_buy_price)
                     .max(Money::from_cents(1))
-            } else if sealed_down {
-                return Vec::new();
-            } else if tier < 0.90 {
-                let anchor = stock.best_bid.map_or(last, |b| b.cents());
-                let ticks = (spread_u * (near_span + 2.0 * fear)).floor() as i64;
-                Money::from_cents(anchor.saturating_sub(ticks))
-                    .clamp(stock.min_sell_price, stock.max_buy_price)
-                    .max(Money::from_cents(1))
             } else {
                 let anchor = stock.best_bid.map_or(last, |b| b.cents());
-                let ticks = (near_span as i64) + (spread_u * spread_u * 18.0).round() as i64;
-                Money::from_cents(anchor.saturating_sub(ticks))
-                    .clamp(stock.min_sell_price, stock.max_buy_price)
-                    .max(Money::from_cents(1))
+                let ticks = if tier < 0.90 {
+                    (spread_u * (near_span + 2.0 * fear)).floor() as i64
+                } else {
+                    far_ticks(anchor - stock.effective_lower_limit().cents())
+                };
+                // 不抬高个人最高买价。价格笼子只约束买入上限，卖出下限不约束买入。
+                let price =
+                    Money::from_cents(anchor.saturating_sub(ticks)).min(stock.max_buy_price);
+                if price < stock.effective_lower_limit()
+                    || stock.best_ask.is_some_and(|ask| price >= ask)
+                {
+                    return Vec::new();
+                }
+                price
             }
         } else {
-            // 涨停封死时：想在更高价位被动挂卖的持仓者无法挂出高于涨停价的委托，应惜售留到次日，
-            // 绝不能被 clamp 压回涨停价变成主动砸封单。
             let sealed_up =
-                stock.is_sealed_upper_limit() && stock.effective_limit_seal_ratio() >= 0.15;
+                stock.best_ask.is_none() && stock.best_bid == Some(stock.daily_upper_limit);
             let sell_taker_prob = if sealed_up {
                 (0.18 * (1.0 - 0.80 * stock.effective_limit_seal_ratio().sqrt())).clamp(0.02, 0.18)
             } else {
@@ -439,20 +444,21 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                         .clamp(stock.min_sell_price, stock.daily_upper_limit)
                         .max(Money::from_cents(1))
                 }
-            } else if sealed_up {
-                return Vec::new();
-            } else if tier < 0.90 {
-                let anchor = stock.best_ask.map_or(last, |a| a.cents());
-                let ticks = (spread_u * near_span).floor() as i64;
-                Money::from_cents(anchor.saturating_add(ticks))
-                    .clamp(stock.min_sell_price, stock.daily_upper_limit)
-                    .max(Money::from_cents(1))
             } else {
                 let anchor = stock.best_ask.map_or(last, |a| a.cents());
-                let ticks = (near_span as i64) + (spread_u * spread_u * 18.0).round() as i64;
-                Money::from_cents(anchor.saturating_add(ticks))
-                    .clamp(stock.min_sell_price, stock.daily_upper_limit)
-                    .max(Money::from_cents(1))
+                let ticks = if tier < 0.90 {
+                    (spread_u * near_span).floor() as i64
+                } else {
+                    far_ticks(stock.daily_upper_limit.cents() - anchor)
+                };
+                // 不压低个人最低卖价，也不让单边盘口中的旧成交价把等待变为主动成交。
+                let price =
+                    Money::from_cents(anchor.saturating_add(ticks)).max(stock.min_sell_price);
+                if price > stock.daily_upper_limit || stock.best_bid.is_some_and(|bid| price <= bid)
+                {
+                    return Vec::new();
+                }
+                price
             }
         }
     } else if is_urgent_sell {
@@ -537,12 +543,11 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
         if opening.is_none() && is_momentum_buy && remaining_target >= lot {
             let remaining_cash =
                 super::sizing::remaining_cash_after_buy(own.cash, limit, qty, config);
+            // 买入垫单受跌停价约束。若主单已在跌停价，板内没有更低的可挂价。
             let cushion_price = Money::from_cents(limit.cents().saturating_sub(2))
                 .max(stock.best_bid.unwrap_or(Money::from_cents(1)))
-                .max(stock.min_sell_price)
-                .max(Money::from_cents(1))
                 .min(Money::from_cents(limit.cents().saturating_sub(1)))
-                .min(stock.max_buy_price);
+                .max(stock.effective_lower_limit());
             if cushion_price < limit {
                 if let Some(cushion_cap) = super::sizing::a_share_scaled_buy_qty(
                     order_size_mean,
@@ -1314,5 +1319,200 @@ fn retail_large_sell_is_capped_by_orderbook_bid_depth() {
         );
     } else {
         panic!("expected PlaceLimit");
+    }
+}
+
+#[cfg(test)]
+mod passive_quote_tests {
+    use super::*;
+    use crate::behavior::{DecisionReason, PositionAction};
+
+    fn quote(
+        side: Side,
+        bid: Option<i64>,
+        ask: Option<i64>,
+        last: i64,
+        seal: f64,
+        seed: u64,
+    ) -> Option<i64> {
+        let code = StockId(0);
+        let stock = StockView {
+            best_bid: bid.map(Money::from_cents),
+            best_ask: ask.map(Money::from_cents),
+            last_price: Money::from_cents(last),
+            min_sell_price: Money::from_cents(900),
+            max_buy_price: Money::from_cents(1100),
+            daily_lower_limit: Money::from_cents(900),
+            daily_upper_limit: Money::from_cents(1100),
+            recent_prices: vec![],
+            recent_market_minute_prices: vec![],
+            relative_volume: 1.0,
+            order_book_imbalance: 0.0,
+            limit_seal_ratio: seal,
+        };
+        let market = MarketView {
+            tick: 100,
+            market_minute: 35,
+            stocks: [(code, stock)].into(),
+        };
+        let own = SelfView {
+            cash: Money::from_cents(100_000_000),
+            positions: [(
+                code,
+                PositionView {
+                    qty: 1_000,
+                    sellable_qty: 1_000,
+                    cost_price: Some(Money::from_cents(1000)),
+                },
+            )]
+            .into(),
+        };
+        let (action, delta) = match side {
+            Side::Buy => (PositionAction::Add, 100),
+            Side::Sell => (PositionAction::Reduce, -100),
+        };
+        let intents = retail_position_decision_to_intents_with_context(
+            &StrategyData::retail(1.0, 2_000, 0.4),
+            &PositionDecision {
+                code: Some(code),
+                action,
+                reason: DecisionReason::PersonalAnalysis,
+                target_position_fraction: 0.5,
+                desired_delta_shares: delta,
+                executable_delta_shares: delta,
+            },
+            &market,
+            &own,
+            &GameConfig::proposed_defaults(),
+            None,
+            Some(RetailQuoteContext {
+                dispersion_seed: seed,
+                bid_depth_shares: if bid.is_some() { 100_000 } else { 0 },
+            }),
+        );
+        match intents.as_slice() {
+            [] => None,
+            [Intent::PlaceLimit {
+                side: actual,
+                price: LimitPrice::Fixed(price),
+                qty: 100,
+                ..
+            }] if *actual == side => Some(price.cents()),
+            _ => panic!("预期不申报或仅有一手同向限价单，实际为 {intents:?}"),
+        }
+    }
+
+    #[test]
+    fn momentum_cushion_respects_daily_floor_and_ignores_sell_cage() {
+        let code = StockId(0);
+        let mut config = GameConfig::proposed_defaults();
+        config.price_cage_enabled = true;
+        let quotes = |bid: Option<i64>, ask, min_sell, max_buy, seed| {
+            let stock = StockView {
+                best_bid: bid.map(Money::from_cents),
+                best_ask: Some(Money::from_cents(ask)),
+                last_price: Money::from_cents(ask),
+                min_sell_price: Money::from_cents(min_sell),
+                max_buy_price: Money::from_cents(max_buy),
+                daily_lower_limit: Money::from_cents(900),
+                daily_upper_limit: Money::from_cents(1100),
+                recent_prices: vec![],
+                recent_market_minute_prices: vec![],
+                relative_volume: 1.0,
+                order_book_imbalance: 0.0,
+                limit_seal_ratio: if bid.is_some() { 0.0 } else { 0.2 },
+            };
+            let intents = retail_position_decision_to_intents_with_context(
+                &StrategyData::retail(1.0, 400, 0.8),
+                &PositionDecision {
+                    code: Some(code),
+                    action: PositionAction::Add,
+                    reason: DecisionReason::RangeBreakout,
+                    target_position_fraction: 0.5,
+                    desired_delta_shares: 2_000,
+                    executable_delta_shares: 2_000,
+                },
+                &MarketView {
+                    tick: 100,
+                    market_minute: 35,
+                    stocks: [(code, stock)].into(),
+                },
+                &SelfView {
+                    cash: Money::from_cents(5_000_000),
+                    positions: BTreeMap::new(),
+                },
+                &config,
+                None,
+                Some(RetailQuoteContext {
+                    dispersion_seed: seed,
+                    bid_depth_shares: if bid.is_some() { 100_000 } else { 0 },
+                }),
+            );
+            intents
+                .into_iter()
+                .map(|intent| match intent {
+                    Intent::PlaceLimit {
+                        side: Side::Buy,
+                        price: LimitPrice::Fixed(p),
+                        ..
+                    } => p.cents(),
+                    other => panic!("预期买入限价单，实际为 {other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(quotes(None, 900, 900, 918, 48), [900]);
+        assert_eq!(quotes(None, 901, 900, 919, 48), [901, 900]);
+        // 被动远端报价低于卖出笼子下限时，不能强行抬高买价。
+        let prices = quotes(Some(1000), 1001, 980, 1021, 45);
+        assert_eq!(prices.len(), 2);
+        assert!(prices[0] < 980 && prices[1] < prices[0] && prices[1] >= 900);
+    }
+
+    #[test]
+    fn thin_seal_does_not_turn_waiting_into_crossing() {
+        // 20 落在常规主动概率与薄封单主动概率之间，53 在本方一档等待，22 和 45 向外分层。
+        for strength in [0.0001, 0.1499, 0.15, 0.1501, 1.0] {
+            for seed in [20, 53, 22, 45] {
+                assert_eq!(
+                    quote(Side::Sell, Some(1100), None, 1100, strength, seed),
+                    None
+                );
+                assert_eq!(quote(Side::Buy, None, Some(900), 900, strength, seed), None);
+            }
+            // 48 明确选择主动成交，即使厚封单仍可成交。
+            assert_eq!(
+                quote(Side::Sell, Some(1100), None, 1100, strength, 48),
+                Some(1100)
+            );
+            assert_eq!(
+                quote(Side::Buy, None, Some(900), 900, strength, 48),
+                Some(900)
+            );
+        }
+    }
+
+    #[test]
+    fn reopened_book_respects_reservation_and_actual_opposite_quote() {
+        // 最新成交价仍在板上，封单已撤走，允许在板价排队，但不替越界心理价让价。
+        for bid in [Some(1099), None] {
+            assert_eq!(quote(Side::Sell, bid, None, 1100, 0.0, 53), Some(1100));
+            assert_eq!(quote(Side::Sell, bid, None, 1100, 0.0, 22), None);
+        }
+        for ask in [Some(901), None] {
+            assert_eq!(quote(Side::Buy, None, ask, 900, 0.0, 53), Some(900));
+            assert_eq!(quote(Side::Buy, None, ask, 900, 0.0, 22), None);
+        }
+        assert_eq!(
+            quote(Side::Sell, Some(1099), None, 1100, 0.0, 20),
+            Some(1099)
+        );
+        assert_eq!(quote(Side::Buy, None, Some(901), 900, 0.0, 20), Some(901));
+    }
+
+    #[test]
+    fn passive_orders_do_not_cross_a_one_sided_book_at_a_stale_last_price() {
+        assert_eq!(quote(Side::Sell, Some(1001), None, 1000, 0.0, 53), None);
+        assert_eq!(quote(Side::Buy, None, Some(999), 1000, 0.0, 53), None);
     }
 }

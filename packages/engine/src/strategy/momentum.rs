@@ -2,17 +2,8 @@
 
 use super::*;
 
-use super::hot::{decide_hot, decide_hot_reversal};
-
-/// 游资：短期趋势/动量策略，快进快出。
-///
-/// 看每只股票的完整交易分钟收盘窗口：取最近 `lookback` 个分钟点，算相对变化 change=(末-首)/首。
-/// change > threshold、量能确认且盘口没有严重偏空 → 追涨买入；
-/// change < -threshold 且有可卖持仓 → 杀跌卖出。
-/// 持仓不足或趋势不明（|change| ≤ threshold、点数不足）→ 不动作。
-///
-/// 纯逻辑：随机经注入 `&mut dyn Rng`（本策略实际不消费 RNG，签名对齐 trait）；价格/qty 用 Money/u32；
-/// f64 仅在 change 计算边界，立即落回 Intent。不直接碰 orderbook，只产 Intent。
+/// 游资根据完整交易分钟的趋势、量能与盘口，按 HotStyle 顺势或反转交易。
+/// 账户接口和 runtime 共享个体参数投影及决策入口。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MomentumStrategy {
@@ -36,6 +27,7 @@ impl MomentumStrategy {
     /// 个体参数全集投影（runtime 决策对等用——D3 台账收口）。
     pub(crate) fn strategy_data(&self) -> StrategyData {
         let mut data = StrategyData::hot(self.lookback, self.trend_threshold, self.order_size);
+        data.hot_style = self.style;
         data.volume_confirmation = self.volume_confirmation;
         data.base_observation_probability = self.base_observation_probability;
         data
@@ -124,18 +116,9 @@ impl Strategy for MomentumStrategy {
         &mut self,
         market: &MarketView,
         own: &SelfView,
-        _rng: &mut dyn Rng,
+        rng: &mut dyn Rng,
         config: &GameConfig,
     ) -> Vec<Intent> {
-        // 委托给数据驱动内核（ADR-0006 数据化改造）：字段映射成 StrategyData，
-        // 调统一纯函数 decide_hot，保证「同种子同输出」不漂移。
-        let data = StrategyData::hot(self.lookback, self.trend_threshold, self.order_size);
-        let mut data = data;
-        data.volume_confirmation = self.volume_confirmation;
-        data.base_observation_probability = self.base_observation_probability;
-        match self.style {
-            HotStyle::Momentum => decide_hot(&data, market, own, config),
-            HotStyle::Reversal => decide_hot_reversal(&data, market, own, config),
-        }
+        decide_data(&self.strategy_data(), market, own, rng, config)
     }
 }

@@ -7,7 +7,7 @@ use engine::calendar::CalendarExchange;
 use engine::{
     run_price_volume_baseline, CivilDate, FloatAllocation, GameConfig, GameSession, HotParams,
     InstParams, Money, NpcSetup, RetailParams, SecurityCategory, SessionSetup, StockExchange,
-    StockId, StockSpec, StrategyParams, TradingCalendar,
+    StockCode, StockSpec, StrategyParams, TradingCalendar,
 };
 
 const SOURCE: &str = "current_session_setup";
@@ -332,10 +332,10 @@ fn stock(
     category: SecurityCategory,
     price_cents: i64,
     total_shares: u64,
-    float_shares: u32,
+    float_shares: u64,
 ) -> StockSpec {
     StockSpec {
-        code: StockId(code.to_string()),
+        code: StockCode(code.to_string()),
         exchange,
         initial_price: Money::from_cents(price_cents),
         category,

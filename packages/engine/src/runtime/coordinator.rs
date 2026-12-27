@@ -546,7 +546,6 @@ mod transport_layout_tests {
             daily_total_completed: 0,
             daily_total_traded: 0,
             volume_today: 0,
-            relative_volume: 1.0,
             order_book_imbalance: 0.0,
             public_cutoff_serial: 0,
             depth_bids: Vec::new(),

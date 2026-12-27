@@ -222,7 +222,8 @@ impl GameSession {
                             let (sequence, trace) = decisions.get(&account).ok_or_else(|| {
                                 fail(format!("causal NPC 自动单缺当次真实 Decision：{account:?}"))
                             })?;
-                            if !matches!(kind, AccountKind::Retail | AccountKind::Hot)
+                            // 机构日内做 T 与散户、游资一样只关联真实 Decision，计划子单另走 InstitutionPlan。
+                            if !matches!(kind, AccountKind::Retail | AccountKind::Hot | AccountKind::Inst)
                                 || trace.kind != kind
                                 || observed_tick != tick
                                 || !trace.record.codes.contains(&code)
@@ -413,9 +414,10 @@ impl GameSession {
                     if qty == 0 || price_cents <= 0 || seller.order == buyer.order {
                         return Err(fail(format!("causal Execution 双腿或价量无效：{fact:?}")));
                     }
-                    let gross = price_cents
-                        .checked_mul(i64::from(qty))
-                        .ok_or_else(|| fail("causal gross 溢出".to_owned()))?;
+                    let gross = Money::from_cents(price_cents)
+                        .mul_shares(qty)
+                        .map_err(|error| fail(format!("causal gross 溢出：{error}")))?
+                        .cents();
                     let (sell_order, sell_account) = identity(seller.order, seller.owner)?;
                     let (buy_order, buy_account) = identity(buyer.order, buyer.owner)?;
                     if rejected_orders.contains(&sell_order) || rejected_orders.contains(&buy_order)
@@ -826,7 +828,7 @@ impl GameSession {
         order: OrderId,
         code: &StockId,
         side: crate::Side,
-        qty: u32,
+        qty: u64,
         quote: Quote,
     ) -> Result<(), StepFatal> {
         if quote.code != *code {
@@ -853,7 +855,7 @@ impl GameSession {
 
     pub(super) fn causal_terminated(
         &mut self,
-        order: (AccountId, OrderId, u32),
+        order: (AccountId, OrderId, u64),
         code: &StockId,
         reason: Termination,
     ) -> Result<(), StepFatal> {
@@ -863,7 +865,7 @@ impl GameSession {
     pub(super) fn causal_terminated_at(
         &mut self,
         time: FactTime,
-        order: (AccountId, OrderId, u32),
+        order: (AccountId, OrderId, u64),
         code: &StockId,
         reason: Termination,
     ) -> Result<(), StepFatal> {
@@ -1129,7 +1131,31 @@ mod tests {
             .unwrap();
             assert!(matches!(&kinds[2], CausalFactKind::Submitted(origin)
             if origin.plan == Some(correct) && origin.decision == Some(0)));
+            // 同一次观察可在另一只股票上做 T，不能借用机构已存在的母单。
+            let mut intraday_root = root.clone();
+            std::sync::Arc::make_mut(&mut intraday_root.record).plan_ids = vec![other_stock];
+            let intraday = |observed_tick| {
+                let mut fact = submitted(correct, crate::Side::Sell, tick);
+                let DeskCausalKind::Submitted { source, .. } = &mut fact.kind else {
+                    unreachable!()
+                };
+                *source = OperationSource::ObservedNpc {
+                    kind: AccountKind::Inst,
+                    observed_tick,
+                };
+                fact
+            };
+            let kinds = translate(intraday(tick), std::slice::from_ref(&intraday_root)).unwrap();
+            assert!(matches!(&kinds[2], CausalFactKind::Submitted(origin)
+                if origin.account == account && origin.code == StockId(0)
+                    && origin.side == Side::Sell && origin.plan.is_none()
+                    && origin.decision == Some(0)));
+            let mut wrong_code = intraday_root.clone();
+            std::sync::Arc::make_mut(&mut wrong_code.record).codes = vec![StockId(1)];
             for (fact, roots, expected) in [
+                (intraday(tick), Vec::new(), "缺当次真实 Decision"),
+                (intraday(tick), vec![wrong_code], "观察 tick 或证券错配"),
+                (intraday(tick + 1), vec![intraday_root], "观察 tick 或证券错配"),
                 (
                     submitted(other_stock, crate::Side::Buy, tick),
                     vec![root.clone()],
@@ -1552,6 +1578,32 @@ mod tests {
                 },
             ];
             (game, driver, facts)
+        }
+
+        #[test]
+        fn causal_execution_keeps_full_share_width_and_reports_gross_overflow() {
+            use crate::runtime::diagnostics::DeskCausalKind;
+            let (game, driver, mut facts) = d2_raw_fixture();
+            // 只测诊断转换的数量边界，不经交易受理，也不修改单笔申报上限。
+            let large = u64::from(u32::MAX) + 1;
+            for fact in &mut facts {
+                match &mut fact.kind {
+                    DeskCausalKind::Submitted { qty, .. } | DeskCausalKind::Execution { qty, .. } => {
+                        *qty = large;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            let delta = game.prepare_runtime_causal_facts(&driver, facts.clone()).unwrap();
+            assert_eq!(delta.kinds.iter().filter(|(_, fact)| matches!(fact,
+                CausalFactKind::Filled { qty, gross, .. }
+                    if *qty == large && *gross == 995 * (1_i64 << 32)
+            )).count(), 2);
+            if let DeskCausalKind::Execution { qty, .. } = &mut facts[2].kind {
+                *qty = u64::MAX;
+            }
+            let error = game.prepare_runtime_causal_facts(&driver, facts).err().unwrap();
+            assert!(format!("{error:?}").contains("causal gross 溢出"));
         }
 
         #[test]

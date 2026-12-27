@@ -36,7 +36,7 @@ fn fixture(closing: bool) -> (GameSession, RuntimeDriver) {
     (game, driver)
 }
 
-fn limit(side: Side, price: i64, qty: u32) -> Intent {
+fn limit(side: Side, price: i64, qty: u64) -> Intent {
     Intent::PlaceLimit {
         code: CODE,
         side,
@@ -67,7 +67,7 @@ fn inject(driver: &mut RuntimeDriver, intents: Vec<(AccountId, Intent)>) {
         .expect("路由合法整手与真实可卖股份");
 }
 
-fn accepted(events: &[Event], owner: AccountId, remaining: u32) -> OrderId {
+fn accepted(events: &[Event], owner: AccountId, remaining: u64) -> OrderId {
     let ids = events
         .iter()
         .filter_map(|event| match event {

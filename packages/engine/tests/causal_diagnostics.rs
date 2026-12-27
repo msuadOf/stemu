@@ -262,7 +262,7 @@ fn npc_execution_session() -> GameSession {
     npc_execution_session_with_player_quantity(100)
 }
 
-fn npc_execution_session_with_player_quantity(player_quantity: u32) -> GameSession {
+fn npc_execution_session_with_player_quantity(player_quantity: u64) -> GameSession {
     const TRADING_DAYS: u32 = 3;
     let mut setup = fixture::setup();
     setup.stocks[0].code = StockCode("000812".to_owned());
@@ -312,7 +312,7 @@ fn npc_execution_session_with_player_quantity(player_quantity: u32) -> GameSessi
             .expect("真实玩家买单必须入队");
         for _ in 0..ticks_per_day {
             let events = session.step().expect("healthy step");
-            let mut player_bought_this_tick = 0_u32;
+            let mut player_bought_this_tick = 0_u64;
             for event in events {
                 if let Event::Trade {
                     qty, maker, taker, ..

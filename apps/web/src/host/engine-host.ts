@@ -111,6 +111,10 @@ export interface EngineHost {
   readonly capabilities: HostCapabilities;
   stop(): Promise<void>;
   dispose(): Promise<void>;
+  /** 仅浏览器本地新局支持。开始后日结暂存到独立租约，交付前不会改写原快速槽。 */
+  beginInitialization?(): Promise<void>;
+  /** 完整预演结束并暂停后，将最新日结与历史页原子发布到快速槽。 */
+  commitInitialization?(): Promise<void>;
   /** 排在权威已提交的日终候选之后；由独立存储任务回复。 */
   waitCheckpointIdle?(): Promise<void>;
   /** 本地权威快槽读取；只有明确不存在才返回 null。 */

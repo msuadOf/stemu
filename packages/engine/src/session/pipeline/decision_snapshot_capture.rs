@@ -133,7 +133,8 @@ pub(super) fn capture_decision_snapshot_on(
                 .map(|state| state.next_attention_candidate_tick)
         })
     };
-    let attention_signal = super::super::attention::market_attention_signal(&market);
+    let signals = crate::session::AttentionSignals::for_session(&market, view);
+    let participants = &*writes.belief_participants;
     if let Some(account) = popped
         .iter()
         .map(|(_, account)| *account)
@@ -147,10 +148,10 @@ pub(super) fn capture_decision_snapshot_on(
             &due_npc_ids,
             DecisionSnapshotCaptureError::MissingAttention,
             |account, attention| {
-                let kind = accounts
+                let entry = accounts
                     .get(&account)
-                    .map(|entry| entry.kind())
                     .ok_or(DecisionSnapshotCaptureError::MissingAccount(account))?;
+                let kind = entry.kind();
                 if kind == AccountKind::Player {
                     return Err(DecisionSnapshotCaptureError::PlayerAccount(account));
                 }
@@ -163,6 +164,10 @@ pub(super) fn capture_decision_snapshot_on(
                         probability: attention.base_probability,
                     });
                 }
+                let attention_signal = signals.for_account(
+                    entry,
+                    participants.get(&account).map(|person| person.watchlist()),
+                );
                 let observes =
                     attention.evaluate_candidate_with_signal(kind, attention_signal, tick);
                 Ok((observes, attention.next_attention_candidate_tick))

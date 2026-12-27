@@ -8,7 +8,7 @@ const BUYER: AccountId = AccountId(0);
 const SELLER: AccountId = AccountId(2);
 const CODE: StockId = StockId(1);
 
-fn market(game: &mut GameSession, qty: u32) {
+fn market(game: &mut GameSession, qty: u64) {
     game.enqueue_player_intent(
         BUYER,
         Intent::PlaceMarket {
@@ -298,7 +298,7 @@ fn d3_rich_market_partial_fill_preserves_real_before_and_full_fill_has_no_remain
                 row.aborted_qty,
                 row.open_qty
             ),
-            (submitted, 100, u64::from(submitted - 100), 0, 0)
+            (submitted, 100, submitted - 100, 0, 0)
         );
         assert_eq!(
             row.terminal_reason,

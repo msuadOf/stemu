@@ -28,6 +28,7 @@ import { clearAutoOrders, setRunning, store } from "../store/store.ts";
 import type { SessionSetup } from "../types/engine.ts";
 import { HostSpawnFailureReport } from "./HostStatusViews.tsx";
 import { TRADING_E2E_MODE } from "../host/runtime-mode.ts";
+import { PRE_SIMULATION_DAYS } from "./pre-simulation.ts";
 import { StartupScreen, type StartupArchive } from "./StartupScreen.tsx";
 
 const INITIAL_SESSION_SETUP: SessionSetup = TRADING_E2E_MODE
@@ -46,6 +47,7 @@ export interface AppRootShellProps {
   initialSaveSourceRef: MutableRefObject<InitialSaveSource<InitialArchive>>;
   dayEndPersistenceRef: MutableRefObject<DayEndPersistence>;
   sessionSetup: SessionSetup;
+  preSimulationDays?: number;
   setSessionSetup: Dispatch<SetStateAction<SessionSetup>>;
   returningToStartup: boolean;
   returningToStartupRef: MutableRefObject<boolean>;
@@ -138,6 +140,10 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
   const initialSaveSourceRef = useRef(new InitialSaveSource<InitialArchive>());
   const dayEndPersistenceRef = useRef(new DayEndPersistence());
   const [sessionSetup, setSessionSetup] = useState<SessionSetup>(INITIAL_SESSION_SETUP);
+  const [fullInitialization, setFullInitialization] = useState(false);
+  const [days, setDays] = useState<number>(PRE_SIMULATION_DAYS[0]);
+  // 仅绑定本次明确提交的新局。读档、重新选宿主和局内再次创建时不能重复预演。
+  const [preview, setPreview] = useState<{ setup: SessionSetup; days: number } | null>(null);
   const returningToStartupRef = useRef(false);
   const [returningToStartup, setReturningToStartup] = useState(false);
   const [startupReturnError, setStartupReturnError] = useState<string | null>(null);
@@ -187,6 +193,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
       await dayEndPersistenceRef.current.idle();
       store.dispatch(clearAutoOrders());
       setNotice(null);
+      setPreview(null);
       setStartupTarget(null);
     } catch (failure) {
       setStartupReturnError(`返回启动选择失败：${failure instanceof Error ? failure.message : String(failure)}；尚未开始下一局，请反馈此错误或重新打开应用。`);
@@ -206,12 +213,29 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
           error={startupError}
           developmentHint={import.meta.env.DEV && (import.meta.env.VITE_ENGINE_HOST !== undefined || import.meta.env.VITE_REMOTE_BASE_URL !== undefined)}
           engineStatusBar={<WasmEngineStatusBar onRetry={localSetupForm.reload} />}
-          newGameSettings={
+          fullInitialization={!isDesktopShell(globalThis) && fullInitialization}
+          newGameSettings={<>
+            {!isDesktopShell(globalThis) && <fieldset className="startup-initialization">
+              <legend>行情初始化方式</legend>
+              <label><input type="radio" name="initialization-mode" checked={!fullInitialization}
+                onChange={() => setFullInitialization(false)} />快速初始化</label>
+              <label><input type="radio" name="initialization-mode" checked={fullInitialization}
+                onChange={() => setFullInitialization(true)} />全量初始化</label>
+              {fullInitialization ? <>
+                <label>预模拟交易日数
+                  <select aria-label="预模拟交易日数" value={days} onChange={event => setDays(Number(event.currentTarget.value))}>
+                    {PRE_SIMULATION_DAYS.map(value => <option key={value} value={value}>{value} 个交易日</option>)}
+                  </select>
+                </label>
+                <p>先随机生成前史，再从所选日期开始逐日撮合。保留成交行情、账户和公司变化，在下一交易日盘前暂停。</p>
+                <p>大规模市场可能耗时数小时。请保持页面可见，可中途取消。完成后会替换本地日终存档。</p>
+              </> : <p>随机生成 360 根历史日 K，从所选日期开始。</p>}
+            </fieldset>}
             <SetupSchemaPanel
               form={localSetupForm}
               onInteraction={() => setStartupError(null)}
             />
-          }
+          </>}
           onModeChange={(mode) => { setStartupMode(mode); setStartupError(null); }}
           onAddressChange={(address) => { setRemoteAddress(address); setStartupError(null); }}
           onStart={(choice) => {
@@ -228,6 +252,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
                 void localSetupForm.resolve(INITIAL_SESSION_SETUP).then(
                   (nextSetup) => {
                     initialSaveSourceRef.current.reset();
+                    setPreview(target.kind === "wasm" && fullInitialization ? { setup: nextSetup, days } : null);
                     setSessionSetup(nextSetup);
                     setStartupTarget(target);
                   },
@@ -270,6 +295,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
       {renderShell({
         onSpawnFailure, startupTarget, initialSaveSourceRef, onSelectHost: returnToStartup,
         dayEndPersistenceRef, sessionSetup, setSessionSetup,
+        preSimulationDays: preview?.setup === sessionSetup ? preview.days : 0,
         returningToStartup, returningToStartupRef, startupReturnError,
         autoOrderMgrRef, hostRef, notice, setNotice,
       })}

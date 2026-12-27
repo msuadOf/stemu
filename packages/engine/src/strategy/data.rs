@@ -2,7 +2,11 @@
 
 use super::*;
 
-use super::{hot::decide_hot, institution::decide_inst, retail::decide_retail};
+use super::{
+    hot::{decide_hot, decide_hot_reversal},
+    institution::decide_inst,
+    retail::decide_retail,
+};
 use crate::account::AccountKind;
 
 // ─── 数据驱动策略（ADR-0006 数据化改造，为 GPU 化铺路）──────────────────────────
@@ -48,6 +52,8 @@ pub struct StrategyData {
     /// 机构目标价策略。
     pub target_policy: TargetPolicy,
     // ── 游资（Hot / Momentum）参数 ──
+    /// 游资个体的交易风格，仅 AccountKind::Hot 使用。
+    pub hot_style: HotStyle,
     /// 回看完整交易分钟数，≥2。
     pub lookback: usize,
     /// 触发动作的相对变化阈值（绝对值），≥0。
@@ -71,6 +77,7 @@ impl StrategyData {
             margin: 0.0,
             order_size: 0,
             target_policy: TargetPolicy::Fixed(Money::ZERO),
+            hot_style: HotStyle::Momentum,
             lookback: 0,
             trend_threshold: 0.0,
         }
@@ -92,12 +99,13 @@ impl StrategyData {
             margin,
             order_size,
             target_policy,
+            hot_style: HotStyle::Momentum,
             lookback: 0,
             trend_threshold: 0.0,
         }
     }
 
-    /// 构造游资参数集（retail/inst 字段填占位）。
+    /// 构造动量游资参数集。投影已有账户时按其 HotStyle 覆盖。
     pub fn hot(lookback: usize, trend_threshold: f64, order_size: u32) -> Self {
         StrategyData {
             kind: AccountKind::Hot,
@@ -113,6 +121,7 @@ impl StrategyData {
             margin: 0.0,
             order_size,
             target_policy: TargetPolicy::Fixed(Money::ZERO),
+            hot_style: HotStyle::Momentum,
             lookback,
             trend_threshold,
         }
@@ -133,7 +142,10 @@ pub fn decide_data(
     match strategy.kind {
         AccountKind::Retail => decide_retail(strategy, market, own, rng, config),
         AccountKind::Inst => decide_inst(strategy, market, own, config),
-        AccountKind::Hot => decide_hot(strategy, market, own, config),
+        AccountKind::Hot => match strategy.hot_style {
+            HotStyle::Momentum => decide_hot(strategy, market, own, config),
+            HotStyle::Reversal => decide_hot_reversal(strategy, market, own, config),
+        },
         // 回购专户无策略侧写（不进决策装配），同玩家返回空意图。
         AccountKind::Player
         | AccountKind::IssuerRepurchase

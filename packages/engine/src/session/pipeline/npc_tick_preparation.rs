@@ -1034,7 +1034,7 @@ pub(in crate::session) fn produce_decision_output_on(
     };
     super::decision_snapshot_capture::validate_market_view_inputs_on(view).map_err(capture_err)?;
     let market = crate::session::views::build_market_view_on(view);
-    let attention_signal = crate::session::attention::market_attention_signal(&market);
+    let signals = crate::session::AttentionSignals::for_session(&market, view);
     let market_minute = view.current_market_minute();
     let moment = crate::experience::ExperienceMoment {
         civil_date: view.civil_date(),
@@ -1117,10 +1117,9 @@ pub(in crate::session) fn produce_decision_output_on(
     // ===== 协调线程：个人状态 take（每账户恰一次，O(due)；失败时随候选丢弃）=====
     let mut taken = BTreeMap::new();
     for account in &due {
-        let kind = view
+        let entry = view
             .accounts
             .get(account)
-            .map(|entry| entry.kind())
             .ok_or_else(|| {
                 capture_err(
                     super::decision_snapshot_capture::DecisionSnapshotCaptureError::MissingAccount(
@@ -1128,6 +1127,11 @@ pub(in crate::session) fn produce_decision_output_on(
                     ),
                 )
             })?;
+        let kind = entry.kind();
+        let attention_signal = signals.for_account(
+            entry,
+            writes.belief_participants.get(account).map(|person| person.watchlist()),
+        );
         if kind == AccountKind::Player {
             return Err(capture_err(
                 super::decision_snapshot_capture::DecisionSnapshotCaptureError::PlayerAccount(
@@ -1137,6 +1141,7 @@ pub(in crate::session) fn produce_decision_output_on(
         }
         let state = if kind == AccountKind::Retail {
             NpcTakenAccountState {
+                attention_signal,
                 personal: Some(
                     crate::session::decision_chain::personal_state::PlanPersonalState::take_on(
                         writes, *account,
@@ -1147,6 +1152,7 @@ pub(in crate::session) fn produce_decision_output_on(
             }
         } else {
             NpcTakenAccountState {
+                attention_signal,
                 personal: None,
                 attention: writes.npc_attention.remove(account),
                 experience: None,
@@ -1163,7 +1169,6 @@ pub(in crate::session) fn produce_decision_output_on(
         market,
         behavior_market,
         urgency_policy,
-        attention_signal,
         moment,
         analysis,
         projection: super::npc_state_projection::NpcAccountProjectionContext {
@@ -1291,8 +1296,6 @@ struct NpcAccountTaskContext {
     /// 与旧「按受理集捕获」路径的错误边界一致。
     behavior_market: Result<Option<crate::behavior::BehaviorMarketObservation>, String>,
     urgency_policy: crate::plans::UrgencyPolicy,
-    /// 共享 attention 信号（由市场视图派生一次）。
-    attention_signal: f64,
     moment: crate::experience::ExperienceMoment,
     /// 共享分析输入（due 集含零售才捕获）；错误延迟消费（同上）。
     analysis: Option<Result<NpcSharedAnalysisInputs, String>>,
@@ -1330,6 +1333,8 @@ struct NpcSharedAnalysisInputs {
 }
 
 struct NpcTakenAccountState {
+    /// 取走个人状态前，冻结本人的持仓和自选异动信号。
+    attention_signal: f64,
     /// 机构/游资 attention 状态（take 自写组）。
     attention: Option<crate::session::attention::NpcAttentionState>,
     /// 零售个人计划状态（take_on：内含 attention/watchlist/价格记忆/信息/信念）。
@@ -1415,7 +1420,7 @@ fn run_npc_account_task(
             let rng_before = state.attention().rng_state;
             let accepted = state.attention_mut().evaluate_candidate_with_signal(
                 kind,
-                ctx.attention_signal,
+                taken.attention_signal,
                 ctx.tick,
             );
             #[cfg(test)]
@@ -1449,7 +1454,7 @@ fn run_npc_account_task(
             #[cfg(test)]
             let rng_before = state.rng_state;
             let accepted =
-                state.evaluate_candidate_with_signal(kind, ctx.attention_signal, ctx.tick);
+                state.evaluate_candidate_with_signal(kind, taken.attention_signal, ctx.tick);
             #[cfg(test)]
             view.compute
                 .t1_probes
