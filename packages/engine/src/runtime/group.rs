@@ -5274,7 +5274,7 @@ impl GroupState {
                             tick,
                             &snapshot,
                             &new_plan_stocks,
-                        ) {
+                        )? {
                             #[cfg(feature = "simulation-diagnostics")]
                             {
                                 // 做 T 使用本次机构观察，但没有母单。其持仓股可能不在长期分析候选中。
@@ -6062,11 +6062,34 @@ fn group_institution_behavior(
     code: &crate::StockId,
     paused: Option<crate::plans::PauseReason>,
 ) -> crate::session::InstitutionBehavior {
+    let price = market
+        .stocks
+        .get(code)
+        .map(|v| v.last_price)
+        .unwrap_or_else(|| panic!("组内行为评估缺股 {code:?} 行情"));
+    institution_behavior_at_price(
+        accounts[local as usize],
+        moment,
+        belief,
+        code,
+        paused,
+        price,
+    )
+}
+
+/// 母单复审与底仓交易共用本人风险、成交经历和含在途卖量的成本。
+fn institution_behavior_at_price(
+    acct: &GroupAccount,
+    moment: &crate::experience::ExperienceMoment,
+    belief: &crate::strategy::BeliefBook,
+    code: &crate::StockId,
+    paused: Option<crate::plans::PauseReason>,
+    price: Money,
+) -> crate::session::InstitutionBehavior {
     let policy = belief
         .institution_policy()
         .expect("机构 belief 簿有冻结行为策略");
     let experience = belief.experience();
-    let acct = &accounts[local as usize];
     let idx = code.0 as usize;
     // 成本信号与持仓同源：含账户级在途卖余量，否则纯在途/部分在途时
     // 分母缩水会放大成本收益信号。
@@ -6078,11 +6101,6 @@ fn group_institution_behavior(
     )
     .cost_price()
     .filter(|c| c.cents() > 0);
-    let price = market
-        .stocks
-        .get(code)
-        .map(|v| v.last_price)
-        .unwrap_or_else(|| panic!("组内行为评估缺股 {code:?} 行情"));
     crate::session::assess_institution_behavior(
         policy,
         experience,
@@ -6283,53 +6301,116 @@ fn plan_book_policy_reverse_threshold(state: &GroupState) -> i32 {
 }
 
 impl GroupState {
-    /// 持有底仓的机构在连续竞价期围绕日内参考均价做 T（高抛低吸）：
-    /// - 急涨/偏高：部分主动砸向买一兑现 + 贴卖一挂出弹性卖墙（拉升时自然涌现主动卖盘碰撞与阻力）；
-    /// - 急跌/偏低：部分主动吃卖一低吸回补 + 贴买一挂出承接买垫（防止买盘空虚与无量封跌停）；
-    /// - 窄幅震荡：贴近盘口双边温和挂单，自然维持厚五档。
-    /// 严格受账户真实 `sellable`（T+1）与可用现金约束，确定性可重放，不破坏守恒。
+    /// 底仓交易独立于母单记账，但须使用本次观察更新后的风险记忆。
+    /// 暂停期间不追加买入，不强制卖出；卖出仍限于实际可卖股数。
     fn emit_institution_intraday_t0_ops(
         &self,
         local: LocalIdx,
         tick: u64,
         snapshot: &TickSnapshot,
         new_plan_stocks: &[StockIdx],
-    ) -> Vec<PendingOp> {
+    ) -> Result<Vec<PendingOp>, RuntimeError> {
         use crate::strategy::Rng;
-        let Some(acct) = self.accounts.get(local as usize) else {
-            return Vec::new();
+        let missing = |field: &str| RuntimeError::ProtocolInvariant {
+            detail: format!(
+                "机构底仓交易缺{field}：group={} local={local} tick={tick}",
+                self.group
+            ),
         };
-        let account_id = self
+        let acct = self
+            .accounts
+            .get(local as usize)
+            .ok_or_else(|| missing("账户"))?;
+        let projection = self
             .root_projection
             .as_ref()
-            .and_then(|p| p.account_ids.get(self.roster_offset + local as usize))
-            .copied();
+            .ok_or_else(|| missing("名册"))?;
+        let account_id = *projection
+            .account_ids
+            .get(self.roster_offset + local as usize)
+            .ok_or_else(|| missing("AccountId"))?;
+        let belief = &self
+            .belief_states
+            .get(local as usize)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| missing("信念簿"))?
+            .belief;
+        if belief.npc() != account_id || belief.institution_policy().is_none() {
+            return Err(RuntimeError::ProtocolInvariant {
+                detail: format!("机构底仓交易信念簿与名册不符：{account_id:?} tick={tick}"),
+            });
+        }
+        // 与其他策略分流，同一账户不因线程分组与组内座次变化而改抽样。
+        let personal_seed = crate::session::npc_rng_seed(
+            projection.session_seed ^ u64::from_le_bytes(*b"inst-t0!"),
+            tick,
+            account_id,
+        );
+        let clock = snapshot.calendar.before_projection();
+        let moment = crate::experience::ExperienceMoment {
+            civil_date: snapshot.civil_date,
+            market_minute: clock.completed_shared_minute_count(),
+            trading_day: clock.completed_shared_session_count(),
+        };
         let lot = u64::from(self.lot.max(1));
         let mut ops = Vec::new();
         let mut remaining_cash = acct.cash.max(0);
         for (stock_idx, view) in snapshot.stocks.iter().enumerate() {
+            let observation_price = view.observation_price();
             let held = acct.shares.get(stock_idx).copied().unwrap_or(0);
-            if held < lot || view.last_price <= 0 || view.last_close <= 0 {
+            if held < lot || observation_price <= 0 || view.last_close <= 0 {
                 continue;
             }
-            if !self.stock_is_open(stock_idx as StockIdx).unwrap_or(false) {
+            if !self.stock_is_open(stock_idx as StockIdx)? {
                 continue;
             }
             // 允许在已有长期 Plan 的股票上同步做 T 降成本；仅避开本拍刚提交或尚未 adopt order_id 的
             // 计划子单窗口（1 拍），一旦计划子单已确定 order_id，成交会按 order_id 精确路由互不干扰。
+            let code = crate::StockId(stock_idx as u32);
             if new_plan_stocks.contains(&(stock_idx as StockIdx))
-                || account_id.is_some_and(|aid| {
-                    self.child_in_flight
-                        .get(&(aid, crate::StockId(stock_idx as u32)))
-                        .is_some_and(|ticket| ticket.order_id.is_none())
-                })
+                || self
+                    .child_in_flight
+                    .get(&(account_id, code))
+                    .is_some_and(|ticket| ticket.order_id.is_none())
             {
                 continue;
             }
+            let plan = self.plan_book.active_investor_plan(account_id, &code);
+            let paused = plan.and_then(|p| match p.status() {
+                crate::plans::PlanStatus::Paused { reason } => Some(reason),
+                _ => None,
+            });
+            let behavior = institution_behavior_at_price(
+                acct,
+                &moment,
+                belief,
+                &code,
+                paused,
+                Money::from_cents(observation_price),
+            );
+            // 紧迫计划只禁止新增反向底仓单，不改已申报订单和母单余量。
+            let urgent_side = plan
+                .filter(|p| {
+                    p.status() == crate::plans::PlanStatus::Active
+                        && p.urgency() == crate::plans::Urgency::Urgent
+                })
+                .map(crate::plans::TradingPlan::direction);
+            let buy_paused = paused.is_some()
+                || urgent_side == Some(Side::Sell)
+                || behavior.risk_pressure_pause == Some(true)
+                || behavior.adverse_selection_pause;
+            // 游戏假设：与本人正在执行的方向相反时，信心越强越愿意等待更好的报价。
+            // 只折减主动成交意愿，保留原有被动报价与持仓、资金约束。
+            let crossing_probability = |side: Side| {
+                let opposing = plan.filter(|p| {
+                    p.status() == crate::plans::PlanStatus::Active && p.direction() != side
+                });
+                opposing.map_or(0.60, |p| {
+                    0.60 * (1.0 - f64::from(p.confidence_bp()) / 10_000.0)
+                })
+            };
             let mut qrng = crate::session::SplitMix64::new(
-                tick.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ (local as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
-                    ^ (stock_idx as u64).wrapping_mul(0x94D0_49BB_1331_11EB),
+                personal_seed ^ (stock_idx as u64).wrapping_mul(0x94D0_49BB_1331_11EB),
             );
             // 计算日内参考锚（昨收与近期均价各半）及短周期速度
             let recent_avg = if view.recent_prices.is_empty() {
@@ -6339,19 +6420,37 @@ impl GroupState {
                 (sum / view.recent_prices.len() as i128) as i64
             };
             let anchor = ((i128::from(view.last_close) + i128::from(recent_avg)) / 2).max(1) as i64;
-            let dev_bp = ((i128::from(view.last_price) - i128::from(anchor)) * 10_000
+            let dev_bp = ((i128::from(observation_price) - i128::from(anchor)) * 10_000
                 / i128::from(anchor)) as i64;
             let vel_bp = if view.recent_prices.len() >= 4 {
                 let prev = view.recent_prices[view.recent_prices.len() - 4].max(1);
-                ((i128::from(view.last_price) - i128::from(prev)) * 10_000 / i128::from(prev))
+                ((i128::from(observation_price) - i128::from(prev)) * 10_000 / i128::from(prev))
                     as i64
             } else {
                 0
             };
             let sellable = acct.sellable(stock_idx as StockIdx);
-            let min_p = view.min_sell_price.max(1);
-            let max_buy_p = view.max_buy_price.max(min_p);
-            let max_sell_p = view.daily_upper_limit.max(min_p);
+            // 买卖分别取本方向的价格区间。被动报价不得跨越观察时的对手价，
+            // 同拍双边申报也不能互穿。没有合法空间时仅放弃该方向。
+            let sell_floor = view.min_sell_price.max(1);
+            let buy_floor = view.daily_lower_limit.max(1);
+            let passive_ask = |offset| {
+                let price = view
+                    .best_ask
+                    .unwrap_or(observation_price)
+                    .saturating_add(offset)
+                    .max(sell_floor);
+                (price <= view.daily_upper_limit && view.best_bid.is_none_or(|bid| price > bid))
+                    .then_some(price)
+            };
+            let passive_bid = |offset| {
+                let price = view
+                    .best_bid
+                    .unwrap_or(observation_price)
+                    .saturating_sub(offset)
+                    .min(view.max_buy_price);
+                (price >= buy_floor && view.best_ask.is_none_or(|ask| price < ask)).then_some(price)
+            };
             let sealed_up = view.best_ask.is_none()
                 && view.daily_upper_limit > 0
                 && view.best_bid == Some(view.daily_upper_limit);
@@ -6389,6 +6488,9 @@ impl GroupState {
             // 1. 高抛做 T（急涨或高于日内锚）：主动卖 + 贴卖一弹性卖单；
             //    涨停厚封单时同样受卖飞恐惧制约，不再每拍大额砸向涨停封单。
             if sellable >= lot && (dev_bp >= 40 || vel_bp >= 35) {
+                if urgent_side == Some(Side::Buy) {
+                    continue;
+                }
                 if sealed_up
                     && seal_ratio >= 0.15
                     && qrng.next_f64() < (0.92 * seal_ratio.sqrt()).clamp(0.0, 0.96)
@@ -6401,19 +6503,21 @@ impl GroupState {
                 if qty >= lot {
                     let active_sell = (vel_bp >= 35 || dev_bp >= 120)
                         && view.best_bid.is_some()
-                        && qrng.next_f64() < 0.60;
+                        && qrng.next_f64() < crossing_probability(Side::Sell);
                     let price = if active_sell {
-                        view.best_bid
-                            .unwrap_or(view.last_price)
-                            .clamp(min_p, max_sell_p)
+                        let bid = view.best_bid.expect("主动卖出已确认存在买一");
+                        if bid < sell_floor || bid > view.daily_upper_limit {
+                            continue;
+                        }
+                        bid
                     } else if sealed_up {
                         continue;
                     } else {
                         let offset = (qrng.next_f64() * 4.0).floor() as i64;
-                        view.best_ask
-                            .unwrap_or(view.last_price)
-                            .saturating_add(offset)
-                            .clamp(min_p, max_sell_p)
+                        let Some(price) = passive_ask(offset) else {
+                            continue;
+                        };
+                        price
                     };
                     ops.push(PendingOp {
                         local,
@@ -6425,6 +6529,9 @@ impl GroupState {
                     });
                 }
             } else if remaining_cash > 0 && (dev_bp <= -40 || vel_bp <= -35) {
+                if buy_paused {
+                    continue;
+                }
                 // 2. 低吸做 T（急跌或低于日内锚）：主动承接 + 贴买一弹性买垫；
                 //    跌停厚封单时受接飞刀恐惧制约，避免 T+1 锁仓接盘导致跌停爆量。
                 if sealed_down
@@ -6437,29 +6544,32 @@ impl GroupState {
                     (((-dev_bp).max((-vel_bp) * 2) - 35) as f64 / 350.0).clamp(0.15, 1.0);
                 let active_buy = (vel_bp <= -35 || dev_bp <= -120)
                     && view.best_ask.is_some()
-                    && qrng.next_f64() < 0.60;
+                    && qrng.next_f64() < crossing_probability(Side::Buy);
                 let price = if active_buy {
-                    view.best_ask
-                        .unwrap_or(view.last_price)
-                        .clamp(min_p, max_buy_p)
+                    let ask = view.best_ask.expect("主动买入已确认存在卖一");
+                    if ask < buy_floor || ask > view.max_buy_price {
+                        continue;
+                    }
+                    ask
                 } else if sealed_down {
                     continue;
                 } else {
                     let offset = (qrng.next_f64() * 4.0).floor() as i64;
-                    view.best_bid
-                        .unwrap_or(view.last_price)
-                        .saturating_sub(offset)
-                        .clamp(min_p, max_buy_p)
+                    let Some(price) = passive_bid(offset) else {
+                        continue;
+                    };
+                    price
                 };
                 let cash_budget = remaining_cash / 25;
                 let unit_cost = i128::from(price) * 1005 / 1000 + 1;
-                let max_affordable = ((i128::from(cash_budget) / unit_cost).min(40_000) as u64 / lot)
-                    * lot;
+                let max_affordable =
+                    ((i128::from(cash_budget) / unit_cost).min(40_000) as u64 / lot) * lot;
                 let raw_qty = ((held as f64) * (0.002 + 0.008 * intensity)) as u64;
                 let qty = ((raw_qty.clamp(lot, 40_000).min(max_affordable)) / lot) * lot;
                 if qty >= lot {
-                    remaining_cash = remaining_cash
-                        .saturating_sub((i128::from(qty) * unit_cost).min(i128::from(i64::MAX)) as i64);
+                    remaining_cash = remaining_cash.saturating_sub(
+                        (i128::from(qty) * unit_cost).min(i128::from(i64::MAX)) as i64,
+                    );
                     ops.push(PendingOp {
                         local,
                         stock: stock_idx as StockIdx,
@@ -6472,13 +6582,15 @@ impl GroupState {
             } else if !sealed_up && !sealed_down && qrng.next_f64() < 0.35 {
                 // 3. 窄幅震荡期：双边近端温和挂单，自然形成厚五档流动性
                 let small_qty = (((held as f64 * 0.0015) as u64).clamp(lot, 10_000) / lot) * lot;
-                if sellable >= small_qty && small_qty >= lot {
-                    let ask_offset = (qrng.next_f64() * 4.0).floor() as i64;
-                    let ask_p = view
-                        .best_ask
-                        .unwrap_or(view.last_price)
-                        .saturating_add(ask_offset)
-                        .clamp(min_p, max_sell_p);
+                let own_ask = if urgent_side != Some(Side::Buy)
+                    && sellable >= small_qty
+                    && small_qty >= lot
+                {
+                    passive_ask((qrng.next_f64() * 4.0).floor() as i64)
+                } else {
+                    None
+                };
+                if let Some(ask_p) = own_ask {
                     ops.push(PendingOp {
                         local,
                         stock: stock_idx as StockIdx,
@@ -6488,21 +6600,22 @@ impl GroupState {
                         qty: small_qty,
                     });
                 }
-                if remaining_cash > 0 && small_qty >= lot {
+                if !buy_paused && remaining_cash > 0 && small_qty >= lot {
                     let bid_offset = (qrng.next_f64() * 4.0).floor() as i64;
-                    let bid_p = view
-                        .best_bid
-                        .unwrap_or(view.last_price)
-                        .saturating_sub(bid_offset)
-                        .clamp(min_p, max_buy_p);
+                    let Some(bid_p) =
+                        passive_bid(bid_offset).filter(|bid| own_ask.is_none_or(|ask| *bid < ask))
+                    else {
+                        continue;
+                    };
                     let unit_cost = i128::from(bid_p) * 1005 / 1000 + 1;
                     let max_aff =
                         ((i128::from(remaining_cash / 40) / unit_cost).min(10_000) as u64 / lot)
                             * lot;
                     let bq = small_qty.min(max_aff);
                     if bq >= lot {
-                        remaining_cash = remaining_cash
-                            .saturating_sub((i128::from(bq) * unit_cost).min(i128::from(i64::MAX)) as i64);
+                        remaining_cash = remaining_cash.saturating_sub(
+                            (i128::from(bq) * unit_cost).min(i128::from(i64::MAX)) as i64,
+                        );
                         ops.push(PendingOp {
                             local,
                             stock: stock_idx as StockIdx,
@@ -6515,7 +6628,7 @@ impl GroupState {
                 }
             }
         }
-        ops
+        Ok(ops)
     }
 }
 
@@ -9417,6 +9530,357 @@ mod sol_recheck1_tests {
             history_reads: crate::experience::PersonalHistoryReadLedger::default(),
             information: crate::information::NpcInformationState::new(account),
             belief: crate::strategy::BeliefBook::new(account, profile, analysis, &mut rng),
+        }
+    }
+
+    fn intraday_fixture(last: i64) -> (GroupState, Arc<TickSnapshot>) {
+        let mut state = competing_plans_state();
+        let mut snapshot = snapshot_arc();
+        let input = Arc::make_mut(&mut snapshot);
+        input.tick = 12;
+        input.calendar =
+            super::super::calendar_test_support::open_tick(12, 240, 2, 0, 2, input.civil_date);
+        let stock = &mut Arc::make_mut(&mut input.stocks)[0];
+        stock.last_price = last;
+        stock.daily_active_trade_count = 1;
+        stock.best_bid = Some(last - 1);
+        stock.best_ask = Some(last + 1);
+        let acct = Arc::make_mut(&mut state.accounts[0]);
+        acct.cash = 100_000_000;
+        acct.shares[0] = 100_000;
+        acct.invested_cents[0] = 100_000_000;
+        let owner = personal(crate::AccountId(9));
+        state.belief_states = vec![Some(crate::runtime::world::BeliefParticipantSnapshot {
+            watchlist: owner.watchlist,
+            price_memory: owner.price_memory,
+            information: owner.information,
+            belief: owner.belief,
+            attention: owner.attention,
+            history_reads: owner.history_reads,
+            retail_experience: None,
+        })];
+        state.snapshot = Some(Arc::clone(&snapshot));
+        (state, snapshot)
+    }
+
+    #[test]
+    fn intraday_paused_plan_cannot_buy_the_dip_or_post_bids() {
+        for last in [980, 1000, 1020] {
+            let (mut state, snapshot) = intraday_fixture(last);
+            let plan = state
+                .plan_book
+                .active_investor_plan(crate::AccountId(9), &crate::StockId(0))
+                .unwrap();
+            let id = plan.plan_id();
+            let collect = |state: &GroupState| {
+                (12..76)
+                    .flat_map(|tick| {
+                        state
+                            .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = collect(&state);
+            if last <= 1000 {
+                assert!(before.iter().any(|op| op.side == Side::Buy));
+            }
+            state
+                .plan_book
+                .apply(
+                    id,
+                    crate::plans::PlanEvent::Paused {
+                        reason: crate::plans::PauseReason::IntradayDropAcceleration,
+                        trading_day: 0,
+                    },
+                )
+                .unwrap();
+            let after = collect(&state);
+            assert!(after.iter().all(|op| op.side == Side::Sell));
+            if last >= 1000 {
+                assert!(after.iter().any(|op| op.side == Side::Sell));
+            }
+        }
+    }
+
+    #[test]
+    fn intraday_individual_loss_response_observes_true_cost() {
+        use crate::strategy::{InstitutionExperiencePolicy, InstitutionLossResponse};
+        let (mut state, snapshot) = intraday_fixture(930);
+        state.plan_book = crate::plans::PlanBook::default();
+        let buys = |state: &GroupState| {
+            state
+                .emit_institution_intraday_t0_ops(0, 12, &snapshot, &[])
+                .unwrap()
+                .iter()
+                .any(|op| op.side == Side::Buy)
+        };
+        assert!(buys(&state), "HoldOrAdd 仍可独立回补");
+        state.belief_states[0]
+            .as_mut()
+            .unwrap()
+            .belief
+            .set_institution_policy(
+                InstitutionExperiencePolicy::new(
+                    1,
+                    InstitutionLossResponse::PauseAndReview,
+                    700,
+                    1500,
+                    2000,
+                    1000,
+                    3,
+                    500,
+                )
+                .unwrap(),
+            );
+        assert!(!buys(&state), "本人亏损到门槛时，底仓交易也须暂停买入");
+        let acct = Arc::make_mut(&mut state.accounts[0]);
+        acct.shares[0] = 50_000;
+        acct.pending_sell_qty[0] = 50_000;
+        acct.invested_cents[0] = 95_000_000;
+        assert!(buys(&state), "挂卖余量仍属本人，成本 950 分而非 1900 分");
+        let belief = &mut state.belief_states[0].as_mut().unwrap().belief;
+        belief.experience_mut().peak_equity = Some(Money::from_cents(100_000_000));
+        belief
+            .observe_institution_account_risk(
+                Money::from_cents(75_000_000),
+                crate::experience::ExperienceMoment {
+                    civil_date: snapshot.civil_date,
+                    trading_day: 0,
+                    market_minute: 0,
+                },
+            )
+            .unwrap();
+        assert!(!buys(&state), "无需活动计划也须尊重账户风险暂停");
+    }
+
+    #[test]
+    fn intraday_draws_are_personal_and_replayable() {
+        let (mut state, snapshot) = intraday_fixture(1020);
+        state.plan_book = crate::plans::PlanBook::default();
+        let orders = |state: &GroupState| {
+            (12..44)
+                .flat_map(|tick| {
+                    state
+                        .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = orders(&state);
+        assert_eq!(first, orders(&state));
+        Arc::get_mut(state.root_projection.as_mut().unwrap())
+            .unwrap()
+            .session_seed += 1;
+        let second = orders(&state);
+        assert_ne!(first, second, "不同局的随机流不能只看组内编号");
+        let id = crate::AccountId(10);
+        Arc::get_mut(state.root_projection.as_mut().unwrap())
+            .unwrap()
+            .account_ids[0] = id;
+        state.belief_states[0].as_mut().unwrap().belief = personal(id).belief;
+        assert_ne!(second, orders(&state), "不同组的同一 local 也不能共用抽样");
+    }
+
+    #[test]
+    fn intraday_plan_confidence_reduces_opposite_aggression_without_banning_sales() {
+        let (mut state, snapshot) = intraday_fixture(1020);
+        let orders = |state: &GroupState| {
+            (12..140)
+                .flat_map(|tick| {
+                    state
+                        .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let planned = orders(&state);
+        state.plan_book = crate::plans::PlanBook::default();
+        let free = orders(&state);
+        let crosses = |ops: &[PendingOp]| {
+            ops.iter()
+                .filter(|op| op.routed == RoutedPrice::Fixed(1019))
+                .count()
+        };
+        assert!(crosses(&planned) > 0);
+        assert!(crosses(&planned) < crosses(&free));
+        assert_eq!(planned.len(), free.len());
+        assert!(planned.iter().all(|op| op.side == Side::Sell));
+    }
+
+    fn intraday_plan(
+        state: &mut GroupState,
+        direction: Side,
+        confidence_bp: u32,
+        urgency: crate::plans::Urgency,
+    ) {
+        state.plan_book = crate::plans::PlanBook::default();
+        state
+            .plan_book
+            .create(crate::plans::PlanOpen {
+                account: crate::AccountId(9),
+                code: crate::StockId(0),
+                direction,
+                target: crate::plans::PlanTarget::ShareCount(100),
+                opinion: crate::plans::PlanOpinion {
+                    signal_score_bp: if direction == Side::Buy { 5000 } else { -5000 },
+                    source: crate::plans::OpinionSource::Blended,
+                },
+                confidence_bp,
+                urgency,
+                horizon_trading_days: if urgency == crate::plans::Urgency::Urgent {
+                    1
+                } else {
+                    5
+                },
+                created_trading_day: 0,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn intraday_urgent_plan_does_not_place_counter_orders() {
+        for direction in [Side::Buy, Side::Sell] {
+            for last in [980, 1000, 1020] {
+                let (mut state, snapshot) = intraday_fixture(last);
+                intraday_plan(&mut state, direction, 3000, crate::plans::Urgency::Urgent);
+                let orders: Vec<_> = (12..44)
+                    .flat_map(|tick| {
+                        state
+                            .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                            .unwrap()
+                    })
+                    .collect();
+                assert!(
+                    orders.iter().all(|op| op.side == direction),
+                    "紧迫计划不能被反向底仓单抵消"
+                );
+                if last == 1000 {
+                    assert!(!orders.is_empty(), "同向挂单仍可申报");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn intraday_personal_pause_survives_until_review_and_real_buy_blocks_reentry() {
+        let (mut state, snapshot) = intraday_fixture(930);
+        state.plan_book = crate::plans::PlanBook::default();
+        let buys = |state: &GroupState| {
+            state
+                .emit_institution_intraday_t0_ops(0, 12, &snapshot, &[])
+                .unwrap()
+                .iter()
+                .any(|op| op.side == Side::Buy)
+        };
+        let belief = &mut state.belief_states[0].as_mut().unwrap().belief;
+        belief.experience_mut().peak_equity = Some(Money::from_cents(100_000_000));
+        // Balanced 默认暂停门槛 2400bp，恢复门槛 1200bp。
+        for (equity, resumed) in [(75_000_000, false), (85_000_000, false), (89_000_000, true)] {
+            state.belief_states[0]
+                .as_mut()
+                .unwrap()
+                .belief
+                .observe_institution_account_risk(
+                    Money::from_cents(equity),
+                    crate::experience::ExperienceMoment {
+                        civil_date: snapshot.civil_date,
+                        trading_day: 0,
+                        market_minute: 0,
+                    },
+                )
+                .unwrap();
+            assert_eq!(buys(&state), resumed);
+            assert_eq!(buys(&state), resumed, "底仓报价本身不能重置暂停记忆");
+        }
+        state.belief_states[0]
+            .as_mut()
+            .unwrap()
+            .belief
+            .experience_mut()
+            .stocks
+            .insert(
+                crate::StockId(0),
+                crate::experience::RetailStockExperience {
+                    last_buy_price: Some(Money::from_cents(1000)),
+                    last_buy_order_id: Some(42),
+                    ..Default::default()
+                },
+            );
+        assert!(
+            !buys(&state),
+            "真实买入后超过个人不利选择门槛，不能继续回补"
+        );
+    }
+
+    #[test]
+    fn intraday_passive_quotes_never_cross_one_sided_books() {
+        for (last, direction) in [
+            (1020, Side::Buy),
+            (980, Side::Sell),
+            (1000, Side::Buy),
+            (1000, Side::Sell),
+        ] {
+            let (mut state, snapshot) = intraday_fixture(last);
+            intraday_plan(&mut state, direction, 10_000, crate::plans::Urgency::Normal);
+            let mut snapshot = (*snapshot).clone();
+            let view = &mut Arc::make_mut(&mut snapshot.stocks)[0];
+            view.best_bid = (direction == Side::Buy).then_some(last);
+            view.best_ask = (direction == Side::Sell).then_some(last);
+            state.snapshot = Some(Arc::new(snapshot.clone()));
+            let orders: Vec<_> = (12..140)
+                .flat_map(|tick| {
+                    state
+                        .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                        .unwrap()
+                })
+                .filter(|op| op.side != direction)
+                .collect();
+            assert!(!orders.is_empty(), "存在合法等待空间");
+            assert!(
+                orders.iter().all(|op| match (op.side, op.routed) {
+                    (Side::Sell, RoutedPrice::Fixed(price)) => price > last,
+                    (Side::Buy, RoutedPrice::Fixed(price)) => price < last,
+                    _ => false,
+                }),
+                "被动报价不能吃掉对手挂单"
+            );
+        }
+    }
+
+    #[test]
+    fn intraday_no_trade_uses_adjusted_reference_and_avoids_self_cross() {
+        let (mut state, snapshot) = intraday_fixture(1000);
+        let mut input = (*snapshot).clone();
+        let stock = &mut Arc::make_mut(&mut input.stocks)[0];
+        stock.daily_active_trade_count = 0;
+        stock.best_bid = None;
+        stock.best_ask = None;
+        let quotes = |state: &GroupState, snap: &TickSnapshot| {
+            (12..140)
+                .map(|tick| {
+                    state
+                        .emit_institution_intraday_t0_ops(0, tick, snap, &[])
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        state.snapshot = Some(Arc::new(input.clone()));
+        let reference = quotes(&state, &input);
+        Arc::make_mut(&mut input.stocks)[0].last_price = 930;
+        state.snapshot = Some(Arc::new(input.clone()));
+        assert!(
+            reference == quotes(&state, &input),
+            "未成交时，原始成交价变化不得影响底仓报价"
+        );
+        assert!(reference.iter().any(|row| row.len() == 2));
+        for row in reference {
+            if let [ask, bid] = row.as_slice() {
+                assert_eq!((ask.side, bid.side), (Side::Sell, Side::Buy));
+                assert!(
+                    matches!((ask.routed, bid.routed), (RoutedPrice::Fixed(a), RoutedPrice::Fixed(b)) if a > b)
+                );
+            }
         }
     }
 
