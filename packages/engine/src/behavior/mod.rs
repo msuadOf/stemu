@@ -45,6 +45,8 @@ pub enum DecisionReason {
     RangeBreakdown,
     /// 账户相对其可恢复净值峰值的回撤触发整体去风险；不表示某一只股票必然亏损。
     AccountDrawdown,
+    /// 账户现金不足以支持个人下一次调仓，选择提前备款。
+    LiquidityNeed,
     BaselinePositioning,
     NoSignal,
     InsufficientHistory,
@@ -119,5 +121,6 @@ pub fn decide_retail_position_with_experience(
 
 mod decision;
 mod heuristics;
+mod liquidity;
 
 use decision::decide_retail_position_inner;

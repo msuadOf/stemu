@@ -331,11 +331,16 @@ pub(super) fn decide_retail_position_inner(
     let Some(path) = observations.price_paths.get(&code) else {
         panic!("behavior observation is missing market stock {}", code.0);
     };
+    // 备款属于普通调仓动机，共用一次到达抽样。未触发时保留后续策略的随机序列。
+    let arrival = rng.next_f64();
+    if let Some(decision) = liquidity::prepare_cash(strategy, own, market, account_risk, arrival) {
+        return decision;
+    }
     let Some(short_return) = path.thirty_minute.return_ratio else {
         // 集合竞价等尚无当日 30 分钟窗口的时点仍可存在独立的基础交易需求；
         // 其理由保持为历史不足，不能把随机需求伪装成趋势判断。
         // 若持仓已明显亏损或标的近五日深跌，恐慌/动量/噪音型持仓者在开盘竞价中卖出倾向自然抬升。
-        if rng.next_f64() < strategy.arrival_rate {
+        if arrival < strategy.arrival_rate {
             let held_loss = account_risk
                 .positions
                 .get(&code)
@@ -384,7 +389,7 @@ pub(super) fn decide_retail_position_inner(
     };
 
     // 非风险行为仍保留到达概率；它不能再门控已经越线的止损/止盈检查。
-    if rng.next_f64() >= strategy.arrival_rate {
+    if arrival >= strategy.arrival_rate {
         return context.target_for(
             if position.is_some() {
                 PositionAction::Hold

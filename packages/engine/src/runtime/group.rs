@@ -3483,6 +3483,10 @@ impl GroupState {
                         risk.drawdown_from_peak,
                         Some(-2. * data.stop_loss_threshold),
                     ),
+                    LiquidityNeed => (
+                        Some(own.cash.cents() as f64 / risk.equity.cents() as f64),
+                        Some(f64::from(data.position_step_bp) / 10_000.),
+                    ),
                     ProfitGiveback => (held.and_then(|row| row.drawdown_from_position_peak), None),
                     _ => (pnl, None),
                 };

@@ -198,8 +198,8 @@ fn own_and_risk(
         positions: [(
             *code,
             PositionView {
-                qty,
-                sellable_qty,
+                qty: u64::from(qty),
+                sellable_qty: u64::from(sellable_qty),
                 cost_price: Some(Money::from_cents((1_000.0 / (1.0 + pnl)).round() as i64)),
             },
         )]
@@ -1630,4 +1630,138 @@ fn continuous_drawdown_increases_dip_buying_even_under_broad_stress() {
         deep_buys > shallow_buys + 30,
         "即使大盘普跌，阶段深度回撤(-22%)仍应激发显著更高的抄底承接买盘：shallow={shallow_buys}, deep={deep_buys}"
     );
+}
+
+/// 观察价每股 1000 分。账户合计净值 1000 万分，现金来自真实余额。
+fn cash_demand_decision(
+    qty: u32,
+    sellable: u32,
+    step_bp: u32,
+    draw: f64,
+    pnl: f64,
+) -> engine::PositionDecision {
+    let code = StockId(0);
+    let scenario = BehaviorScenario::from_paths([(code, path(Some(0.0), Some(0.0)))], 0.0);
+    let (mut own, risk) = own_and_risk(&code, qty, sellable, pnl, f64::from(qty) / 10_000.0);
+    own.cash = Money::from_cents(risk.equity.cents() - i64::from(qty) * 1_000);
+    let mut policy = strategy();
+    policy.position_step_bp = step_bp;
+    decide_retail_position_with_experience(
+        &policy,
+        RetailStyle::Noise,
+        scenario.market(),
+        &own,
+        scenario.observations(),
+        &risk,
+        &RetailExperienceState::new(risk.equity).unwrap(),
+        300,
+        &mut FixedRng {
+            value: draw,
+            index: 0,
+        },
+    )
+}
+
+#[test]
+fn cash_demand_uses_the_personal_shortfall_and_respects_locked_inventory() {
+    // 一次调仓需要 100 万分，现金 45 万分，缺口按整手向下取到 500 股。
+    let decision = cash_demand_decision(9_550, 200, 1_000, 0.01, 0.0);
+    assert_eq!(decision.action, PositionAction::Reduce);
+    assert_eq!(decision.reason, DecisionReason::LiquidityNeed);
+    assert_eq!(decision.desired_delta_shares, -500);
+    assert_eq!(decision.executable_delta_shares, -200);
+    assert_eq!(decision.target_position_fraction, 0.905);
+    let locked = cash_demand_decision(9_550, 0, 1_000, 0.01, 0.0);
+    assert_eq!(locked.reason, DecisionReason::T1Locked);
+    assert_eq!(locked.desired_delta_shares, -500);
+    assert_eq!(locked.executable_delta_shares, 0);
+}
+
+#[test]
+fn cash_demand_is_optional_and_does_not_preempt_risk() {
+    let cash_rich = cash_demand_decision(8_000, 8_000, 1_000, 0.01, 0.0);
+    assert_ne!(cash_rich.action, PositionAction::Reduce);
+    // 相同持仓，偏好更小步幅或本轮不打算备款时仍允许继续买入。
+    let smaller = cash_demand_decision(9_550, 9_550, 400, 0.01, 0.0);
+    let patient = cash_demand_decision(9_550, 9_550, 1_000, 0.2, 0.0);
+    assert_eq!(smaller.action, PositionAction::Add);
+    assert_eq!(patient.action, PositionAction::Add);
+    let stop = cash_demand_decision(9_550, 9_550, 1_000, 0.01, -0.20);
+    assert_eq!(stop.reason, DecisionReason::PositionRisk);
+}
+
+#[test]
+fn cash_demand_shares_the_normal_arrival_draw_without_an_extra_trade_chance() {
+    struct ArrivalRng(u32);
+    impl Rng for ArrivalRng {
+        fn next_f64(&mut self) -> f64 {
+            self.0 += 1;
+            match self.0 {
+                1 => 0.0, // 先观察持仓。
+                2 => 0.9, // 本轮没有非风险调仓需求。
+                _ => panic!("本次观察不应再抽取交易机会"),
+            }
+        }
+        fn next_range_u32(&mut self, lo: u32, _: u32) -> u32 {
+            lo
+        }
+    }
+    let code = StockId(0);
+    for span in [Some(0.0), None] {
+        let scenario = BehaviorScenario::from_paths([(code, path(span, None))], 0.0);
+        let (mut own, risk) = own_and_risk(&code, 10_000, 10_000, 0.0, 1.0);
+        own.cash = Money::ZERO;
+        let mut policy = strategy();
+        policy.arrival_rate = 0.5;
+        let mut rng = ArrivalRng(0);
+        let decision = decide_retail_position(
+            &policy,
+            RetailStyle::Noise,
+            scenario.market(),
+            &own,
+            scenario.observations(),
+            &risk,
+            &mut rng,
+        );
+        assert_eq!(decision.action, PositionAction::Hold);
+        assert_eq!(rng.0, 2);
+    }
+}
+
+#[test]
+fn cash_demand_prefers_sellable_holdings_and_does_not_round_up_a_small_gap() {
+    let locked = StockId(0);
+    let available = StockId(1);
+    let scenario = BehaviorScenario::from_paths(
+        [locked, available].map(|code| (code, path(Some(0.0), None))),
+        0.0,
+    );
+    let (mut own, mut risk) = own_and_risk(&locked, 9_500, 0, 0.0, 0.95);
+    let (other, other_risk) = own_and_risk(&available, 500, 500, 0.0, 0.05);
+    own.positions.extend(other.positions);
+    risk.positions.extend(other_risk.positions);
+    own.cash = Money::ZERO;
+    let decide = |step_bp| {
+        let mut policy = strategy();
+        policy.position_step_bp = step_bp;
+        decide_retail_position(
+            &policy,
+            RetailStyle::Noise,
+            scenario.market(),
+            &own,
+            scenario.observations(),
+            &risk,
+            &mut FixedRng {
+                value: 0.0,
+                index: 0,
+            },
+        )
+    };
+    let sale = decide(1_000);
+    assert_eq!(sale.code, Some(available));
+    assert_eq!(sale.action, PositionAction::Exit);
+    assert_eq!(sale.reason, DecisionReason::LiquidityNeed);
+    assert_eq!(sale.executable_delta_shares, -500);
+    assert_ne!(decide(99).reason, DecisionReason::LiquidityNeed);
+    assert_eq!(decide(100).executable_delta_shares, -100);
 }

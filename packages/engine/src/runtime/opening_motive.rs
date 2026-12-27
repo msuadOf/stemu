@@ -56,6 +56,7 @@ impl OpeningMotive {
                     PositionRisk => "触发个人止损线",
                     TakeProfit => "触发个人止盈线",
                     AccountDrawdown => "账户净值回撤",
+                    LiquidityNeed => "为下一次调仓备款",
                     ProfitGiveback => "持仓盈利回吐",
                     BreakEvenRelief => "此前买入受挫，回本减仓",
                     BroadMarketRisk => "大盘普跌规避风险",
@@ -103,6 +104,7 @@ impl OpeningMotive {
                 if let Some(value) = observed_bp {
                     let name = match reason {
                         AccountDrawdown => "账户回撤",
+                        LiquidityNeed => "现金占净值比例",
                         ProfitGiveback => "持仓峰值回撤",
                         _ => "持仓收益率",
                     };
