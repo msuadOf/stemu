@@ -19,28 +19,55 @@ pub enum NpcInformationCadence {
 }
 
 impl NpcInformationCadence {
-    pub(super) fn for_profile(
+    /// 新局中低频账户已处在各自检查周期的不同位置。独立流只在建局抽样，
+    /// 不消费交易或注意力 RNG；恢复时沿用已存的 cadence 和下次检查时点。
+    pub(super) fn initial_schedule(
         profile: &crate::strategy::StrategyProfile,
+        seed: u64,
         account: AccountId,
-    ) -> Self {
+        start: crate::CivilDate,
+    ) -> Result<(Self, CivilInstant), CivilDateError> {
         use crate::strategy::{RetailStyle, StrategyProfile};
-        match profile {
+        let mut rng = SplitMix64::new(decision_chain::derived_stream(
+            seed,
+            "information-check",
+            account,
+        ));
+        let cadence = match profile {
             StrategyProfile::Institution(_) | StrategyProfile::Hot(_) => Self::Immediate,
             StrategyProfile::Retail(RetailStyle::Momentum | RetailStyle::Panic) => Self::Immediate,
             StrategyProfile::Retail(RetailStyle::Dormant) => {
-                if account.0.is_multiple_of(2) {
+                if rng.next_range_u32(0, 2) == 0 {
                     Self::Monthly
                 } else {
                     Self::EveryDays { days: 7 }
                 }
             }
             StrategyProfile::Retail(RetailStyle::LongTerm) => Self::EveryDays {
-                days: 1 + (account.0 % 5) as u16,
+                days: rng.next_range_u32(1, 6) as u16,
             },
             StrategyProfile::Retail(_) => Self::Daily {
-                checks: 1 + (account.0 % 2) as u8,
+                checks: rng.next_range_u32(1, 3) as u8,
             },
-        }
+        };
+        let midnight = CivilInstant::new(start, 0)?;
+        let first = match cadence {
+            Self::Immediate => midnight,
+            Self::Daily { checks: 2 } => CivilInstant::new(start, 9 * 3600)?,
+            Self::Daily { .. } => CivilInstant::new(start, 18 * 3600)?,
+            Self::EveryDays { .. } | Self::Monthly => {
+                // 周期半开区间以自然月实际长度为准，跨月、闰年沿用 next_after。
+                let end = cadence.next_after(midnight)?.date();
+                let span = u32::try_from(end.days_since(start)).expect("首次检查周期为正");
+                let mut date = start;
+                for _ in 0..rng.next_range_u32(0, span) {
+                    date = date.next()?;
+                }
+                let hour = if rng.next_range_u32(0, 2) == 0 { 9 } else { 18 };
+                CivilInstant::new(date, hour * 3600)?
+            }
+        };
+        Ok((cadence, first))
     }
 
     pub(super) fn validate(self) -> Result<(), String> {
@@ -734,6 +761,100 @@ mod tests {
                 participant.belief()
             );
         }
+    }
+
+    #[test]
+    fn initial_information_schedule_spreads_disclosure_across_closed_days_and_restore() {
+        let mut setup = crate::session::npc_working_quote_tests::retail_quote_setup();
+        setup.npcs.retail_count = 64;
+        setup.start_date = crate::CivilDate::from_ymd(2030, 1, 5).unwrap();
+        let mut game = GameSession::new(setup.clone(), 42).unwrap();
+        let same = GameSession::new(setup, 42).unwrap();
+        let code = StockId(0);
+        let first = game.civil_date();
+        let second = first.next().unwrap();
+        let mut subscribed = Vec::new();
+        let mut delayed = Vec::new();
+        for (&id, state) in &game.state.npc_attention {
+            let replay = &same.state.npc_attention[&id];
+            assert_eq!(state.information_cadence, replay.information_cadence);
+            assert_eq!(state.next_information_check, replay.next_information_check);
+            if state.information_cadence == NpcInformationCadence::Immediate {
+                subscribed.push(id);
+            } else if state.next_information_check.date() == second {
+                delayed.push(id);
+            }
+            game.state
+                .belief_participants
+                .get_mut(&id)
+                .unwrap()
+                .watchlist_mut()
+                .record_attention(&code, 0, 0)
+                .unwrap();
+        }
+        assert!(!subscribed.is_empty(), "须覆盖即时订阅者");
+        assert!(
+            !delayed.is_empty(),
+            "须有自然分散至次日的首检，不得全员在开局午夜到期"
+        );
+        let company = game.state.issuer_of_stock(code).unwrap();
+        std::sync::Arc::make_mut(&mut game.state.companies.legacy_mut().unwrap().operations)
+            .apply_company_shock(
+                &company,
+                crate::company::ActiveShock {
+                    kind: crate::company::ShockKind::ContractWon,
+                    amplitude_bp: 500,
+                    starts_on: first,
+                    expires_on: second,
+                },
+            )
+            .unwrap();
+        let saturday = game.end_civil_day().unwrap();
+        let publication = saturday
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Event::CompanyDisclosurePublished {
+                    publication_id,
+                    company: issuer,
+                    kind: CompanyDisclosureKind::Announcement,
+                    ..
+                } if issuer == &company => Some(*publication_id),
+                _ => None,
+            })
+            .expect("周六必须真实发布公告");
+        let save = game.save().unwrap();
+        let mut resumed = GameSession::restore(&save).unwrap();
+        for &id in &subscribed {
+            assert_eq!(
+                resumed.state.belief_participants[&id]
+                    .information()
+                    .observed_at_of(publication),
+                Some(saturday.disclosure_instant)
+            );
+        }
+        for &id in &delayed {
+            assert_eq!(
+                resumed.state.npc_attention[&id].next_information_check,
+                same.state.npc_attention[&id].next_information_check
+            );
+            assert_eq!(
+                resumed.state.belief_participants[&id]
+                    .information()
+                    .observed_at_of(publication),
+                None
+            );
+        }
+        let sunday = resumed.end_civil_day().unwrap();
+        for id in delayed {
+            assert_eq!(
+                resumed.state.belief_participants[&id]
+                    .information()
+                    .observed_at_of(publication),
+                Some(sunday.disclosure_instant)
+            );
+        }
+        assert_eq!(resumed.tick(), 0, "周末获知消息不应生成行情拍");
     }
 
     #[test]
