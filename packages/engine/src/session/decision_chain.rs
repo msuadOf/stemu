@@ -395,6 +395,7 @@ pub(crate) struct PlanQuoteInputs<'a> {
     pub apply_price_cage: bool,
     pub per_share: Option<&'a crate::strategy::PerShareRange>,
     pub urgency: Urgency,
+    pub deadline_only: bool,
     pub pause: PauseAssessment,
     pub remaining: u64,
     pub order_size: u64,
@@ -427,6 +428,7 @@ pub(crate) fn decide_plan_quote(
         apply_price_cage,
         per_share,
         urgency,
+        deadline_only,
         pause,
         remaining,
         order_size,
@@ -508,6 +510,20 @@ pub(crate) fn decide_plan_quote(
     let protection_limit = match plan.direction() {
         Side::Buy => per_share.map_or(legal_bound, |range| range.optimistic.min(legal_bound)),
         Side::Sell => per_share.map_or(legal_bound, |range| range.pessimistic.max(legal_bound)),
+    };
+    // 跨日计划仅因临期而着急时，按本次真实可见的对手一档报价。对手缺席时，
+    // 只肯在本人观察价及保护范围内等待，不能把上面补出的内部参考档当作真实深度。
+    // 仍按 Urgent 决定子单数量。报价到达市场之前，原有对手可能已成交或撤单。
+    let protection_limit = if effective_urgency == Urgency::Urgent
+        && deadline_only
+        && plan.horizon_trading_days() > 1
+    {
+        match plan.direction() {
+            Side::Buy => protection_limit.min(best_ask.unwrap_or(price)),
+            Side::Sell => protection_limit.max(best_bid.unwrap_or(price)),
+        }
+    } else {
+        protection_limit
     };
     let desired_qty = match plan.direction() {
         Side::Buy => {
@@ -4391,6 +4407,65 @@ mod chain_restructure_tests {
     }
 
     #[test]
+    fn deadline_slice_stops_at_opposite_top_or_observation_and_preserves_risk_sale() {
+        for (side, opposite, at_risk, expected) in [
+            (Side::Buy, Some(287), false, 287),
+            (Side::Sell, Some(283), false, 283),
+            (Side::Buy, None, false, 285),
+            (Side::Sell, None, false, 285),
+            (Side::Sell, Some(283), true, 257),
+        ] {
+            let mut session = probe_session();
+            session.state.setup.config.price_cage_enabled = false;
+            let owner = AccountId(1);
+            let code = StockId(0);
+            let account = session.fixture_account_mut(&owner).unwrap();
+            account.fixture_set_cash(Money::from_cents(1_000_000));
+            account.fixture_clear_positions();
+            account.fixture_insert_position(
+                code,
+                crate::Position::from_restored_parts(100, 0, 28_500, 0),
+            );
+            if at_risk {
+                let equity = session.account_equity(owner).unwrap();
+                session.state.belief_participants.get_mut(&owner).unwrap()
+                    .belief_mut().experience_mut()
+                    .observe_equity(Money::from_cents(equity.cents() * 5 / 4)).unwrap();
+            }
+            session.state.plans.create(PlanOpen {
+                account: owner,
+                code,
+                direction: side,
+                target: PlanTarget::ShareCount(100),
+                opinion: PlanOpinion {
+                    signal_score_bp: if side == Side::Buy { 8_000 } else { -8_000 },
+                    source: OpinionSource::Blended,
+                },
+                confidence_bp: 8_000,
+                urgency: Urgency::Urgent,
+                horizon_trading_days: 2,
+                created_trading_day: 0,
+            }).unwrap();
+            let mut market = session.build_market_view();
+            let view = market.stocks.get_mut(&code).unwrap();
+            match side {
+                Side::Buy => view.best_ask = opposite.map(Money::from_cents),
+                Side::Sell => view.best_bid = opposite.map(Money::from_cents),
+            }
+            let mut cursor = session.prepare_plan_quotes_for_account(
+                owner, &market, &session.state.plans,
+            ).unwrap();
+            let request = session.generate_next_plan_quote(
+                &mut cursor, &session.state.plans, &BTreeSet::new(),
+            ).unwrap();
+            assert_eq!(request.decision.action, crate::plans::QuoteAction::Submit {
+                price: Money::from_cents(expected),
+                qty: 100,
+            }, "方向 {side:?}，对手盘 {opposite:?}，风险减仓 {at_risk}");
+        }
+    }
+
+    #[test]
     fn urgent_plan_quote_applies_price_cage_only_when_enabled_in_continuous_trading() {
         for (auction_ticks, cage_enabled, buy_price, sell_price) in [
             (0, true, 295, 275),
@@ -6520,6 +6595,7 @@ mod chain_restructure_tests {
                 optimistic: Money::from_cents(1080),
             }),
             urgency: Urgency::Patient,
+            deadline_only: false,
             pause: PauseAssessment::Clear,
             remaining: 20_000,
             order_size: 20_000,
