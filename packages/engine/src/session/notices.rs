@@ -19,55 +19,59 @@ pub enum NpcInformationCadence {
 }
 
 impl NpcInformationCadence {
-    /// 新局中低频账户已处在各自检查周期的不同位置。独立流只在建局抽样，
-    /// 不消费交易或注意力 RNG；恢复时沿用已存的 cadence 和下次检查时点。
-    pub(super) fn initial_schedule(
+    pub(super) fn for_profile(
         profile: &crate::strategy::StrategyProfile,
-        seed: u64,
         account: AccountId,
-        start: crate::CivilDate,
-    ) -> Result<(Self, CivilInstant), CivilDateError> {
+    ) -> Self {
         use crate::strategy::{RetailStyle, StrategyProfile};
-        let mut rng = SplitMix64::new(decision_chain::derived_stream(
-            seed,
-            "information-check",
-            account,
-        ));
-        let cadence = match profile {
+        match profile {
             StrategyProfile::Institution(_) | StrategyProfile::Hot(_) => Self::Immediate,
             StrategyProfile::Retail(RetailStyle::Momentum | RetailStyle::Panic) => Self::Immediate,
             StrategyProfile::Retail(RetailStyle::Dormant) => {
-                if rng.next_range_u32(0, 2) == 0 {
+                if account.0.is_multiple_of(2) {
                     Self::Monthly
                 } else {
                     Self::EveryDays { days: 7 }
                 }
             }
             StrategyProfile::Retail(RetailStyle::LongTerm) => Self::EveryDays {
-                days: rng.next_range_u32(1, 6) as u16,
+                days: 1 + (account.0 % 5) as u16,
             },
             StrategyProfile::Retail(_) => Self::Daily {
-                checks: rng.next_range_u32(1, 3) as u8,
+                checks: 1 + (account.0 % 2) as u8,
             },
-        };
+        }
+    }
+
+    /// 仅错开跨日检查的首个日期，沿用账户原有频率和午夜起点。
+    /// 独立流只在建局抽样，恢复沿用已存的 cadence 和下次检查时点。
+    pub(super) fn initial_schedule(
+        profile: &crate::strategy::StrategyProfile,
+        seed: u64,
+        account: AccountId,
+        start: crate::CivilDate,
+    ) -> Result<(Self, CivilInstant), CivilDateError> {
+        let cadence = Self::for_profile(profile, account);
         let midnight = CivilInstant::new(start, 0)?;
-        let first = match cadence {
-            Self::Immediate => midnight,
-            Self::Daily { checks: 2 } => CivilInstant::new(start, 9 * 3600)?,
-            Self::Daily { .. } => CivilInstant::new(start, 18 * 3600)?,
-            Self::EveryDays { .. } | Self::Monthly => {
-                // 周期半开区间以自然月实际长度为准，跨月、闰年沿用 next_after。
-                let end = cadence.next_after(midnight)?.date();
-                let span = u32::try_from(end.days_since(start)).expect("首次检查周期为正");
-                let mut date = start;
-                for _ in 0..rng.next_range_u32(0, span) {
-                    date = date.next()?;
-                }
-                let hour = if rng.next_range_u32(0, 2) == 0 { 9 } else { 18 };
-                CivilInstant::new(date, hour * 3600)?
-            }
-        };
-        Ok((cadence, first))
+        if matches!(
+            cadence,
+            Self::Immediate | Self::Daily { .. } | Self::EveryDays { days: 1 }
+        ) {
+            return Ok((cadence, midnight));
+        }
+        // 自然月按真实周期抽取偏移，闰年和月末截短规则与后续检查相同。
+        let end = cadence.next_after(midnight)?.date();
+        let span = u32::try_from(end.days_since(start)).expect("跨日首检周期为正");
+        let mut rng = SplitMix64::new(decision_chain::derived_stream(
+            seed,
+            "information-check",
+            account,
+        ));
+        let mut date = start;
+        for _ in 0..rng.next_range_u32(0, span) {
+            date = date.next()?;
+        }
+        Ok((cadence, CivilInstant::new(date, 0)?))
     }
 
     pub(super) fn validate(self) -> Result<(), String> {
@@ -761,6 +765,66 @@ mod tests {
                 participant.belief()
             );
         }
+    }
+
+    #[test]
+    fn initial_schedule_only_shifts_multiday_dates_and_keeps_account_cadence() {
+        use crate::strategy::{RetailStyle, StrategyProfile};
+        use NpcInformationCadence::{Daily, EveryDays, Immediate, Monthly};
+        let start = crate::CivilDate::from_ymd(2032, 1, 31).unwrap();
+        let midnight = CivilInstant::new(start, 0).unwrap();
+        let mut monthly_dates = std::collections::BTreeSet::new();
+        for seed in [7, 42] {
+            for index in 1..=32 {
+                let weekly_or_monthly = if index % 2 == 0 {
+                    Monthly
+                } else {
+                    EveryDays { days: 7 }
+                };
+                let daily = Daily {
+                    checks: 1 + (index % 2) as u8,
+                };
+                for (style, expected) in [
+                    (RetailStyle::Dormant, weekly_or_monthly),
+                    (
+                        RetailStyle::LongTerm,
+                        EveryDays {
+                            days: 1 + (index % 5) as u16,
+                        },
+                    ),
+                    (RetailStyle::Noise, daily),
+                    (RetailStyle::DipBuyer, daily),
+                    (RetailStyle::Momentum, Immediate),
+                    (RetailStyle::Panic, Immediate),
+                ] {
+                    let (cadence, first) = NpcInformationCadence::initial_schedule(
+                        &StrategyProfile::Retail(style),
+                        seed,
+                        AccountId(index),
+                        start,
+                    )
+                    .unwrap();
+                    assert_eq!(cadence, expected, "不可重新抽取检查频率");
+                    assert_eq!(first.second_of_day(), 0, "首检只分散日期");
+                    match expected {
+                        Immediate | Daily { .. } | EveryDays { days: 1 } => {
+                            assert_eq!(first, midnight)
+                        }
+                        EveryDays { days } => {
+                            assert!((0..i64::from(days)).contains(&first.date().days_since(start)))
+                        }
+                        Monthly => {
+                            assert!(
+                                (0..29).contains(&first.date().days_since(start)),
+                                "跨闰年二月的首检必须落在首个自然月周期内"
+                            );
+                            monthly_dates.insert(first);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(monthly_dates.len() > 1, "月度账户不得都在同日检查");
     }
 
     #[test]
