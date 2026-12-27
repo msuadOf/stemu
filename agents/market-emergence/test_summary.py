@@ -38,3 +38,11 @@ class SummaryTests(unittest.TestCase):
                     dict(post_break_high=99), dict(sealed_ticks=0), dict(reopened=0)]:
             with self.assertRaises(ValueError):
                 seal_profile([{**r, **bad}])
+
+    def test_separate_seeds(self):
+        from summary import after_warmup
+        rows = {("holdout", s, f"2030-01-{day:02}", code): {"prev":100,"close":100}
+                for s in [31, 59, 89] for day in range(1,26) for code in ["600101","002156","300260","600610","000812"]}
+        self.assertEqual(len(after_warmup(rows, "holdout")), 300)
+        with self.assertRaises(ValueError):
+            after_warmup(rows)

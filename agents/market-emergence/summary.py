@@ -49,16 +49,20 @@ def seal_profile(rows):
     return [mean(ranges) if ranges else None, *totals]
 
 
-def after_warmup(rows):
+LONG_SEEDS = {"horizon": (42, 7, 13), "holdout": (31, 59, 89)}
+
+
+def after_warmup(rows, mode="horizon"):
+    seeds = LONG_SEEDS[mode]
     dates = sorted({key[2] for key in rows})
     codes = ("600101", "002156", "300260", "600610", "000812")
-    expected = {("horizon", seed, date, code)
-                for seed in (42, 7, 13) for date in dates for code in codes}
+    expected = {(mode, seed, date, code)
+                for seed in seeds for date in dates for code in codes}
     if len(dates) != 25 or rows.keys() != expected:
         raise ValueError("预模拟与观察期须包含完整的三种子、25 日、五股样本")
-    for seed in (42, 7, 13):
+    for seed in seeds:
         for code in codes:
-            series = [rows["horizon", seed, d, code] for d in dates]
+            series = [rows[mode, seed, d, code] for d in dates]
             if any(a["close"] != b["prev"] for a, b in zip(series, series[1:])):
                 raise ValueError(f"{seed} {code} 跨日昨收不连续")
     return {k: v for k, v in rows.items() if k[2] in dates[5:]}
@@ -67,14 +71,16 @@ def after_warmup(rows):
 def read_batch(folder):
     rows = {}
     mode = (folder / "complete").read_text().strip()
-    if mode not in ("horizon", "small", "web", "fine", "second", "form", "multi"):
+    if mode not in (*LONG_SEEDS, "small", "web", "fine", "second", "form", "multi"):
         raise ValueError(f"{folder} 实验规模无效 {mode}")
     seeds = (42, 7, 13, 19, 73, 101) if mode == "small" else (42, 7, 13)
+    if mode in LONG_SEEDS:
+        seeds = LONG_SEEDS[mode]
     if mode == "multi":
         seeds = (42,)
     for seed in seeds:
         path = folder / f"{seed}.csv"
-        if seed == 42 and path.read_bytes() != (folder / "42-repeat.csv").read_bytes():
+        if seed == seeds[0] and path.read_bytes() != (folder / f"{seed}-repeat.csv").read_bytes():
             raise ValueError(f"{path} 重复运行结果不一致")
         with path.open() as f:
             for row in csv.DictReader(f):
@@ -83,9 +89,9 @@ def read_batch(folder):
                     raise ValueError(f"{path} 样本身份不匹配或重复 {key}")
                 rows[key] = {k: None if k in ("after_low", "post_break_high") and v == "" else int(v)
                              for k, v in row.items()}
-    if mode == "horizon":
+    if mode in LONG_SEEDS:
         seal_profile(rows.values())
-        return after_warmup(rows)
+        return after_warmup(rows, mode)
     if len(rows) != (90 if mode == "small" else 15):
         raise ValueError(f"{folder} 样本数异常 {len(rows)}")
     return rows
@@ -95,7 +101,7 @@ if __name__ == "__main__":
     if not sys.argv[1:]:
         raise SystemExit("请提供至少一个批次目录")
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    horizon = (Path(sys.argv[1]) / "complete").read_text().strip() == "horizon"
+    horizon = (Path(sys.argv[1]) / "complete").read_text().strip() in LONG_SEEDS
     extra = ["低价成交后振幅%", "首封后涨停价股", "其中机构卖出股", "首封后低价股", "其中机构低价卖出股"] if horizon else []
     writer.writerow("批次,股票日,平均收益%,平均振幅%,平均换手%,触涨,触跌,收涨停,收跌停,封涨,封跌,封涨拍数,涨停成交股,跌停成交股,开板,开板后有低价成交,平均回撤%".split(",") + extra)
     keys = None
