@@ -6,6 +6,54 @@ import { HISTORY_PREFIX, QUICK_SAVE_KEY, SAVE_DATABASE, SAVE_OBJECT_STORE } from
 const LEASE_KEY = QUICK_SAVE_KEY + ":writer";
 type WriterRecord = { readonly lease: string; readonly seq: string };
 
+// 预演与普通写入共用 writer 身份及递增水位。只有交付时才把暂存正文发布到快速槽。
+type InitializingWriter = WriterRecord & { readonly initializing: true; readonly candidate?: PackedQuickStart };
+
+function isInitializing(value: unknown): value is InitializingWriter {
+  return typeof value === "object" && value !== null && "initializing" in value && value.initializing === true;
+}
+
+function seriesRange(series: string): IDBKeyRange {
+  const prefix = HISTORY_PREFIX + series + ":";
+  return IDBKeyRange.bound(prefix, prefix + "\uffff");
+}
+
+export async function beginInitialization(factory: IDBFactory, lease: string): Promise<void> {
+  const storage = new OrderedIndexedDbWrite(factory, SAVE_DATABASE, SAVE_OBJECT_STORE);
+  try {
+    const applied = await storage.change(LEASE_KEY, previous => {
+      // 新库在 activate 时还没有 writer，已有库只能在本局第一次日结之前进入预演。
+      const current = previous as WriterRecord | undefined;
+      if (current !== undefined && (current.lease !== lease || current.seq !== "-1" || isInitializing(current))) return null;
+      return [[LEASE_KEY, { lease, seq: "-1", initializing: true }]];
+    });
+    if (!applied) throw new Error("无法开始预演，快速槽写入租约已换代或本局已有日结");
+  } finally {
+    await storage.close();
+  }
+}
+
+export async function commitInitialization(factory: IDBFactory, lease: string, sequence: bigint): Promise<void> {
+  const storage = new OrderedIndexedDbWrite(factory, SAVE_DATABASE, SAVE_OBJECT_STORE);
+  try {
+    // 查询原游标后再以租约和序号作条件提交。换局或删除会同时撤销本租约。
+    let obsolete: IDBKeyRange | undefined;
+    await storage.change(QUICK_SAVE_KEY, previous => {
+      const pages = (previous as PackedQuickStart | undefined)?.receiptPages;
+      if (pages && "series" in pages && pages.series !== lease) obsolete = seriesRange(pages.series);
+      return null;
+    });
+    const applied = await storage.change(LEASE_KEY, previous => {
+      if (!isInitializing(previous) || previous.lease !== lease || !previous.candidate
+          || previous.seq !== sequence.toString()) return null;
+      return [[LEASE_KEY, { lease, seq: previous.seq }], [QUICK_SAVE_KEY, previous.candidate]];
+    }, obsolete);
+    if (!applied) throw new Error("预演提交失败，快速槽写入租约或日结序号已变化");
+  } finally {
+    await storage.close();
+  }
+}
+
 export function chooseCheckpointWrite(previous: unknown, lease: string, sequence: bigint, body: string | PackedQuickStart, allowInitialClaim = false) {
   if (previous === undefined) {
     if (!allowInitialClaim) return null;
@@ -59,6 +107,7 @@ export class WorkerCheckpointRepository {
   private allowInitialClaim = false;
   private pages: HistoryPages;
   private tail?: Blob;
+  private staged = false;
   constructor(factory: IDBFactory, lease: string, afterCompression?: () => Promise<void>, initialPages: HistoryPages = []) {
     this.pages = initialPages;
     this.factory = factory;
@@ -86,7 +135,18 @@ export class WorkerCheckpointRepository {
     await this.storage.change(LEASE_KEY, () => [[LEASE_KEY, value]]);
   }
 
-  close(): Promise<void> { return this.storage.close(); }
+  async close(): Promise<void> {
+    try {
+      if (this.staged) {
+        await this.storage.change(LEASE_KEY, previous => {
+          if (!isInitializing(previous) || previous.lease !== this.lease) return null;
+          return [[LEASE_KEY, { lease: this.lease, seq: previous.seq }]];
+        }, seriesRange(this.lease));
+      }
+    } finally {
+      await this.storage.close();
+    }
+  }
 
   // Blob 是 WASM 已完成的 gzip 正文，字节迭代器传入原始 UTF-8 JSON。
   async writeJson(sequence: bigint, source: ArchiveChunks | Blob, { setup, seed }: Pick<PackedQuickStart, "setup" | "seed">, receipts?: ArchiveChunks | Blob): Promise<boolean> {
@@ -105,12 +165,33 @@ export class WorkerCheckpointRepository {
       if (this.tail) append.push(this.tail);
       const receiptPages = { series: cursor.series, length: cursor.length + append.length };
       const body = { setup, seed, compressed, receiptPages, receiptTail, lease: this.lease, seq: sequence.toString() };
+      // 首日清理范围在事务发起前确定，事务内再次校验，防止先读后写期间模式变化。
+      let clearHistory = !("series" in previousPages);
+      if (clearHistory) {
+        // 空库预演会经 beginInitialization 创建并认领数据库。其后租约缺失代表已删除，
+        // 不能把旧的首写许可沿用到一个已经存在的库。
+        if (this.allowInitialClaim && (await this.factory.databases()).some(db => db.name === SAVE_DATABASE)) {
+          this.allowInitialClaim = false;
+        }
+        await this.storage.change(LEASE_KEY, previous => {
+          if (isInitializing(previous)) {
+            clearHistory = false;
+            this.allowInitialClaim = false;
+          }
+          return null;
+        });
+      }
       const applied = await this.storage.change(LEASE_KEY, previous => {
         const writes = chooseCheckpointWrite(previous, this.lease, sequence, body, this.allowInitialClaim);
         if (!writes) return null;
         const pages = append.map((page, index) => [`${HISTORY_PREFIX}${cursor.series}:${cursor.length + index}`, page] as const);
+        if (isInitializing(previous)) {
+          if (clearHistory || cursor.series !== this.lease) return null;
+          this.staged = true;
+          return [[LEASE_KEY, { ...writes[0][1], initializing: true, candidate: body }], ...pages];
+        }
         return [...writes, ...pages];
-      }, "series" in previousPages ? undefined : historyRange());
+      }, clearHistory ? historyRange() : undefined);
       if (applied) {
         this.allowInitialClaim = false;
         this.pages = receiptPages;

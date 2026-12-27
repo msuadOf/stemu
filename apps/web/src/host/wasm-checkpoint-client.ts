@@ -1,5 +1,5 @@
 import type { HistoryPages } from "../save/quick-start.ts";
-import { loadHistory, readArchivedSlot, readReceiptPages } from "../save/worker-checkpoint-repository.ts";
+import { beginInitialization, commitInitialization, loadHistory, readArchivedSlot, readReceiptPages } from "../save/worker-checkpoint-repository.ts";
 import type { DayEndSaveReference } from "../save/day-end-candidate.ts";
 import { CHECKPOINT_EXIT_BUDGET_MS, CHECKPOINT_READY_BUDGET_MS, shutdownClock } from "./wasm-shutdown-budget.ts";
 // 权威会话的独立归档连接；连接只发送小型控制信号，不传存档正文。
@@ -257,6 +257,21 @@ export class WasmCheckpointClient {
       throw new Error("请求的日终候选已失效或日期不匹配");
     }
     return readArchivedSlot(globalThis.indexedDB, connection.lease, BigInt(key.seq));
+  }
+
+  async initializationFence(handle: number, wasm: unknown, action: unknown): Promise<void> {
+    const connection = this.current;
+    if (connection === null) throw new Error("预演缺少浏览器归档连接");
+    const latest = (wasm as CheckpointBindings).market_archive_latest(handle);
+    if (action === "begin") {
+      if (latest != null) throw new Error("已有日结的会话不能进入预演");
+      await beginInitialization(globalThis.indexedDB, connection.lease);
+    } else if (action === "commit") {
+      if (latest == null) throw new Error("预演尚未产生日结，无法交付");
+      await connection.waitStored(latest);
+      if (connection !== this.current) throw new Error("预演归档连接已换代");
+      await commitInitialization(globalThis.indexedDB, connection.lease, BigInt(latest));
+    } else throw new Error("预演存档操作无效");
   }
 
   async waitIdle(handle: number, wasm: unknown): Promise<void> {

@@ -144,3 +144,30 @@ for (const initial of ["create", "restoreInitial"] as const) {
     } finally { await f.cleanup(); }
   });
 }
+
+test("预演开始、日终围栏和交付均等待当前 generation 的归档确认", async () => {
+  const f = fixture();
+  try {
+    f.launch(); await drain(); f.ingress(); f.baseline(); await drain();
+    f.ack(f.workers[1], 1); await drain();
+    if (f.outcome.status !== "fulfilled") throw new Error("fixture 未完成初始化");
+    const host = f.outcome.host;
+    for (const [operation, action] of [
+      [host.beginInitialization, "begin"], [host.waitCheckpointIdle, undefined], [host.commitInitialization, "commit"],
+    ] as const) {
+      assert.ok(operation);
+      let acknowledged = false;
+      const pending = operation.call(host).then(() => { acknowledged = true; });
+      await drain();
+      const request = f.workers[0].sent.at(-1)!;
+      assert.equal(request.type, "archiveFence");
+      assert.equal(request.initialization, action);
+      assert.equal(request.generation, 1);
+      assert.equal(acknowledged, false);
+      f.workers[0].emit({ type: "archiveFenced", requestId: request.requestId, generation: 1 });
+      await drain();
+      await pending;
+      assert.equal(acknowledged, true);
+    }
+  } finally { await f.cleanup(); }
+});

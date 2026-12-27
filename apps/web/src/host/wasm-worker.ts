@@ -816,7 +816,8 @@ function handleBusinessMessage(event: MessageEvent<WorkerMessage>): void {
           const requestedGeneration = slot.requireGeneration(message.generation);
           const [handle, wasm] = slot.requireHandle();
           releaseArchiveControl();
-          await checkpoint.waitIdle(handle, wasm);
+          if (message.initialization === undefined) await checkpoint.waitIdle(handle, wasm);
+          else await checkpoint.initializationFence(handle, wasm, message.initialization);
           slot.requireGeneration(requestedGeneration);
           ctx.postMessage({ type: "archiveFenced", requestId: message.requestId, generation: requestedGeneration });
           return;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, vi } from "vitest";
 import { decompressArchive, type PackedQuickStart } from "./quick-start.ts";
-import { chooseCheckpointWrite, readArchivedJson, WorkerCheckpointRepository } from "./worker-checkpoint-repository.ts";
+import { beginInitialization, commitInitialization, chooseCheckpointWrite, readArchivedJson, WorkerCheckpointRepository } from "./worker-checkpoint-repository.ts";
 import { QUICK_SAVE_KEY, SAVE_DATABASE } from "./save-storage-keys.ts";
 import { parseSaveSlot } from "./save-schema.ts";
 import { currentSaveFixture } from "./current-save-fixture.ts";
@@ -321,4 +321,81 @@ test("WASM 压缩的交割页和正文原样写入，归档不依赖浏览器压
     globalThis.CompressionStream = original;
     await repo.close();
   }
+});
+
+test("全量初始化逐日暂存，交付前保留原快速槽及历史，交付后接续新局页序", async () => {
+  const { factory, entries } = fakeFactory();
+  const old = new WorkerCheckpointRepository(factory, "old");
+  await old.activate();
+  await old.writeJson(1n, chunks, slot, new Blob(["旧页"]));
+  await old.writeJson(2n, chunks, slot);
+  await old.close();
+  const previous = entries.get(QUICK_SAVE_KEY);
+  const writer = new WorkerCheckpointRepository(factory, "new");
+  await writer.activate();
+  await beginInitialization(factory, "new");
+  await writer.writeJson(10n, chunks, slot, new Blob(["第一页"]));
+  await writer.writeJson(20n, chunks, slot, new Blob(["第二页"]));
+  assert.equal(entries.get(QUICK_SAVE_KEY), previous);
+  assert.ok(entries.has(QUICK_SAVE_KEY + ":history:old:0"));
+  await assert.rejects(commitInitialization(factory, "new", 10n), /序号|租约/);
+  assert.equal(entries.get(QUICK_SAVE_KEY), previous);
+  await commitInitialization(factory, "new", 20n);
+  assert.equal(entries.has(QUICK_SAVE_KEY + ":history:old:0"), false);
+  assert.deepEqual((entries.get(QUICK_SAVE_KEY) as PackedQuickStart).receiptPages, { series: "new", length: 1 });
+  assert.equal(await (entries.get(QUICK_SAVE_KEY + ":history:new:0") as Blob).text(), "第一页");
+  await writer.writeJson(30n, chunks, slot);
+  assert.equal(await (entries.get(QUICK_SAVE_KEY + ":history:new:1") as Blob).text(), "第二页");
+  await writer.close();
+  assert.equal((entries.get(QUICK_SAVE_KEY) as { seq: string }).seq, "30");
+});
+
+test("取消或写入失败后释放暂存页，原快速槽仍可读", async () => {
+  const { factory, entries } = fakeFactory();
+  entries.set(QUICK_SAVE_KEY, "旧局");
+  let fail = false;
+  const writer = new WorkerCheckpointRepository(factory, "new", async () => {
+    if (fail) throw new Error("模拟写入失败");
+  });
+  await writer.activate();
+  await beginInitialization(factory, "new");
+  await assert.rejects(commitInitialization(factory, "new", 0n), /序号|租约/);
+  await writer.writeJson(10n, chunks, slot, new Blob(["暂存"]));
+  await writer.writeJson(20n, chunks, slot);
+  fail = true;
+  await assert.rejects(writer.writeJson(30n, chunks, slot), /模拟写入失败/);
+  await writer.close();
+  assert.equal(entries.get(QUICK_SAVE_KEY), "旧局");
+  assert.equal(entries.has(QUICK_SAVE_KEY + ":history:new:0"), false);
+  await assert.rejects(commitInitialization(factory, "new", 20n), /序号|租约/);
+});
+
+test("另一局接管写入租约后不能提交过期预演或清除新局", async () => {
+  const { factory, entries } = fakeFactory();
+  const writer = new WorkerCheckpointRepository(factory, "new");
+  await writer.activate();
+  await beginInitialization(factory, "new");
+  await writer.writeJson(10n, chunks, slot);
+  const other = new WorkerCheckpointRepository(factory, "other");
+  await other.activate();
+  await other.writeJson(1n, chunks, slot);
+  await assert.rejects(commitInitialization(factory, "new", 10n), /租约/);
+  await writer.close();
+  assert.equal((entries.get(QUICK_SAVE_KEY) as { lease: string }).lease, "other");
+  await other.close();
+});
+
+test("空库开始预演后删除快速槽，首份日结不能误认成普通新局重新覆盖", async () => {
+  const { factory, entries } = fakeFactory();
+  let created = false;
+  const open = factory.open.bind(factory);
+  factory.databases = async () => created ? [{ name: SAVE_DATABASE, version: 1 }] : [];
+  factory.open = (...args) => { created = true; return open(...args); };
+  const writer = new WorkerCheckpointRepository(factory, "new");
+  await writer.activate();
+  await beginInitialization(factory, "new");
+  entries.clear();
+  assert.equal(await writer.writeJson(10n, chunks, slot), false);
+  assert.equal(entries.has(QUICK_SAVE_KEY), false);
+  await writer.close();
 });
