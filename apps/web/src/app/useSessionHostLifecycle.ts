@@ -230,7 +230,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
         await hostSession.loadArchive(host, initialSlot);
       }
       if (cancelled) return;
-      const days = startupTarget.kind === "wasm" && initialSlot === null ? (ports.preSimulationDays ?? 0) : 0;
+      const days = sharedMarket === undefined && initialSlot === null ? (ports.preSimulationDays ?? 0) : 0;
       const existingSharedMarket = sharedMarket !== undefined && (!sharedMarket.created || initializedSharedMarkets.has(sharedMarket));
       if (initialSlot === null && !existingSharedMarket) {
         const allocation = await host.initialAllocation();
