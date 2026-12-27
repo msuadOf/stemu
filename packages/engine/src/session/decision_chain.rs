@@ -2124,6 +2124,15 @@ mod chain_restructure_tests {
         let mut session = GameSession::new(setup, 42).unwrap();
         let account = AccountId(1);
         let now = session.chain_observation_instant();
+        if retail {
+            // 同一时点两次观察都须获知新材料，才能检验已知报告的 scope 优先级。
+            session
+                .state
+                .npc_attention
+                .get_mut(&account)
+                .unwrap()
+                .information_cadence = crate::session::NpcInformationCadence::Immediate;
+        }
         let mut library = session.state.library.save();
         let standalone = library
             .reports
@@ -2214,6 +2223,7 @@ mod chain_restructure_tests {
         let date = session.civil_date().prev().unwrap();
         corrected.approved_at = crate::calendar::CivilInstant::from_hms(date, 8, 0, 0).unwrap();
         corrected.published_at = crate::calendar::CivilInstant::from_hms(date, 18, 0, 0).unwrap();
+        let correction_id = corrected.id;
         library.reports.push(corrected);
         session.state.library =
             std::sync::Arc::new(crate::information::PublicLibrary::from_parts(library).unwrap());
@@ -2221,6 +2231,13 @@ mod chain_restructure_tests {
             session
                 .capture_retail_analysis(&[account], &market)
                 .unwrap();
+            assert_eq!(
+                session.state.belief_participants[&account]
+                    .information()
+                    .observed_at_of(correction_id),
+                Some(now),
+                "本人必须确已获知单体更正，才有同一期间合并与单体的比较"
+            );
         } else {
             observe_account_root_for_latch(&mut session, account);
         }

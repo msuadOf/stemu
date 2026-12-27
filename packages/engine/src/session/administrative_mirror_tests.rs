@@ -292,6 +292,13 @@ fn administrative_mirror_04_information_observation_preserves_session_only_retai
     let owner = AccountId(1);
     let code = StockId(0);
     assert!(game.account(owner).unwrap().position(&code).unwrap().qty() > 0);
+    // 这里核对 INFO 已到期时的个人态镜像合并，组接管前明确安排当日检查。
+    let through = crate::CivilInstant::from_hms(game.civil_date(), 23, 59, 0).unwrap();
+    game.state
+        .npc_attention
+        .get_mut(&owner)
+        .unwrap()
+        .next_information_check = through;
     // 真实组基线没有此键；Session/cache 保留同拍组外持仓经历的合法补充。
     game.state
         .retail_experience
@@ -320,7 +327,6 @@ fn administrative_mirror_04_information_observation_preserves_session_only_retai
         cached.retail_experience = Some(expected.clone());
         driver.install_cached_personal_at(1, owner, cached.into());
     }
-    let through = crate::CivilInstant::from_hms(game.civil_date(), 23, 59, 0).unwrap();
     let (day, _) = game.prepare_market_calendar_projection().unwrap();
     let setup = game.export_setup_for_runtime();
     let layout = crate::session::exchange_calendar_model::SessionTickLayout {
