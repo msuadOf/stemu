@@ -13,20 +13,11 @@ function isInitializing(value: unknown): value is InitializingWriter {
   return typeof value === "object" && value !== null && "initializing" in value && value.initializing === true;
 }
 
-function seriesRange(series: string): IDBKeyRange {
-  const prefix = HISTORY_PREFIX + series + ":";
-  return IDBKeyRange.bound(prefix, prefix + "\uffff");
-}
-
 export async function beginInitialization(factory: IDBFactory, lease: string): Promise<void> {
-  const storage = new OrderedIndexedDbWrite(factory, SAVE_DATABASE, SAVE_OBJECT_STORE);
+  const storage = new IndexedDbSaveStorage(factory);
   try {
-    const applied = await storage.change(LEASE_KEY, previous => {
-      // 新库在 activate 时还没有 writer，已有库只能在本局第一次日结之前进入预演。
-      const current = previous as WriterRecord | undefined;
-      if (current !== undefined && (current.lease !== lease || current.seq !== "-1" || isInitializing(current))) return null;
-      return [[LEASE_KEY, { lease, seq: "-1", initializing: true }]];
-    });
+    const allowInitialClaim = !(await factory.databases()).some(db => db.name === SAVE_DATABASE);
+    const applied = await storage.claimQuickWriter(lease, { type: "begin", allowInitialClaim });
     if (!applied) throw new Error("无法开始预演，快速槽写入租约已换代或本局已有日结");
   } finally {
     await storage.close();
@@ -40,7 +31,7 @@ export async function commitInitialization(factory: IDBFactory, lease: string, s
     let obsolete: IDBKeyRange | undefined;
     await storage.change(QUICK_SAVE_KEY, previous => {
       const pages = (previous as PackedQuickStart | undefined)?.receiptPages;
-      if (pages && "series" in pages && pages.series !== lease) obsolete = seriesRange(pages.series);
+      if (pages && "series" in pages && pages.series !== lease) obsolete = historyRange(pages.series);
       return null;
     });
     const applied = await storage.change(LEASE_KEY, previous => {
@@ -119,20 +110,16 @@ export class WorkerCheckpointRepository {
   async activate(): Promise<void> {
     // 不存在的快速槽在首份实际存档中被原子认领，启动不写空库。
     this.allowInitialClaim = !(await this.factory.databases()).some(database => database.name === SAVE_DATABASE);
-    const value: WriterRecord = { lease: this.lease, seq: "-1" };
-    const pages = this.pages;
-    if ("series" in pages) {
-      // 加载正文到启动 Worker 之间可能已换局。旧游标引用的页已随新局清除。
-      const claimed = !this.allowInitialClaim && await this.storage.change(QUICK_SAVE_KEY, previous => {
-        const current = (previous as PackedQuickStart | undefined)?.receiptPages;
-        if (!current || !("series" in current) || current.series !== pages.series || current.length !== pages.length) return null;
-        return [[LEASE_KEY, value]];
-      });
-      if (!claimed) throw new Error("快速槽历史已被替换，请重新选择存档");
-      return;
+    const cursor = "series" in this.pages ? this.pages : undefined;
+    if (this.allowInitialClaim && !cursor) return;
+    const storage = new IndexedDbSaveStorage(this.factory);
+    try {
+      if (this.allowInitialClaim || !await storage.claimQuickWriter(this.lease, { type: "activate", expected: cursor })) {
+        throw new Error("快速槽历史已被替换，请重新选择存档");
+      }
+    } finally {
+      await storage.close();
     }
-    if (this.allowInitialClaim) return;
-    await this.storage.change(LEASE_KEY, () => [[LEASE_KEY, value]]);
   }
 
   async close(): Promise<void> {
@@ -141,7 +128,7 @@ export class WorkerCheckpointRepository {
         await this.storage.change(LEASE_KEY, previous => {
           if (!isInitializing(previous) || previous.lease !== this.lease) return null;
           return [[LEASE_KEY, { lease: this.lease, seq: previous.seq }]];
-        }, seriesRange(this.lease));
+        }, historyRange(this.lease));
       }
     } finally {
       await this.storage.close();

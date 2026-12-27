@@ -4,8 +4,9 @@ import { CompressedSaveRepository, type AsyncSaveStorage, type SaveCompressionCo
 import { HISTORY_PREFIX, SAVE_DATABASE, SAVE_OBJECT_STORE, QUICK_SAVE_KEY } from "./save-storage-keys.ts";
 export { SAVE_DATABASE, SAVE_OBJECT_STORE, QUICK_SAVE_KEY } from "./save-storage-keys.ts";
 
-export function historyRange(): IDBKeyRange {
-  return IDBKeyRange.bound(HISTORY_PREFIX, HISTORY_PREFIX + "\uffff");
+export function historyRange(series?: string): IDBKeyRange {
+  const prefix = series === undefined ? HISTORY_PREFIX : HISTORY_PREFIX + series + ":";
+  return IDBKeyRange.bound(prefix, prefix + "\uffff");
 }
 
 function describe(error: unknown): string {
@@ -69,6 +70,47 @@ export class IndexedDbSaveStorage implements AsyncSaveStorage {
       const count = tx.objectStore(SAVE_OBJECT_STORE).count(QUICK_SAVE_KEY);
       tx.oncomplete = () => resolve(count.result > 0);
       tx.onabort = () => reject(new Error(`查询快速槽失败：${describe(tx.error)}`));
+    });
+  }
+
+  /** 换代与回收中断预演共用同一事务，防止另一个标签页刚交付的历史被误删。 */
+  async claimQuickWriter(
+    lease: string,
+    action: { type: "activate"; expected?: HistoryCursor } | { type: "begin"; allowInitialClaim: boolean },
+  ): Promise<boolean> {
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction(SAVE_OBJECT_STORE, "readwrite");
+      const store = tx.objectStore(SAVE_OBJECT_STORE);
+      const published = store.get(QUICK_SAVE_KEY);
+      const writerKey = QUICK_SAVE_KEY + ":writer";
+      const writer = store.get(writerKey);
+      let claimed = false;
+      // 同一事务内请求按提交顺序完成，此处可以一并读取正式游标和旧 writer。
+      writer.onsuccess = () => {
+        const pages = (published.result as PackedQuickStart | undefined)?.receiptPages;
+        const current = pages && "series" in pages ? pages : undefined;
+        const previous = writer.result;
+        if (action.type === "begin") {
+          // 首次认领还须在事务内确认没有其他窗口写入正文。
+          if (previous === undefined) {
+            if (!action.allowInitialClaim || published.result !== undefined) return;
+          } else if (previous?.lease !== lease || previous.seq !== "-1" || previous.initializing === true) return;
+          store.put({ lease, seq: "-1", initializing: true }, writerKey);
+          claimed = true;
+          return;
+        }
+        const expected = action.expected;
+        if (expected && (current?.series !== expected.series || current.length !== expected.length)) return;
+        if (previous?.initializing === true && typeof previous.lease === "string"
+            && previous.lease !== current?.series && previous.candidate?.receiptPages?.series === previous.lease) {
+          store.delete(historyRange(previous.lease));
+        }
+        store.put({ lease, seq: "-1" }, writerKey);
+        claimed = true;
+      };
+      tx.oncomplete = () => resolve(claimed);
+      tx.onabort = () => reject(new Error(`快速槽写入租约接管失败：${describe(tx.error)}`));
     });
   }
 

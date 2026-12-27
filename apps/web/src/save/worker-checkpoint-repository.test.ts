@@ -399,3 +399,47 @@ test("空库开始预演后删除快速槽，首份日结不能误认成普通�
   assert.equal(entries.has(QUICK_SAVE_KEY), false);
   await writer.close();
 });
+
+for (const next of ["继续旧局", "另开预演"]) {
+  test(`多日预演异常中断，${next}接管时原子回收暂存页且保留正式历史`, async () => {
+    const { factory, entries } = fakeFactory();
+    const old = new WorkerCheckpointRepository(factory, "old");
+    await old.activate();
+    await old.writeJson(1n, chunks, slot, new Blob(["正式页"]));
+    await old.writeJson(2n, chunks, slot);
+    await old.close();
+    const published = entries.get(QUICK_SAVE_KEY) as PackedQuickStart;
+    const staged = new WorkerCheckpointRepository(factory, "stage");
+    await staged.activate();
+    await beginInitialization(factory, "stage");
+    for (const day of [1n, 2n, 3n]) await staged.writeJson(day, chunks, slot, new Blob(["暂存"]));
+    const stagedKeys = () => [...entries.keys()].filter(key => key.startsWith(QUICK_SAVE_KEY + ":history:stage:"));
+    assert.equal(stagedKeys().length, 2);
+
+    const replacement = new WorkerCheckpointRepository(factory, "next", undefined,
+      next === "继续旧局" ? published.receiptPages : []);
+    await replacement.activate();
+    assert.deepEqual(stagedKeys(), []);
+    assert.equal(entries.get(QUICK_SAVE_KEY), published);
+    if (next === "另开预演") await beginInitialization(factory, "next");
+    assert.equal(await replacement.writeJson(4n, chunks, slot), true);
+    assert.equal(await staged.writeJson(5n, chunks, slot), false);
+    await staged.close();
+    await replacement.close();
+    assert.equal(await (entries.get(QUICK_SAVE_KEY + ":history:old:0") as Blob).text(), "正式页");
+    if (next === "另开预演") assert.equal(entries.get(QUICK_SAVE_KEY), published);
+    else assert.equal((entries.get(QUICK_SAVE_KEY) as { lease: string }).lease, "next");
+  });
+}
+
+test("已认领的租约在预演前被手动存档撤销后，不能当成空库重新认领", async () => {
+  const { factory, entries } = fakeFactory();
+  const writer = new WorkerCheckpointRepository(factory, "stage");
+  await writer.activate();
+  entries.delete(QUICK_SAVE_KEY + ":writer");
+  entries.set(QUICK_SAVE_KEY, "另一标签页手动导入的档");
+  await assert.rejects(beginInitialization(factory, "stage"), /租约/);
+  assert.equal(entries.has(QUICK_SAVE_KEY + ":writer"), false);
+  assert.equal(entries.get(QUICK_SAVE_KEY), "另一标签页手动导入的档");
+  await writer.close();
+});
