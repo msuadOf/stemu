@@ -5129,7 +5129,7 @@ impl GroupState {
                             tick,
                             &snapshot,
                             &new_plan_stocks,
-                        ) {
+                        )? {
                             #[cfg(feature = "simulation-diagnostics")]
                             {
                                 // 做 T 使用本次机构观察，但没有母单。其持仓股可能不在长期分析候选中。
@@ -5910,11 +5910,34 @@ fn group_institution_behavior(
     code: &crate::StockId,
     paused: Option<crate::plans::PauseReason>,
 ) -> crate::session::InstitutionBehavior {
+    let price = market
+        .stocks
+        .get(code)
+        .map(|v| v.last_price)
+        .unwrap_or_else(|| panic!("组内行为评估缺股 {code:?} 行情"));
+    institution_behavior_at_price(
+        accounts[local as usize],
+        moment,
+        belief,
+        code,
+        paused,
+        price,
+    )
+}
+
+/// 母单复审与底仓交易共用本人风险、成交经历和含在途卖量的成本。
+fn institution_behavior_at_price(
+    acct: &GroupAccount,
+    moment: &crate::experience::ExperienceMoment,
+    belief: &crate::strategy::BeliefBook,
+    code: &crate::StockId,
+    paused: Option<crate::plans::PauseReason>,
+    price: Money,
+) -> crate::session::InstitutionBehavior {
     let policy = belief
         .institution_policy()
         .expect("机构 belief 簿有冻结行为策略");
     let experience = belief.experience();
-    let acct = &accounts[local as usize];
     let idx = code.0 as usize;
     // 成本信号与持仓同源：含账户级在途卖余量，否则纯在途/部分在途时
     // 分母缩水会放大成本收益信号。
@@ -5926,11 +5949,6 @@ fn group_institution_behavior(
     )
     .cost_price()
     .filter(|c| c.cents() > 0);
-    let price = market
-        .stocks
-        .get(code)
-        .map(|v| v.last_price)
-        .unwrap_or_else(|| panic!("组内行为评估缺股 {code:?} 行情"));
     crate::session::assess_institution_behavior(
         policy,
         experience,
@@ -6131,27 +6149,51 @@ fn plan_book_policy_reverse_threshold(state: &GroupState) -> i32 {
 }
 
 impl GroupState {
-    /// 持有底仓的机构在连续竞价期围绕日内参考均价做 T（高抛低吸）：
-    /// - 急涨/偏高：部分主动砸向买一兑现 + 贴卖一挂出弹性卖墙（拉升时自然涌现主动卖盘碰撞与阻力）；
-    /// - 急跌/偏低：部分主动吃卖一低吸回补 + 贴买一挂出承接买垫（防止买盘空虚与无量封跌停）；
-    /// - 窄幅震荡：贴近盘口双边温和挂单，自然维持厚五档。
-    /// 严格受账户真实 `sellable`（T+1）与可用现金约束，确定性可重放，不破坏守恒。
+    /// 底仓交易独立于母单记账，但须使用本次观察更新后的风险记忆。
+    /// 暂停期间不追加买入，不强制卖出；卖出仍限于实际可卖股数。
     fn emit_institution_intraday_t0_ops(
         &self,
         local: LocalIdx,
         tick: u64,
         snapshot: &TickSnapshot,
         new_plan_stocks: &[StockIdx],
-    ) -> Vec<PendingOp> {
+    ) -> Result<Vec<PendingOp>, RuntimeError> {
         use crate::strategy::Rng;
-        let Some(acct) = self.accounts.get(local as usize) else {
-            return Vec::new();
+        let missing = |field: &str| RuntimeError::ProtocolInvariant {
+            detail: format!(
+                "机构底仓交易缺{field}：group={} local={local} tick={tick}",
+                self.group
+            ),
         };
-        let account_id = self
+        let acct = self
+            .accounts
+            .get(local as usize)
+            .ok_or_else(|| missing("账户"))?;
+        let projection = self
             .root_projection
             .as_ref()
-            .and_then(|p| p.account_ids.get(self.roster_offset + local as usize))
-            .copied();
+            .ok_or_else(|| missing("名册"))?;
+        let account_id = *projection
+            .account_ids
+            .get(self.roster_offset + local as usize)
+            .ok_or_else(|| missing("AccountId"))?;
+        let belief = &self
+            .belief_states
+            .get(local as usize)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| missing("信念簿"))?
+            .belief;
+        if belief.npc() != account_id || belief.institution_policy().is_none() {
+            return Err(RuntimeError::ProtocolInvariant {
+                detail: format!("机构底仓交易信念簿与名册不符：{account_id:?} tick={tick}"),
+            });
+        }
+        let clock = snapshot.calendar.before_projection();
+        let moment = crate::experience::ExperienceMoment {
+            civil_date: snapshot.civil_date,
+            market_minute: clock.completed_shared_minute_count(),
+            trading_day: clock.completed_shared_session_count(),
+        };
         let lot = u64::from(self.lot.max(1));
         let mut ops = Vec::new();
         let mut remaining_cash = acct.cash.max(0);
@@ -6160,20 +6202,36 @@ impl GroupState {
             if held < lot || view.last_price <= 0 || view.last_close <= 0 {
                 continue;
             }
-            if !self.stock_is_open(stock_idx as StockIdx).unwrap_or(false) {
+            if !self.stock_is_open(stock_idx as StockIdx)? {
                 continue;
             }
             // 允许在已有长期 Plan 的股票上同步做 T 降成本；仅避开本拍刚提交或尚未 adopt order_id 的
             // 计划子单窗口（1 拍），一旦计划子单已确定 order_id，成交会按 order_id 精确路由互不干扰。
+            let code = crate::StockId(stock_idx as u32);
             if new_plan_stocks.contains(&(stock_idx as StockIdx))
-                || account_id.is_some_and(|aid| {
-                    self.child_in_flight
-                        .get(&(aid, crate::StockId(stock_idx as u32)))
-                        .is_some_and(|ticket| ticket.order_id.is_none())
-                })
+                || self
+                    .child_in_flight
+                    .get(&(account_id, code))
+                    .is_some_and(|ticket| ticket.order_id.is_none())
             {
                 continue;
             }
+            let plan = self.plan_book.active_investor_plan(account_id, &code);
+            let paused = plan.and_then(|p| match p.status() {
+                crate::plans::PlanStatus::Paused { reason } => Some(reason),
+                _ => None,
+            });
+            let behavior = institution_behavior_at_price(
+                acct,
+                &moment,
+                belief,
+                &code,
+                paused,
+                Money::from_cents(view.last_price),
+            );
+            let buy_paused = paused.is_some()
+                || behavior.risk_pressure_pause == Some(true)
+                || behavior.adverse_selection_pause;
             let mut qrng = crate::session::SplitMix64::new(
                 tick.wrapping_mul(0x9E37_79B9_7F4A_7C15)
                     ^ (local as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
@@ -6273,6 +6331,9 @@ impl GroupState {
                     });
                 }
             } else if remaining_cash > 0 && (dev_bp <= -40 || vel_bp <= -35) {
+                if buy_paused {
+                    continue;
+                }
                 // 2. 低吸做 T（急跌或低于日内锚）：主动承接 + 贴买一弹性买垫；
                 //    跌停厚封单时受接飞刀恐惧制约，避免 T+1 锁仓接盘导致跌停爆量。
                 if sealed_down
@@ -6336,7 +6397,7 @@ impl GroupState {
                         qty: small_qty,
                     });
                 }
-                if remaining_cash > 0 && small_qty >= lot {
+                if !buy_paused && remaining_cash > 0 && small_qty >= lot {
                     let bid_offset = (qrng.next_f64() * 4.0).floor() as i64;
                     let bid_p = view
                         .best_bid
@@ -6363,7 +6424,7 @@ impl GroupState {
                 }
             }
         }
-        ops
+        Ok(ops)
     }
 }
 
@@ -9266,6 +9327,126 @@ mod sol_recheck1_tests {
             information: crate::information::NpcInformationState::new(account),
             belief: crate::strategy::BeliefBook::new(account, profile, analysis, &mut rng),
         }
+    }
+
+    fn intraday_fixture(last: i64) -> (GroupState, Arc<TickSnapshot>) {
+        let mut state = competing_plans_state();
+        let mut snapshot = snapshot_arc();
+        let input = Arc::make_mut(&mut snapshot);
+        input.tick = 12;
+        input.calendar =
+            super::super::calendar_test_support::open_tick(12, 240, 2, 0, 2, input.civil_date);
+        let stock = &mut Arc::make_mut(&mut input.stocks)[0];
+        stock.last_price = last;
+        stock.best_bid = Some(last - 1);
+        stock.best_ask = Some(last + 1);
+        let acct = Arc::make_mut(&mut state.accounts[0]);
+        acct.cash = 100_000_000;
+        acct.shares[0] = 100_000;
+        acct.invested_cents[0] = 100_000_000;
+        let owner = personal(crate::AccountId(9));
+        state.belief_states = vec![Some(crate::runtime::world::BeliefParticipantSnapshot {
+            watchlist: owner.watchlist,
+            price_memory: owner.price_memory,
+            information: owner.information,
+            belief: owner.belief,
+            attention: owner.attention,
+            history_reads: owner.history_reads,
+            retail_experience: None,
+        })];
+        state.snapshot = Some(Arc::clone(&snapshot));
+        (state, snapshot)
+    }
+
+    #[test]
+    fn intraday_paused_plan_cannot_buy_the_dip_or_post_bids() {
+        for last in [980, 1000, 1020] {
+            let (mut state, snapshot) = intraday_fixture(last);
+            let plan = state
+                .plan_book
+                .active_investor_plan(crate::AccountId(9), &crate::StockId(0))
+                .unwrap();
+            let id = plan.plan_id();
+            let collect = |state: &GroupState| {
+                (12..76)
+                    .flat_map(|tick| {
+                        state
+                            .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = collect(&state);
+            if last <= 1000 {
+                assert!(before.iter().any(|op| op.side == Side::Buy));
+            }
+            state
+                .plan_book
+                .apply(
+                    id,
+                    crate::plans::PlanEvent::Paused {
+                        reason: crate::plans::PauseReason::IntradayDropAcceleration,
+                        trading_day: 0,
+                    },
+                )
+                .unwrap();
+            let after = collect(&state);
+            assert!(after.iter().all(|op| op.side == Side::Sell));
+            if last >= 1000 {
+                assert!(after.iter().any(|op| op.side == Side::Sell));
+            }
+        }
+    }
+
+    #[test]
+    fn intraday_individual_loss_response_observes_true_cost() {
+        use crate::strategy::{InstitutionExperiencePolicy, InstitutionLossResponse};
+        let (mut state, snapshot) = intraday_fixture(930);
+        state.plan_book = crate::plans::PlanBook::default();
+        let buys = |state: &GroupState| {
+            state
+                .emit_institution_intraday_t0_ops(0, 12, &snapshot, &[])
+                .unwrap()
+                .iter()
+                .any(|op| op.side == Side::Buy)
+        };
+        assert!(buys(&state), "HoldOrAdd 仍可独立回补");
+        state.belief_states[0]
+            .as_mut()
+            .unwrap()
+            .belief
+            .set_institution_policy(
+                InstitutionExperiencePolicy::new(
+                    1,
+                    InstitutionLossResponse::PauseAndReview,
+                    700,
+                    1500,
+                    2000,
+                    1000,
+                    3,
+                    500,
+                )
+                .unwrap(),
+            );
+        assert!(!buys(&state), "本人亏损到门槛时，底仓交易也须暂停买入");
+        let acct = Arc::make_mut(&mut state.accounts[0]);
+        acct.shares[0] = 50_000;
+        acct.pending_sell_qty[0] = 50_000;
+        acct.invested_cents[0] = 95_000_000;
+        assert!(buys(&state), "挂卖余量仍属本人，成本 950 分而非 1900 分");
+        let belief = &mut state.belief_states[0].as_mut().unwrap().belief;
+        belief.experience_mut().peak_equity = Some(Money::from_cents(100_000_000));
+        belief
+            .observe_institution_account_risk(
+                Money::from_cents(75_000_000),
+                crate::experience::ExperienceMoment {
+                    civil_date: snapshot.civil_date,
+                    trading_day: 0,
+                    market_minute: 0,
+                },
+            )
+            .unwrap();
+        assert!(!buys(&state), "无需活动计划也须尊重账户风险暂停");
     }
 
     #[test]
