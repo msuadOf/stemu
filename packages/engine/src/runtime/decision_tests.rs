@@ -789,3 +789,91 @@ fn self_view_cost_rounds_odd_lots_and_large_holdings_like_position() {
         assert_eq!(pos.cost_price, expected.map(Money::from_cents));
     }
 }
+
+#[test]
+fn noise_updates_price_belief_from_completed_minutes_before_choosing_side() {
+    use crate::observation::{
+        build_account_risk_observation, build_equal_weight_market_observation,
+        build_price_path_observation, MarketMinuteClose,
+    };
+    use crate::strategy::RetailStyle;
+    use crate::{decide_retail_position_with_experience, BehaviorMarketObservation, SplitMix64};
+
+    let code = StockId(0);
+    let strategy = StrategyData::retail(1.0, 200, 0.5);
+    let own = crate::SelfView {
+        cash: Money::from_cents(10_000_000),
+        positions: BTreeMap::new(),
+    };
+    let risk = build_account_risk_observation(own.cash, &BTreeMap::new(), None, None).unwrap();
+    let experience = crate::RetailExperienceState::new(own.cash).unwrap();
+    // 两条路径的起终点、最后一分钟和逐 tick 快照均相同。只改变此前已完成分钟的涨跌分布。
+    let decisions = |direction: i64, ticks_per_minute: u64| {
+        let mut snapshot = snapshot_one_stock(1000, 1100, 900);
+        snapshot.tick = (15 + 31) * ticks_per_minute + 1;
+        snapshot.market_minute = 31;
+        snapshot.calendar = super::calendar_test_support::open_tick(
+            snapshot.tick,
+            255 * ticks_per_minute,
+            15 * ticks_per_minute,
+            3 * ticks_per_minute,
+            1,
+            snapshot.civil_date,
+        );
+        let count = snapshot
+            .calendar
+            .before_projection()
+            .stock(code)
+            .unwrap()
+            .current_date_completed_minute_count();
+        assert_eq!(count, 31);
+        let stock = &mut std::sync::Arc::make_mut(&mut snapshot.stocks)[0];
+        stock.minute_closes = (0..29).map(|n| (n, 1000 + n as i64 * direction)).collect();
+        stock.minute_closes.extend([(29, 1000), (30, 1000)]);
+        let minutes: Vec<_> = stock
+            .minute_closes
+            .iter()
+            .map(|&(absolute_trading_minute, cents)| MarketMinuteClose {
+                absolute_trading_minute,
+                close: Money::from_cents(cents),
+            })
+            .collect();
+        let path =
+            build_price_path_observation(&minutes, &[], Some(Money::from_cents(1000))).unwrap();
+        assert_eq!(path.thirty_minute.return_ratio, Some(0.0));
+        let obs = BehaviorMarketObservation {
+            price_paths: [(code, path)].into(),
+            thirty_minute_market: build_equal_weight_market_observation(
+                &[(code, Some(0.0))].into(),
+            )
+            .unwrap(),
+        };
+        let market = build_market_view(&snapshot);
+        assert_eq!(market.stocks[&code].recent_market_minute_prices.len(), 31);
+        (0..256)
+            .map(|seed| {
+                decide_retail_position_with_experience(
+                    &strategy,
+                    RetailStyle::Noise,
+                    &market,
+                    &own,
+                    &obs,
+                    &risk,
+                    &experience,
+                    market.market_minute,
+                    &mut SplitMix64::new(seed),
+                )
+                .executable_delta_shares
+            })
+            .collect::<Vec<_>>()
+    };
+    let rising = decisions(1, 1);
+    let falling = decisions(-1, 1);
+    assert_eq!(rising, decisions(1, 60));
+    assert_eq!(falling, decisions(-1, 60));
+    let buys = |deltas: &[i64]| deltas.iter().filter(|&&delta| delta > 0).count();
+    assert!(
+        buys(&rising) > buys(&falling),
+        "上涨分钟占比上升应令买入意愿增强"
+    );
+}
