@@ -222,7 +222,8 @@ impl GameSession {
                             let (sequence, trace) = decisions.get(&account).ok_or_else(|| {
                                 fail(format!("causal NPC 自动单缺当次真实 Decision：{account:?}"))
                             })?;
-                            if !matches!(kind, AccountKind::Retail | AccountKind::Hot)
+                            // 机构日内做 T 与散户、游资一样只关联真实 Decision，计划子单另走 InstitutionPlan。
+                            if !matches!(kind, AccountKind::Retail | AccountKind::Hot | AccountKind::Inst)
                                 || trace.kind != kind
                                 || observed_tick != tick
                                 || !trace.record.codes.contains(&code)
@@ -1130,7 +1131,31 @@ mod tests {
             .unwrap();
             assert!(matches!(&kinds[2], CausalFactKind::Submitted(origin)
             if origin.plan == Some(correct) && origin.decision == Some(0)));
+            // 同一次观察可在另一只股票上做 T，不能借用机构已存在的母单。
+            let mut intraday_root = root.clone();
+            std::sync::Arc::make_mut(&mut intraday_root.record).plan_ids = vec![other_stock];
+            let intraday = |observed_tick| {
+                let mut fact = submitted(correct, crate::Side::Sell, tick);
+                let DeskCausalKind::Submitted { source, .. } = &mut fact.kind else {
+                    unreachable!()
+                };
+                *source = OperationSource::ObservedNpc {
+                    kind: AccountKind::Inst,
+                    observed_tick,
+                };
+                fact
+            };
+            let kinds = translate(intraday(tick), std::slice::from_ref(&intraday_root)).unwrap();
+            assert!(matches!(&kinds[2], CausalFactKind::Submitted(origin)
+                if origin.account == account && origin.code == StockId(0)
+                    && origin.side == Side::Sell && origin.plan.is_none()
+                    && origin.decision == Some(0)));
+            let mut wrong_code = intraday_root.clone();
+            std::sync::Arc::make_mut(&mut wrong_code.record).codes = vec![StockId(1)];
             for (fact, roots, expected) in [
+                (intraday(tick), Vec::new(), "缺当次真实 Decision"),
+                (intraday(tick), vec![wrong_code], "观察 tick 或证券错配"),
+                (intraday(tick + 1), vec![intraday_root], "观察 tick 或证券错配"),
                 (
                     submitted(other_stock, crate::Side::Buy, tick),
                     vec![root.clone()],

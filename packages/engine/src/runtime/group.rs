@@ -5126,6 +5126,28 @@ impl GroupState {
                             &snapshot,
                             &new_plan_stocks,
                         ) {
+                            #[cfg(feature = "simulation-diagnostics")]
+                            {
+                                // 做 T 使用本次机构观察，但没有母单。其持仓股可能不在长期分析候选中。
+                                let trace = self.round_decision_traces.last_mut().filter(|trace| {
+                                    trace.owner == (group, op.local)
+                                        && trace.kind == crate::AccountKind::Inst
+                                        && trace.record.tick == tick
+                                }).ok_or_else(|| RuntimeError::ProtocolInvariant {
+                                    detail: format!("机构做 T 缺当次观察：group={group} local={local} tick={tick}"),
+                                })?;
+                                let codes = &mut Arc::make_mut(&mut trace.record).codes;
+                                let code = crate::StockId(u32::from(op.stock));
+                                if let Err(index) = codes.binary_search(&code) {
+                                    codes.insert(index, code);
+                                }
+                                pendings.push(Pending::ObservedNpcOp {
+                                    kind: crate::AccountKind::Inst,
+                                    observed_tick: tick,
+                                    op,
+                                });
+                            }
+                            #[cfg(not(feature = "simulation-diagnostics"))]
                             pendings.push(Pending::Op(op));
                         }
                     }

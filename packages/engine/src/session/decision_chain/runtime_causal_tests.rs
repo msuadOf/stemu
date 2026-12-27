@@ -119,7 +119,8 @@ fn d3_seed_real_external_book(driver: &mut crate::runtime::drive::RuntimeDriver)
     let views = driver.world_public_views().to_vec();
     let mut intents = Vec::new();
     for (stock, view) in views.iter().enumerate() {
-        for (side, price) in [(Side::Buy, view.last_price + 1), (Side::Sell, view.last_price - 1)] {
+        // 连续竞价允许同账户自成交，铺簿的买卖价必须分开，给下一拍机构留下可观察的盘口。
+        for (side, price) in [(Side::Buy, view.last_price - 1), (Side::Sell, view.last_price + 1)] {
             intents.push(crate::session::ReceiptBearingIntent {
                 owner: AccountId(0),
                 intent: crate::Intent::PlaceLimit {
@@ -153,6 +154,11 @@ fn d3_causal_real_institution_submit_resolves_full_plan_and_current_decision() {
                 "首红必须先有真实机构自动 Submitted，不能是配置或无 quote 前置失败");
         }
         result.expect("真实机构自动 quote 的 typed causal 来源必须接通");
+        if tick == 1 {
+            assert!(driver.world_public_views().iter().all(|view| {
+                matches!((view.best_bid, view.best_ask), (Some(bid), Some(ask)) if bid < ask)
+            }), "首拍必须留下真实双边盘口");
+        }
         let facts = session.causal_facts();
         let new_facts = &facts[prior_count..];
         let committed = driver.committed_calendar_tick().unwrap().unwrap();
