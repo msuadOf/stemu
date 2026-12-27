@@ -9391,16 +9391,30 @@ mod sol_recheck1_tests {
     #[test]
     fn deadline_slice_group_only_restricts_due_multiday_children() {
         let account = crate::AccountId(9);
-        for (horizon, expected) in [(1, 1100), (2, 1002), (5, 1100)] {
+        for (side, horizon, peak, expected) in [
+            (Side::Buy, 1, None, 1100),
+            (Side::Buy, 2, None, 1002),
+            (Side::Buy, 5, None, 1100),
+            // 现金 120000 分，100 股市值 100000 分。回撤恰达 20% 后优先执行风险减仓。
+            (Side::Sell, 2, Some(220_000), 998),
+            (Side::Sell, 2, Some(275_000), 900),
+        ] {
             let mut state = competing_plans_state();
             state.plan_book = crate::plans::PlanBook::default();
+            let mut owner = personal(account);
+            if let Some(peak) = peak {
+                let holdings = Arc::make_mut(&mut state.accounts[0]);
+                holdings.shares[0] = 100;
+                holdings.invested_cents[0] = 100_000;
+                owner.belief.experience_mut().observe_equity(crate::Money::from_cents(peak)).unwrap();
+            }
             let id = state.plan_book.create(crate::plans::PlanOpen {
                 account,
                 code: crate::StockId(0),
-                direction: Side::Buy,
+                direction: side,
                 target: crate::plans::PlanTarget::ShareCount(100),
                 opinion: crate::plans::PlanOpinion {
-                    signal_score_bp: 5_000,
+                    signal_score_bp: if side == Side::Buy { 5_000 } else { -5_000 },
                     source: crate::plans::OpinionSource::Blended,
                 },
                 confidence_bp: 8_000,
@@ -9411,9 +9425,10 @@ mod sol_recheck1_tests {
             let mut snapshot = snapshot_arc();
             let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
             stock.best_ask = Some(1002);
+            stock.best_bid = Some(998);
             let projection = state.root_projection.clone().unwrap();
             let (ops, _) = state.chain_quote_children(
-                0, account, &projection, &personal(account), &snapshot,
+                0, account, &projection, &owner, &snapshot,
                 &super::super::decision::build_market_view(&snapshot), &[id],
             ).unwrap();
             assert_eq!(ops.len(), 1);
