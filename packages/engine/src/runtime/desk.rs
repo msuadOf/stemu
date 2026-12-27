@@ -3145,7 +3145,6 @@ impl DeskState {
             daily_total_completed: self.market.candles.len() as u64,
             daily_total_traded: self.market.traded_days_total,
             volume_today: self.market.volume_today,
-            relative_volume: 1.0,
             order_book_imbalance: imbalance_public,
             public_cutoff_serial: self.public_cutoff_serial,
             depth_bids: pub_bids

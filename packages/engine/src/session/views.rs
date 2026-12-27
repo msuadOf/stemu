@@ -55,6 +55,11 @@ pub(in crate::session) fn build_market_view_on(view: &SessionReadView) -> Market
     // markets 恒空簿；market 读面（价格笼子等）经 Option 兜底）。
     let runtime_mirrored = !view.desk_book_mirror.is_empty();
     let mirror_ref = view.desk_book_mirror;
+    let elapsed_fraction = intraday_expected_volume_fraction(
+        view.day_tick(),
+        view.setup.ticks_per_day,
+        view.setup.auction_ticks,
+    );
     let stocks = view.compute.parallel(|| {
         (if runtime_mirrored {
             mirror_ref
@@ -86,33 +91,16 @@ pub(in crate::session) fn build_market_view_on(view: &SessionReadView) -> Market
                 .histories()
                 .get(code)
                 .expect("every market must have authoritative daily candles");
-            let sample_count = historical.len().min(20);
-            let average_daily_volume = if sample_count == 0 {
-                0.0
-            } else {
-                historical
-                    .iter_rev()
-                    .take(sample_count)
-                    .map(|candle| candle.volume as f64)
-                    .sum::<f64>()
-                    / sample_count as f64
-            };
             let current_volume = view
                 .candle_book
                 .active()
                 .get(code)
-                .map_or(0, |candle| candle.volume) as f64;
-            let elapsed_fraction = intraday_expected_volume_fraction(
-                view.tick % view.setup.ticks_per_day + 1,
-                view.setup.ticks_per_day,
-                view.setup.auction_ticks,
+                .map_or(0, |candle| candle.volume);
+            let (relative_volume, seal_reference_volume) = observe_volume(
+                historical.iter_rev().map(|candle| candle.volume),
+                current_volume,
+                elapsed_fraction,
             );
-            let expected_volume = average_daily_volume * elapsed_fraction;
-            let relative_volume = if expected_volume > 0.0 {
-                current_volume / expected_volume
-            } else {
-                0.0
-            };
             // D5 attention：runtime 形态（desk 镜像在位）——公开面/
             // 最新价自镜像（相位+截点门禁；session market 恒空簿）。
             let (public, mirror_last) = match view.desk_book_mirror.get(code) {
@@ -175,7 +163,7 @@ pub(in crate::session) fn build_market_view_on(view: &SessionReadView) -> Market
                 ask_top_qty,
                 daily_upper_limit,
                 daily_lower_limit,
-                average_daily_volume.max(current_volume),
+                seal_reference_volume,
             );
             (
                 *code,

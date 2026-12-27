@@ -467,8 +467,6 @@ pub struct StockPublic {
     pub daily_total_traded: u64,
     /// 日累计成交量（股）。
     pub volume_today: u64,
-    /// 相对历史同期预期量倍率（骨架 1.0，预期量基线随批 5 接入）。
-    pub relative_volume: f64,
     /// 前五档买卖失衡 [-1,1]。
     pub order_book_imbalance: f64,
     /// D5 attention 公开可见性门禁：收盘竞价公开截点（老单 serial<

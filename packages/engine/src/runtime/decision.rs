@@ -189,22 +189,26 @@ fn daily_upper(market: &MarketView, code: StockId) -> i64 {
 
 /// 广播快照 → 策略 MarketView（只读转换；StockId 数值直映射）。
 pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
+    use crate::session::exchange_calendar_model::SharedDayProgress;
+
+    // desk 盘口可以跨拍复用，量比则必须按本次观察前已完成的日内进度重新计算。
+    let SharedDayProgress::Trading { completed_ticks } = snapshot.calendar.before_input().progress
+    else {
+        unreachable!("MarketTickContext 只能由 Trading before 构造")
+    };
+    let layout = snapshot.calendar.layout();
+    let elapsed_fraction = crate::session::intraday_expected_volume_fraction(
+        completed_ticks,
+        layout.ticks_per_day,
+        layout.auction_ticks,
+    );
     let mut stocks = BTreeMap::new();
     for (idx, s) in snapshot.stocks.iter().enumerate() {
-        let sample_count = s.daily_bars.len().min(20);
-        let avg_daily_vol = if sample_count == 0 {
-            s.volume_today as f64
-        } else {
-            let hist_avg = s
-                .daily_bars
-                .iter()
-                .rev()
-                .take(sample_count)
-                .map(|bar| bar.4 as f64)
-                .sum::<f64>()
-                / sample_count as f64;
-            hist_avg.max(s.volume_today as f64)
-        };
+        let (relative_volume, seal_reference_volume) = crate::session::observe_volume(
+            s.daily_bars.iter().rev().map(|bar| bar.4),
+            s.volume_today,
+            elapsed_fraction,
+        );
         let best_bid = s.best_bid.map(Money::from_cents);
         let best_ask = s.best_ask.map(Money::from_cents);
         let daily_upper_limit = Money::from_cents(s.daily_upper_limit);
@@ -218,7 +222,7 @@ pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
             ask_top_qty,
             daily_upper_limit,
             daily_lower_limit,
-            avg_daily_vol,
+            seal_reference_volume,
         );
         stocks.insert(
             StockId(idx as u32),
@@ -240,7 +244,7 @@ pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
                     .iter()
                     .map(|&(_, c)| Money::from_cents(c))
                     .collect(),
-                relative_volume: s.relative_volume,
+                relative_volume,
                 order_book_imbalance: s.order_book_imbalance,
                 limit_seal_ratio,
             },

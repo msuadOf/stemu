@@ -53,7 +53,6 @@ fn snapshot_one_stock(last: i64, upper: i64, lower: i64) -> TickSnapshot {
             daily_total_completed: 0,
             daily_total_traded: 0,
             volume_today: 0,
-            relative_volume: 1.0,
             order_book_imbalance: 0.0,
             public_cutoff_serial: 0,
             depth_bids: Vec::new(),
@@ -322,6 +321,34 @@ fn shared_view_decision_sequence_golden() {
         }],
         attention_gap_ticks: 0,
     };
+    // 原 P1-B 对照使用固定量比 1。用相同账户和种子重放该输入，单独锁定旧决策流。
+    // 此场景仅有一个空仓买方，不成交、不撤单，每笔买单都成为一笔新的挂单。
+    let mut profile = setup.profiles[0].clone();
+    let account = GroupAccount::new(SHARED_VIEW_GOLDEN_CASH, 1);
+    let config = GameConfig::proposed_defaults();
+    let mut market = build_market_view(&snapshot_one_stock(1000, 1100, 900));
+    let mut resting = 0;
+    for (index, &(_, expected)) in SHARED_VIEW_GOLDEN_RESTING.iter().enumerate() {
+        let tick = index as u64 + 1;
+        market.tick = tick;
+        let stock = market.stocks.get_mut(&StockId(0)).unwrap();
+        stock.relative_volume = 1.0;
+        if resting > 0 {
+            stock.best_bid = Some(stock.daily_upper_limit);
+            stock.order_book_imbalance = 1.0;
+        }
+        let signal = crate::session::market_attention_signal(&market);
+        assert!(profile.next_due <= tick);
+        if evaluate_attention(&mut profile, signal, tick).0 {
+            let (orders, cancels) =
+                decide_account(&mut profile, 0, tick, 0, &market, &account, &config);
+            assert_eq!(cancels, 0);
+            assert!(orders.iter().all(|op| op.side == Side::Buy));
+            resting += orders.len() as u64;
+        }
+        assert_eq!(resting, expected, "固定量比 1 的原始决策序列 tick={tick}");
+    }
+
     let mut spec = basic_spec(
         1,
         1,
@@ -371,8 +398,10 @@ fn shared_view_decision_sequence_golden() {
         group.decide_calls_total, 5,
         "每 tick due（该种子 wait 采样恒 1）——决策次数 golden"
     );
-    let expected_resting: Vec<Vec<(u16, u64)>> = (0..5)
-        .map(|i| vec![SHARED_VIEW_GOLDEN_RESTING[i]])
+    // 生产 World 没有历史日 K 和当日成交，量比为 0，降低了散户下单到达率。
+    let expected_resting: Vec<Vec<(u16, u64)>> = [0, 0, 0, 1, 1]
+        .into_iter()
+        .map(|count| vec![(0, count)])
         .collect();
     assert_eq!(
         resting_per_tick, expected_resting,
@@ -634,5 +663,69 @@ fn runtime_hot_style_matches_individual_strategy_in_both_directions() {
             assert_eq!(cancels, 0);
             assert_eq!(ops, expected, "{style:?} 最新价 {last}");
         }
+    }
+}
+
+#[test]
+fn relative_volume_uses_completed_ticks_after_layout_change_even_with_cached_stock() {
+    use crate::session::exchange_calendar_model::{SharedClockInput, SharedDayProgress};
+
+    let mut snapshot = snapshot_one_stock(1000, 1100, 900);
+    let stock = &mut std::sync::Arc::make_mut(&mut snapshot.stocks)[0];
+    stock.volume_today = 1050;
+    stock.daily_bars = vec![(1000, 1000, 1000, 1000, 1000); 20];
+    stock.daily_bars.insert(0, (1000, 1000, 1000, 1000, 99_999));
+    let day = snapshot.calendar.day().clone();
+    // 热切换后的日内基准与全局 tick 不同余。复用相同盘口，量比应随日内进度下降。
+    let base = 37;
+    let layout = crate::session::exchange_calendar_model::SessionTickLayout {
+        ticks_per_day: 255,
+        auction_ticks: 15,
+        closing_auction_ticks: 3,
+    };
+    for (completed_ticks, expected) in [(15, 21.0), (135, 2.0)] {
+        snapshot.tick = base + completed_ticks + 1;
+        snapshot.calendar = day
+            .tick_with_day_start(
+                layout,
+                SharedClockInput {
+                    tick: snapshot.tick - 1,
+                    completed_shared_sessions: 0,
+                    progress: SharedDayProgress::Trading { completed_ticks },
+                },
+                Some(base),
+            )
+            .unwrap();
+        let observed = build_market_view(&snapshot).stocks[&StockId(0)].relative_volume;
+        assert!(
+            (observed - expected).abs() < 1e-9,
+            "量比为 {observed}，预期 {expected}"
+        );
+    }
+}
+
+#[test]
+fn relative_volume_uses_short_history_and_zero_without_a_baseline() {
+    let mut snapshot = snapshot_one_stock(1000, 1100, 900);
+    snapshot.tick = 121;
+    snapshot.calendar =
+        super::calendar_test_support::open_tick(snapshot.tick, 240, 0, 0, 1, snapshot.civil_date);
+    for (history, today, expected) in [
+        (vec![], 100, 0.0),
+        (vec![0], 100, 0.0),
+        (vec![1000], 0, 0.0),
+        (vec![1000, 3000], 500, 0.5),
+    ] {
+        let stock = &mut std::sync::Arc::make_mut(&mut snapshot.stocks)[0];
+        stock.volume_today = today;
+        stock.daily_bars = history
+            .into_iter()
+            .map(|v| (1000, 1000, 1000, 1000, v))
+            .collect();
+        let observed = build_market_view(&snapshot).stocks[&StockId(0)].relative_volume;
+        assert!(
+            (observed - expected).abs() < 1e-9,
+            "量比为 {observed}，预期 {expected}"
+        );
     }
 }
