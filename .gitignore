@@ -133,3 +133,11 @@ artifacts/market-ui-performance/
 
 # 本地 WebUI 服务进程记录
 /agents/macos-webui-design/*.pid
+
+# 旧版工作树根目录和本机 StepCode 定时任务状态
+/worktree/
+/.stepcode/
+
+# V8 在仓库根目录输出的 TurboFan 跟踪文件
+/turbo-[0-9]*-*.cfg
+/turbo-wasm-function#*.json
