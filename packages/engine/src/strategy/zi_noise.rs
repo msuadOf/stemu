@@ -543,12 +543,11 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
         if opening.is_none() && is_momentum_buy && remaining_target >= lot {
             let remaining_cash =
                 super::sizing::remaining_cash_after_buy(own.cash, limit, qty, config);
+            // 买入垫单受跌停价约束。若主单已在跌停价，板内没有更低的可挂价。
             let cushion_price = Money::from_cents(limit.cents().saturating_sub(2))
                 .max(stock.best_bid.unwrap_or(Money::from_cents(1)))
-                .max(stock.min_sell_price)
-                .max(Money::from_cents(1))
                 .min(Money::from_cents(limit.cents().saturating_sub(1)))
-                .min(stock.max_buy_price);
+                .max(stock.effective_lower_limit());
             if cushion_price < limit {
                 if let Some(cushion_cap) = super::sizing::a_share_scaled_buy_qty(
                     order_size_mean,
@@ -1401,6 +1400,73 @@ mod passive_quote_tests {
             }] if *actual == side => Some(price.cents()),
             _ => panic!("预期不申报或仅有一手同向限价单，实际为 {intents:?}"),
         }
+    }
+
+    #[test]
+    fn momentum_cushion_respects_daily_floor_and_ignores_sell_cage() {
+        let code = StockId(0);
+        let mut config = GameConfig::proposed_defaults();
+        config.price_cage_enabled = true;
+        let quotes = |bid: Option<i64>, ask, min_sell, max_buy, seed| {
+            let stock = StockView {
+                best_bid: bid.map(Money::from_cents),
+                best_ask: Some(Money::from_cents(ask)),
+                last_price: Money::from_cents(ask),
+                min_sell_price: Money::from_cents(min_sell),
+                max_buy_price: Money::from_cents(max_buy),
+                daily_lower_limit: Money::from_cents(900),
+                daily_upper_limit: Money::from_cents(1100),
+                recent_prices: vec![],
+                recent_market_minute_prices: vec![],
+                relative_volume: 1.0,
+                order_book_imbalance: 0.0,
+                limit_seal_ratio: if bid.is_some() { 0.0 } else { 0.2 },
+            };
+            let intents = retail_position_decision_to_intents_with_context(
+                &StrategyData::retail(1.0, 400, 0.8),
+                &PositionDecision {
+                    code: Some(code),
+                    action: PositionAction::Add,
+                    reason: DecisionReason::RangeBreakout,
+                    target_position_fraction: 0.5,
+                    desired_delta_shares: 2_000,
+                    executable_delta_shares: 2_000,
+                },
+                &MarketView {
+                    tick: 100,
+                    market_minute: 35,
+                    stocks: [(code, stock)].into(),
+                },
+                &SelfView {
+                    cash: Money::from_cents(5_000_000),
+                    positions: BTreeMap::new(),
+                },
+                &config,
+                None,
+                Some(RetailQuoteContext {
+                    dispersion_seed: seed,
+                    bid_depth_shares: if bid.is_some() { 100_000 } else { 0 },
+                }),
+            );
+            intents
+                .into_iter()
+                .map(|intent| match intent {
+                    Intent::PlaceLimit {
+                        side: Side::Buy,
+                        price: LimitPrice::Fixed(p),
+                        ..
+                    } => p.cents(),
+                    other => panic!("预期买入限价单，实际为 {other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(quotes(None, 900, 900, 918, 48), [900]);
+        assert_eq!(quotes(None, 901, 900, 919, 48), [901, 900]);
+        // 被动远端报价低于卖出笼子下限时，不能强行抬高买价。
+        let prices = quotes(Some(1000), 1001, 980, 1021, 45);
+        assert_eq!(prices.len(), 2);
+        assert!(prices[0] < 980 && prices[1] < prices[0] && prices[1] >= 900);
     }
 
     #[test]
