@@ -89,7 +89,7 @@ const TEST_STOCK: StockId = StockId(0);
 const SELLER: AccountId = AccountId(1);
 const BUYER: AccountId = AccountId(0);
 const ORDER_PRICE_CENTS: i64 = 995;
-const ORDER_SHARES: u32 = 100;
+const ORDER_SHARES: u64 = 100;
 
 fn retained_game() -> GameSession {
     let mut setup = super::super::npc_working_quote_tests::quote_setup(0);
