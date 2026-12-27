@@ -630,3 +630,68 @@ fn retail_cash_demand_excludes_pending_buy_purse_and_uses_the_other_sellable_sto
     assert_eq!(after[0].1[0].pending_sell_qty[1], 100);
     world.shutdown().expect("清簿");
 }
+
+#[test]
+fn seeded_working_orders_restore_counts_per_owner_and_release_each_reservation_once() {
+    let seed = |serial, side, price, qty, purse| crate::runtime::desk::DeskRestingSeed {
+        owner: (1, 1),
+        side,
+        price,
+        qty,
+        purse,
+        filled_value: 0,
+        filled_qty: 0,
+        charged_commission: 0,
+        charged_stamp_tax: 0,
+        charged_transfer_fee: 0,
+        accepted_delivered: true,
+        serial,
+    };
+    let mut spec = basic_spec(2, 2, 2, Box::new(|_| Box::new(|_, _| TickPlan::default())));
+    spec.ticks_per_day = 240;
+    spec.initial_desk_orders = vec![
+        vec![
+            seed(1, Side::Buy, 990, 100, 99_500),
+            seed(2, Side::Buy, 980, 100, 98_500),
+        ],
+        vec![seed(1, Side::Sell, 1_010, 300, 0)],
+    ];
+    spec.initial_cash_override = Some(vec![vec![1_000_000; 2], vec![1_000_000, 802_000]]);
+    spec.initial_purse_held = vec![vec![0; 2], vec![0, 198_000]];
+    spec.initial_shares[1][1][1] = 700;
+    spec.initial_pending_sell = vec![vec![vec![0; 2]; 2]; 2];
+    spec.initial_pending_sell[1][1][1] = 300;
+    spec.initial_frozen_today = vec![vec![vec![0; 2]; 2]; 2];
+    spec.initial_frozen_today[1][1][1] = 200;
+
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .expect("以真实挂单恢复组和交易部");
+    let check = |world: &mut World, counts: [u32; 2], cash: i64, pending: u64| {
+        let accounts = assert_complete_cash_cut(world);
+        for (group, rows) in accounts {
+            for (local, owner) in rows.iter().enumerate() {
+                if (group, local) != (1, 1) {
+                    assert_eq!(owner.foreign_active.as_slice(), &[0, 0]);
+                    continue;
+                }
+                assert_eq!(owner.foreign_active.as_slice(), &counts);
+                assert_eq!(owner.cash, cash);
+                assert_eq!(cash_with_pending_at(owner), 1_000_000);
+                assert_eq!(owner.pending_sell_qty[1], pending);
+                assert_eq!(account_held_qty(owner, 1), 1_000);
+                assert_eq!(owner.sellable(1), 800 - pending);
+            }
+        }
+    };
+    check(&mut world, [2, 1], 802_000, 300);
+    world.send_external_plan_grouped(vec![], vec![vec![], vec![(1, 0, 1), (1, 1, 1)]]);
+    world.run_ticks(1).expect("跨股各撤一单");
+    check(&mut world, [1, 0], 901_500, 0);
+    world.send_external_plan_grouped(vec![], vec![vec![], vec![(1, 0, 2)]]);
+    world.run_ticks(1).expect("撤销最后一张买单");
+    check(&mut world, [0, 0], 1_000_000, 0);
+    world.shutdown().expect("清簿");
+}

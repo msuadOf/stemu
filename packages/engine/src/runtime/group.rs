@@ -164,7 +164,7 @@ pub struct GroupAccount {
     pub shares: InlineVec<u64, 8>,
     /// 每股当日买入冻结（T+1：日界解冻，非每 tick——批 5 DayEnd 接线）。
     pub frozen_today: InlineVec<u64, 8>,
-    /// 每股在途挂单计数（下标=StockIdx；严格所有权口径的诊断面）。
+    /// 每股在途挂单计数（下标=StockIdx），用于工作单复核和终结对账。
     pub foreign_active: InlineVec<u32, 8>,
     /// 每股累计买入成交额（i64 分，仅成交额——开仓派生 cost_price 消费）。
     pub invested_cents: InlineVec<i64, 8>,
@@ -2893,10 +2893,8 @@ impl GroupState {
                 let acct = self.acct_mut(local)?;
                 let slot = &mut acct.foreign_active[stock as usize];
                 if *slot == 0 {
-                    // D5 adopt 例外：foreign_active==0 且无票的 Closed=构造期
-                    // 直入的旧簿在途单（无组端登记——计数器从未加过）；
-                    // 真负数形态（登记后多减）仍由下面的减法下溢防御显式
-                    // 拦截（i16 saturating 不静默）。计数登记诊断面。
+                    // 旧簿接管与读档挂单已在 World 构造时登记。无匹配计数的
+                    // 终结回报沿用既有跳过计数，不得借此扣减其他标的的工作单。
                     self.skipped_orders += 1;
                     return Ok(());
                 }

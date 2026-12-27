@@ -1130,6 +1130,26 @@ impl World {
                 });
             }
         }
+        // 读档与旧簿接管都直接装入 desk，不会再经过组侧 Place。逐张恢复
+        // 工作单计数，不能从在途总金额或股数推断张数，也不能重复扣减资产。
+        let mut working_orders = std::collections::BTreeMap::new();
+        for (stock, orders) in initial_desk_orders.iter().enumerate() {
+            for order in orders {
+                let (group, local) = (order.owner.0 as usize, order.owner.1 as usize);
+                if group >= n_groups || local >= accounts_per_group || stock >= n_stocks {
+                    return Err(RuntimeError::ProtocolInvariant {
+                        detail: format!("初始挂单归属越界：group={group}, local={local}, stock={stock}"),
+                    });
+                }
+                let counts = working_orders
+                    .entry((order.owner.0, local))
+                    .or_insert_with(std::collections::BTreeMap::new);
+                let count = counts.entry(stock).or_insert(0u32);
+                *count = count.checked_add(1).ok_or_else(|| RuntimeError::ProtocolInvariant {
+                    detail: format!("初始挂单计数溢出：group={group}, local={local}, stock={stock}"),
+                })?;
+            }
+        }
         let prepared_plans = super::group::prepare_plan_seeds(
             books,
             roster,
@@ -1292,6 +1312,11 @@ impl World {
                 {
                     for (slot, &qty) in acct.pending_sell_qty.iter_mut().zip(pending) {
                         *slot = qty;
+                    }
+                }
+                if let Some(counts) = working_orders.remove(&(g, l)) {
+                    for (stock, count) in counts {
+                        acct.foreign_active[stock] = count;
                     }
                 }
                 accounts.push(acct);
