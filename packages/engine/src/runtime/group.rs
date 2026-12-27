@@ -6235,7 +6235,15 @@ impl GroupState {
                 paused,
                 Money::from_cents(view.last_price),
             );
+            // 紧迫计划只禁止新增反向底仓单，不改已申报订单和母单余量。
+            let urgent_side = plan
+                .filter(|p| {
+                    p.status() == crate::plans::PlanStatus::Active
+                        && p.urgency() == crate::plans::Urgency::Urgent
+                })
+                .map(crate::plans::TradingPlan::direction);
             let buy_paused = paused.is_some()
+                || urgent_side == Some(Side::Sell)
                 || behavior.risk_pressure_pause == Some(true)
                 || behavior.adverse_selection_pause;
             // 游戏假设：与本人正在执行的方向相反时，信心越强越愿意等待更好的报价。
@@ -6309,6 +6317,9 @@ impl GroupState {
             // 1. 高抛做 T（急涨或高于日内锚）：主动卖 + 贴卖一弹性卖单；
             //    涨停厚封单时同样受卖飞恐惧制约，不再每拍大额砸向涨停封单。
             if sellable >= lot && (dev_bp >= 40 || vel_bp >= 35) {
+                if urgent_side == Some(Side::Buy) {
+                    continue;
+                }
                 if sealed_up
                     && seal_ratio >= 0.15
                     && qrng.next_f64() < (0.92 * seal_ratio.sqrt()).clamp(0.0, 0.96)
@@ -6395,7 +6406,7 @@ impl GroupState {
             } else if !sealed_up && !sealed_down && qrng.next_f64() < 0.35 {
                 // 3. 窄幅震荡期：双边近端温和挂单，自然形成厚五档流动性
                 let small_qty = (((held as f64 * 0.0015) as u64).clamp(lot, 10_000) / lot) * lot;
-                if sellable >= small_qty && small_qty >= lot {
+                if urgent_side != Some(Side::Buy) && sellable >= small_qty && small_qty >= lot {
                     let ask_offset = (qrng.next_f64() * 4.0).floor() as i64;
                     let ask_p = view
                         .best_ask
@@ -9515,6 +9526,98 @@ mod sol_recheck1_tests {
         assert!(crosses(&planned) < crosses(&free));
         assert_eq!(planned.len(), free.len());
         assert!(planned.iter().all(|op| op.side == Side::Sell));
+    }
+
+    #[test]
+    fn intraday_urgent_plan_does_not_place_counter_orders() {
+        for direction in [Side::Buy, Side::Sell] {
+            for last in [980, 1000, 1020] {
+                let (mut state, snapshot) = intraday_fixture(last);
+                state.plan_book = crate::plans::PlanBook::default();
+                state
+                    .plan_book
+                    .create(crate::plans::PlanOpen {
+                        account: crate::AccountId(9),
+                        code: crate::StockId(0),
+                        direction,
+                        target: crate::plans::PlanTarget::ShareCount(100),
+                        opinion: crate::plans::PlanOpinion {
+                            signal_score_bp: if direction == Side::Buy { 5000 } else { -5000 },
+                            source: crate::plans::OpinionSource::Blended,
+                        },
+                        confidence_bp: 3000,
+                        urgency: crate::plans::Urgency::Urgent,
+                        horizon_trading_days: 1,
+                        created_trading_day: 0,
+                    })
+                    .unwrap();
+                let orders: Vec<_> = (12..44)
+                    .flat_map(|tick| {
+                        state
+                            .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                            .unwrap()
+                    })
+                    .collect();
+                assert!(
+                    orders.iter().all(|op| op.side == direction),
+                    "紧迫计划不能被反向底仓单抵消"
+                );
+                if last == 1000 {
+                    assert!(!orders.is_empty(), "同向挂单仍可申报");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn intraday_personal_pause_survives_until_review_and_real_buy_blocks_reentry() {
+        let (mut state, snapshot) = intraday_fixture(930);
+        state.plan_book = crate::plans::PlanBook::default();
+        let buys = |state: &GroupState| {
+            state
+                .emit_institution_intraday_t0_ops(0, 12, &snapshot, &[])
+                .unwrap()
+                .iter()
+                .any(|op| op.side == Side::Buy)
+        };
+        let belief = &mut state.belief_states[0].as_mut().unwrap().belief;
+        belief.experience_mut().peak_equity = Some(Money::from_cents(100_000_000));
+        // Balanced 默认暂停门槛 2400bp，恢复门槛 1200bp。
+        for (equity, resumed) in [(75_000_000, false), (85_000_000, false), (89_000_000, true)] {
+            state.belief_states[0]
+                .as_mut()
+                .unwrap()
+                .belief
+                .observe_institution_account_risk(
+                    Money::from_cents(equity),
+                    crate::experience::ExperienceMoment {
+                        civil_date: snapshot.civil_date,
+                        trading_day: 0,
+                        market_minute: 0,
+                    },
+                )
+                .unwrap();
+            assert_eq!(buys(&state), resumed);
+            assert_eq!(buys(&state), resumed, "底仓报价本身不能重置暂停记忆");
+        }
+        state.belief_states[0]
+            .as_mut()
+            .unwrap()
+            .belief
+            .experience_mut()
+            .stocks
+            .insert(
+                crate::StockId(0),
+                crate::experience::RetailStockExperience {
+                    last_buy_price: Some(Money::from_cents(1000)),
+                    last_buy_order_id: Some(42),
+                    ..Default::default()
+                },
+            );
+        assert!(
+            !buys(&state),
+            "真实买入后超过个人不利选择门槛，不能继续回补"
+        );
     }
 
     #[test]
