@@ -1971,12 +1971,31 @@ fn validate_personal_states(context: &SaveValidationContext) -> Result<(), Sessi
                 vec![id.0],
             )));
         }
-        for code in watchlist.stocks.keys() {
+        // 裁剪空表仍保留列表时钟。只校验条目间的先后无法排除编辑档整体前移。
+        if watchlist.latest_attention_minute > current_market_minute {
+            return Err(SessionError::InvalidSave(ValidationFault::new(
+                2186,
+                vec![id.0, watchlist.latest_attention_minute, current_market_minute],
+            )));
+        }
+        for (code, entry) in &watchlist.stocks {
             if !stock_codes.contains(code) {
                 // fault2120：关注未知股票；ctx[0]=AccountId，ctx[1]=StockId。
                 return Err(SessionError::InvalidSave(ValidationFault::new(
                     2120,
                     vec![id.0, u64::from(code.0)],
+                )));
+            }
+            // 直接传入的 SaveSlot 没有经过 PersonalWatchlist 反序列化，也须复核时序。
+            if entry.last_observed_market_minute > watchlist.latest_attention_minute {
+                return Err(SessionError::InvalidSave(ValidationFault::new(
+                    2187,
+                    vec![
+                        id.0,
+                        u64::from(code.0),
+                        entry.last_observed_market_minute,
+                        watchlist.latest_attention_minute,
+                    ],
                 )));
             }
         }
