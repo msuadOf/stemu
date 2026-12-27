@@ -1002,7 +1002,7 @@ fn value_strategy_sell_quantity_is_the_largest_valid_quantity_within_its_plan() 
                 }] => *qty,
                 unexpected => panic!("unexpected institution sell intents: {unexpected:?}"),
             };
-            let requested = planned.min(sellable);
+            let requested = u64::from(planned).min(sellable);
             let expected = (1..=requested)
                 .rev()
                 .find(|qty| qty % 100 == 0 || qty % 100 == sellable % 100)
@@ -2502,7 +2502,7 @@ fn hot_pulse_cushion_and_dump_cap_prevent_empty_book_snapback_on_orderbook() {
     // 1. 拉升脉冲 + 买盘垫单：原买一远在 10.00，卖盘 10.51(300) 与 10.53(300)。
     let mut up_book = OrderBook::new(Money::from_cents(1)).unwrap();
     let mut seq = 0u64;
-    let mut place = |book: &mut OrderBook, owner: u64, side: Side, price_cents: i64, qty: u32| {
+    let mut place = |book: &mut OrderBook, owner: u64, side: Side, price_cents: i64, qty: u64| {
         seq += 1;
         book.place(Order {
             id: OrderId(seq),
