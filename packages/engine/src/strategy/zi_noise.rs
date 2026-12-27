@@ -283,6 +283,21 @@ impl Strategy for ZiNoiseStrategy {
 pub(crate) struct RetailQuoteContext {
     pub dispersion_seed: u64,
     pub bid_depth_shares: u64,
+    pub continuous: bool,
+}
+
+/// 追势倾向越强，个人参考价越快跟随最新成交。首个完整分钟之前只用现价。
+fn personal_reference(strategy: &StrategyData, stock: &StockView) -> i64 {
+    let last = stock.last_price.cents();
+    let Some(close) = stock.recent_market_minute_prices.last() else {
+        return last;
+    };
+    let movement = Money::from_cents(last - close.cents());
+    close.cents()
+        + movement
+            .apply_rate(strategy.chase_prob)
+            .expect("合法价格之差按追势概率缩放不会溢出")
+            .cents()
 }
 
 pub(crate) fn retail_position_decision_to_intents(
@@ -391,7 +406,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             let start = near_span as i64;
             start + (spread_u * spread_u * (room - start).max(0) as f64).round() as i64
         };
-        if decision.executable_delta_shares > 0 {
+        let quote = if decision.executable_delta_shares > 0 {
             // 仅实际跌停卖队列影响主动意愿。封单撤走后，最新成交价仍可能停在跌停价。
             let sealed_down =
                 stock.best_bid.is_none() && stock.best_ask == Some(stock.effective_lower_limit());
@@ -460,6 +475,34 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                 }
                 price
             }
+        };
+        // 连续竞价的耐心调仓即使选中主动成交，也只愿在个人参考价上让一分。
+        // 在此收紧限价不会把被动单改成主动单。无合法交集时保留筹码或现金。
+        if patient && ctx.continuous {
+            let reference = personal_reference(strategy, stock);
+            if decision.executable_delta_shares > 0 {
+                let ceiling = Money::from_cents(reference.saturating_add(1));
+                if ceiling < stock.effective_lower_limit() {
+                    return Vec::new();
+                }
+                quote.min(ceiling)
+            } else {
+                let mut floor = Money::from_cents(reference.saturating_sub(1));
+                if matches!(
+                    decision.reason,
+                    DecisionReason::TakeProfit | DecisionReason::BreakEvenRelief
+                ) {
+                    if let Some(cost) = own.positions.get(code).and_then(|pos| pos.cost_price) {
+                        floor = floor.max(cost);
+                    }
+                }
+                if floor > stock.daily_upper_limit {
+                    return Vec::new();
+                }
+                quote.max(floor)
+            }
+        } else {
+            quote
         }
     } else if is_urgent_sell {
         stock
@@ -472,19 +515,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             .unwrap_or_else(|| Money::from_cents(stock.last_price.cents().saturating_add(1)))
             .min(stock.max_buy_price)
     } else {
-        // 追势倾向越强，报价越快跟随最新成交。首个完整分钟之前只用现价。
-        let last = stock.last_price.cents();
-        let reference = match stock.recent_market_minute_prices.last() {
-            Some(close) => {
-                let movement = Money::from_cents(last - close.cents());
-                close.cents()
-                    + movement
-                        .apply_rate(strategy.chase_prob)
-                        .expect("合法价格之差按追势概率缩放不会溢出")
-                        .cents()
-            }
-            None => last,
-        };
+        let reference = personal_reference(strategy, stock);
         let concession = i64::from(!patient);
         if decision.executable_delta_shares > 0 {
             let candidate = Money::from_cents(reference + concession);
@@ -1156,6 +1187,7 @@ fn retail_layered_quotes_fill_sell5_and_cover_full_limit_range() {
 
     for seed in 1_u64..=300 {
         let ctx = RetailQuoteContext {
+            continuous: true,
             dispersion_seed: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
             bid_depth_shares: 100_000,
         };
@@ -1299,6 +1331,7 @@ fn retail_large_sell_is_capped_by_orderbook_bid_depth() {
         executable_delta_shares: -10_000,
     };
     let ctx = RetailQuoteContext {
+        continuous: true,
         dispersion_seed: 42,
         bid_depth_shares: 1_000,
     };
@@ -1335,6 +1368,18 @@ mod passive_quote_tests {
         seal: f64,
         seed: u64,
     ) -> Option<i64> {
+        quote_with(side, bid, ask, last, seal, seed, |_, _, _| {})
+    }
+
+    fn quote_with(
+        side: Side,
+        bid: Option<i64>,
+        ask: Option<i64>,
+        last: i64,
+        seal: f64,
+        seed: u64,
+        adjust: impl FnOnce(&mut StrategyData, &mut StockView, &mut PositionDecision),
+    ) -> Option<i64> {
         let code = StockId(0);
         let stock = StockView {
             best_bid: bid.map(Money::from_cents),
@@ -1349,11 +1394,6 @@ mod passive_quote_tests {
             relative_volume: 1.0,
             order_book_imbalance: 0.0,
             limit_seal_ratio: seal,
-        };
-        let market = MarketView {
-            tick: 100,
-            market_minute: 35,
-            stocks: [(code, stock)].into(),
         };
         let own = SelfView {
             cash: Money::from_cents(100_000_000),
@@ -1371,21 +1411,31 @@ mod passive_quote_tests {
             Side::Buy => (PositionAction::Add, 100),
             Side::Sell => (PositionAction::Reduce, -100),
         };
+        let mut decision = PositionDecision {
+            code: Some(code),
+            action,
+            reason: DecisionReason::PersonalAnalysis,
+            target_position_fraction: 0.5,
+            desired_delta_shares: delta,
+            executable_delta_shares: delta,
+        };
+        let mut data = StrategyData::retail(1.0, 2_000, 0.4);
+        let mut stock = stock;
+        adjust(&mut data, &mut stock, &mut decision);
+        let market = MarketView {
+            tick: 100,
+            market_minute: 35,
+            stocks: [(code, stock)].into(),
+        };
         let intents = retail_position_decision_to_intents_with_context(
-            &StrategyData::retail(1.0, 2_000, 0.4),
-            &PositionDecision {
-                code: Some(code),
-                action,
-                reason: DecisionReason::PersonalAnalysis,
-                target_position_fraction: 0.5,
-                desired_delta_shares: delta,
-                executable_delta_shares: delta,
-            },
+            &data,
+            &decision,
             &market,
             &own,
             &GameConfig::proposed_defaults(),
             None,
             Some(RetailQuoteContext {
+                continuous: true,
                 dispersion_seed: seed,
                 bid_depth_shares: if bid.is_some() { 100_000 } else { 0 },
             }),
@@ -1400,6 +1450,61 @@ mod passive_quote_tests {
             }] if *actual == side => Some(price.cents()),
             _ => panic!("预期不申报或仅有一手同向限价单，实际为 {intents:?}"),
         }
+    }
+
+    #[test]
+    fn patient_taker_waits_at_personal_limit_across_wide_spread() {
+        // 48 选择立即成交，但对手报价超出本人的一档让价意愿，只挂限价等待。
+        assert_eq!(
+            quote(Side::Buy, Some(960), Some(1040), 1000, 0.0, 48),
+            Some(1001)
+        );
+        assert_eq!(
+            quote(Side::Sell, Some(960), Some(1040), 1000, 0.0, 48),
+            Some(999)
+        );
+    }
+
+    #[test]
+    fn patient_buyer_follows_completed_minute_by_personal_chase_preference() {
+        let buy = |chase, seed| {
+            quote_with(
+                Side::Buy,
+                Some(999),
+                Some(1001),
+                1000,
+                0.0,
+                seed,
+                |data, stock, _| {
+                    data.chase_prob = chase;
+                    stock
+                        .recent_market_minute_prices
+                        .push(Money::from_cents(980));
+                },
+            )
+        };
+        assert_eq!(buy(0., 48), Some(981));
+        assert_eq!(buy(0.5, 48), Some(991));
+        assert_eq!(buy(1., 48), Some(1001));
+        assert_eq!(buy(0., 53), Some(981));
+    }
+
+    #[test]
+    fn break_even_protects_own_cost_while_risk_exit_can_sell_below_it() {
+        let sell = |reason| {
+            quote_with(
+                Side::Sell,
+                Some(990),
+                Some(992),
+                991,
+                0.,
+                48,
+                |_, _, decision| decision.reason = reason,
+            )
+        };
+        assert_eq!(sell(DecisionReason::BreakEvenRelief), Some(1000));
+        assert_eq!(sell(DecisionReason::TakeProfit), Some(1000));
+        assert_eq!(sell(DecisionReason::PositionRisk), Some(990));
     }
 
     #[test]
@@ -1444,6 +1549,7 @@ mod passive_quote_tests {
                 &config,
                 None,
                 Some(RetailQuoteContext {
+                    continuous: true,
                     dispersion_seed: seed,
                     bid_depth_shares: if bid.is_some() { 100_000 } else { 0 },
                 }),

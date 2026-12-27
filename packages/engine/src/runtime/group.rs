@@ -3440,6 +3440,7 @@ impl GroupState {
             let stock_pub = snapshot.stocks.get(code.0 as usize)?;
             let bid_depth_shares = stock_pub.depth_bids.iter().map(|(_, qty)| *qty).sum();
             Some(crate::strategy::RetailQuoteContext {
+                continuous: snapshot.calendar.phase_before() == crate::TradingPhase::Continuous,
                 dispersion_seed: npc_seed ^ 0x9E37_79B9_7F4A_7C15,
                 bid_depth_shares,
             })
