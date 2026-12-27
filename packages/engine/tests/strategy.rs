@@ -2239,6 +2239,7 @@ use engine::strategy::{decide_data, StrategyData};
 fn strategy_data_serde_roundtrip() {
     let d = StrategyData {
         kind: AccountKind::Retail,
+        hot_style: engine::strategy::HotStyle::Reversal,
         arrival_rate: 0.5,
         order_size_mean: 100,
         chase_prob: 0.2,
@@ -2257,6 +2258,7 @@ fn strategy_data_serde_roundtrip() {
     let j = serde_json::to_value(&d).unwrap();
     let back: StrategyData = serde_json::from_value(j).unwrap();
     assert_eq!(back.kind, AccountKind::Retail);
+    assert_eq!(back.hot_style, engine::strategy::HotStyle::Reversal);
     assert_eq!(back.arrival_rate, 0.5);
     assert_eq!(back.order_size_mean, 100);
 }

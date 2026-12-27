@@ -580,3 +580,59 @@ fn sol5_abort_rolls_back_next_due_reschedule() {
         "两次 tick1 各 2 次 NPC 决策（第一次失败+回滚+重跑）"
     );
 }
+
+#[test]
+fn runtime_hot_style_matches_individual_strategy_in_both_directions() {
+    use super::drive::RuntimeDriver;
+    use crate::account::{AccountKind, StoredStrategy};
+    use crate::session::SplitMix64;
+    use crate::strategy::{HotStyle, StrategyFactory};
+
+    let mut params = super::bridge_tests::setup_fixture().strategy_params;
+    params.hot.order_size = 3_000;
+    let config = GameConfig::proposed_defaults();
+    let mut account = GroupAccount::new(100_000_000, 1);
+    account.shares[0] = 10_000;
+    for (ordinal, style, rising, falling) in [
+        (0, HotStyle::Momentum, Side::Buy, Side::Sell),
+        (1, HotStyle::Reversal, Side::Sell, Side::Buy),
+    ] {
+        for (last, side) in [(1050, rising), (950, falling)] {
+            let mut rng = SplitMix64::new(42);
+            let mut strategy = StrategyFactory::build_for_market_day_with_ordinal(
+                AccountKind::Hot,
+                &params,
+                15_300,
+                ordinal,
+                &mut rng,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(strategy.hot_style(), Some(style));
+            let mut market = build_market_view(&snapshot_one_stock(last, 1100, 900));
+            let stock = market.stocks.get_mut(&StockId(0)).unwrap();
+            stock.recent_market_minute_prices =
+                vec![Money::from_cents(1000), Money::from_cents(last)];
+            stock.best_bid = Some(Money::from_cents(last - 1));
+            stock.best_ask = Some(Money::from_cents(last + 1));
+            stock.relative_volume = 2.0;
+            let expected: Vec<_> = strategy
+                .decide(&market, &build_self_view(&account), &mut rng, &config)
+                .into_iter()
+                .map(|intent| intent_to_pending(intent, &market).unwrap())
+                .collect();
+            assert_eq!(expected[0].side, side, "{style:?} 最新价 {last}");
+            let stored = StoredStrategy::production(strategy);
+            let mut profile = NpcProfile {
+                strategy: RuntimeDriver::individual_strategy_data(&stored).unwrap(),
+                seed: 42,
+                next_due: 0,
+                attention_base: 0.30,
+                retail_style: None,
+            };
+            let (ops, cancels) = decide_account(&mut profile, 0, 1, 0, &market, &account, &config);
+            assert_eq!(cancels, 0);
+            assert_eq!(ops, expected, "{style:?} 最新价 {last}");
+        }
+    }
+}
