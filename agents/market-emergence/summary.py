@@ -30,9 +30,11 @@ def summarize(rows):
 def read_batch(folder):
     rows = {}
     mode = (folder / "complete").read_text().strip()
-    if mode not in ("small", "web", "fine", "second", "form"):
+    if mode not in ("small", "web", "fine", "second", "form", "multi"):
         raise ValueError(f"{folder} 实验规模无效 {mode}")
     seeds = (42, 7, 13, 19, 73, 101) if mode == "small" else (42, 7, 13)
+    if mode == "multi":
+        seeds = (42,)
     for seed in seeds:
         path = folder / f"{seed}.csv"
         if seed == 42 and path.read_bytes() != (folder / "42-repeat.csv").read_bytes():

@@ -132,17 +132,32 @@ fn from_form() -> SessionSetup {
     resolve_new_game_setup(setup(true, 60), &defaults).expect("Web 表单默认值必须可解析")
 }
 
+fn minute_form() -> SessionSetup {
+    use engine::setup_schema::{
+        default_setup_values, new_game_setup_schema, resolve_new_game_setup, SetupFieldValue,
+    };
+    let mut defaults = default_setup_values(&new_game_setup_schema());
+    defaults.insert(
+        "tick_granularity".to_owned(),
+        SetupFieldValue::String("1m".to_owned()),
+    );
+    resolve_new_game_setup(setup(true, 60), &defaults).expect("Web 表单分钟档应通过校验")
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seed = std::env::args().nth(1).ok_or("缺少 seed")?.parse::<u64>()?;
     let mode = std::env::args().nth(2).ok_or("缺少规模")?;
     let (web, ticks, days) = match mode.as_str() {
         "small" => (false, 1, 3),
+        "multi" => (true, 1, 3),
         "web" => (true, 1, 1),
         "fine" => (true, 6, 1),
         "second" | "form" => (true, 60, 1),
         _ => return Err("运行规模无效".into()),
     };
-    let setup = if mode == "form" {
+    let setup = if mode == "multi" {
+        minute_form()
+    } else if mode == "form" {
         from_form()
     } else {
         setup(web, ticks)
@@ -245,4 +260,22 @@ fn schema_default_matches_web_form() {
     assert!(setup.config.intraday_u_curve_enabled);
     assert!(!setup.config.price_cage_enabled);
     assert!(setup.etf_market.is_none() && setup.company_system.is_none());
+}
+
+#[test]
+fn three_day_form_only_changes_tick_granularity() {
+    let minute = minute_form();
+    let mut normalized = from_form();
+    assert_eq!(
+        (
+            minute.ticks_per_day,
+            minute.auction_ticks,
+            minute.closing_auction_ticks
+        ),
+        (255, 15, 3)
+    );
+    normalized.ticks_per_day = 255;
+    normalized.auction_ticks = 15;
+    normalized.closing_auction_ticks = 3;
+    assert_eq!(format!("{normalized:?}"), format!("{minute:?}"));
 }

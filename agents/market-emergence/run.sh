@@ -4,15 +4,16 @@ set -euo pipefail
 : "${CARGO_TARGET_DIR:?请为该版本指定独立的 CARGO_TARGET_DIR}"
 src="$(cd "$(dirname "$0")" && pwd)"
 out="${1:?缺少本批输出目录}"
-mode="${2:?需要 small、web、fine、second 或 form}"
+mode="${2:?需要 small、web、fine、second、form 或 multi}"
 case "$mode" in
     small) seeds='42 7 13 19 73 101'; lines=16 ;;
+    multi) seeds='42'; lines=16 ;;
     web|fine|second|form) seeds='42 7 13'; lines=6 ;;
     *) echo '未知实验规模' >&2; exit 2 ;;
 esac
 mkdir "$out"
 echo "编译并发 16，模拟并发至多 7，规模 $mode，seed $seeds，另重复 seed 42 核对稳定性" >&2
-if [[ "$mode" == second || "$mode" == form ]]; then
+if [[ "$mode" == second || "$mode" == form || "$mode" == multi ]]; then
     timeout -k 2 295 cargo build --profile smoke --locked -j16 -p engine
     dep="$CARGO_TARGET_DIR/smoke"
 else
