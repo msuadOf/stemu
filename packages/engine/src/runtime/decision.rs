@@ -7,10 +7,9 @@
 //! - 观察基：tick 开始的行情快照（协调者广播 `Arc<TickSnapshot>` 附带全股
 //!   上一收束点公共态；组端只读）。
 //! - RNG：`SplitMix64(seed ^ tick ^ local)`，同种子同输出（铁律三）。
-//! - 到期调度：attention 简化为每 NPC `next_due` 单变量，due 即决策，
-//!   决策后按间隔上限重排（对齐 spine attention 的"概率驱动观察"，公式简化
-//!   登记：信号加权观察概率随批 5 附属状态下沉接入）。
 //! - 可用现金和可卖量扣除在途委托，持仓与成本仍计入挂卖未成交的股票。
+//! - 到期调度：候选到期后，按市场、持仓与关注列表的异动决定是否观察。
+//!   观察和等待时间分别抽样，拒绝本次观察也会重排下一次候选。
 //! - `Intent::Cancel` 依赖 OrderRef 账户侧跟踪（FillFact/回执驱动），批 6 计划
 //!   续行接线前以显式计数登记，不静默丢弃。
 
@@ -78,11 +77,7 @@ pub struct PendingOp {
 /// with_signal` 同式——共享流续传（profile.seed=注意力 rng_state 同源）+
 /// observe 门 + wait 采样；返回 (observe 判定, 排期前值)。每 due 恰一次。
 pub fn evaluate_attention(profile: &mut NpcProfile, signal: f64, tick: u64) -> (bool, u64) {
-    // P1-B（性能修复）：signal 由调用方**每轮共享传入**——公共视图对全组
-    // NPC 相同（同 snapshot 的纯函数），此前每 due NPC 重建全市场视图
-    // 只为算一个公共 signal（构造次数 ≈3.4× 放大，见
-    // .tmp/perf-p0-diff-profile.md）。signal 构建不消费 RNG——共享后
-    // RNG 流与门判定逐位不变。
+    // 公共行情按轮共享，持仓和关注列表只影响本人的接受概率，不额外消费随机数。
     let kind = profile.strategy.kind;
     let base = profile.attention_base;
     let mut rng = crate::session::SplitMix64::new(profile.seed);

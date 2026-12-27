@@ -26,30 +26,97 @@ pub struct NpcAttentionState {
     pub rng_state: u64,
 }
 
+fn stock_attention_signal(stock: &StockView) -> f64 {
+    let price_move = stock
+        .recent_prices
+        .first()
+        .filter(|price| price.cents() > 0)
+        .map_or(0.0, |first| {
+            ((stock.last_price.cents() - first.cents()).unsigned_abs() as f64
+                / first.cents() as f64
+                / 0.02)
+                .min(3.0)
+        });
+    let volume = if stock.relative_volume.is_finite() {
+        (stock.relative_volume - 1.0).clamp(0.0, 3.0)
+    } else {
+        0.0
+    };
+    let imbalance = if stock.order_book_imbalance.is_finite() {
+        stock.order_book_imbalance.abs().min(1.0)
+    } else {
+        0.0
+    };
+    price_move.max(volume).max(imbalance)
+}
+
+/// 一轮只计算一次公开异动。持仓按市值加权，自选与全市场分别等权。
+/// 三种信息来源的相对权重为 2、1、1（游戏假设），只纳入本人已有的渠道。
+pub(crate) struct AttentionSignals {
+    stocks: BTreeMap<StockId, (i64, f64)>,
+    public: f64,
+    uniform: bool,
+}
+
+impl AttentionSignals {
+    pub(crate) fn new(market: &MarketView) -> Self {
+        let mut public = 0.0;
+        let mut uniform = true;
+        let mut stocks = BTreeMap::new();
+        for (code, stock) in &market.stocks {
+            let signal = stock_attention_signal(stock);
+            uniform &= stocks.is_empty() || signal == public;
+            stocks.insert(*code, (stock.last_price.cents(), signal));
+            public += (signal - public) / stocks.len() as f64;
+        }
+        Self { stocks, public, uniform }
+    }
+
+    pub(crate) fn personal(
+        &self,
+        positions: impl Iterator<Item = (StockId, u64)>,
+        watchlist: Option<&PersonalWatchlist>,
+    ) -> f64 {
+        if self.uniform {
+            return self.public;
+        }
+        let mut weighted = self.public;
+        let mut weight = 1.0;
+        let mut capital = 0.0;
+        let mut pressure = 0.0;
+        for (code, qty) in positions.filter(|(_, qty)| *qty > 0) {
+            let (price, signal) = self.stocks[&code];
+            let value = price as f64 * qty as f64;
+            capital += value;
+            pressure += value * signal;
+        }
+        if capital > 0.0 {
+            weighted += 2.0 * pressure / capital;
+            weight += 2.0;
+        }
+        if let Some(list) = watchlist.filter(|list| list.stock_count() > 0) {
+            weighted += list.stocks.keys().map(|code| self.stocks[code].1).sum::<f64>()
+                / list.stock_count() as f64;
+            weight += 1.0;
+        }
+        (weighted / weight).clamp(0.0, 3.0)
+    }
+
+    pub(super) fn for_account(
+        &self,
+        account: &crate::account::Account,
+        watchlist: Option<&PersonalWatchlist>,
+    ) -> f64 {
+        self.personal(
+            account.positions().iter().map(|(code, position)| (*code, position.qty())),
+            watchlist,
+        )
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn market_attention_signal(market: &MarketView) -> f64 {
-    market.stocks.values().fold(0.0, |strongest, stock| {
-        let price_move = stock
-            .recent_prices
-            .first()
-            .filter(|price| price.cents() > 0)
-            .map_or(0.0, |first| {
-                ((stock.last_price.cents() - first.cents()).unsigned_abs() as f64
-                    / first.cents() as f64
-                    / 0.02)
-                    .min(3.0)
-            });
-        let volume = if stock.relative_volume.is_finite() {
-            (stock.relative_volume - 1.0).clamp(0.0, 3.0)
-        } else {
-            0.0
-        };
-        let imbalance = if stock.order_book_imbalance.is_finite() {
-            stock.order_book_imbalance.abs().min(1.0)
-        } else {
-            0.0
-        };
-        strongest.max(price_move.max(volume).max(imbalance))
-    })
+    AttentionSignals::new(market).public
 }
 
 fn effective_observation_probability(kind: AccountKind, base_probability: f64, signal: f64) -> f64 {
@@ -637,6 +704,39 @@ mod attention_tests {
             ),
             0.10 * (1.0 + 0.75)
         );
+    }
+
+    #[test]
+    fn isolated_move_still_reaches_the_public_without_waking_everyone_at_peak_strength() {
+        let mut market = attention_view(1000, 1000, 1.0, 0.0);
+        let active = attention_view(1000, 1000, 3.0, 0.0);
+        market.stocks.insert(StockId(1), active.stocks[&StockId(0)].clone());
+        assert_eq!(market_attention_signal(&market), 1.0);
+    }
+
+    #[test]
+    fn personal_attention_distinguishes_market_value_and_watched_stock() {
+        let mut market = attention_view(1000, 1000, 1.0, 0.0);
+        let active = attention_view(2000, 2000, 3.0, 0.0);
+        market.stocks.insert(StockId(1), active.stocks[&StockId(0)].clone());
+        let signals = AttentionSignals::new(&market);
+        let mut watched = PersonalWatchlist::new();
+        watched.record_attention(&StockId(1), 0, 0).unwrap();
+        let public = signals.personal(std::iter::empty(), None);
+        let interested = signals.personal(std::iter::empty(), Some(&watched));
+        let invested = signals.personal([(StockId(1), 100)].into_iter(), None);
+        assert!(public < interested && interested < invested);
+        assert_eq!(signals.personal([(StockId(1), 0)].into_iter(), None), public);
+        assert_eq!(
+            signals.personal([(StockId(0), 200), (StockId(1), 100)].into_iter(), None),
+            public,
+        );
+        assert!(signals.personal([(StockId(0), 100), (StockId(1), 100)].into_iter(), None) > public);
+        let mut same = attention_view(1000, 1000, 3.0, 0.0);
+        same.stocks.insert(StockId(1), active.stocks[&StockId(0)].clone());
+        let all = AttentionSignals::new(&same);
+        assert_eq!(all.personal(std::iter::empty(), None), 2.0);
+        assert_eq!(all.personal([(StockId(0), 100)].into_iter(), Some(&watched)), 2.0);
     }
 
     #[test]

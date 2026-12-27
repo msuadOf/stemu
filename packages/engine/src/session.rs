@@ -305,9 +305,11 @@ pub(crate) use decision_chain::{ratio_to_bp, PlanLifecycleReview, PlanReviewHost
 // D5 #2：组线程 attention evaluate 共用面（signal 概率+observe 门+wait
 /// 采样——旧管线 evaluate_candidate_with_signal 同式，字段不得分叉）。
 pub(crate) use attention::{
-    attention_candidate_is_observation, market_attention_signal, maximum_observation_probability,
-    sample_attention_wait,
+    attention_candidate_is_observation, maximum_observation_probability, sample_attention_wait,
+    AttentionSignals,
 };
+#[cfg(test)]
+pub(crate) use attention::market_attention_signal;
 pub use disclosures::{
     disclosure_phase_observer, DayEndDisclosureCtx, DayEndDisclosures, DisclosureDispatch,
     DisclosureError,
