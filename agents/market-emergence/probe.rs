@@ -144,11 +144,30 @@ fn minute_form() -> SessionSetup {
     resolve_new_game_setup(setup(true, 60), &defaults).expect("Web 表单分钟档应通过校验")
 }
 
+/// ADR-0042 中 Event::Trade 的 maker 固定是卖腿，不代表该委托被动成交。
+fn record(stats: &mut Stats, price: i64, qty: u64, seller: engine::AccountKind) {
+    if stats.sealed {
+        let i = match seller {
+            engine::AccountKind::Retail => 0,
+            engine::AccountKind::Inst => 1,
+            engine::AccountKind::Hot => 2,
+            other => panic!("无玩家、无专户实验出现意外卖方 {other:?}"),
+        };
+        if price == stats.upper {
+            stats.upper_sellers[i] += qty;
+        } else {
+            stats.break_sellers[i] += qty;
+        }
+    }
+    stats.trade(price, qty);
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seed = std::env::args().nth(1).ok_or("缺少 seed")?.parse::<u64>()?;
     let mode = std::env::args().nth(2).ok_or("缺少规模")?;
     let (web, ticks, days) = match mode.as_str() {
         "small" => (false, 1, 3),
+        "horizon" => (false, 1, 25),
         "multi" => (true, 1, 3),
         "web" => (true, 1, 1),
         "fine" => (true, 6, 1),
@@ -163,7 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         setup(web, ticks)
     };
     let mut session = GameSession::new(setup.clone(), seed)?;
-    println!("seed,date,code,float,prev,upper,lower,high,low,close,qty,upper_qty,lower_qty,sealed_ticks,lower_sealed,reopened,after_low");
+    println!("seed,date,code,float,prev,upper,lower,high,low,close,qty,upper_qty,lower_qty,sealed_ticks,lower_sealed,reopened,after_low,post_seal_upper_qty,post_break_high,upper_retail,upper_inst,upper_hot,below_retail,below_inst,below_hot");
     for _ in 0..days {
         while session.day()
             == session
@@ -186,14 +205,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let phase = session.phase();
             for e in session.step()? {
                 if let Event::Trade {
-                    code, price, qty, ..
+                    code,
+                    price,
+                    qty,
+                    maker,
+                    ..
                 } = e
                 {
-                    stocks
-                        .get_mut(&code)
-                        .ok_or("成交证券不在样本")?
-                        .2
-                        .trade(price.cents(), qty);
+                    let stats = &mut stocks.get_mut(&code).ok_or("成交证券不在样本")?.2;
+                    record(
+                        stats,
+                        price.cents(),
+                        qty,
+                        session.account(maker).ok_or("卖方账户不存在")?.kind(),
+                    );
                 }
             }
             if phase == TradingPhase::Continuous {
@@ -214,8 +239,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "{seed} {date} {} 成交量与日 K 不符",
                 spec.code.0
             );
+            let [ur, ui, uh] = s.upper_sellers;
+            let [br, bi, bh] = s.break_sellers;
+            assert_eq!(ur + ui + uh, s.post_seal_upper_qty);
             println!(
-                "{seed},{date},{},{},{prev},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{seed},{date},{},{},{prev},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{ur},{ui},{uh},{br},{bi},{bh}",
                 spec.code.0,
                 spec.float_shares,
                 s.upper,
@@ -229,7 +257,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 s.sealed_ticks,
                 u8::from(s.lower_sealed),
                 u8::from(s.reopened),
-                s.after_low.map_or_else(String::new, |p| p.to_string())
+                s.after_low.map_or_else(String::new, |p| p.to_string()),
+                s.post_seal_upper_qty,
+                s.post_break_high.map_or_else(String::new, |p| p.to_string())
             );
         }
         session.end_civil_day()?;
@@ -278,4 +308,16 @@ fn three_day_form_only_changes_tick_granularity() {
     normalized.auction_ticks = 15;
     normalized.closing_auction_ticks = 3;
     assert_eq!(format!("{normalized:?}"), format!("{minute:?}"));
+}
+
+#[test]
+fn classify_sellers_only_after_first_observed_seal() {
+    let mut stats = Stats::new(1100, 900);
+    record(&mut stats, 1100, 200, engine::AccountKind::Inst);
+    stats.quote(Some(1100), None);
+    record(&mut stats, 1100, 100, engine::AccountKind::Retail);
+    record(&mut stats, 1099, 300, engine::AccountKind::Hot);
+    record(&mut stats, 1100, 400, engine::AccountKind::Inst);
+    assert_eq!(stats.upper_sellers, [100, 400, 0]);
+    assert_eq!(stats.break_sellers, [0, 0, 300]);
 }

@@ -52,6 +52,10 @@ pub struct Stats {
     pub reopened: bool,
     pub after_low: Option<i64>,
     pub sealed_ticks: u64,
+    pub post_seal_upper_qty: u64,
+    pub upper_sellers: [u64; 3],
+    pub break_sellers: [u64; 3],
+    pub post_break_high: Option<i64>,
 }
 
 impl Stats {
@@ -68,6 +72,9 @@ impl Stats {
         self.volume += qty;
         if price == self.upper {
             self.upper_qty += qty;
+            if self.sealed {
+                self.post_seal_upper_qty += qty;
+            }
         }
         if price == self.lower {
             self.lower_qty += qty;
@@ -75,6 +82,9 @@ impl Stats {
         if self.sealed && price < self.upper {
             self.reopened = true;
             self.after_low = Some(self.after_low.map_or(price, |low| low.min(price)));
+        }
+        if self.after_low.is_some() {
+            self.post_break_high = Some(self.post_break_high.map_or(price, |high| high.max(price)));
         }
     }
 
@@ -85,4 +95,19 @@ impl Stats {
         self.sealed_ticks += u64::from(upper_queue);
         self.lower_sealed |= ask == Some(self.lower) && bid.is_none();
     }
+}
+
+#[test]
+fn first_seal_excludes_prior_volume_and_tracks_later_range() {
+    let mut s = Stats::new(1100, 900);
+    s.trade(1100, 100);
+    s.quote(Some(1100), None);
+    s.trade(1100, 200);
+    s.quote(None, None);
+    s.trade(1050, 300);
+    s.trade(1030, 100);
+    s.trade(1100, 400);
+    assert_eq!(s.post_seal_upper_qty, 600);
+    assert_eq!(s.post_break_high, Some(1100));
+    assert_eq!(s.after_low, Some(1030));
 }
