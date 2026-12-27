@@ -27,6 +27,28 @@ def summarize(rows):
     ]
 
 
+def seal_profile(rows):
+    ranges = []
+    totals = [0] * 4
+    for r in rows:
+        sellers = [r[f"{level}_{kind}"] for level in ("upper", "below")
+                   for kind in ("retail", "inst", "hot")]
+        upper, below = sum(sellers[:3]), sum(sellers[3:])
+        low, high = r["after_low"], r["post_break_high"]
+        if (min(sellers) < 0 or upper != r["post_seal_upper_qty"]
+                or upper > r["upper_qty"] or below > r["qty"] - r["upper_qty"]
+                or ((upper or below or r["reopened"]) and not r["sealed_ticks"])
+                or (low is None) != (high is None) or (low is None) != (below == 0)):
+            raise ValueError("封涨后的成交分量或盘口状态不一致")
+        if low is not None:
+            if not (r["reopened"] and r["low"] <= low <= high <= r["high"] and low < r["upper"]):
+                raise ValueError("首次低价成交后的区间不合法")
+            ranges.append((high - low) * 100 / r["prev"])
+        for i, qty in enumerate([upper, sellers[1], below, sellers[4]]):
+            totals[i] += qty
+    return [mean(ranges) if ranges else None, *totals]
+
+
 def after_warmup(rows):
     dates = sorted({key[2] for key in rows})
     codes = ("600101", "002156", "300260", "600610", "000812")
@@ -62,6 +84,7 @@ def read_batch(folder):
                 rows[key] = {k: None if k in ("after_low", "post_break_high") and v == "" else int(v)
                              for k, v in row.items()}
     if mode == "horizon":
+        seal_profile(rows.values())
         return after_warmup(rows)
     if len(rows) != (90 if mode == "small" else 15):
         raise ValueError(f"{folder} 样本数异常 {len(rows)}")
@@ -72,11 +95,14 @@ if __name__ == "__main__":
     if not sys.argv[1:]:
         raise SystemExit("请提供至少一个批次目录")
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow("批次,股票日,平均收益%,平均振幅%,平均换手%,触涨,触跌,收涨停,收跌停,封涨,封跌,封涨拍数,涨停成交股,跌停成交股,开板,开板后有低价成交,平均回撤%".split(","))
+    horizon = (Path(sys.argv[1]) / "complete").read_text().strip() == "horizon"
+    extra = ["低价成交后振幅%", "首封后涨停价股", "其中机构卖出股", "首封后低价股", "其中机构低价卖出股"] if horizon else []
+    writer.writerow("批次,股票日,平均收益%,平均振幅%,平均换手%,触涨,触跌,收涨停,收跌停,封涨,封跌,封涨拍数,涨停成交股,跌停成交股,开板,开板后有低价成交,平均回撤%".split(",") + extra)
     keys = None
     for folder in map(Path, sys.argv[1:]):
         batch = read_batch(folder)
         if keys is not None and batch.keys() != keys:
             raise ValueError(f"{folder} 样本未配对")
         keys = batch.keys()
-        writer.writerow([folder.name, *summarize(batch.values())])
+        writer.writerow([folder.name, *summarize(batch.values()),
+                         *(seal_profile(batch.values()) if horizon else [])])

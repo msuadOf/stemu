@@ -26,3 +26,15 @@ class SummaryTests(unittest.TestCase):
         del rows[("horizon",7,"2030-01-06","000812")]
         with self.assertRaises(ValueError):
             after_warmup(rows)
+
+    def test_after_break_metrics(self):
+        from summary import seal_profile
+        r = dict(prev=100, upper=110, lower=90, high=110, low=100, close=110, qty=1000,
+                 upper_qty=800, sealed_ticks=12, reopened=1, after_low=100, post_break_high=108,
+                 post_seal_upper_qty=500, upper_retail=100, upper_inst=400, upper_hot=0,
+                 below_retail=200, below_inst=0, below_hot=0)
+        self.assertEqual(seal_profile([r]), [8, 500, 400, 200, 0])
+        for bad in [dict(upper_hot=1), dict(below_retail=300), dict(after_low=None),
+                    dict(post_break_high=99), dict(sealed_ticks=0), dict(reopened=0)]:
+            with self.assertRaises(ValueError):
+                seal_profile([{**r, **bad}])
