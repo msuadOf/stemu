@@ -167,6 +167,8 @@ pub(super) fn capture_decision_snapshot_on(
                 let attention_signal = signals.for_account(
                     entry,
                     participants.get(&account).map(|person| person.watchlist()),
+                    attention.base_probability,
+                    view.setup.ticks_per_day,
                 );
                 let observes =
                     attention.evaluate_candidate_with_signal(kind, attention_signal, tick);

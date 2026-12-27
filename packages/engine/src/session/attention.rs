@@ -1,5 +1,5 @@
 //! 管理 NPC 个体注意力与观察节奏。
-//! 抽样函数、到期弹出与实时候选评估保持原行为；注意力 RNG 流与存档格式不变。
+//! 候选接受概率由市场、个人观察节奏与最近关注共同决定，保持候选抽样与存档格式。
 //! 公共信号形成发现权重，个人状态决定是否观察；发现机会不等于自动获知。
 
 use super::*;
@@ -73,6 +73,8 @@ pub(crate) struct AttentionSignals {
     public: f64,
     uniform: bool,
     rhythm: Option<f64>,
+    market_minute: u64,
+    continuous: bool,
 }
 
 impl AttentionSignals {
@@ -86,7 +88,14 @@ impl AttentionSignals {
             stocks.insert(*code, (stock.last_price.cents(), signal));
             public += (signal - public) / stocks.len() as f64;
         }
-        Self { stocks, public, uniform, rhythm: None }
+        Self {
+            stocks,
+            public,
+            uniform,
+            rhythm: None,
+            market_minute: market.market_minute,
+            continuous: false,
+        }
     }
 
     pub(crate) fn with_rhythm(
@@ -95,7 +104,8 @@ impl AttentionSignals {
         phase: crate::TradingPhase,
         second_of_day: u32,
     ) -> Self {
-        self.rhythm = (enabled && phase == crate::TradingPhase::Continuous)
+        self.continuous = phase == crate::TradingPhase::Continuous;
+        self.rhythm = (enabled && self.continuous)
             .then(|| intraday_u_curve_multiplier(second_of_day));
         self
     }
@@ -134,6 +144,40 @@ impl AttentionSignals {
         self.adjusted((weighted / weight).clamp(0.0, 3.0))
     }
 
+    /// 连续竞价中，不盯盘时对异动反应较慢，刚查看过行情时会短暂地继续留意。
+    /// 调整的是下一次实际观察的等待分布，不提前到期，不增加独立 RNG 抽样。
+    pub(crate) fn reaction(
+        &self,
+        signal: f64,
+        watchlist: Option<&PersonalWatchlist>,
+        base_probability: f64,
+        ticks_per_day: u64,
+    ) -> f64 {
+        if !self.continuous || base_probability == 1.0 {
+            return signal;
+        }
+        // 按个人基础节奏，四分之一个交易日至少观察一次的概率。
+        // 与工厂的逐 tick 换算互逆，避免同一个人因秒档与分钟档切换而改变性格。
+        let readiness = -((-base_probability).ln_1p() * (ticks_per_day as f64 / 4.0)).exp_m1();
+        let idle = signal * (0.5 + 0.5 * readiness);
+        let Some(list) = watchlist.filter(|list| !list.stocks.is_empty()) else {
+            return idle;
+        };
+        // 上日收盘与今日开盘共用分钟边界，无法确认是本日观察时，不延续隔夜注意力。
+        let minute = self.market_minute;
+        let day_start = minute - minute % u64::from(crate::GAME_INTRADAY_MINUTES_PER_DAY);
+        if list.latest_attention_minute <= day_start {
+            return idle;
+        }
+        let elapsed = minute
+            .checked_sub(list.latest_attention_minute)
+            .expect("个人关注时间不能晚于当前市场分钟");
+        // 2 至 10 个交易分钟的短时关注为游戏假设，按真实观察刷新，随时间线性减弱。
+        let focus = (1.0 - elapsed as f64 / (2.0 + 8.0 * readiness)).max(0.0);
+        let attentive = signal + 0.5 * (1.0 - signal).max(0.0);
+        idle + (attentive - idle) * focus
+    }
+
     pub(super) fn for_session(
         market: &MarketView,
         view: &super::pipeline::npc_split::SessionReadView<'_>,
@@ -149,11 +193,14 @@ impl AttentionSignals {
         &self,
         account: &crate::account::Account,
         watchlist: Option<&PersonalWatchlist>,
+        base_probability: f64,
+        ticks_per_day: u64,
     ) -> f64 {
-        self.personal(
+        let signal = self.personal(
             account.positions().iter().map(|(code, position)| (*code, position.qty())),
             watchlist,
-        )
+        );
+        self.reaction(signal, watchlist, base_probability, ticks_per_day)
     }
 }
 
@@ -796,6 +843,74 @@ mod attention_tests {
         assert_eq!(signal(6, true, 0.5), 0.5);
         assert_eq!(signal(0, true, 0.5), 0.725);
         assert_eq!(signal(0, true, 1.0), 1.0);
+    }
+
+    fn reaction_at(
+        minute: u64,
+        last: Option<u64>,
+        observations: f64,
+        ticks_per_day: u64,
+        signal: f64,
+    ) -> f64 {
+        let mut market = attention_view(1000, 1000, 1.0, 0.0);
+        market.market_minute = minute;
+        let mut list = PersonalWatchlist::new();
+        if let Some(last) = last {
+            list.record_attention(&StockId(0), last, minute).unwrap();
+        }
+        let base = -(-observations / ticks_per_day as f64).exp_m1();
+        AttentionSignals::new(&market)
+            .with_rhythm(false, TradingPhase::Continuous, 36_000)
+            .reaction(signal, Some(&list), base, ticks_per_day)
+    }
+
+    #[test]
+    fn reaction_time_distinguishes_frequency_without_extra_rng_or_tick_bias() {
+        let slow = reaction_at(30, None, 0.2, 255, 1.0);
+        let fast = reaction_at(30, None, 20.0, 255, 1.0);
+        assert!(0.0 < slow && slow < fast && fast <= 1.0);
+        for last in [None, Some(28)] {
+            let minute = reaction_at(30, last, 4.0, 255, 1.0);
+            let second = reaction_at(30, last, 4.0, 15_300, 1.0);
+            assert!((minute - second).abs() < 1e-12);
+        }
+        let mut quiet = SplitMix64::new(8);
+        let mut watching = quiet.clone();
+        let mut faster = false;
+        for _ in 0..64 {
+            let a = attention_candidate_is_observation(AccountKind::Retail, 0.01, slow, &mut quiet);
+            let b = attention_candidate_is_observation(AccountKind::Retail, 0.01, fast, &mut watching);
+            assert!(!a || b);
+            faster |= b && !a;
+            assert_eq!(quiet.state, watching.state);
+        }
+        assert!(faster);
+    }
+
+    #[test]
+    fn reaction_focus_decays_from_a_real_observation_and_stops_at_day_boundary() {
+        let focused = |minute| reaction_at(minute, Some(30), 4.0, 255, 0.0);
+        assert!(focused(30) > focused(31) && focused(31) > focused(32));
+        assert_eq!(focused(45), 0.0);
+        assert_eq!(reaction_at(30, None, 4.0, 255, 0.0), 0.0);
+        assert_eq!(reaction_at(241, Some(239), 4.0, 255, 0.0), 0.0);
+        assert_eq!(reaction_at(241, Some(240), 4.0, 255, 0.0), 0.0);
+        assert!((0.0..=3.0).contains(&reaction_at(31, Some(30), 0.1, 255, 3.0)));
+    }
+
+    #[test]
+    fn reaction_keeps_auction_and_forced_attention_independent_of_focus() {
+        let mut market = attention_view(1000, 1000, 1.0, 0.0);
+        market.market_minute = 5;
+        let mut watched = PersonalWatchlist::new();
+        watched.record_attention(&StockId(0), 4, 5).unwrap();
+        for phase in [TradingPhase::CallAuction, TradingPhase::ClosingAuction] {
+            let signals = AttentionSignals::new(&market).with_rhythm(true, phase, 34_200);
+            assert_eq!(signals.reaction(0.2, Some(&watched), 0.1, 255), 0.2);
+        }
+        let signals = AttentionSignals::new(&market)
+            .with_rhythm(false, TradingPhase::Continuous, 36_000);
+        assert_eq!(signals.reaction(0.2, Some(&watched), 1.0, 255), 0.2);
     }
 
     #[test]

@@ -1924,6 +1924,47 @@ fn decode_rejects_strategy_integers_outside_javascript_safe_range() {
 }
 
 #[test]
+fn restore_rejects_future_watchlist_clock_even_after_pruning() {
+    let session = session_with_runtime_state();
+    let now = session.current_market_minute();
+    let mut save = session.save().unwrap();
+    let owner = *save.watchlists.keys().next().expect("应有 NPC 关注表");
+    let list = save.watchlists.get_mut(&owner).unwrap();
+    list.record_attention(&StockId(0), now, now).unwrap();
+    GameSession::restore(&save).expect("当前时刻允许关注");
+    save.watchlists.get_mut(&owner).unwrap().latest_attention_minute = now + 1;
+    let bytes = serde_json::to_vec(&save).unwrap();
+    let mut decoded = decode_save_slot(&bytes, &SaveDecodeLimits::default())
+        .expect("条目没有超过关注列表时钟，能通过结构解码");
+    for clear in [false, true] {
+        if clear {
+            decoded.watchlists.get_mut(&owner).unwrap().stocks.clear();
+        }
+        assert!(matches!(
+            restore_error(&decoded),
+            SessionError::InvalidSave(fault)
+                if fault.code == 2186 && fault.context == vec![owner.0, now + 1, now]
+        ));
+    }
+}
+
+#[test]
+fn restore_rejects_watchlist_entry_after_clock_in_memory() {
+    let session = session_with_runtime_state();
+    let now = session.current_market_minute();
+    let mut save = session.save().unwrap();
+    let owner = *save.watchlists.keys().next().expect("应有 NPC 关注表");
+    let list = save.watchlists.get_mut(&owner).unwrap();
+    list.record_attention(&StockId(0), now + 1, now + 1).unwrap();
+    list.latest_attention_minute = now;
+    assert!(matches!(
+        restore_error(&save),
+        SessionError::InvalidSave(fault)
+            if fault.code == 2187 && fault.context == vec![owner.0, 0, now + 1, now]
+    ));
+}
+
+#[test]
 fn restore_rejects_strategy_attention_probability_drift() {
     let session = session_with_runtime_state();
     let mut encoded =
