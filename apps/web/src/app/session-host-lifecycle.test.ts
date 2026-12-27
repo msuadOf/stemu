@@ -881,3 +881,103 @@ test("取消旧启动后迟到的初始化进度不覆盖当前提示", { timeou
   assert.equal(f.calls.includes("旧进度"), false);
   gate.resolve(f.host); await starting; await stopping;
 });
+
+test("全量初始化在休市日后逐个盘前核验，恢复偏好、交付新基线并暂停", { timeout: 10000 }, async () => {
+  const f = fixture({ preSimulationDays: 2, isDocumentHidden: () => false });
+  const days = [0, 1, 2];
+  let day = 0;
+  let send!: Parameters<typeof f.host.start>[0];
+  Object.assign(f.host, {
+    beginInitialization: async () => { f.calls.push("begin"); },
+    commitInitialization: async () => { f.calls.push("commit"); },
+    waitCheckpointIdle: async () => { f.calls.push("fence"); },
+    setSpeed: async (n: number) => { f.calls.push("speed:" + n); },
+    setPausePreferences: async (p: { pause_before_open: boolean }) => { f.calls.push("before:" + p.pause_before_open); },
+    start: async (update: typeof send) => { send = update; day = days.shift()!; f.calls.push("start:" + day); },
+    day: () => day,
+    civilDate: async () => "2030-01-04",
+    readSpeedMetrics: async () => ({ running: false }),
+    refreshBaseline: async () => { send({ type: "baseline", snapshot: { day } } as HostUpdate); },
+  });
+  await f.runtime.start();
+  const order = ["begin", "speed:Infinity", "before:true", "start:0", "start:1", "start:2", "speed:1", "before:false", "fence", "commit", "running:false", "ready"];
+  const indices = order.map(name => callIndex(f.calls, name));
+  assert.deepEqual(indices, [...indices].sort((a, b) => a - b));
+  assert.ok(f.calls.includes("update"));
+  assert.ok(f.calls.some(call => call.includes("2030-01-04")));
+});
+
+test("预模拟快槽失败必须终止启动，不能提交半局或报告就绪", { timeout: 10000 }, async () => {
+  const f = fixture({ preSimulationDays: 1, isDocumentHidden: () => false });
+  let send!: Parameters<typeof f.host.start>[0];
+  Object.assign(f.host, {
+    beginInitialization: async () => { f.calls.push("begin"); },
+    commitInitialization: async () => { f.calls.push("commit"); },
+    start: async (update: typeof send) => { send = update; },
+    refreshBaseline: async () => { send({ type: "baseline", snapshot: { day: 1 } } as HostUpdate); },
+    waitCheckpointIdle: async () => { throw new Error("预模拟归档失败"); },
+    readSpeedMetrics: async () => ({ running: false }),
+    day: () => 1,
+    civilDate: async () => "2030-01-03",
+  });
+  await f.runtime.start();
+  assert.ok(f.calls.some(call => call.includes("预模拟归档失败")), f.calls.join(","));
+  assert.ok(f.calls.includes("dispose"));
+  assert.ok(!f.calls.includes("ready") && !f.calls.includes("commit"));
+});
+
+test("取消正在推进的预模拟后，晚到的盘前回执不能发布基线或替换快速槽", { timeout: 10000 }, async () => {
+  const f = fixture({ preSimulationDays: 5, isDocumentHidden: () => false });
+  let enter!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { enter = resolve; });
+  const late = new Promise<void>(resolve => { release = resolve; });
+  Object.assign(f.host, {
+    beginInitialization: async () => { f.calls.push("begin"); },
+    commitInitialization: async () => { f.calls.push("commit"); },
+    waitCheckpointIdle: async () => { f.calls.push("fence"); },
+    readSpeedMetrics: async () => { enter(); await late; return { running: false }; },
+    refreshBaseline: async () => { f.calls.push("baseline"); },
+    civilDate: async () => "2030-01-03",
+  });
+  const starting = f.runtime.start();
+  await started;
+  await f.runtime.stopCurrentSession();
+  release();
+  await starting;
+  assert.ok(f.calls.includes("begin") && f.calls.includes("dispose"));
+  assert.deepEqual(f.calls.filter(name => ["commit", "fence", "ready", "baseline"].includes(name)), []);
+});
+
+test("继续本地存档不重复预模拟", { timeout: 10000 }, async () => {
+  const f = fixture({ preSimulationDays: 360, isDocumentHidden: () => false });
+  f.source.select(commandDayEndArchiveFixture());
+  Object.assign(f.host, {
+    beginInitialization: async () => { throw new Error("继续存档不可预模拟"); },
+  });
+  await f.runtime.start();
+  assert.ok(f.calls.includes("ready") && f.calls.includes("running:true"), f.calls.join(","));
+  await f.runtime.stopCurrentSession();
+});
+
+test("预模拟日终存档开始原子提交后关闭取消入口，提交完成才交付", { timeout: 10000 }, async () => {
+  const f = fixture({ preSimulationDays: 1, isDocumentHidden: () => false,
+    setInitializationCommitting: value => f.calls.push("locked:" + value) });
+  let send!: Parameters<typeof f.host.start>[0];
+  Object.assign(f.host, {
+    beginInitialization: async () => { f.calls.push("begin"); },
+    commitInitialization: async () => {
+      f.calls.push("commit");
+      await assert.rejects(f.runtime.stopCurrentSession(), /提交/);
+    },
+    start: async (update: typeof send) => { send = update; },
+    refreshBaseline: async () => { send({ type: "baseline", snapshot: { day: 1 } } as HostUpdate); },
+    waitCheckpointIdle: async () => { f.calls.push("fence"); },
+    readSpeedMetrics: async () => ({ running: false }),
+    day: () => 1,
+    civilDate: async () => "2030-01-03",
+  });
+  await f.runtime.start();
+  const sequence = ["fence", "locked:true", "commit", "locked:false", "ready"];
+  assert.deepEqual(f.calls.filter(call => sequence.includes(call)), sequence);
+  await f.runtime.stopCurrentSession();
+});

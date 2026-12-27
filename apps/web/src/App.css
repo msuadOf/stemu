@@ -1221,6 +1221,9 @@
 .startup-menu > section > form > fieldset label { display: inline-flex; align-items: center; gap: 6px; margin: 8px 18px 0 0; flex-wrap: wrap; }
 .startup-menu input[type="text"] { width: 100%; padding: 10px; margin-bottom: 14px; }
 .startup-menu .startup-slot { border-block: 1px solid var(--border); padding: 22px 0; display: grid; gap: 12px; }
+.startup-menu .startup-initialization label { display: inline-flex; align-items: center; gap: 6px; margin: 8px 18px 0 0; }
+.startup-menu .startup-initialization select { padding: 5px; color: var(--text); background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; }
+.startup-menu .startup-initialization p { font-size: 13px; margin: 8px 0 0; }
 .startup-menu .startup-new-game-settings { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface, var(--bg)); }
 .startup-menu .startup-new-game-settings .start-date-input { display: grid; gap: 6px; margin: 0; }
 .startup-menu .startup-new-game-settings .start-date-input input[type="date"] { justify-self: start; }

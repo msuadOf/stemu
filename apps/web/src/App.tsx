@@ -142,7 +142,7 @@ type AppShellProps = AppRootShellProps & { persistence: PersistencePorts; startu
 
 export { ReturnToStartupControl };
 
-function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, sessionSetup, setSessionSetup, returningToStartup, returningToStartupRef, startupReturnError, onSpawnFailure, onSelectHost, autoOrderMgrRef, hostRef, notice, setNotice, persistence, startup }: AppShellProps) {
+function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, dayEndPersistenceRef, sessionSetup, setSessionSetup, returningToStartup, returningToStartupRef, startupReturnError, onSpawnFailure, onSelectHost, autoOrderMgrRef, hostRef, notice, setNotice, persistence, startup }: AppShellProps) {
   const { loadFromFile, selectDayEndFileTarget } = persistence.saveFiles;
   const canControlMarket = startupTarget.kind !== "remote" || startupTarget.market?.context.can_control === true;
   const hasSnapshot = useSelector((s: RootState) => s.snapshot.snapshot !== null);
@@ -167,6 +167,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
     setStartupLog(log => [...log, { message, line }]);
   }, [startedAt]);
   const [ready, setReady] = useState(false);
+  const [initializationCommitting, setInitializationCommitting] = useState(false);
   useEffect(() => {
     if (ready) runtimeLog?.record(running ? "行情运行" : "行情暂停");
   }, [ready, running]);
@@ -612,7 +613,7 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
 
   useSessionHostLifecycle({ hostRef, initialSaveSourceRef, dayEndPersistenceRef, platform: startup, autoOrderMgrRef, sessionReplacementGateRef,
     saveSelectionGenerationRef, playerOrderRefreshGateRef, hostUpdateRef, fatalHostErrorRef, stopStartupRef, returningToStartupRef,
-    startupTarget, sessionSetup, speed, pauseAfterClose, pauseBeforeOpen, TRADING_E2E_MODE, pausePreferencesReady,
+    startupTarget, sessionSetup, preSimulationDays, setInitializationCommitting, speed, pauseAfterClose, pauseBeforeOpen, TRADING_E2E_MODE, pausePreferencesReady,
     malformedProtocolFixture,
     setIndicatorCalculator, configureMarketTiming, setActiveSetup, setStartDateDraft, setFloatAllocationDraft, setInitialAllocation, setDeliveryModes, setDeliveryModeState,
     setStartupProgress, setNotice, pendingSessionNoticeRef, setReady, setError, onSpawnFailure, setHostBaselineReady, refreshPlayerOrders, getQuickArchive, connectProtocol,
@@ -650,13 +651,13 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   // 的运行状态恢复。游戏状态仍保留在各自 Worker 中，不会重建或丢失。
   useEffect(() => {
     // 共享 Server 的运行状态不能被任一页面切到后台所改变。
-    if (startupTarget.kind === "remote") return;
+    if (startupTarget.kind === "remote" || (!ready && preSimulationDays > 0)) return;
     const syncHostVisibility = () => {
       if (hostRef.current) void sessionControls.syncVisibility(document.hidden);
     };
     document.addEventListener("visibilitychange", syncHostVisibility);
     return () => document.removeEventListener("visibilitychange", syncHostVisibility);
-  }, [hostRef, sessionControls, startupTarget]);
+  }, [hostRef, sessionControls, startupTarget, ready, preSimulationDays]);
 
   useEffect(() => {
     refreshDailyChart();
@@ -736,9 +737,9 @@ function AppShell({ startupTarget, initialSaveSourceRef, dayEndPersistenceRef, s
   }
   if (!ready || !hostBaselineReady || !hasSnapshot) {
     return <div className="app-loading">
-      <StartupStatus startedAt={startedAt} log={startupLog} />
+      <StartupStatus startedAt={startedAt} log={startupLog} canReload={!initializationCommitting} />
       {notice !== null && <p role="status" aria-live="polite">{notice}</p>}
-      <Button onClick={selectHost}>取消加载，返回启动选择</Button>
+      <Button disabled={initializationCommitting} onClick={selectHost}>取消加载，返回启动选择</Button>
       {startupReturnError !== null && <p role="alert">{startupReturnError}</p>}
     </div>;
   }

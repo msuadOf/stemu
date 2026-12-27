@@ -1,3 +1,4 @@
+import { preSimulate } from "./pre-simulation.ts";
 import { setSpeed, store } from "../store/store.ts";
 import { useEffect, type MutableRefObject } from "react";
 import type { HostTransitionOutcome, SessionHostAdapter } from "../host/session-host-adapter.ts";
@@ -33,6 +34,8 @@ export interface SessionHostLifecyclePorts {
   fatalHostErrorRef: MutableRefObject<(failure: string | HostFailure) => void>;
   startupTarget: StartupTarget;
   sessionSetup: SessionSetup;
+  preSimulationDays?: number;
+  setInitializationCommitting?(value: boolean): void;
   speed: number;
   pauseAfterClose: boolean;
   pauseBeforeOpen: boolean;
@@ -76,6 +79,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
     createSeed = createNewSessionSeed,
   } = ports;
   let cancelled = false;
+  let committing = false;
   let ownedHost: EngineHost | null = null;
   let unsetIndicatorCalculator: (() => void) | null = null;
   let releasingHost = Promise.resolve();
@@ -144,6 +148,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
   };
   const sharedMarket = startupTarget.kind === "remote" ? startupTarget.market : undefined;
   const stopCurrentSession = () => {
+    if (committing) return Promise.reject(new Error("正在提交预模拟存档，请在完成后返回启动页"));
     if (teardownTask !== undefined) return teardownTask;
     ending = true;
     if (ownedHost !== null) closingTransportHost = ownedHost;
@@ -225,6 +230,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
         await hostSession.loadArchive(host, initialSlot);
       }
       if (cancelled) return;
+      const days = startupTarget.kind === "wasm" && initialSlot === null ? (ports.preSimulationDays ?? 0) : 0;
       const existingSharedMarket = sharedMarket !== undefined && (!sharedMarket.created || initializedSharedMarkets.has(sharedMarket));
       if (initialSlot === null && !existingSharedMarket) {
         const allocation = await host.initialAllocation();
@@ -262,7 +268,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
         if (!cancelled) setNotice(`条件单提交失败：${submitError instanceof Error ? submitError.message : String(submitError)}`);
       });
       // 已存在的共享市场只订阅其权威状态，不能把本地速度、暂停偏好或运行状态写回。
-      if (!existingSharedMarket) {
+      if (!existingSharedMarket && days === 0) {
         if (sharedMarket !== undefined) initializedSharedMarkets.add(sharedMarket);
         await host.setSpeed(speed);
         if (cancelled) return;
@@ -287,6 +293,17 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
         const allocation = await host.initialAllocation();
         if (cancelled) return;
         setInitialAllocation(allocation);
+      } else if (days > 0) {
+        const date = await preSimulate(host, {
+          committing(value) {
+            committing = value;
+            if (!cancelled) ports.setInitializationCommitting?.(value);
+          },
+          days, speed, preferences: { pause_after_close: pauseAfterClose, pause_before_open: pauseBeforeOpen },
+          onUpdate, onFatal: onFatalError, cancelled: () => cancelled, hidden: isDocumentHidden, progress: ports.setStartupProgress,
+        });
+        if (date === null || cancelled) return;
+        pendingSessionNoticeRef.current = `全量初始化完成，已模拟 ${days} 个交易日，当前为 ${date} 盘前，点击继续开始交易`;
       } else {
         await host.start(onUpdate, onFatalError);
       }
@@ -334,7 +351,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
       // 初始化是异步的：页面可能已在宿主创建期间转入后台，而当时的
       // visibilitychange 监听器还拿不到 host。就绪后必须补做一次同步，
       // 避免隐藏页持续以 720x/最快占满 CPU。
-      if (sharedMarket === undefined && isDocumentHidden()) await host.stop();
+      if (sharedMarket === undefined && days === 0 && isDocumentHidden()) await host.stop();
       if (cancelled) return;
       if (TRADING_E2E_MODE) {
         await host.stop();
@@ -347,7 +364,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
         store.dispatch(setSpeed(authoritativeSpeed));
         onRunning(metrics.running);
       } else {
-        onRunning(true);
+        onRunning(days === 0);
       }
       if (!cancelled) {
         if (sharedMarket === undefined) initialSaveSourceRef.current.complete();
