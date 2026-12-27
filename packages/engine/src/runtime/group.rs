@@ -521,7 +521,7 @@ fn equity_cents_with_pending(
 }
 
 /// 账户级总持仓 = 在手 + 在途卖单实时余量（覆盖计划票与外部/无票单）。
-fn account_held_qty(acct: &GroupAccount, stock: usize) -> u64 {
+pub(super) fn account_held_qty(acct: &GroupAccount, stock: usize) -> u64 {
     acct.shares
         .get(stock)
         .copied()

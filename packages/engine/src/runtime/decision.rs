@@ -10,11 +10,11 @@
 //! - 到期调度：attention 简化为每 NPC `next_due` 单变量，due 即决策，
 //!   决策后按间隔上限重排（对齐 spine attention 的"概率驱动观察"，公式简化
 //!   登记：信号加权观察概率随批 5 附属状态下沉接入）。
-//! - 严格所有权：决策读到的 cash/持仓即组端权威（在途实体已扣除）。
+//! - 可用现金和可卖量扣除在途委托，持仓与成本仍计入挂卖未成交的股票。
 //! - `Intent::Cancel` 依赖 OrderRef 账户侧跟踪（FillFact/回执驱动），批 6 计划
 //!   续行接线前以显式计数登记，不静默丢弃。
 
-use super::group::GroupAccount;
+use super::group::{account_held_qty, GroupAccount};
 use super::protocol::{RoutedPrice, TickSnapshot};
 use super::{LocalIdx, StockIdx};
 use crate::config::GameConfig;
@@ -257,28 +257,26 @@ pub fn build_market_view(snapshot: &TickSnapshot) -> MarketView {
     }
 }
 
-/// 组账户 → 策略 SelfView（严格所有权口径：余额即所见，在途已扣除）。
+/// 组账户 → 策略 SelfView。挂卖只减少可卖量，成交后才减少持仓。
 pub fn build_self_view(account: &GroupAccount) -> SelfView {
     let mut positions = BTreeMap::new();
-    for (idx, (&qty, &frozen)) in account
-        .shares
-        .iter()
-        .zip(account.frozen_today.iter())
-        .enumerate()
-    {
-        let invested = account.invested_cents.get(idx).copied().unwrap_or(0);
-        let recovered = account.recovered_cents.get(idx).copied().unwrap_or(0);
-        let cost_price = if qty > 0 && invested > 0 {
-            let net_cents = invested.saturating_sub(recovered);
-            (net_cents > 0).then(|| Money::from_cents(net_cents / qty as i64))
-        } else {
-            None
-        };
+    for (idx, &shares) in account.shares.iter().enumerate() {
+        let qty = account_held_qty(account, idx);
+        let frozen = account.frozen_today[idx];
+        let cost_price = crate::account::Position::from_restored_parts(
+            qty,
+            frozen,
+            account.invested_cents[idx],
+            account.recovered_cents[idx],
+        )
+        .cost_price();
         positions.insert(
             StockId(idx as u32),
             PositionView {
                 qty,
-                sellable_qty: qty - frozen,
+                sellable_qty: shares
+                    .checked_sub(frozen)
+                    .expect("当日冻结股数超过在手股数"),
                 cost_price,
             },
         );
