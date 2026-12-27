@@ -1295,7 +1295,16 @@ impl DeskState {
                         source,
                     )?;
                 }
-                DeskIn::CancelAll { owner } => self.cancel_all_for(tick, owner)?,
+                DeskIn::CancelAll {
+                    owner,
+                    #[cfg(feature = "simulation-diagnostics")]
+                    source,
+                } => self.cancel_all_for(
+                    tick,
+                    owner,
+                    #[cfg(feature = "simulation-diagnostics")]
+                    source,
+                )?,
                 DeskIn::Cancel {
                     owner,
                     order,
@@ -2291,7 +2300,12 @@ impl DeskState {
 
     /// 对齐撤单：撤该 owner 全部挂单（实体原路回流）。撤单窗口门禁在组端不知相位，
     /// 由交易部统一裁决。
-    fn cancel_all_for(&mut self, tick: u64, owner: Owner) -> Result<(), RuntimeError> {
+    fn cancel_all_for(
+        &mut self,
+        tick: u64,
+        owner: Owner,
+        #[cfg(feature = "simulation-diagnostics")] source: super::diagnostics::OperationSource,
+    ) -> Result<(), RuntimeError> {
         // D5 off-by-one 对齐：撤单门禁与受理同窗（phase(tick-1 - day_start_tick)）。
         let allowed = self
             .setup
@@ -2332,7 +2346,7 @@ impl DeskState {
                     order: o.order_ref,
                     owner,
                     qty: o.qty,
-                    source: super::diagnostics::OperationSource::NonPlayerUnresolved,
+                    source,
                 });
                 self.note_causal(super::diagnostics::DeskCausalKind::Quote(
                     self.causal_quote()?,

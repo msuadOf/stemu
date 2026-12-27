@@ -212,10 +212,12 @@ fn d3_causal_real_institution_submit_resolves_full_plan_and_current_decision() {
                     assert_eq!(plan_id, expected);
                     assert_eq!(plan_id.owner, origin.account);
                     let plan = session.state.plans.plan(plan_id).unwrap();
+                    assert_eq!(origin.motive, Some(crate::diagnostics::causal::OrderMotive::InstitutionPlan { opinion: plan.opinion() }));
                     assert_eq!((plan.code(), plan.direction()), (&origin.code, origin.side));
                 }
                 OperationSource::ObservedNpc { kind: AccountKind::Inst, observed_tick } => {
                     intraday_origins += 1;
+                    assert_eq!(origin.motive, Some(crate::diagnostics::causal::OrderMotive::InstitutionIntraday));
                     assert_eq!(observed_tick, tick);
                     assert!(origin.plan.is_none(), "底仓做 T 不得借用母单");
                     let traces = session.npc_decision_trace(origin.account).unwrap();

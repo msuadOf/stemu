@@ -60,6 +60,9 @@ pub enum DeskIn {
     CancelAll {
         /// 撤单账户身份。
         owner: Owner,
+        /// 同一撤单操作也可来自脚本，须保留下发时的真实来源。
+        #[cfg(feature = "simulation-diagnostics")]
+        source: super::diagnostics::OperationSource,
     },
     /// 定向撤单（引擎语义：部分成交撤余量；已全成回显式业务失败回执）。
     Cancel {

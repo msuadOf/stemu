@@ -17,6 +17,12 @@ pub use report::{CausalError, CausalReport, OrderLifecycle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Termination {
+    /// 散户新一轮观察后撤回旧委托，记录撤单当拍的决策序号。
+    RetailReview {
+        #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
+        decision: u64,
+        reason: crate::behavior::DecisionReason,
+    },
     Voluntary,
     Reprice,
     Expired,
@@ -42,8 +48,29 @@ pub struct FactTime {
     pub civil: CivilInstant,
 }
 
+/// 记录生成委托时真实命中的决策路径，不以事后成交方向推测主观意图。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum OrderMotive {
+    Retail {
+        style: crate::strategy::RetailStyle,
+        action: crate::behavior::PositionAction,
+        reason: crate::behavior::DecisionReason,
+    },
+    Hot {
+        style: crate::strategy::HotStyle,
+    },
+    InstitutionPlan {
+        opinion: crate::plans::PlanOpinion,
+    },
+    InstitutionIntraday,
+    IssuerRepurchase,
+    PlayerExternal,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct OrderOrigin {
+    /// 只有不携实际决策信息的旧入口或纯报告输入可以缺席。
+    pub motive: Option<OrderMotive>,
     pub order: OrderId,
     pub account: AccountId,
     pub code: StockId,

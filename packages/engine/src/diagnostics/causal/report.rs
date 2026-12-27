@@ -40,6 +40,13 @@ pub struct OrderLifecycle {
     pub source_sequence: u64,
     #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
     pub filled_qty: u64,
+    /// 股数按订单实际成交角色拆分，同一订单可以先主动成交、再挂簿被动成交。
+    #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
+    pub active_qty: u64,
+    #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
+    pub passive_qty: u64,
+    #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
+    pub auction_qty: u64,
     #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]
     pub canceled_qty: u64,
     #[serde(serialize_with = "crate::diagnostics::serialize_u64_decimal")]

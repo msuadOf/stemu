@@ -81,6 +81,7 @@ fn d3_retail_real_auto_submit_uses_current_observation_without_fake_plan_or_budg
                 submitted += 1;
                 assert_eq!(origin.decision, Some(decision), "不能继承 Retail 的旧 Decision 或补无关联来源");
                 assert!(decision < sequence);
+                assert!(matches!(origin.motive, Some(crate::diagnostics::causal::OrderMotive::Retail { .. })));
                 assert_eq!(origin.plan, None, "Retail 自动意图没有机构 PlanId，不能伪造");
             }
         }
@@ -261,4 +262,89 @@ fn d3_hot_real_auto_submit_and_noquote_observation_keep_current_decision() {
     assert!(!session.causal_facts()[prior..].iter().any(|fact| matches!(fact.kind,
         CausalFactKind::Decision { .. } | CausalFactKind::Acquisition { .. } | CausalFactKind::Budget { .. })), "Hot defer 不沿旧 Decision 补根");
     session.save().expect("Hot 两次真实 observe 与 defer 后存档合法");
+}
+
+#[test]
+fn hot_motive_uses_observed_strategy_before_real_execution() {
+    use crate::diagnostics::causal::{CausalFactKind, OrderMotive};
+    let (restored, account) = d3_hot_legal_negative_minute_fixture();
+    let stock = StockId(0);
+    // 本例检验可执行的卖出。无成交时观察价沿用昨收，首分钟高于昨收建立下行趋势。
+    let mut saved = restored.save().unwrap();
+    let high = Money::from_cents(1_080);
+    let close = Money::from_cents(1_000);
+    saved.price_history.insert(stock, vec![high, close]);
+    let minutes = saved.market_minute_closes.get_mut(&stock).unwrap();
+    minutes[0].close = high;
+    minutes[1].close = close;
+    saved.snapshot.markets.get_mut(&stock).unwrap().last_price = close;
+    let candle = saved.snapshot.active_daily_candles.get_mut(&stock).unwrap();
+    candle.high = high;
+    candle.low = close;
+    candle.close = close;
+    let mut session = GameSession::restore(&saved).unwrap();
+    let mut driver = crate::runtime::drive::RuntimeDriver::from_session(&mut session).unwrap();
+    driver.defer_due_for_test_at(&[account], 1_000);
+    // 买单须先入簿，游资观察时才能看到可成交的买一。
+    let buy = crate::session::ReceiptBearingIntent {
+        owner: AccountId(0), account_ordinal: 0, stock_ordinal: 0,
+        intent: Intent::PlaceLimit { code: stock, side: Side::Buy, price: crate::LimitPrice::Fixed(close), qty: 100 },
+    };
+    let upper = driver.world_public_views()[0].daily_upper_limit;
+    driver.inject_player_intents(&[buy], &[upper]).unwrap();
+    session.runtime_step_with_install(&mut driver).unwrap();
+    driver.force_due_for_test_at(&[account], 4);
+    session.runtime_step_with_install(&mut driver).unwrap();
+    let facts = session.causal_facts();
+    let order = facts.iter().find_map(|fact| match &fact.kind {
+        CausalFactKind::Submitted(origin) if origin.account == account => Some(origin),
+        _ => None,
+    }).expect("下跌且有买盘时游资必须产生真实卖单");
+    assert_eq!(order.motive, Some(OrderMotive::Hot { style: crate::strategy::HotStyle::Momentum }));
+    assert_eq!(order.side, Side::Sell);
+    assert!(facts.iter().any(|fact| matches!(fact.kind, CausalFactKind::Execution {
+        maker, qty: 100, side: Some(Side::Sell), ..
+    } if maker == order.order)));
+}
+
+#[test]
+fn retail_review_cancel_all_links_the_actual_new_observation_to_the_resting_order() {
+    use crate::diagnostics::causal::{CausalFactKind, OrderMotive, Termination};
+    let mut setup = crate::session::npc_working_quote_tests::retail_quote_setup();
+    setup.strategy_params.retail.arrival_rate = 1.0;
+    setup.ticks_per_day = 240;
+    setup.stocks[0].float_shares = 2_000;
+    setup.float_allocation = FloatAllocation::class_percentages(
+        1.0, 0.0, 0.0, crate::session::WithinKindDistribution::EqualPercentage,
+    );
+    // seed 9 下同一散户先考虑补仓，复核转为减仓。没有对手单，原委托可留在簿上。
+    let mut session = GameSession::new(setup, 9).unwrap();
+    let account = AccountId(1);
+    let mut driver = crate::runtime::drive::RuntimeDriver::from_session(&mut session).unwrap();
+    for tick in 1..=16 {
+        driver.force_due_for_test_at(&[account], tick);
+        let prior = session.causal_facts().len();
+        session.runtime_step_with_install(&mut driver).unwrap();
+        let facts = session.causal_facts();
+        let current = &facts[prior..];
+        for fact in current {
+            let CausalFactKind::Terminated {
+                order, account: owner, qty, reason: Termination::RetailReview { decision, reason }, ..
+            } = fact.kind else { continue; };
+            assert_eq!(owner, account);
+            assert_eq!(decision, d3_other_npc_decision(current, account));
+            let review = &session.last_retail_decisions()[0];
+            assert_eq!((review.account, review.decision.reason), (account, reason));
+            assert!(review.decision.desired_delta_shares < 0);
+            let report = session.causal_diagnostics().unwrap();
+            let row = report.orders.iter().find(|row| row.origin.order == order).unwrap();
+            assert!(matches!(row.origin.motive, Some(OrderMotive::Retail { .. })));
+            assert_eq!(row.origin.side, Side::Buy);
+            assert!(row.source_sequence < decision && decision < fact.sequence);
+            assert_eq!(row.canceled_qty, qty);
+            assert_eq!(row.open_qty, 0);
+            return;
+        }
+    }
+    panic!("单散户真实观察必须触发至少一次在途复核撤单");
 }
