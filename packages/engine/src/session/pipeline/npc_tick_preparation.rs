@@ -1131,6 +1131,14 @@ pub(in crate::session) fn produce_decision_output_on(
         let attention_signal = signals.for_account(
             entry,
             writes.belief_participants.get(account).map(|person| person.watchlist()),
+            writes.npc_attention.get(account).ok_or_else(|| {
+                capture_err(
+                    super::decision_snapshot_capture::DecisionSnapshotCaptureError::MissingAttention(
+                        *account,
+                    ),
+                )
+            })?.base_probability,
+            view.setup.ticks_per_day,
         );
         if kind == AccountKind::Player {
             return Err(capture_err(

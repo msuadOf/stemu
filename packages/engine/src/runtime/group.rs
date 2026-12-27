@@ -4919,9 +4919,12 @@ impl GroupState {
                             .and_then(Option::as_ref);
                         let belief_seeded = participant.is_some();
                         let account = &self.accounts[local as usize];
-                        let signal = account.attention_signal(
-                            &signals,
-                            participant.map(|person| &person.watchlist),
+                        let watchlist = participant.map(|person| &person.watchlist);
+                        let signal = signals.reaction(
+                            account.attention_signal(&signals, watchlist),
+                            watchlist,
+                            profiles[local as usize].attention_base,
+                            self.ticks_per_day,
                         );
                         // D5 #4：链位判定加链参数面——retail 位个人态在位
                         // 但无机构链参数，走 retail 链（观察+behavior 决策）。
