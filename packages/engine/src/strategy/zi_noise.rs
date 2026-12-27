@@ -313,24 +313,26 @@ pub(crate) fn retail_position_decision_to_intents(
     )
 }
 
-pub(crate) fn retail_position_decision_to_intents_with_context(
+/// 心理报价在分配可用现金、可卖股数之前形成，复核原单无需模拟退款。
+struct RetailPriceChoice {
+    limit: Money,
+    patient: bool,
+    is_urgent_sell: bool,
+    is_momentum_buy: bool,
+}
+
+fn retail_price_choice(
     strategy: &StrategyData,
     decision: &PositionDecision,
-    market: &MarketView,
+    stock: &StockView,
     own: &SelfView,
-    config: &GameConfig,
     opening: Option<OpeningEstimate>,
     quote_ctx: Option<RetailQuoteContext>,
-) -> Vec<Intent> {
-    let Some(code) = decision.code.as_ref() else {
-        return Vec::new();
-    };
-    let Some(stock) = market.stocks.get(code) else {
-        panic!(
-            "position decision references unknown market stock {}",
-            code.0
-        );
-    };
+) -> Option<RetailPriceChoice> {
+    let code = decision.code.as_ref()?;
+    if decision.desired_delta_shares == 0 {
+        return None;
+    }
     // 耐心调仓与止盈保留个人参考价，风险退出和追势按可见对手一档报价。
     use crate::behavior::DecisionReason;
     let patient = matches!(
@@ -340,7 +342,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             | DecisionReason::BreakEvenRelief
             | DecisionReason::Pullback
     );
-    let is_urgent_sell = decision.executable_delta_shares < 0
+    let is_urgent_sell = decision.desired_delta_shares < 0
         && matches!(
             decision.reason,
             DecisionReason::PositionRisk
@@ -350,7 +352,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                 | DecisionReason::RangeBreakdown
                 | DecisionReason::ProfitGiveback
         );
-    let is_momentum_buy = decision.executable_delta_shares > 0
+    let is_momentum_buy = decision.desired_delta_shares > 0
         && matches!(
             decision.reason,
             DecisionReason::Momentum | DecisionReason::RangeBreakout
@@ -358,7 +360,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
     let limit = if let Some(estimate) = opening {
         estimate.quote(
             stock,
-            decision.executable_delta_shares.signum(),
+            decision.desired_delta_shares.signum(),
             patient,
             strategy.chase_prob,
         )
@@ -387,7 +389,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             -0.80
         } else if patient {
             0.0
-        } else if decision.executable_delta_shares > 0 {
+        } else if decision.desired_delta_shares > 0 {
             0.15
         } else {
             -0.15
@@ -406,7 +408,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
             let start = near_span as i64;
             start + (spread_u * spread_u * (room - start).max(0) as f64).round() as i64
         };
-        let quote = if decision.executable_delta_shares > 0 {
+        let quote = if decision.desired_delta_shares > 0 {
             // 仅实际跌停卖队列影响主动意愿。封单撤走后，最新成交价仍可能停在跌停价。
             let sealed_down =
                 stock.best_bid.is_none() && stock.best_ask == Some(stock.effective_lower_limit());
@@ -434,7 +436,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                 if price < stock.effective_lower_limit()
                     || stock.best_ask.is_some_and(|ask| price >= ask)
                 {
-                    return Vec::new();
+                    return None;
                 }
                 price
             }
@@ -471,7 +473,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                     Money::from_cents(anchor.saturating_add(ticks)).max(stock.min_sell_price);
                 if price > stock.daily_upper_limit || stock.best_bid.is_some_and(|bid| price <= bid)
                 {
-                    return Vec::new();
+                    return None;
                 }
                 price
             }
@@ -480,10 +482,10 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
         // 在此收紧限价不会把被动单改成主动单。无合法交集时保留筹码或现金。
         if patient && ctx.continuous {
             let reference = personal_reference(strategy, stock);
-            if decision.executable_delta_shares > 0 {
+            if decision.desired_delta_shares > 0 {
                 let ceiling = Money::from_cents(reference.saturating_add(1));
                 if ceiling < stock.effective_lower_limit() {
-                    return Vec::new();
+                    return None;
                 }
                 quote.min(ceiling)
             } else {
@@ -497,7 +499,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                     }
                 }
                 if floor > stock.daily_upper_limit {
-                    return Vec::new();
+                    return None;
                 }
                 quote.max(floor)
             }
@@ -517,7 +519,7 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
     } else {
         let reference = personal_reference(strategy, stock);
         let concession = i64::from(!patient);
-        if decision.executable_delta_shares > 0 {
+        if decision.desired_delta_shares > 0 {
             let candidate = Money::from_cents(reference + concession);
             // 耐心收集筹码时优先贴买一或个人参考价的较低者排队等待，避免主动推高股价。
             if patient {
@@ -542,6 +544,63 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
                 candidate.max(stock.min_sell_price)
             }
         }
+    };
+    Some(RetailPriceChoice {
+        limit,
+        patient,
+        is_urgent_sell,
+        is_momentum_buy,
+    })
+}
+
+/// 仅在连续竞价复核已挂出的订单。使用个人限价和真实对手盘，不要求再有一笔可用资产。
+pub(crate) fn retail_wants_immediate_trade(
+    strategy: &StrategyData,
+    decision: &PositionDecision,
+    market: &MarketView,
+    own: &SelfView,
+    quote_ctx: Option<RetailQuoteContext>,
+) -> bool {
+    let Some(code) = decision.code else {
+        return false;
+    };
+    let stock = &market.stocks[&code];
+    let Some(choice) = retail_price_choice(strategy, decision, stock, own, None, quote_ctx) else {
+        return false;
+    };
+    if decision.desired_delta_shares > 0 {
+        stock.best_ask.is_some_and(|ask| choice.limit >= ask)
+    } else {
+        stock.best_bid.is_some_and(|bid| choice.limit <= bid)
+    }
+}
+
+pub(crate) fn retail_position_decision_to_intents_with_context(
+    strategy: &StrategyData,
+    decision: &PositionDecision,
+    market: &MarketView,
+    own: &SelfView,
+    config: &GameConfig,
+    opening: Option<OpeningEstimate>,
+    quote_ctx: Option<RetailQuoteContext>,
+) -> Vec<Intent> {
+    let Some(code) = decision.code.as_ref() else {
+        return Vec::new();
+    };
+    let Some(stock) = market.stocks.get(code) else {
+        panic!(
+            "position decision references unknown market stock {}",
+            code.0
+        );
+    };
+    let Some(RetailPriceChoice {
+        limit,
+        patient,
+        is_urgent_sell,
+        is_momentum_buy,
+    }) = retail_price_choice(strategy, decision, stock, own, opening, quote_ctx)
+    else {
+        return Vec::new();
     };
     let order_size_mean = u64::from(strategy.order_size_mean);
     let lot = u64::from(config.lot_size);

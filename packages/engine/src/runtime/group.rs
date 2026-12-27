@@ -262,6 +262,45 @@ fn review_retail_quote(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn submit_or_review_retail_quote(
+    acct: &GroupAccount,
+    phase: crate::TradingPhase,
+    data: &crate::strategy::StrategyData,
+    position: &crate::behavior::PositionDecision,
+    market: &crate::strategy::MarketView,
+    available: &crate::strategy::SelfView,
+    config: &GameConfig,
+    opening: Option<crate::strategy::OpeningEstimate>,
+    quote_ctx: Option<crate::strategy::RetailQuoteContext>,
+) -> (Vec<crate::strategy::Intent>, Option<StockIdx>) {
+    // 同股在途只问个人限价是否愿意成交，不能靠重新生成一笔可执行订单判断。
+    let wants_immediate_trade = phase == crate::TradingPhase::Continuous
+        && position
+            .code
+            .is_some_and(|code| acct.foreign_active[code.0 as usize] != 0)
+        && crate::strategy::retail_wants_immediate_trade(
+            data, position, market, available, quote_ctx,
+        );
+    let review = review_retail_quote(
+        acct,
+        phase,
+        position.code,
+        position.desired_delta_shares,
+        wants_immediate_trade,
+    );
+    match review {
+        RetailQuoteReview::Submit => (
+            crate::strategy::retail_position_decision_to_intents_with_context(
+                data, position, market, available, config, opening, quote_ctx,
+            ),
+            None,
+        ),
+        RetailQuoteReview::Keep => (Vec::new(), None),
+        RetailQuoteReview::Cancel(stock) => (Vec::new(), Some(stock)),
+    }
+}
+
 struct RetailSubmission {
     ops: Vec<PendingOp>,
     motive: Option<OpeningMotive>,
@@ -273,6 +312,77 @@ mod retail_quote_review_tests {
     use super::*;
     use crate::TradingPhase::{CallAuction, ClosingAuction, Continuous, PreOpen};
     use RetailQuoteReview::{Cancel, Keep, Submit};
+
+    #[test]
+    fn retail_quote_review_uses_desired_price_without_spending_locked_resources() {
+        use crate::behavior::{DecisionReason, PositionAction, PositionDecision};
+        use crate::strategy::{MarketView, RetailQuoteContext, StockView, StrategyData};
+        let code = crate::StockId(0);
+        let stock = StockView {
+            best_bid: Some(Money::from_cents(999)),
+            best_ask: Some(Money::from_cents(1_001)),
+            last_price: Money::from_cents(1_000),
+            min_sell_price: Money::from_cents(900),
+            max_buy_price: Money::from_cents(1_100),
+            daily_lower_limit: Money::from_cents(900),
+            daily_upper_limit: Money::from_cents(1_100),
+            recent_prices: vec![],
+            recent_market_minute_prices: vec![],
+            relative_volume: 1.0,
+            order_book_imbalance: 0.0,
+            limit_seal_ratio: 0.0,
+        };
+        let market = MarketView {
+            stocks: [(code, stock)].into(),
+            tick: 15,
+            market_minute: 15,
+        };
+        let decide = |account: &GroupAccount, desired: i64, executable: i64| {
+            let position = PositionDecision {
+                code: Some(code),
+                action: if desired > 0 {
+                    PositionAction::TryBuy
+                } else {
+                    PositionAction::Exit
+                },
+                reason: DecisionReason::Momentum,
+                target_position_fraction: if desired > 0 { 0.5 } else { 0.0 },
+                desired_delta_shares: desired,
+                executable_delta_shares: executable,
+            };
+            submit_or_review_retail_quote(
+                account,
+                Continuous,
+                &StrategyData::retail(1.0, 100, 0.4),
+                &position,
+                &market,
+                &crate::runtime::decision::build_self_view(account),
+                &GameConfig::proposed_defaults(),
+                None,
+                Some(RetailQuoteContext {
+                    continuous: true,
+                    dispersion_seed: 48,
+                    bid_depth_shares: 500,
+                }),
+            )
+        };
+        let mut account = GroupAccount::new(0, 2);
+        account.foreign_active[0] = 1;
+        account.pending_sell_qty[0] = 100;
+        let (orders, cancel) = decide(&account, -100, 0);
+        assert!(orders.is_empty());
+        assert_eq!(cancel, Some(0), "原卖单锁住全部筹码时仍能表达主动改价意愿");
+        account.pending_sell_qty[0] = 0;
+        account.buy_purse_held_cents = 120_000;
+        let (orders, cancel) = decide(&account, 100, 0);
+        assert!(orders.is_empty());
+        assert_eq!(cancel, Some(0), "原买单占用现金时仍可撤单");
+        account.foreign_active[0] = 0;
+        account.foreign_active[1] = 1;
+        let (orders, cancel) = decide(&account, 100, 100);
+        assert!(orders.is_empty(), "不能拿另一股票挂买占用的款项提交新单");
+        assert_eq!(cancel, None);
+    }
 
     #[test]
     fn pending_direction_change_cancels_only_this_stock_and_waits_for_resource_return() {
@@ -3306,8 +3416,7 @@ impl GroupState {
         let mut positions: std::collections::BTreeMap<crate::StockId, crate::Position> =
             std::collections::BTreeMap::new();
         for idx in 0..acct.shares.len() {
-            let qty = acct.shares[idx]
-                .saturating_add(acct.pending_sell_qty.get(idx).copied().unwrap_or(0));
+            let qty = account_held_qty(acct, idx);
             let invested = acct.invested_cents.get(idx).copied().unwrap_or(0);
             let recovered = acct.recovered_cents.get(idx).copied().unwrap_or(0);
             if qty > 0 {
@@ -3338,7 +3447,7 @@ impl GroupState {
         let ctx = crate::session::RetailAnalysisCtx {
             account,
             held: held.clone(),
-            cash: crate::Money::from_cents(acct.cash + acct.buy_purse_held_cents),
+            cash: crate::Money::from_cents(cash_with_pending_at(acct)),
             positions,
             minute,
             day,
@@ -3451,6 +3560,16 @@ impl GroupState {
         };
         // P2-3a：behavior 观察面=本轮共享引用（原每位 paths BTreeMap 克隆
         // 一次——下游 decide_* 直接消费共享引用）。
+        // 原工作单仍属于本人的仓位意愿和权益。新申报不能预支退款，或复用已挂卖的股。
+        // 无在途占用时共用同一视图，避免每次观察再复制一份持仓。
+        let mut available = std::borrow::Cow::Borrowed(&own);
+        if acct.buy_purse_held_cents != 0 || acct.pending_sell_qty.iter().any(|qty| *qty != 0) {
+            let view = available.to_mut();
+            view.cash = Money::from_cents(acct.cash);
+            for (code, position) in &mut view.positions {
+                position.sellable_qty = acct.sellable(StockIdx::try_from(code.0).expect("组内持仓须有交易部"));
+            }
+        }
         let mut risk_inputs = std::collections::BTreeMap::new();
         for (code, position) in &ctx.positions {
             let stock = observation.market.stocks.get(code).ok_or_else(|| {
@@ -3495,14 +3614,15 @@ impl GroupState {
         let data = profile.strategy.clone();
         // 决策组装（ZiNoiseStrategy::decide_with_experience 等价——
         // PositionDecision → intents/reviewed/trace 三面）。
-        let original = crate::behavior::decide_retail_position_with_experience(
+        let original = crate::behavior::decide_retail_position_inner(
             &data,
             retail_style,
             market,
             &own,
+            &available,
             behavior,
             &risk,
-            &dated,
+            Some(&dated),
             minute,
             &mut rng,
         );
@@ -3554,43 +3674,17 @@ impl GroupState {
                 bid_depth_shares,
             })
         });
-        let intents = crate::strategy::retail_position_decision_to_intents_with_context(
+        let (intents, cancel) = submit_or_review_retail_quote(
+            acct,
+            snapshot.calendar.phase_before(),
             &data,
             &position,
             market,
-            &own,
+            &available,
             &self.config,
             opening,
             quote_ctx,
         );
-        let wants_immediate_trade = intents.iter().any(|intent| {
-            let crate::strategy::Intent::PlaceLimit {
-                code,
-                side,
-                price: crate::strategy::LimitPrice::Fixed(price),
-                ..
-            } = intent
-            else {
-                return false;
-            };
-            let stock = &market.stocks[code];
-            match side {
-                Side::Buy => stock.best_ask.is_some_and(|ask| *price >= ask),
-                Side::Sell => stock.best_bid.is_some_and(|bid| *price <= bid),
-            }
-        });
-        let review = review_retail_quote(
-            acct,
-            snapshot.calendar.phase_before(),
-            position.code,
-            position.desired_delta_shares,
-            wants_immediate_trade,
-        );
-        let (intents, cancel) = match review {
-            RetailQuoteReview::Submit => (intents, None),
-            RetailQuoteReview::Keep => (Vec::new(), None),
-            RetailQuoteReview::Cancel(stock) => (Vec::new(), Some(stock)),
-        };
         let reviewed_stocks: std::collections::BTreeSet<crate::StockId> =
             position.code.iter().cloned().collect();
         let urgency = crate::plans::urgency::risk::assess_personal_risk_urgency(
@@ -3620,6 +3714,10 @@ impl GroupState {
                     AccountDrawdown => (
                         risk.drawdown_from_peak,
                         Some(-2. * data.stop_loss_threshold),
+                    ),
+                    LiquidityNeed => (
+                        Some(available.cash.cents() as f64 / risk.equity.cents() as f64),
+                        Some(f64::from(data.position_step_bp) / 10_000.),
                     ),
                     ProfitGiveback => (held.and_then(|row| row.drawdown_from_position_peak), None),
                     _ => (pnl, None),

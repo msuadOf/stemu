@@ -78,6 +78,7 @@ pub(crate) fn apply_personal_analysis(
         original.reason,
         DecisionReason::PositionRisk
             | DecisionReason::AccountDrawdown
+            | DecisionReason::LiquidityNeed
             | DecisionReason::BroadMarketRisk
             | DecisionReason::TakeProfit
             | DecisionReason::ProfitGiveback
@@ -254,14 +255,13 @@ impl<'a> RetailPositionDecisionContext<'a> {
 
     pub(super) fn target_for(
         &self,
-        mut action: PositionAction,
-        mut reason: DecisionReason,
+        action: PositionAction,
+        reason: DecisionReason,
         position_step_fraction: f64,
     ) -> PositionDecision {
         let code = self.code;
         let current_fraction = self.current_fraction;
         let current_qty = self.current_qty;
-        let sellable_qty = self.sellable_qty;
         let market = self.market;
         let account_risk = self.account_risk;
         // 试探买入使用较小步幅；加仓累积到本次目标，不形成永久的单股仓位上限。
@@ -313,6 +313,21 @@ impl<'a> RetailPositionDecisionContext<'a> {
             target_fraction = target_qty as f64 * stock.last_price.cents() as f64
                 / account_risk.equity.cents() as f64;
         }
+        self.decision_for_target_qty(action, reason, target_qty, target_fraction)
+    }
+
+    /// 统一处理不同目标来源的买卖方向与可卖边界。
+    pub(super) fn decision_for_target_qty(
+        &self,
+        mut action: PositionAction,
+        mut reason: DecisionReason,
+        target_qty: u64,
+        mut target_fraction: f64,
+    ) -> PositionDecision {
+        let code = self.code;
+        let current_fraction = self.current_fraction;
+        let current_qty = self.current_qty;
+        let sellable_qty = self.sellable_qty;
         let delta_i128 = i128::from(target_qty) - i128::from(current_qty);
         let mut desired_delta = i64::try_from(delta_i128).unwrap_or(if delta_i128 >= 0 {
             i64::MAX

@@ -25,7 +25,10 @@ mod state;
 mod technical;
 mod value;
 mod zi_noise;
-pub(crate) use zi_noise::{retail_position_decision_to_intents_with_context, RetailQuoteContext};
+pub(crate) use zi_noise::{
+    retail_position_decision_to_intents_with_context, retail_wants_immediate_trade,
+    RetailQuoteContext,
+};
 
 pub use analysis_profile::{
     AnalysisProfile, AnalysisProfileError, AnalysisWeights, FundamentalMethod,

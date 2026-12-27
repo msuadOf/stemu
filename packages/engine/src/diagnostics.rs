@@ -1355,6 +1355,7 @@ fn decision_reason_name(reason: DecisionReason) -> &'static str {
         DecisionReason::RangeBreakout => "range_breakout",
         DecisionReason::RangeBreakdown => "range_breakdown",
         DecisionReason::AccountDrawdown => "account_drawdown",
+        DecisionReason::LiquidityNeed => "liquidity_need",
         DecisionReason::BaselinePositioning => "baseline_positioning",
         DecisionReason::NoSignal => "no_signal",
         DecisionReason::InsufficientHistory => "insufficient_history",

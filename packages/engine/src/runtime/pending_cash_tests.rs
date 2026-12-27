@@ -544,3 +544,89 @@ fn retail_strategy_orders_share_the_same_entity_driven_purse_cut() {
     let report = world.shutdown().expect("散户最终清簿");
     assert_eq!(report.group_finals[0].accounts[0].buy_purse_held_cents, 0);
 }
+
+#[test]
+fn retail_cash_demand_excludes_pending_buy_purse_and_uses_the_other_sellable_stock() {
+    let account = AccountId(1);
+    let setup = crate::runtime::bridge_tests::setup_fixture();
+    let session = GameSession::new(setup, 13).expect("两股散户会话");
+    let personal = session.runtime_personal_states()[&account].clone();
+    let (catalog, initial_company_facts) = session.runtime_company_handles().expect("公司事实");
+    let mut spec = basic_spec(1, 2, 1, Box::new(|_| Box::new(|_, _| TickPlan::default())));
+    spec.ticks_per_day = 240;
+    spec.initial_shares = vec![vec![vec![3_000, 1_000]]];
+    spec.initial_invested = vec![vec![vec![3_000_000, 1_000_000]]];
+    spec.belief_seeds = vec![Some(BeliefParticipantSnapshot {
+        attention: personal.attention,
+        watchlist: personal.watchlist,
+        price_memory: personal.price_memory,
+        history_reads: personal.history_reads,
+        information: personal.information,
+        belief: personal.belief,
+        retail_experience: Some(
+            crate::RetailExperienceState::new(Money::from_cents(5_000_000)).unwrap(),
+        ),
+    })];
+    spec.root_projection = Some(Arc::new(RootProjection {
+        catalog,
+        initial_company_facts,
+        account_ids: vec![account],
+        chain_params: vec![None],
+        auction_ticks: 0,
+        closing_auction_ticks: 3,
+        session_seed: 13,
+        urgency_policy: crate::plans::UrgencyPolicy::default(),
+        max_order_qty_limit: session.runtime_max_order_qty_limit(),
+        tick_size_cents: session.runtime_tick_size_cents(),
+    }));
+    spec.library = Some(session.runtime_library_handle().1);
+    let mut strategy = crate::strategy::StrategyData::retail(1.0, 100, 0.0);
+    strategy.position_step_bp = 1_500;
+    spec.decision = Some(DecisionSetup {
+        profiles: vec![NpcProfile {
+            strategy,
+            seed: 42,
+            next_due: 2,
+            attention_base: 1.0,
+            retail_style: Some(crate::RetailStyle::Noise),
+        }],
+        attention_gap_ticks: 0,
+    });
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .expect("真实组与交易部");
+    world.broadcast_external_plan(
+        vec![
+            external_buy(0, 990, 900),
+            PendingOp {
+                local: 0,
+                stock: 0,
+                side: Side::Sell,
+                routed: RoutedPrice::Fixed(1_010),
+                purse_reference: 1_010,
+                qty: 3_000,
+            },
+        ],
+        vec![],
+    );
+    world.run_ticks(1).expect("重仓股双向挂单未成交");
+    let before = assert_complete_cash_cut(&mut world);
+    let owner = &before[0].1[0];
+    assert!(owner.cash < 110_000);
+    assert_eq!(cash_with_pending_at(owner), 1_000_000);
+    assert_eq!(owner.pending_sell_qty[0], 3_000);
+    assert_eq!(owner.sellable(0), 0);
+    world.run_ticks(1).expect("下一拍进入真实散户决策");
+    let traces = world.collect_retail_traces().unwrap();
+    let decision = &traces[0].1[0].decision;
+    assert_eq!(decision.reason, crate::DecisionReason::LiquidityNeed);
+    assert_eq!(decision.code, Some(StockId(1)));
+    // 真实权益 500 万分，步幅预算 75 万分，缺口约 64 万分。
+    assert_eq!(decision.desired_delta_shares, -600);
+    assert_eq!(decision.executable_delta_shares, -600);
+    let after = assert_complete_cash_cut(&mut world);
+    assert_eq!(after[0].1[0].pending_sell_qty[1], 100);
+    world.shutdown().expect("清簿");
+}
