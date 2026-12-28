@@ -71,3 +71,12 @@ class TestRelist(unittest.TestCase):
         self.assertEqual(row['count'], 3)
         self.assertEqual(row['active_orders'], 1)
         self.assertEqual(row['passive_only_orders'], 1)
+
+    def test_no_link_across_dates_or_codes(self):
+        first = list(tape({16: [order(1), cancel(1)]}))
+        second = list(tape({16: [order(2)]}))[1:-1]
+        for header, update in [({'days': 2}, {'date': '2030-01-03'}),
+                               ({'codes': ['A', 'B']}, {'code': 'B'})]:
+            rows = [dict(first[0], **header), *first[1:-1],
+                    *(dict(r, **update) for r in second), first[-1]]
+            self.assertEqual(set(analyze(rows)), {('Buy', 'Continuous', 'none', False)})
