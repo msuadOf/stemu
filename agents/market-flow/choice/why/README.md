@@ -42,3 +42,14 @@ timeout 9 python3 -B why.py "$OUT"
 ```
 
 两次七进程重放生成的压缩分表逐字节一致。研究补丁仅用于该组正常结束的独立模拟，日志自身不参与事务回滚。未验证其他配置或完整回归。
+
+## 卖计划出现的时间
+
+[时序重放](turn.csv)从首小时最后一次计划申买开始，定位之后首次观察到卖计划的时刻。亏损停申组中第二小时每次评估都是卖计划的 75 个账户证券日里，74 个在第一小时就已出现卖计划，间隔中位数 4 拍，21 个在两者之间出现过无计划。只有 6 个第二小时有新的计划卖单申报。这里没有跟踪母单 ID，不能认定是同一母单反向或已卖出，亦不能以首小时结束时的亏损解释更早发生的转向。
+
+这 75 个样本全部来自 505、510、515、520、525。该固定配置的机构从 501 开始依次创建，按 [populate_npcs](../../../../packages/engine/src/session.rs) 的序号和 [StrategyFactory](../../../../packages/engine/src/strategy/factory.rs) 的分配规则，五个账户均为 ActiveTrader。其他配置不能直接套用账户编号。可在本目录用七个进程重放原始日志。
+
+```bash
+timeout 9 python3 -B turn.py "$OUT" >turn.csv
+timeout 9 python3 -B -m unittest test_turn
+```
