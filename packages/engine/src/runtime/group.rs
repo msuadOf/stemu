@@ -4841,13 +4841,6 @@ impl GroupState {
                 } else {
                     (u64::from(params.order_size) / 8).max(lot)
                 };
-                // Normal 按买一试探，更深的买盘不能承接这张限价单。
-                // 用买一股数约束拆单基数，再由原有 Normal 规则减半并处理整手和清仓零股。
-                // Patient 挂卖一等待，Urgent 优先执行，两者沿用原有深度预算。
-                let cap = match (plan.urgency(), view.depth_bids.first()) {
-                    (crate::plans::Urgency::Normal, Some((_, qty))) => cap.min((*qty).max(lot)),
-                    _ => cap,
-                };
                 u64::from(params.order_size).min(cap)
             } else {
                 u64::from(params.order_size)
@@ -4926,6 +4919,32 @@ impl GroupState {
             }
             match decision.action {
                 crate::plans::QuoteAction::Submit { price, qty } => {
+                    // 保护价生效后仍可按真实买一卖出，才按该档容量重新拆分普通子单。
+                    // 被动挂单、风险减仓和首档与买一不符的快照都沿用原数量。
+                    let qty = match view.depth_bids.first() {
+                        Some(&(bid, depth))
+                            if is_continuous
+                                && plan.direction() == Side::Sell
+                                && plan.urgency() == crate::plans::Urgency::Normal
+                                && view.best_bid == Some(bid)
+                                && price.cents() == bid
+                                && depth < effective_order_size =>
+                        {
+                            let lot = self.config.lot_size;
+                            let Some(reduced) = crate::session::next_routable_sell_qty_for_urgency(
+                                remaining,
+                                group_account.sellable(stock_idx as StockIdx),
+                                depth.max(u64::from(lot)),
+                                plan.urgency(),
+                                lot,
+                                max_order_qty,
+                            ) else {
+                                continue;
+                            };
+                            reduced
+                        }
+                        _ => qty,
+                    };
                     if qty == 0 {
                         continue;
                     }
