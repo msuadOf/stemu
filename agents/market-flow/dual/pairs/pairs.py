@@ -21,7 +21,6 @@ FIELDS = ('orders', 'overlap_orders', 'dual_accounts', 'dual_minutes', 'buy_qty'
 class Fees:
     side: str
     gross: int = 0
-    nominal: int = 0
     paid: int = 0
     paired: int = 0
     external_qty: int = 0
@@ -31,13 +30,12 @@ class Fees:
             raise ValueError('成交金额必须为正')
         self.gross += amount
         # 仅适用于本探针的普通股票和 GameConfig::proposed_defaults。
-        # 费率按 Money::apply_rate 对浮点乘积取最近偶数，逐笔只扣累计额之差。
+        # 费率按 Money::apply_rate 对浮点乘积取最近偶数，卖腿封顶后按已收金额追补。
         nominal = max(500, round(self.gross * 0.00025)) + round(self.gross * 0.00001)
         if self.side == 'Sell':
             nominal += round(self.gross * 0.0005)
-        delta = nominal - self.nominal
+        delta = nominal - self.paid
         self.paid += min(amount, delta) if self.side == 'Sell' else delta
-        self.nominal = nominal
 
     def allocated(self):
         if not 0 <= self.paired <= self.gross:

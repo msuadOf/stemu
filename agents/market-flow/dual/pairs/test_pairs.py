@@ -96,8 +96,13 @@ class TestPairs(unittest.TestCase):
         from pairs import Fees
         ledger = Fees('Sell')
         ledger.execute(100)
+        self.assertEqual(ledger.paid, 100)
         ledger.execute(100000)
-        self.assertEqual(ledger.paid, 151)
+        # seller_charge 从累计名义额扣已收费用，第二笔补收第一笔未能收取的 400 分。
+        self.assertEqual(ledger.paid, 551)
+        whole = Fees('Sell')
+        whole.execute(100100)
+        self.assertEqual(ledger.paid, whole.paid)
         ledger = Fees('Buy')
         ledger.execute(1100000)
         ledger.execute(1100000)
