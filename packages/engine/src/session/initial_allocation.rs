@@ -175,7 +175,9 @@ impl GameSession {
 
 /// 虚拟前史只提供建仓成本，不向本局写入成交。按交易量抽取建仓日，
 /// 用当日收盘价近似持仓均价。按风格复用周、月、季度及完整前史窗口。
-pub(super) struct OpeningCosts(Vec<(u64, crate::Money)>);
+pub(super) struct OpeningCosts(Vec<(u64, crate::Money)>, Option<crate::Money>);
+
+mod last_observation;
 
 impl OpeningCosts {
     pub(super) fn new(history: &super::DailyCandleHistory) -> Self {
@@ -188,6 +190,7 @@ impl OpeningCosts {
                     (volume, day.close)
                 })
                 .collect(),
+            history.iter_rev().next().map(|day| day.open),
         )
     }
 
@@ -249,11 +252,27 @@ impl OpeningCosts {
         if data.arrival_rate == 0.0 {
             return crate::Money::from_cents(cost);
         }
-        for day in (1..entry).rev() {
-            let close = self.0[day].1.cents();
+        for day in (0..entry).rev() {
+            let close = if day == 0 {
+                let Some(open) = self.1 else { break };
+                let Some(observed) = last_observation::observed_price(
+                    entry,
+                    open.cents(),
+                    self.0[0].1.cents(),
+                    daily_observation,
+                    rng.next_f64(),
+                ) else {
+                    break;
+                };
+                observed
+            } else {
+                self.0[day].1.cents()
+            };
             let pnl = (close - cost) as f64 / cost as f64;
             let loss = pnl <= -data.stop_loss_threshold;
-            if (!loss && pnl < data.take_profit_threshold) || rng.next_f64() >= daily_observation {
+            if (!loss && pnl < data.take_profit_threshold)
+                || (day != 0 && rng.next_f64() >= daily_observation)
+            {
                 continue;
             }
             // 日线无法推断盘中大盘急跌，只使用成本触线信号。
@@ -282,6 +301,7 @@ fn opening_cost_tracks_individual_exits_reductions_and_last_close_risk() {
                 .rev()
                 .map(|&price| (1, crate::Money::from_cents(price)))
                 .collect(),
+            None,
         );
         history
             .surviving_cost(
@@ -303,4 +323,35 @@ fn opening_cost_tracks_individual_exits_reductions_and_last_close_risk() {
     assert_eq!(cost(Panic, &data, &[1000, 900, 890]), 1000);
     data.arrival_rate = 0.0;
     assert_eq!(cost(Panic, &data, &[1000, 1100, 1110]), 1000);
+}
+
+#[test]
+fn prior_day_observation_updates_only_shares_already_owned() {
+    use crate::strategy::{RetailStyle::Panic, StrategyData};
+    let data = StrategyData::retail(1.0, 100, 0.5);
+    let cost = |entry, open, close, probability| {
+        let history = OpeningCosts(
+            vec![
+                (1, crate::Money::from_cents(close)),
+                (2, crate::Money::from_cents(1000)),
+            ],
+            Some(crate::Money::from_cents(open)),
+        );
+        history
+            .surviving_cost(
+                entry,
+                Panic,
+                &data,
+                400,
+                probability,
+                &mut super::SplitMix64::new(7),
+            )
+            .cents()
+    };
+    assert_eq!(cost(1, 900, 900, 1.0), 900);
+    assert_eq!(cost(1, 1100, 1100, 1.0), 1100);
+    assert_eq!(cost(1, 900, 900, 0.0), 1000);
+    assert_eq!(cost(0, 900, 1000, 1.0), 1000);
+    // 盘中估值在昨收之前，最后一分才触线的仓位留给真实首日。
+    assert_eq!(cost(1, 1000, 950, 1.0), 1000);
 }
