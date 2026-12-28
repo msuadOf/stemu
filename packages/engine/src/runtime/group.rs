@@ -10,6 +10,7 @@
 
 mod opportunity;
 mod overnight;
+mod rebound;
 mod sale_impact;
 
 use super::decision::{decide_account_with_queue_access, NpcProfile, PendingOp};
@@ -3563,7 +3564,8 @@ impl GroupState {
             let view = available.to_mut();
             view.cash = Money::from_cents(acct.cash);
             for (code, position) in &mut view.positions {
-                position.sellable_qty = acct.sellable(StockIdx::try_from(code.0).expect("组内持仓须有交易部"));
+                position.sellable_qty =
+                    acct.sellable(StockIdx::try_from(code.0).expect("组内持仓须有交易部"));
             }
         }
         let mut risk_inputs = std::collections::BTreeMap::new();
@@ -3670,17 +3672,20 @@ impl GroupState {
             let bid_depth_shares = stock_pub.depth_bids.iter().map(|(_, qty)| *qty).sum();
             Some(crate::strategy::RetailQuoteContext {
                 // 首笔前复用当日分歧，允许本人的分析分数更新。成交后恢复分钟参考价。
-                pre_trade_reference: estimate
-                    .filter(|_| continuous)
-                    .map(|view| {
-                        let last = market.stocks[&code].last_price;
-                        // 有本人挂单时无法排除盘口包含本人的报价，不据此追价。
-                        if acct.foreign_active[code.0 as usize] != 0 {
-                            view.reference(last)
-                        } else {
-                            view.before_trade(last, stock_pub.best_bid, stock_pub.best_ask, data.chase_prob)
-                        }
-                    }),
+                pre_trade_reference: estimate.filter(|_| continuous).map(|view| {
+                    let last = market.stocks[&code].last_price;
+                    // 有本人挂单时无法排除盘口包含本人的报价，不据此追价。
+                    if acct.foreign_active[code.0 as usize] != 0 {
+                        view.reference(last)
+                    } else {
+                        view.before_trade(
+                            last,
+                            stock_pub.best_bid,
+                            stock_pub.best_ask,
+                            data.chase_prob,
+                        )
+                    }
+                }),
                 continuous,
                 dispersion_seed: npc_seed ^ 0x9E37_79B9_7F4A_7C15,
                 bid_depth_shares,
@@ -4866,18 +4871,26 @@ impl GroupState {
             // 临期与风险减仓，风险优先级与 assess_urgency 一致。
             let deadline_only = plan.urgency() == crate::plans::Urgency::Urgent
                 && plan.horizon_trading_days() > 1
-                && plan.last_valid_trading_day().checked_sub(stock_day).is_some_and(|left| {
-                    left <= u64::from(projection.urgency_policy.urgent_remaining_trading_days)
-                })
-                && !(plan.direction() == Side::Sell && matches!(
-                    group_reduction_risk_at_view(
-                        group_account, &personal.belief, market, plan, &projection.urgency_policy,
-                    ),
-                    crate::plans::urgency::risk::RiskUrgencyAssessment::Assessed {
-                        reason: crate::plans::UrgencyReason::RiskReductionDrawdown,
-                        ..
-                    }
-                ));
+                && plan
+                    .last_valid_trading_day()
+                    .checked_sub(stock_day)
+                    .is_some_and(|left| {
+                        left <= u64::from(projection.urgency_policy.urgent_remaining_trading_days)
+                    })
+                && !(plan.direction() == Side::Sell
+                    && matches!(
+                        group_reduction_risk_at_view(
+                            group_account,
+                            &personal.belief,
+                            market,
+                            plan,
+                            &projection.urgency_policy,
+                        ),
+                        crate::plans::urgency::risk::RiskUrgencyAssessment::Assessed {
+                            reason: crate::plans::UrgencyReason::RiskReductionDrawdown,
+                            ..
+                        }
+                    ));
             let decision = crate::session::decide_plan_quote(crate::session::PlanQuoteInputs {
                 account,
                 plan,
@@ -5144,7 +5157,10 @@ impl GroupState {
                 let signals = crate::session::AttentionSignals::new(&shared_market).with_rhythm(
                     self.config.intraday_u_curve_enabled,
                     snapshot.calendar.phase_before(),
-                    snapshot.calendar.observation_instant_before().second_of_day(),
+                    snapshot
+                        .calendar
+                        .observation_instant_before()
+                        .second_of_day(),
                 );
                 // D3a-3：belief 位的决策链轮（observe 直调——方向 A 深移植）
                 // 与 retail 的 decide_data 轮分离：due 判定+重排在 profiles
@@ -5201,7 +5217,8 @@ impl GroupState {
                         due_locals
                     };
                     for local in due_candidates {
-                        let participant = self.belief_states
+                        let participant = self
+                            .belief_states
                             .get(local as usize)
                             .and_then(Option::as_ref);
                         let belief_seeded = participant.is_some();
@@ -5324,7 +5341,9 @@ impl GroupState {
                                     self.round_decision_traces.push(
                                         super::diagnostics::GroupDecisionTrace {
                                             owner: (group, local),
-                                            choice: super::diagnostics::ObservedChoice::Hot(profiles[local as usize].strategy.hot_style),
+                                            choice: super::diagnostics::ObservedChoice::Hot(
+                                                profiles[local as usize].strategy.hot_style,
+                                            ),
                                             kind: crate::AccountKind::Hot,
                                             record: Arc::new(
                                                 crate::diagnostics::NpcDecisionTraceRecord {
@@ -5622,7 +5641,8 @@ impl GroupState {
                 stock,
                 #[cfg(feature = "simulation-diagnostics")]
                 source,
-            } = *pending else {
+            } = *pending
+            else {
                 continue;
             };
             if !self.stock_is_open(stock)? {
@@ -6394,7 +6414,11 @@ fn group_urgency_at_view(
     use crate::plans::urgency::risk::RiskUrgencyAssessment;
     use crate::plans::UrgencyInputs;
     let risk = group_reduction_risk_at_view(
-        accounts[local as usize], belief, market, plan, &projection.urgency_policy,
+        accounts[local as usize],
+        belief,
+        market,
+        plan,
+        &projection.urgency_policy,
     );
     let (risk_reduction_active, account_drawdown_bp) = match &risk {
         RiskUrgencyAssessment::Assessed {
@@ -6461,8 +6485,7 @@ fn group_review_acquired(
     let company = facts
         .issuer_of_stock(*code)
         .unwrap_or_else(|error| panic!("组内复审缺发行人 {code:?}: {error:?}"));
-    u32::try_from(information.company_acquired_count(&company))
-        .expect("publication ids fit in u32")
+    u32::try_from(information.company_acquired_count(&company)).expect("publication ids fit in u32")
 }
 
 /// 当前总股本保持 u64（ADR-0049 Phase 2b：策略执行数量上限同步升级至 u64）。
@@ -6732,7 +6755,37 @@ impl GroupState {
                     {
                         continue;
                     }
-                    let active_sell = (vel_bp >= 35
+                    // 只重新考虑原本会挂卖一等待的高抛。最近一次低吸已有可兑现价差，
+                    // 才允许改报买一，仍需通过母单方向、隔夜惜售与冲击判断。
+                    let rebound_sale = !sealed_up
+                        && view.daily_active_trade_count > 0
+                        && acct.foreign_active[stock_idx] == 0
+                        && visible_bid.is_some_and(|depth| depth >= qty)
+                        && belief.experience().stocks.get(&code).is_some_and(|memory| {
+                            match (
+                                memory.entry_reference_price,
+                                memory.last_buy_price,
+                                view.best_bid,
+                            ) {
+                                (Some(entry), Some(buy), Some(bid))
+                                    if memory.last_buy_order_id.is_some() =>
+                                {
+                                    rebound::worth_taking(
+                                        entry.cents(),
+                                        buy.cents(),
+                                        observation_price,
+                                        bid,
+                                        belief
+                                            .institution_policy()
+                                            .expect("已校验机构行为策略")
+                                            .cost_profit_threshold_bp(),
+                                    )
+                                }
+                                _ => false,
+                            }
+                        });
+                    let active_sell = (rebound_sale
+                        || vel_bp >= 35
                         || dev_bp >= 120
                         || (executable_edge && dev_bp >= 40))
                         && view.best_bid.is_some()
@@ -6784,11 +6837,10 @@ impl GroupState {
                 }
                 let intensity =
                     (((-dev_bp).max((-vel_bp) * 2) - 35) as f64 / 350.0).clamp(0.15, 1.0);
-                let active_buy = (vel_bp <= -35
-                    || dev_bp <= -120
-                    || (executable_edge && dev_bp <= -40))
-                    && view.best_ask.is_some()
-                    && qrng.next_f64() < crossing_probability(Side::Buy);
+                let active_buy =
+                    (vel_bp <= -35 || dev_bp <= -120 || (executable_edge && dev_bp <= -40))
+                        && view.best_ask.is_some()
+                        && qrng.next_f64() < crossing_probability(Side::Buy);
                 let price = if active_buy {
                     let ask = view.best_ask.expect("主动买入已确认存在卖一");
                     if ask < buy_floor || ask > view.max_buy_price {
@@ -10263,7 +10315,8 @@ mod sol_recheck1_tests {
 
     #[test]
     fn intraday_first_trade_opportunity_does_not_replace_personal_risk_or_working_orders() {
-        for (bid, ask, side, price) in [(1006, 1008, Side::Sell, 1006), (992, 994, Side::Buy, 994)] {
+        for (bid, ask, side, price) in [(1006, 1008, Side::Sell, 1006), (992, 994, Side::Buy, 994)]
+        {
             let (mut state, mut snapshot) = intraday_fixture(1000);
             state.plan_book = crate::plans::PlanBook::default();
             let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
@@ -10289,7 +10342,11 @@ mod sol_recheck1_tests {
             Arc::make_mut(&mut state.accounts[0]).foreign_active[0] = 1;
             assert_eq!(count(&state), 0, "无法排除本人挂单时不据此主动成交");
             Arc::make_mut(&mut state.accounts[0]).foreign_active[0] = 0;
-            let opposite = if side == Side::Buy { Side::Sell } else { Side::Buy };
+            let opposite = if side == Side::Buy {
+                Side::Sell
+            } else {
+                Side::Buy
+            };
             intraday_plan(&mut state, opposite, 3000, crate::plans::Urgency::Urgent);
             assert_eq!(count(&state), 0, "不能冲抵紧迫母单");
             assert_eq!(snapshot.stocks[0].observation_price(), 1000);
@@ -10368,7 +10425,11 @@ mod sol_recheck1_tests {
     #[test]
     fn personal_attention_keeps_pending_sales_and_rng_cadence() {
         let mut market = super::super::decision::build_market_view(&snapshot_arc());
-        market.stocks.get_mut(&crate::StockId(1)).unwrap().relative_volume = 3.0;
+        market
+            .stocks
+            .get_mut(&crate::StockId(1))
+            .unwrap()
+            .relative_volume = 3.0;
         let signals = crate::session::AttentionSignals::new(&market);
         let mut account = GroupAccount::new(10_000, 2);
         let public = account.attention_signal(&signals, None);
@@ -10548,7 +10609,10 @@ mod sol_recheck1_tests {
                 .unwrap();
             assert_eq!(ops.len(), 1);
             assert_eq!(ops[0].1.routed, RoutedPrice::Fixed(quote));
-            assert_eq!(ops[0].1.qty, expected, "{urgency:?} 首档 {first} 保护价 {floor}");
+            assert_eq!(
+                ops[0].1.qty, expected,
+                "{urgency:?} 首档 {first} 保护价 {floor}"
+            );
         }
     }
 
@@ -10570,33 +10634,51 @@ mod sol_recheck1_tests {
                 let holdings = Arc::make_mut(&mut state.accounts[0]);
                 holdings.shares[0] = 100;
                 holdings.invested_cents[0] = 100_000;
-                owner.belief.experience_mut().observe_equity(crate::Money::from_cents(peak)).unwrap();
+                owner
+                    .belief
+                    .experience_mut()
+                    .observe_equity(crate::Money::from_cents(peak))
+                    .unwrap();
             }
-            let id = state.plan_book.create(crate::plans::PlanOpen {
-                account,
-                code: crate::StockId(0),
-                direction: side,
-                target: crate::plans::PlanTarget::ShareCount(100),
-                opinion: crate::plans::PlanOpinion {
-                    signal_score_bp: if side == Side::Buy { 5_000 } else { -5_000 },
-                    source: crate::plans::OpinionSource::Blended,
-                },
-                confidence_bp: 8_000,
-                urgency: crate::plans::Urgency::Urgent,
-                horizon_trading_days: horizon,
-                created_trading_day: 0,
-            }).unwrap();
+            let id = state
+                .plan_book
+                .create(crate::plans::PlanOpen {
+                    account,
+                    code: crate::StockId(0),
+                    direction: side,
+                    target: crate::plans::PlanTarget::ShareCount(100),
+                    opinion: crate::plans::PlanOpinion {
+                        signal_score_bp: if side == Side::Buy { 5_000 } else { -5_000 },
+                        source: crate::plans::OpinionSource::Blended,
+                    },
+                    confidence_bp: 8_000,
+                    urgency: crate::plans::Urgency::Urgent,
+                    horizon_trading_days: horizon,
+                    created_trading_day: 0,
+                })
+                .unwrap();
             let mut snapshot = snapshot_arc();
             let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
             stock.best_ask = Some(1002);
             stock.best_bid = Some(998);
             let projection = state.root_projection.clone().unwrap();
-            let (ops, _) = state.chain_quote_children(
-                0, account, &projection, &owner, &snapshot,
-                &super::super::decision::build_market_view(&snapshot), &[id],
-            ).unwrap();
+            let (ops, _) = state
+                .chain_quote_children(
+                    0,
+                    account,
+                    &projection,
+                    &owner,
+                    &snapshot,
+                    &super::super::decision::build_market_view(&snapshot),
+                    &[id],
+                )
+                .unwrap();
             assert_eq!(ops.len(), 1);
-            assert_eq!(ops[0].1.routed, RoutedPrice::Fixed(expected), "期限 {horizon}");
+            assert_eq!(
+                ops[0].1.routed,
+                RoutedPrice::Fixed(expected),
+                "期限 {horizon}"
+            );
         }
     }
 
@@ -10619,8 +10701,13 @@ mod sol_recheck1_tests {
             .plan_id();
         let (ops, _) = correct
             .chain_quote_children(
-                0, account, &projection, &personal(account), &snapshot,
-                &super::super::decision::build_market_view(&snapshot), &[a],
+                0,
+                account,
+                &projection,
+                &personal(account),
+                &snapshot,
+                &super::super::decision::build_market_view(&snapshot),
+                &[a],
             )
             .expect("报价");
         assert!(
