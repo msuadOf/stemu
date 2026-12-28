@@ -8,6 +8,7 @@
 //!   全部本 tick 日志。`Continue` 只触发落账（进可逆日志），**不是**转正点。
 //! - **Abort**：逆序回放 + 清 staging + 回到 `committed_tick`（失败后可继续重跑）。
 
+mod opportunity;
 mod overnight;
 mod sale_impact;
 
@@ -6560,7 +6561,19 @@ impl GroupState {
                 (sum / view.recent_prices.len() as i128) as i64
             };
             let anchor = ((i128::from(view.last_close) + i128::from(recent_avg)) / 2).max(1) as i64;
-            let dev_bp = ((i128::from(observation_price) - i128::from(anchor)) * 10_000
+            // 首笔前仅用真实可执行的对手价复核底仓机会。成本、行情、速度和母单仍用原观察。
+            let opportunity = if view.daily_active_trade_count == 0 {
+                opportunity::executable_reference(
+                    observation_price,
+                    view.best_bid,
+                    view.best_ask,
+                    acct.foreign_active[stock_idx] != 0,
+                )
+            } else {
+                observation_price
+            };
+            let executable_edge = opportunity != observation_price;
+            let dev_bp = ((i128::from(opportunity) - i128::from(anchor)) * 10_000
                 / i128::from(anchor)) as i64;
             let vel_bp = if view.recent_prices.len() >= 4 {
                 let prev = view.recent_prices[view.recent_prices.len() - 4].max(1);
@@ -6675,7 +6688,9 @@ impl GroupState {
                     {
                         continue;
                     }
-                    let active_sell = (vel_bp >= 35 || dev_bp >= 120)
+                    let active_sell = (vel_bp >= 35
+                        || dev_bp >= 120
+                        || (executable_edge && dev_bp >= 40))
                         && view.best_bid.is_some()
                         && qrng.next_f64()
                             < match visible_bid {
@@ -6725,7 +6740,9 @@ impl GroupState {
                 }
                 let intensity =
                     (((-dev_bp).max((-vel_bp) * 2) - 35) as f64 / 350.0).clamp(0.15, 1.0);
-                let active_buy = (vel_bp <= -35 || dev_bp <= -120)
+                let active_buy = (vel_bp <= -35
+                    || dev_bp <= -120
+                    || (executable_edge && dev_bp <= -40))
                     && view.best_ask.is_some()
                     && qrng.next_f64() < crossing_probability(Side::Buy);
                 let price = if active_buy {
@@ -10197,6 +10214,41 @@ mod sol_recheck1_tests {
                 }),
                 "被动报价不能吃掉对手挂单"
             );
+        }
+    }
+
+    #[test]
+    fn intraday_first_trade_opportunity_does_not_replace_personal_risk_or_working_orders() {
+        for (bid, ask, side, price) in [(1006, 1008, Side::Sell, 1006), (992, 994, Side::Buy, 994)] {
+            let (mut state, mut snapshot) = intraday_fixture(1000);
+            state.plan_book = crate::plans::PlanBook::default();
+            let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+            stock.daily_active_trade_count = 0;
+            stock.best_bid = Some(bid);
+            stock.best_ask = Some(ask);
+            stock.recent_prices.clear();
+            state.snapshot = Some(Arc::clone(&snapshot));
+            let count = |state: &GroupState| {
+                (12..140)
+                    .flat_map(|tick| {
+                        state
+                            .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                            .unwrap()
+                    })
+                    .filter(|op| {
+                        op.stock == 0 && op.side == side && op.routed == RoutedPrice::Fixed(price)
+                    })
+                    .count()
+            };
+            let active = count(&state);
+            assert!((1..128).contains(&active), "主动意愿仍由个人抽样决定");
+            Arc::make_mut(&mut state.accounts[0]).foreign_active[0] = 1;
+            assert_eq!(count(&state), 0, "无法排除本人挂单时不据此主动成交");
+            Arc::make_mut(&mut state.accounts[0]).foreign_active[0] = 0;
+            let opposite = if side == Side::Buy { Side::Sell } else { Side::Buy };
+            intraday_plan(&mut state, opposite, 3000, crate::plans::Urgency::Urgent);
+            assert_eq!(count(&state), 0, "不能冲抵紧迫母单");
+            assert_eq!(snapshot.stocks[0].observation_price(), 1000);
         }
     }
 
