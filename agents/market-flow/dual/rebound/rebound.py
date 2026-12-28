@@ -1,5 +1,5 @@
 """以每个已连续收跌至少五日的观察日为起点，核对后续表现和连续竞价买卖。"""
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ProcessPoolExecutor
 import csv
 import gzip
@@ -36,6 +36,8 @@ class Day:
         self.count = Counter()
         self.fills = defaultdict(Counter)
         self.passive = defaultdict(Counter)
+        self.resting = {}
+        self.unpaired = defaultdict(deque)
         self.tick = 0
         self.qty = 0
 
@@ -48,25 +50,64 @@ class Day:
         if kind == 'InstitutionPlan':
             self.scores[account] = motive[kind]['opinion']['signal_score_bp']
         self.orders[oid] = account, side, kind
+        if kind == 'InstitutionIntraday':
+            self.resting[oid] = int(o['qty'])
+
+    def cancel(self, c):
+        oid = c['order']
+        if self.orders[oid][2] == 'InstitutionIntraday':
+            if self.orders[oid][0] != int(c['account']) or self.resting.pop(oid) != int(c['qty']):
+                raise ValueError('做 T 终止数量或归属异常')
+
+    def snapshot(self):
+        seen = {}
+        for oid in self.resting:
+            account, side, _ = self.orders[oid]
+            if seen.setdefault(account, side) != side:
+                self.count['dual'] += 1
+                return
+
+    def passive_fill(self, account, side, qty, price):
+        self.passive[account][side] += qty
+        # 各账户按提交后真实成交顺序配对。允许先卖出已有底仓，后买回。
+        queue = self.unpaired[account]
+        while qty and queue and queue[0][0] != side:
+            _, first, available = queue[0]
+            used = min(qty, available)
+            self.count['gross'] += used * (price-first if side == 'Sell' else first-price)
+            qty -= used
+            if used == available:
+                queue.popleft()
+            else:
+                queue[0][2] -= used
+        if qty:
+            queue.append([side, price, qty])
 
     def trade(self, r):
         qty, active = r['qty'], r['side']
-        if active not in ('Buy', 'Sell') or qty <= 0:
-            raise ValueError('连续竞价成交方向或数量异常')
-        if r['buyer'] == r['seller']:
-            return
-        self.count['external'] += qty
-        if active == 'Buy':
-            self.count['active_buy'] += qty
+        same = r['buyer'] == r['seller']
+        if active not in (None, 'Buy', 'Sell') or qty <= 0:
+            raise ValueError('成交方向或数量异常')
+        if not same and active:
+            self.count['external'] += qty
+            if active == 'Buy':
+                self.count['active_buy'] += qty
         for side, field, owner in [('Buy', 'buy_order', 'buyer'), ('Sell', 'sell_order', 'seller')]:
             account, direction, kind = self.orders[r[field]]
             if account != r[owner] or direction != side:
                 raise ValueError('成交归属与原委托不一致')
             if kind == 'InstitutionIntraday':
-                self.fills[account][side] += qty
-                if active != side:
-                    self.passive[account][side] += qty
-            if active == side and side == 'Buy':
+                oid = r[field]
+                if self.resting[oid] < qty:
+                    raise ValueError('做 T 成交超出余量')
+                self.resting[oid] -= qty
+                if not self.resting[oid]:
+                    del self.resting[oid]
+                if not same and active:
+                    self.fills[account][side] += qty
+                    if active != side:
+                        self.passive_fill(account, side, qty, r['price_cents'])
+            if not same and active == side and side == 'Buy':
                 self.count[kind] += qty
 
     def result(self):
@@ -77,7 +118,8 @@ class Day:
                     retail_buy=self.count['Retail'], positive=sum(s > 0 for s in self.scores.values()),
                     negative=sum(s < 0 for s in self.scores.values()),
                     t_both=sum(n > 0 for n in pairs(self.fills)), t_matched=sum(pairs(self.fills)),
-                    t_passive_matched=sum(pairs(self.passive)))
+                    t_passive_matched=sum(pairs(self.passive)), t_dual_minutes=self.count['dual'],
+                    passive_gross_cents=self.count['gross'])
 
 
 def replay(path):
@@ -101,12 +143,18 @@ def replay(path):
                 raise ValueError('缺少分钟或重复')
             if kind == 'tick':
                 book.tick += 1
+                if r['phase'] == 'Continuous':
+                    book.snapshot()
             elif kind == 'order' and r['tick'] <= 252:
                 book.order(r['fact']['kind']['Submitted'])
             elif kind == 'trade':
                 book.qty += r['qty']
-                if r['phase'] == 'Continuous':
+                if r['tick'] <= 252:
+                    if (r['phase'] == 'Continuous') != (r['side'] is not None):
+                        raise ValueError('成交方向与竞价阶段不匹配')
                     book.trade(r)
+            elif kind == 'cancel' and r['tick'] <= 252:
+                book.cancel(r['fact']['kind']['Terminated'])
             elif kind not in ('order', 'quote', 'cancel'):
                 raise ValueError(kind)
         else:
