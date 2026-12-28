@@ -1,4 +1,6 @@
-//! 个人从最近一次已知派现推测未来分红意愿。信号只参与分析，不代表股息到账或取得登记资格。
+//! 个人从已知的派现和年报推测未来分红能力。信号只参与分析，不代表股息到账或取得登记资格。
+mod support;
+
 use crate::calendar::CivilInstant;
 use crate::company::CompanyId;
 use crate::information::{AnnouncementContent, NpcObservationContext};
@@ -64,23 +66,78 @@ fn last_dividend<M>(
     company: CompanyId,
     now: CivilInstant,
 ) -> Option<Money> {
-    // 只取一年内最新方案，不把多期金额相加或年化。已知股本单位可能改变时，
-    // 停用此前的每股数，直到获得新的现金分红方案。
-    let latest = ctx
-        .known_company_announcements(company, now)
-        .into_iter()
-        .filter(|item| now.date().days_since(item.published_at.date()) < 365)
-        .filter(|item| {
-            !matches!(
-                item.content,
-                AnnouncementContent::Shock(_) | AnnouncementContent::IssuerRepurchase(_)
-            )
-        })
-        .max_by_key(|item| (item.published_at, item.id))?;
-    match &latest.content {
-        AnnouncementContent::CashDividend(cash) => Some(cash.plan.gross_per_share),
-        _ => None,
+    // 每个公告年度只取本人获知的最后一笔，不把多次派现累加为年化收益。
+    // 股份单位可能变化后不再比较旧方案。某年没有读到公告不等于没有派现。
+    let mut known = ctx.known_company_announcements(company, now);
+    known.sort_unstable_by_key(|item| std::cmp::Reverse((item.published_at, item.id)));
+    let mut history = std::collections::BTreeMap::new();
+    for item in known {
+        match &item.content {
+            AnnouncementContent::Shock(_) | AnnouncementContent::IssuerRepurchase(_) => continue,
+            AnnouncementContent::CashDividend(cash) => {
+                let date = item.published_at.date();
+                if history.is_empty() && now.date().days_since(date) >= 365 {
+                    return None;
+                }
+                history.entry(date.year()).or_insert(cash);
+            }
+            _ => break,
+        }
     }
+    let (year, latest) = history.pop_last()?;
+    let past = history
+        .range((year - 2)..year)
+        .map(|(_, cash)| cash.plan.gross_per_share.cents());
+    Some(Money::from_cents(support::supported(
+        latest.plan.gross_per_share.cents(),
+        latest.total_gross.cents(),
+        past,
+        annual_support(ctx, company, now).into_iter(),
+    )))
+}
+
+// 只比较最近三个已结束年度的本人已知年报。同年按既有 scope、版本优先级，
+// 以最新年度的范围为准。合并年报没有可归属经营现金净额时只看归母利润。
+fn annual_support<M>(
+    ctx: &NpcObservationContext<'_, M>,
+    company: CompanyId,
+    now: CivilInstant,
+) -> Vec<(i128, Option<i128>)> {
+    use crate::accounting::{consolidation::ScopeId, reports::ReportKind};
+    use crate::strategy::{extract_annual_facts, own_known_report_priority};
+    let year = now.date().year();
+    let mut reports = std::collections::BTreeMap::new();
+    for entry in ctx.acquired_reports() {
+        if entry.company != company || entry.observed_at > now {
+            continue;
+        }
+        let report = ctx
+            .report(entry.id)
+            .expect("已获知年报必须能在个人上下文按版本读取");
+        let period = report.reports.period.year();
+        if report.reports.kind == ReportKind::Annual && (year - 3..year).contains(&period) {
+            reports.insert(own_known_report_priority(report), report);
+        }
+    }
+    let Some(&latest) = reports.values().next_back() else {
+        return Vec::new();
+    };
+    let mut years = std::collections::BTreeSet::new();
+    reports
+        .into_values()
+        .rev()
+        .filter(|report| {
+            years.insert(report.reports.period.year())
+                && report.reports.scope == latest.reports.scope
+        })
+        .map(|report| {
+            let facts = extract_annual_facts(report, &company, now)
+                .expect("已核验本人年报归属、种类及获知时点，年度事实应当可读");
+            let cash =
+                matches!(facts.scope, ScopeId::Standalone(_)).then_some(facts.operating_cf.cents());
+            (facts.net_income_to_parent.cents(), cash)
+        })
+        .collect()
 }
 
 fn blend_income(
@@ -165,14 +222,17 @@ mod tests {
                 }),
             })
             .unwrap();
-        let prior_id = library.publish_announcement(AnnouncementRequest {
-            company: CompanyId(0),
-            occurred_on: prior.announced_on,
-            published_at: CivilInstant::from_hms(prior.announced_on, 18, 0, 0).unwrap(),
-            content: AnnouncementContent::CashDividend(CashDividendAnnouncement {
-                plan: prior, total_gross: Money::from_cents(200),
-            }),
-        }).unwrap();
+        let prior_id = library
+            .publish_announcement(AnnouncementRequest {
+                company: CompanyId(0),
+                occurred_on: prior.announced_on,
+                published_at: CivilInstant::from_hms(prior.announced_on, 18, 0, 0).unwrap(),
+                content: AnnouncementContent::CashDividend(CashDividendAnnouncement {
+                    plan: prior,
+                    total_gross: Money::from_cents(200),
+                }),
+            })
+            .unwrap();
         let owner = AccountId(1);
         let mut state = NpcInformationState::new(owner);
         let observed = CivilInstant::from_hms(announced_on.next().unwrap(), 9, 0, 0).unwrap();
@@ -191,9 +251,14 @@ mod tests {
             Some(Money::from_cents(80))
         );
         let mut informed = state.clone();
-        informed.record_acquisition(owner, &library, prior_id, observed).unwrap();
+        informed
+            .record_acquisition(owner, &library, prior_id, observed)
+            .unwrap();
         assert!(informed.compact_acquired_announcements(&library.all_company_announcement_ids()));
-        assert_eq!(read(&informed, observed, CompanyId(0)), Some(Money::from_cents(50)));
+        assert_eq!(
+            read(&informed, observed, CompanyId(0)),
+            Some(Money::from_cents(50))
+        );
         assert!(state.compact_acquired_announcements(&library.all_company_announcement_ids()));
         assert_eq!(
             read(&state, observed, CompanyId(0)),
@@ -255,8 +320,11 @@ mod tests {
         let now = session.chain_observation_instant();
         let library = &session.state.library;
         let company = CompanyId(0);
-        let report = library.reports_for_company(&company, now).into_iter()
-            .find(|r| r.reports.kind == crate::accounting::reports::ReportKind::Annual).unwrap();
+        let report = library
+            .reports_for_company(&company, now)
+            .into_iter()
+            .find(|r| r.reports.kind == crate::accounting::reports::ReportKind::Annual)
+            .unwrap();
         let owner = AccountId(1);
         let mut state = NpcInformationState::new(owner);
         let read = |state: &NpcInformationState, at| {
@@ -264,12 +332,20 @@ mod tests {
             annual_support(&ctx, company, at)
         };
         assert!(read(&state, now).is_empty());
-        state.record_acquisition(owner, library, report.id, now).unwrap();
+        state
+            .record_acquisition(owner, library, report.id, now)
+            .unwrap();
         assert!(read(&state, report.published_at).is_empty());
         let facts = crate::strategy::extract_annual_facts(report, &company, now).unwrap();
-        let cash = matches!(facts.scope, crate::accounting::consolidation::ScopeId::Standalone(_))
-            .then_some(facts.operating_cf.cents());
-        assert_eq!(read(&state, now), vec![(facts.net_income_to_parent.cents(),cash)]);
+        let cash = matches!(
+            facts.scope,
+            crate::accounting::consolidation::ScopeId::Standalone(_)
+        )
+        .then_some(facts.operating_cf.cents());
+        assert_eq!(
+            read(&state, now),
+            vec![(facts.net_income_to_parent.cents(), cash)]
+        );
     }
 
     #[test]
