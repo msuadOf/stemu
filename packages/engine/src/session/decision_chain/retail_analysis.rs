@@ -1,3 +1,5 @@
+mod outlook;
+
 use super::*;
 use crate::behavior::BehaviorMarketObservation;
 #[cfg(test)]
@@ -516,8 +518,14 @@ impl GameSession {
                 SignalContribution::unavailable(SignalUnavailableReason::FundamentalUnavailable)
             });
         let thirty = ratio_to_bp(path.thirty_minute.return_ratio);
-        let trend = trend_signal(thirty, ratio_to_bp(path.five_day.return_ratio))
-            .map_err(|error| error.to_string())?;
+        let weights = personal.belief.analysis().weights();
+        let five = outlook::outlook(
+            thirty,
+            ratio_to_bp(path.five_day.return_ratio),
+            weights.trend_bp(),
+            weights.technical_bp(),
+        );
+        let trend = trend_signal(thirty, five).map_err(|error| error.to_string())?;
         let imbalance = normalized_score(
             i64::from(
                 ratio_to_bp(Some(stock.order_book_imbalance))
