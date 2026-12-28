@@ -225,7 +225,7 @@ class Day:
                     active_after={f"{w}m": c for w, c in self.responses.items()})
 
 
-def analyze(lines, out, alerts=None):
+def analyze(lines, out, alerts=None, day_factory=Day):
     ended = False
     header = None
     days = 0
@@ -261,7 +261,7 @@ def analyze(lines, out, alerts=None):
                 current, remaining = d, set(codes)
             require(code in remaining, f"意外证券或已日结 {code}")
             if code not in states:
-                states[code] = Day(row, rate, alerts)
+                states[code] = day_factory(row, rate, alerts)
             result = states[code].consume(row)
             if result is not None:
                 print(json.dumps(result, allow_nan=False), file=out, flush=True)
