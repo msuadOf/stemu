@@ -5551,16 +5551,17 @@ impl GroupState {
                 source: super::diagnostics::OperationSource::InstitutionCancel,
             });
         }
+        let mut buffered = 0usize;
         for (local, stock, price) in momentum_reviews {
             if self.stock_is_open(stock)? {
                 buffers[stock as usize].push(DeskIn::CancelBidsBelow {
                     owner: (group, local),
                     price,
                 });
+                buffered += 1;
             }
         }
         let mut external_cancel_buffer: Vec<(LocalIdx, super::StockIdx, u64)> = external_cancels;
-        let mut buffered = 0usize;
         let mut ops_sent = if round == 0 {
             self.send_issuer_repurchase(desk_txs)?
         } else {
