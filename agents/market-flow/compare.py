@@ -6,6 +6,7 @@ from statistics import mean
 import sys
 
 SEEDS = {"train": [42, 7, 89], "extra": [13, 31, 59], "fresh": [113, 227, 349],
+         "check": [401, 503, 607, 709, 811, 919],
          "multi": [42, 7, 89], "form": [42, 7, 13]}
 CODES = ["600101", "002156", "300260", "600610", "000812"]
 
@@ -55,6 +56,48 @@ def metrics(rows):
                 volume=sum(r["qty"] for r in rows))
 
 
+def paired(left, right):
+    """同一股票日在两边都成交或都出现板下成交时，分别计算均值。"""
+    def index(rows):
+        result = {(r["seed"], r["date"], r["code"]): r for r in rows}
+        if len(result) != len(rows):
+            raise ValueError("配对股票日重复")
+        return result
+
+    a, b = index(left), index(right)
+    if a.keys() != b.keys():
+        raise ValueError("配对股票日集合不同")
+    traded = [k for k in a if a[k]["qty"] and b[k]["qty"]]
+    opened = [k for k in a if a[k]["after_low"] is not None and b[k]["after_low"] is not None]
+    return [dict(traded=len(traded), opened=len(opened),
+                 amplitude=metrics([data[k] for k in traded])["amplitude"],
+                 post_amp=metrics([data[k] for k in opened])["post_amp"])
+            for data in (a, b)]
+
+
+def parse(row):
+    return {k: v if k in ("code", "date") else int(v) if v else None
+            for k, v in row.items()}
+
+
+def summarize(records):
+    """从归档复算，保留各版本首次出现顺序，额外验证组不计入 nine。"""
+    variants = defaultdict(lambda: defaultdict(list))
+    for record in records:
+        row = dict(record)
+        variants[row.pop("variant")][row.pop("group")].append(parse(row))
+    for variant, groups in variants.items():
+        for group, rows in groups.items():
+            validate(rows, group)
+        primary = ("train", "extra", "fresh")
+        if all(group in groups for group in primary):
+            groups["nine"] = [r for group in primary for r in groups[group]]
+        for group, rows in groups.items():
+            for code in ["all", *CODES]:
+                subset = rows if code == "all" else [r for r in rows if r["code"] == code]
+                yield dict(variant=variant, group=group, code=code, **metrics(subset))
+
+
 def read(folder):
     variant, group = folder.name.rsplit("-", 1)
     rows = []
@@ -63,8 +106,7 @@ def read(folder):
             for row in csv.DictReader(f):
                 if row["seed"] != str(seed):
                     raise ValueError(f"{folder} 的 {seed} 文件含有其他种子")
-                rows.append({k: v if k in ("code", "date") else int(v) if v else None
-                             for k, v in row.items()})
+                rows.append(parse(row))
     validate(rows, group)
     return variant, group, rows
 
