@@ -3672,7 +3672,15 @@ impl GroupState {
                 // 首笔前复用当日分歧，允许本人的分析分数更新。成交后恢复分钟参考价。
                 pre_trade_reference: estimate
                     .filter(|_| continuous)
-                    .map(|view| view.reference(market.stocks[&code].last_price)),
+                    .map(|view| {
+                        let last = market.stocks[&code].last_price;
+                        // 有本人挂单时无法排除盘口包含本人的报价，不据此追价。
+                        if acct.foreign_active[code.0 as usize] != 0 {
+                            view.reference(last)
+                        } else {
+                            view.before_trade(last, stock_pub.best_bid, stock_pub.best_ask, data.chase_prob)
+                        }
+                    }),
                 continuous,
                 dispersion_seed: npc_seed ^ 0x9E37_79B9_7F4A_7C15,
                 bid_depth_shares,

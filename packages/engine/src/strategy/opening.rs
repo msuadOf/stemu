@@ -1,4 +1,4 @@
-//! 散户开盘集合竞价的个人估价。只读已完成日 K，不观察未公开的委托。
+//! 散户开盘及首笔成交前的个人估价。只读已完成日 K 与当时公开盘口。
 
 use super::{Money, RetailStyle, Rng, StockView};
 use crate::plans::CandidateAssessment;
@@ -77,6 +77,32 @@ impl OpeningEstimate {
         Money::from_cents(last.cents().saturating_add(offset.cents()))
     }
 
+    /// 首笔前，只有双边报价一致偏离本人估价时，才向盘口中间价修订判断。
+    pub(crate) fn before_trade(
+        self,
+        last: Money,
+        bid: Option<i64>,
+        ask: Option<i64>,
+        chase: f64,
+    ) -> Money {
+        let prior = self.reference(last);
+        let (Some(bid), Some(ask)) = (bid, ask) else {
+            return prior;
+        };
+        if bid <= 0 || bid >= ask || (bid..=ask).contains(&prior.cents()) {
+            return prior;
+        }
+        // 以本人估价用的日内振幅衡量不确定性，以价差衡量盘口噪声。
+        // 两边报价离得越远，越不依赖中间价。一次修订最多采信一个历史振幅。
+        let range = last.cents() as f64 * (2.0 * self.half_range);
+        let spread = (ask - bid) as f64;
+        let trust = chase * range.powi(2) / (range.powi(2) + spread.powi(2));
+        let delta =
+            (i128::from(bid) + i128::from(ask) - 2 * i128::from(prior.cents())) as f64 / 2.0;
+        let shift = (delta.clamp(-range, range) * trust).round_ties_even() as i64;
+        Money::from_cents(prior.cents().saturating_add(shift))
+    }
+
     pub(crate) fn quote(
         self,
         stock: &StockView,
@@ -110,9 +136,13 @@ mod tests {
     #[test]
     fn pre_trade_belief_updates_only_from_credible_two_sided_quotes() {
         // 个人估价 1,000 分，历史平均日内振幅 20 分。盘口更紧时，中间价更可信。
-        let view = OpeningEstimate { revision: 0.0, half_range: 0.01 };
+        let view = OpeningEstimate {
+            revision: 0.0,
+            half_range: 0.01,
+        };
         let price = |bid, ask, chase| {
-            view.before_trade(Money::from_cents(1_000), bid, ask, chase).cents()
+            view.before_trade(Money::from_cents(1_000), bid, ask, chase)
+                .cents()
         };
         let tight = price(Some(1_007), Some(1_009), 1.0);
         assert_eq!(tight, 1_008);
@@ -126,9 +156,16 @@ mod tests {
         assert_eq!(price(Some(999), Some(1_009), 1.0), 1_000);
         assert_eq!(price(Some(1_001), Some(1_100), 1.0), 1_001);
         assert!(price(Some(1_095), Some(1_097), 1.0) <= 1_020);
-        // 分歧为零时，没有正的历史振幅可以支持修订。
-        let flat = OpeningEstimate { revision: 0.0, half_range: 0.0 };
-        assert_eq!(flat.before_trade(Money::from_cents(1_000), Some(1_007), Some(1_009), 1.0).cents(), 1_000);
+        // 振幅为零时，没有正的历史振幅可以支持修订。
+        let flat = OpeningEstimate {
+            revision: 0.0,
+            half_range: 0.0,
+        };
+        assert_eq!(
+            flat.before_trade(Money::from_cents(1_000), Some(1_007), Some(1_009), 1.0)
+                .cents(),
+            1_000
+        );
     }
 
     #[test]
