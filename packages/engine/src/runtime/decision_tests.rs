@@ -900,6 +900,14 @@ fn hot_momentum_queue_considers_depth_pending_risk_and_cash() {
     let decide = |market: &MarketView, own: &GroupAccount| {
         decide_account(&mut profile.clone(), 2, 10, 0, market, own, &config).0
     };
+    for phase in [
+        crate::TradingPhase::CallAuction,
+        crate::TradingPhase::PreOpen,
+        crate::TradingPhase::ClosingAuction,
+    ] {
+        let (orders, _) = decide_account(&mut profile.clone(), 2, 10, 0, &market, &own, &config, phase);
+        assert!(orders.is_empty(), "{phase:?} 不依照冻结的买一排队");
+    }
     let orders = decide(&market, &own);
     assert_eq!(orders.len(), 1);
     assert_eq!(orders[0].side, Side::Buy);
