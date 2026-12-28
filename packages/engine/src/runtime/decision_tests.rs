@@ -990,7 +990,13 @@ fn hot_momentum_respects_pending_work_and_locked_position_when_chasing() {
     let mut own = GroupAccount::new(5_000_000, 1);
     let decide = |own: &GroupAccount| {
         super::decision::decide_account_with_queue_access(
-            &mut profile.clone(), 2, 10, 0, &market, own, &config,
+            &mut profile.clone(),
+            2,
+            10,
+            0,
+            &market,
+            own,
+            &config,
             Some(crate::TradingPhase::Continuous),
         )
     };

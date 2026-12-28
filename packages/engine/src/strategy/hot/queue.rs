@@ -18,6 +18,11 @@ pub(crate) fn queue_budget(
     (size as f64 * conviction * support * (1.0 - strength)) as u64
 }
 
+// 将本次信号理解为期望当日累计风险敞口，已有锁仓按股扣除。
+pub(crate) fn remaining(target: u64, locked: u64) -> u64 {
+    target.saturating_sub(locked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

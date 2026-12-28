@@ -133,11 +133,17 @@ pub(super) fn decide_account_with_queue_access(
     // 函数投影——逐位等价，RNG 流不变）。
     let mut rng = SplitMix64::new(profile.seed ^ group_seed_mix ^ tick ^ local as u64);
     let own = build_self_view(account);
-    let intents =
-        decide_data_with_queue_access(&profile.strategy, market, &own, &mut rng, config, |code| {
-            phase == Some(crate::TradingPhase::Continuous)
+    let intents = decide_data_with_queue_access(
+        &profile.strategy,
+        market,
+        &own,
+        &mut rng,
+        config,
+        |code, queue| {
+            (!queue || phase == Some(crate::TradingPhase::Continuous))
                 && account.foreign_active[code.0 as usize] == 0
-        });
+        },
+    );
     let mut ops = Vec::with_capacity(intents.len());
     let mut cancel_skipped = 0usize;
     for intent in intents {

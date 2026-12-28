@@ -139,7 +139,7 @@ pub fn decide_data(
     rng: &mut dyn Rng,
     config: &GameConfig,
 ) -> Vec<Intent> {
-    decide_data_with_queue_access(strategy, market, own, rng, config, |_| false)
+    decide_data_with_queue_access(strategy, market, own, rng, config, |_, queue| !queue)
 }
 
 /// runtime 验证连续竞价阶段和本人在途状态。独立评估缺失两者，不新增排队委托。
@@ -149,13 +149,13 @@ pub(crate) fn decide_data_with_queue_access(
     own: &SelfView,
     rng: &mut dyn Rng,
     config: &GameConfig,
-    can_queue: impl Fn(StockId) -> bool,
+    can_buy: impl Fn(StockId, bool) -> bool,
 ) -> Vec<Intent> {
     match strategy.kind {
         AccountKind::Retail => decide_retail(strategy, market, own, rng, config),
         AccountKind::Inst => decide_inst(strategy, market, own, config),
         AccountKind::Hot => match strategy.hot_style {
-            HotStyle::Momentum => decide_hot(strategy, market, own, config, can_queue),
+            HotStyle::Momentum => decide_hot(strategy, market, own, config, can_buy),
             HotStyle::Reversal => decide_hot_reversal(strategy, market, own, config),
         },
         // 回购专户无策略侧写（不进决策装配），同玩家返回空意图。
