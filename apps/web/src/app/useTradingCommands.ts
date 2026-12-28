@@ -1,10 +1,10 @@
-import { useCallback, useMemo, useState, type MutableRefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { EngineHost } from "../host/engine-host.ts";
 import type { AccountSnap, Cents, Intent, SessionSetup } from "../types/engine.ts";
 import { tradingFieldErrors, type TradingFieldErrors } from "./trading-field-errors.ts";
 import { store, addAutoOrder } from "../store/store.ts";
 import { AUTO_ORDER_LABELS, type AutoOrderManager, type AutoOrderType } from "../components/auto-order-manager.ts";
-import type { PlayerOrderRefreshGate, PlayerWorkingOrder } from "../components/player-orders.ts";
+import { playerOrderChanges, type PlayerOrderRefreshGate, type PlayerWorkingOrder } from "../components/player-orders.ts";
 import { parseShareQuantity, parseYuanPrice, validateAShareQuantity } from "../utils/trade-input.ts";
 import { buildPlayerOrderIntent, playerOrderDescription, type LimitPriceChoice } from "../utils/symbolic-limit-order.ts";
 
@@ -51,7 +51,19 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
     : queriedPlayerOrders, [playerOrdersReady, protocolPlayerOrders, queriedPlayerOrders]);
   const [cancelingOrderIds, setCancelingOrderIds] = useState<ReadonlySet<number>>(new Set());
 
-  const refreshPlayerOrders = useCallback(async () => {
+  const cancelEpoch = useRef(0);
+  const reconcileCancellations = useCallback((orders: readonly PlayerWorkingOrder[] | Readonly<Record<number, PlayerWorkingOrder>>, rejectedCodes?: ReadonlySet<string>) => {
+    setCancelingOrderIds(current => {
+      if (!current.size) return current;
+      const remaining = new Set<number>();
+      for (const order of Object.values(orders)) {
+        if (current.has(order.id) && !rejectedCodes?.has(order.code)) remaining.add(order.id);
+      }
+      return remaining.size === current.size ? current : remaining;
+    });
+  }, []);
+
+  const refreshPlayerOrders = useCallback(async (rejectedCodes?: ReadonlySet<string>) => {
     const host = hostRef.current;
     if (!host) return;
     if (store.getState().snapshot.playerOrdersReady) return;
@@ -60,13 +72,25 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
       const orders = await host.playerWorkingOrders();
       if (playerOrderRefreshGateRef.current.isCurrent(generation) && host === hostRef.current) {
         setPlayerOrders(orders);
+        reconcileCancellations(orders, rejectedCodes);
       }
     } catch (refreshError) {
       if (playerOrderRefreshGateRef.current.isCurrent(generation) && host === hostRef.current) {
         setNotice(`活动委托刷新失败：${refreshError instanceof Error ? refreshError.message : String(refreshError)}`);
       }
     }
-  }, [setNotice, hostRef, playerOrderRefreshGateRef]);
+  }, [setNotice, hostRef, playerOrderRefreshGateRef, reconcileCancellations]);
+
+  const applyOrderFrames = useCallback((frames: Parameters<typeof playerOrderChanges>[0],
+    working: Readonly<Record<number, PlayerWorkingOrder>>, ready: boolean) => {
+    const changes = playerOrderChanges(frames);
+    if (ready) {
+      playerOrderRefreshGateRef.current.invalidate();
+      reconcileCancellations(working, changes.rejectedCodes);
+    } else if (changes.refresh) {
+      void refreshPlayerOrders(changes.rejectedCodes);
+    }
+  }, [playerOrderRefreshGateRef, reconcileCancellations, refreshPlayerOrders]);
 
   // 自动单添加表单状态
   const [autoType, setAutoType] = useState<AutoOrderType>("stopProfit");
@@ -133,11 +157,15 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
       setNotice("游戏引擎尚未就绪，无法撤销委托");
       return;
     }
+    const epoch = cancelEpoch.current;
+    const stale = () => host !== hostRef.current || epoch !== cancelEpoch.current;
     setCancelingOrderIds((current) => new Set(current).add(order.id));
     try {
       await host.submitIntent({ Cancel: { code: order.code, id: order.id } });
+      if (stale()) return;
       setNotice(`已提交撤单请求：委托 #${order.id}`);
     } catch (cancelError) {
+      if (stale()) return;
       setCancelingOrderIds((current) => {
         const next = new Set(current);
         next.delete(order.id);
@@ -185,13 +213,20 @@ export function useTradingCommands({ hostRef, playerOrderRefreshGateRef, autoOrd
     setNotice(`已添加条件单：${AUTO_ORDER_LABELS[autoType]} ${tradeCode} @ ${autoTrigger} 元`);
   }
 
-  const clearPlayerOrders = useCallback(() => setPlayerOrders([]), []);
-  const clearCancelingOrderIds = useCallback(() => setCancelingOrderIds(new Set()), []);
+  const clearCancelingOrderIds = useCallback(() => {
+    cancelEpoch.current += 1;
+    setCancelingOrderIds(new Set());
+  }, []);
+  const clearPlayerOrders = useCallback(() => {
+    playerOrderRefreshGateRef.current.invalidate();
+    setPlayerOrders([]);
+    clearCancelingOrderIds();
+  }, [clearCancelingOrderIds, playerOrderRefreshGateRef]);
   return {
     form: { tradeCode, orderKind, priceChoice, priceText, qtyText, autoType, autoTrigger, autoQty },
     fieldErrors: visibleFieldErrors, autoFieldErrors: visibleAutoErrors,
     setTradeCode, setOrderKind, setPriceChoice, setPriceText, setQtyText, setAutoType, setAutoTrigger, setAutoQty,
     playerOrders, cancelingOrderIds, clearPlayerOrders, clearCancelingOrderIds,
-    buildIntent, submit, cancelPlayerOrder, addAuto, refreshPlayerOrders,
+    applyOrderFrames, buildIntent, submit, cancelPlayerOrder, addAuto, refreshPlayerOrders,
   };
 }

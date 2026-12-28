@@ -101,3 +101,14 @@ test("refreshes after player order lifecycle changes and auction transitions", (
   assert.equal(playerOrderFactsRequireRefresh([{ event: { DayBoundary: { seq: 6, day: 2, closed_daily_candles: {} } } }]), true)
   assert.equal(playerOrderFactsRequireRefresh([]), false)
 })
+
+test("撤单拒绝只标记对应证券，普通下单拒绝不解除等待", async () => {
+  const { playerOrderChanges } = await import("./player-orders.ts");
+  const rejection = (reason: "InsufficientCash" | "AuctionOrderNotCancelable", account = "0") =>
+    ({ event: { IntentRejected: { seq: 1, account, reason, code: "600101" } } });
+  const batch = playerOrderChanges([{ facts: [rejection("InsufficientCash"), rejection("AuctionOrderNotCancelable", "2")] }]);
+  assert.equal(batch.rejectedCodes.size, 0);
+  const rejected = playerOrderChanges([{ facts: [rejection("AuctionOrderNotCancelable")] }]);
+  assert.deepEqual([...rejected.rejectedCodes], ["600101"]);
+  assert.equal(rejected.refresh, true);
+});

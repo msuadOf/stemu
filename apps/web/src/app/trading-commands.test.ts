@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { useCancelAll } from "./useCancelAll.ts";
+import { QuickTrading } from "./quick-trading.ts";
 import { act, renderHook, cleanup } from "@testing-library/react";
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
@@ -12,6 +14,12 @@ import type { EngineHost } from "../host/engine-host.ts";
 import { store, clearAutoOrders } from "../store/store.ts";
 
 const order: PlayerWorkingOrder = { id: 1, code: "600101", side: "Buy", price: "1000", remainingQty: 100, venue: "Continuous", frozen: "Cash" };
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 function fixture() {
   const notices: string[] = [], intents: Intent[] = [];
   const host = commandHostFixture({ submitIntent: async (intent: Intent) => { intents.push(intent); }, playerWorkingOrders: async () => [order] });
@@ -195,4 +203,83 @@ test("最高和最低限价提交时保留符号，买卖方向不改变委托�
     }
   }
   assert.equal(f.intents.length, 4);
+});
+
+test("撤单等待状态按权威活动列表逐笔核对，其他挂单仍保留", async () => {
+  const f = fixture();
+  await act(async () => {
+    await f.commands().cancelPlayerOrder(order);
+    await f.commands().cancelPlayerOrder({ ...order, id: 2 });
+    await f.commands().refreshPlayerOrders();
+  });
+  assert.deepEqual([...f.commands().cancelingOrderIds], [1]);
+});
+
+test("旧会话撤单晚失败不清除新会话同号委托", async () => {
+  const f = fixture();
+  let fail!: (error: Error) => void;
+  const first = new Promise<void>((_, reject) => { fail = reject; });
+  f.host.submitIntent = () => first;
+  let pending!: Promise<void>;
+  act(() => { pending = f.commands().cancelPlayerOrder(order); });
+  act(() => f.commands().clearPlayerOrders());
+  f.host.submitIntent = async () => {};
+  await act(async () => { await f.commands().cancelPlayerOrder(order); });
+  await act(async () => { fail(new Error("旧请求")); await pending; });
+  assert.equal(f.commands().cancelingOrderIds.has(1), true);
+  assert.doesNotMatch(f.notices.at(-1)!, /旧请求/);
+});
+
+test("其他证券拒单和部分成交不结束等待，reset 后按活动委托逐笔核对", async () => {
+  const f = fixture();
+  const other = { ...order, code: "002156", id: 2 };
+  await act(async () => {
+    await f.commands().cancelPlayerOrder(order);
+    await f.commands().cancelPlayerOrder(other);
+  });
+  act(() => f.commands().applyOrderFrames([{ facts: [
+    { event: { Trade: { seq: 4, code: order.code, maker: "0", taker: "1", price: "1000", qty: 50 } } },
+    { event: { IntentRejected: { seq: 5, account: "0", code: other.code, reason: "AuctionOrderNotCancelable" } } },
+  ] }], { 1: { ...order, remainingQty: 50 }, 2: other }, true));
+  assert.deepEqual([...f.commands().cancelingOrderIds], [1]);
+  act(() => f.commands().applyOrderFrames([{ facts: [] }], {}, true));
+  assert.equal(f.commands().cancelingOrderIds.size, 0);
+});
+
+test("切换会话后可立即全撤，旧批次结束不能解除新批次的防重复提交", async () => {
+  const generation = { current: 1 };
+  const notices: string[] = [];
+  const batches = [deferred<void>(), deferred<void>()];
+  let index = 0;
+  const submit = vi.fn(() => batches[index++]!.promise);
+  const trading = new QuickTrading({
+    setup: () => DEFAULT_SETUP, snapshot: () => null, autoAllowed: () => true, submit,
+  });
+  const hook = renderHook(() => useCancelAll(trading, [order], generation, message => notices.push(message)));
+  let old!: Promise<void>, latest!: Promise<void>;
+  act(() => { old = hook.result.current.cancelAllOrders(); });
+  trading.reset();
+  generation.current++;
+  hook.rerender();
+  assert.equal(hook.result.current.cancelAllPending, false);
+  act(() => { latest = hook.result.current.cancelAllOrders(); });
+  await act(async () => { batches[0]!.resolve(); await old; });
+  assert.deepEqual(notices, []);
+  assert.equal(hook.result.current.cancelAllPending, true);
+  await act(async () => { await hook.result.current.cancelAllOrders(); });
+  assert.equal(submit.mock.calls.length, 2);
+  await act(async () => { batches[1]!.resolve(); await latest; });
+  assert.equal(hook.result.current.cancelAllPending, false);
+  assert.match(notices.join(""), /已提交全部 1 笔/);
+});
+
+test("协议接管后的迟到查询不能用空列表清除撤单等待", async () => {
+  const f = fixture();
+  const query = deferred<PlayerWorkingOrder[]>();
+  f.host.playerWorkingOrders = () => query.promise;
+  const refresh = f.commands().refreshPlayerOrders();
+  await act(async () => { await f.commands().cancelPlayerOrder(order); });
+  act(() => f.commands().applyOrderFrames([], { 1: order }, true));
+  await act(async () => { query.resolve([]); await refresh; });
+  assert.deepEqual([...f.commands().cancelingOrderIds], [1]);
 });

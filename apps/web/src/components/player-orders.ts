@@ -1,16 +1,7 @@
 import type { StrictSaveEnvelope } from "../save/schema/root.ts"
 import type { CodedEvent as Event } from "../host/protocol/stock-identity.ts"
-import type { Cents } from "../types/engine.ts"
-
-export type PlayerWorkingOrder = {
-  readonly id: number
-  readonly code: string
-  readonly side: "Buy" | "Sell"
-  readonly price: Cents
-  readonly remainingQty: number
-  readonly venue: "Auction" | "Continuous"
-  readonly frozen: "Cash" | "Shares"
-}
+import type { PlayerWorkingOrder } from "../host/player-working-orders.ts"
+export type { PlayerWorkingOrder } from "../host/player-working-orders.ts"
 
 type WorkingOrderSource = Pick<StrictSaveEnvelope, "resting_orders">
 
@@ -53,12 +44,30 @@ export class PlayerOrderRefreshGate {
   }
 }
 
+/** 拒单没有委托 id，仅撤单类拒绝需要核对同证券的等待状态。 */
+export function playerOrderChanges(frames: readonly { facts: readonly PlayerOrderFact[] }[]) {
+  let refresh = false;
+  const rejectedCodes = new Set<string>();
+  for (const { facts } of frames) {
+    for (const { event } of facts) {
+      if ("IntentRejected" in event && event.IntentRejected.account === "0") {
+        const { reason, code } = event.IntentRejected;
+        if (reason === "AuctionOrderNotCancelable" || reason === "OrderNotFound"
+          || reason === "OrderAlreadyFilled" || reason === "NotOrderOwner") {
+          rejectedCodes.add(code);
+          refresh = true;
+        }
+      } else if (("OrderAccepted" in event && event.OrderAccepted.account === "0")
+        || ("OrderCanceled" in event && event.OrderCanceled.account === "0")
+        || ("Trade" in event && (event.Trade.maker === "0" || event.Trade.taker === "0"))
+        || "AuctionCompleted" in event || "DayBoundary" in event) {
+        refresh = true;
+      }
+    }
+  }
+  return { refresh, rejectedCodes };
+}
+
 export function playerOrderFactsRequireRefresh(facts: readonly PlayerOrderFact[]): boolean {
-  return facts.some(({ event }) =>
-    ("OrderAccepted" in event && event.OrderAccepted.account === "0")
-    || ("OrderCanceled" in event && event.OrderCanceled.account === "0")
-    || ("Trade" in event && (event.Trade.maker === "0" || event.Trade.taker === "0"))
-    || "AuctionCompleted" in event
-    || "DayBoundary" in event,
-  )
+  return playerOrderChanges([{ facts }]).refresh;
 }
