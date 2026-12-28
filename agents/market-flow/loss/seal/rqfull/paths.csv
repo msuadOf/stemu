@@ -1,0 +1,9 @@
+seed,date,code,tick,action,prior_queue,queue,upper,last,source,account,order,motive,side,trade_qty
+7,2030-01-02,000812,42,seal,0,74400,314,314,trade,526,186,Hot/Momentum,Buy,300
+13,2030-01-09,600610,25,seal,0,35758,930,930,trade,528,17179875754,Hot/Momentum,Buy,9000
+13,2030-01-09,600610,142,open,14358,0,930,930,trade,510,17179875812,InstitutionIntraday,Sell,300
+42,2030-01-02,000812,32,seal,0,44061,314,314,trade,528,141,Hot/Momentum,Buy,400
+42,2030-01-28,000812,29,seal,0,55700,381,381,order,526,16214,Hot/Momentum,Buy,
+89,2030-01-04,600610,23,seal,0,86000,900,900,trade,526,17179872670,Hot/Momentum,Buy,300
+503,2030-01-14,600610,31,seal,0,44200,925,925,trade,526,17179876825,Hot/Momentum,Buy,400
+503,2030-01-22,000812,36,seal,0,69175,380,380,trade,528,16842,Hot/Momentum,Buy,7525
