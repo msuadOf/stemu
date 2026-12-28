@@ -60,3 +60,41 @@ class TestMemory(unittest.TestCase):
             analyze(list(trace([[]]))[:-1])
         with self.assertRaises(ValueError):
             origin({"Unknown": {}})
+
+    def test_archive_matches_previous_independent_totals(self):
+        from collections import Counter, defaultdict
+        import csv
+        from pathlib import Path
+
+        here = Path(__file__).resolve().parent
+
+        def read(path):
+            with path.open(encoding="utf8") as source:
+                return list(csv.DictReader(source))
+
+        def key(r, col):
+            kind = r[col].split(".")[0]
+            return (r["seed"], r["code"], "Institution" if kind.startswith("Institution") else kind)
+
+        totals = defaultdict(Counter)
+        balance = Counter()
+        for r in read(here / "flows.csv"):
+            counts = totals[key(r, "origin")]
+            for field in ("buy", "sell", "dip"):
+                counts[field] += int(r[field])
+            balance[r["seed"], r["code"], r["after_five"], r["origin"]] += (
+                int(r["buy"]) - int(r["censored"]) - int(r["unpaired"]))
+        for r in read(here / "exits.csv"):
+            counts = totals[key(r, "buy_origin")]
+            for field in ("same", "later", "same_higher", "later_higher"):
+                counts[field] += int(r[field])
+            balance[r["seed"], r["code"], r["after_five"], r["buy_origin"]] -= (
+                int(r["same"]) + int(r["later"]))
+        self.assertFalse(any(balance.values()))
+        previous = read(here.parents[1] / "motives" / "fpositive-rounds.csv")
+        self.assertEqual(len(previous), 105)
+        for r in previous:
+            actual = totals.pop((r["seed"], r["code"], r["kind"]), Counter())
+            for field in ("buy", "sell", "dip", "same", "later", "same_higher", "later_higher"):
+                self.assertEqual(actual[field], int(r["dip_buy" if field == "dip" else field]))
+        self.assertFalse(totals)
