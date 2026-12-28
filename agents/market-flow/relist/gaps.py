@@ -17,7 +17,12 @@ class SideGap:
             self.event = previous
         self.visible = visible
 
-    def close(self, visible):
+    def close(self, visible, *, tick=None):
+        # 分钟档连续竞价最后一拍处于切换边界。仅把可见侧消失单列，
+        # 不归因于最后一笔委托、成交或撤单，其他不一致仍然报错。
+        if tick == 252 and self.visible and not visible:
+            self.visible = False
+            return 'boundary_snapshot', self.run is None
         if self.visible is not None and self.visible != visible:
             raise ValueError('拍末与最新公开报价不一致')
         self.visible = visible
@@ -71,7 +76,7 @@ def replay(path):
             elif kind == 'tick':
                 ticks[k] += 1
                 for side, book in zip(('bid', 'ask'), books[k]):
-                    gap = book.close(bool(r[side + 's']))
+                    gap = book.close(bool(r[side + 's']), tick=r['tick'])
                     if gap:
                         event, start = gap
                         totals[k[1], side, event, state(r, side), period(r['tick'])].update(minutes=1, starts=int(start))

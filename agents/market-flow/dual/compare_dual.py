@@ -8,10 +8,11 @@ VERSIONS = ('dualbase', 'dlevel', 'dmerge', 'selfleg', 'opening')
 SEEDS = {'7', '13', '42', '89', '503', '607', '709'}
 
 
-def results(root):
-    for version in VERSIONS:
+def results(root, versions=VERSIONS, nested=False):
+    for version in versions:
         def read(name):
-            with (root / f'{version}-{name}.csv').open() as f:
+            file = root / version / f'{name}.csv' if nested else root / f'{version}-{name}.csv'
+            with file.open() as f:
                 rows = list(csv.DictReader(f))
             if {row['seed'] for row in rows} != SEEDS:
                 raise ValueError(f'{version} {name} 种子不一致')

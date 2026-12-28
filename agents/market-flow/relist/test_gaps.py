@@ -39,3 +39,18 @@ class TestGap(TestCase):
         from gaps import period
         self.assertEqual([period(t) for t in (16, 17, 20, 21, 252)],
                          ['first', 'next4', 'next4', 'later', 'later'])
+
+    def test_boundary_snapshot_disagreement_is_separate(self):
+        g = SideGap()
+        g.quote(True, 'order')
+        with self.assertRaises(ValueError):
+            g.close(False, tick=251)
+        self.assertEqual(g.close(False, tick=252), ('boundary_snapshot', True))
+        with self.assertRaises(ValueError):
+            g.close(True, tick=252)
+
+    def test_boundary_during_existing_gap_does_not_restart_it(self):
+        g = SideGap()
+        self.assertEqual(g.close(False), ('initial', True))
+        g.quote(True, 'order')
+        self.assertEqual(g.close(False, tick=252), ('boundary_snapshot', False))
