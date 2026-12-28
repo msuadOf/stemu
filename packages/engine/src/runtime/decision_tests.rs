@@ -877,3 +877,69 @@ fn noise_updates_price_belief_from_completed_minutes_before_choosing_side() {
         "上涨分钟占比上升应令买入意愿增强"
     );
 }
+
+#[test]
+fn hot_momentum_queue_considers_depth_pending_risk_and_cash() {
+    let config = GameConfig::proposed_defaults();
+    let profile = NpcProfile {
+        strategy: StrategyData::hot(3, 0.03, 2000),
+        seed: 41,
+        next_due: 0,
+        attention_base: 1.0,
+        retail_style: None,
+    };
+    let mut market = build_market_view(&snapshot_one_stock(1100, 1100, 900));
+    let code = StockId(0);
+    let sv = market.stocks.get_mut(&code).unwrap();
+    sv.best_bid = Some(Money::from_cents(1100));
+    sv.recent_market_minute_prices = vec![Money::from_cents(1000), Money::from_cents(1100)];
+    sv.limit_seal_ratio = 0.5;
+    sv.relative_volume = 1.5;
+    sv.order_book_imbalance = 1.0;
+    let mut own = GroupAccount::new(5_000_000, 1);
+    let decide = |market: &MarketView, own: &GroupAccount| {
+        decide_account(&mut profile.clone(), 2, 10, 0, market, own, &config).0
+    };
+    let orders = decide(&market, &own);
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].side, Side::Buy);
+    assert_eq!(orders[0].routed, RoutedPrice::Fixed(1100));
+    assert_eq!(orders[0].qty, 200);
+    market.stocks.get_mut(&code).unwrap().relative_volume = 0.4;
+    assert!(decide(&market, &own).is_empty(), "个人量比不足时放弃");
+    market.stocks.get_mut(&code).unwrap().relative_volume = 1.5;
+    market
+        .stocks
+        .get_mut(&code)
+        .unwrap()
+        .recent_market_minute_prices[0] = Money::from_cents(1099);
+    assert!(decide(&market, &own).is_empty(), "个人动量不足时放弃");
+    market
+        .stocks
+        .get_mut(&code)
+        .unwrap()
+        .recent_market_minute_prices[0] = Money::from_cents(1000);
+    own.foreign_active[0] = 1;
+    assert!(decide(&market, &own).is_empty(), "已有在途单，不反复排队");
+    own.foreign_active[0] = 0;
+    own.shares[0] = 500;
+    own.frozen_today[0] = 500;
+    assert!(decide(&market, &own).is_empty(), "当日锁仓已有风险");
+    own.frozen_today[0] = 0;
+    own.cash = 110_000;
+    assert!(decide(&market, &own).is_empty(), "现金不足含费一手");
+    own.cash = 5_000_000;
+    for ratio in [0.0, 0.01, 1.0] {
+        market.stocks.get_mut(&code).unwrap().limit_seal_ratio = ratio;
+        assert!(decide(&market, &own).is_empty(), "薄弱或拥挤队列 {ratio}");
+    }
+    market.stocks.get_mut(&code).unwrap().limit_seal_ratio = 0.5;
+    market.stocks.get_mut(&code).unwrap().max_buy_price = Money::from_cents(1099);
+    assert!(decide(&market, &own).is_empty(), "不得越过可申报价格");
+    market.stocks.get_mut(&code).unwrap().max_buy_price = Money::from_cents(1100);
+    market.stocks.get_mut(&code).unwrap().best_bid = None;
+    assert!(
+        decide(&market, &own).is_empty(),
+        "仅凭最新成交价不能判定有人排队"
+    );
+}
