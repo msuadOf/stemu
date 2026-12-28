@@ -13,7 +13,8 @@ FIELDS = ('orders', 'overlap_orders', 'dual_accounts', 'dual_minutes', 'buy_qty'
           'flat_qty', 'negative_qty', 'spread_cents',
           'self_intraday_plan_qty', 'self_plan_intraday_qty', 'self_intraday_intraday_qty',
           'self_other_qty', 'paired_buy_fee_cents', 'paired_sell_fee_cents',
-          'paired_fee_cents', 'paired_after_fee_cents')
+          'paired_fee_cents', 'paired_after_fee_cents', 'four_orders', 'four_both_filled',
+          'four_external_buy', 'four_external_sell')
 
 
 @dataclass
@@ -23,6 +24,7 @@ class Fees:
     nominal: int = 0
     paid: int = 0
     paired: int = 0
+    external_qty: int = 0
 
     def execute(self, amount):
         if amount <= 0:
@@ -87,6 +89,8 @@ class Book:
         self.orders = {}
         self.motives = {}
         self.fees = {}
+        self.submissions = defaultdict(list)
+        self.groups = []
         self.tick = 16
         self.totals = Counter()
 
@@ -100,6 +104,7 @@ class Book:
         if price is not None:
             self.fees[oid].execute(qty * price)
             if external:
+                self.fees[oid].external_qty += qty
                 actor.fill(oid, side, qty, price, self.totals, self.fees[oid])
         if qty == remaining:
             actor.live[side].remove(oid)
@@ -140,6 +145,7 @@ class Book:
                 raise ValueError('机构日内委托异常')
             self.orders[oid] = owner, side, qty
             self.fees[oid] = Fees(side)
+            self.submissions[owner].append(self.fees[oid])
             self.totals['orders'] += 1
             actor = self.accounts[owner]
             actor.live[side].add(oid)
@@ -173,6 +179,10 @@ class Book:
             for side, key, owner in [('Buy', 'buy_order', 'buyer'), ('Sell', 'sell_order', 'seller')]:
                 self.reduce(row[key], row[owner], side, row['qty'], row['price_cents'], not same)
         elif kind == 'tick':
+            for legs in self.submissions.values():
+                if len(legs) == 4 and sum(leg.side == 'Buy' for leg in legs) == 2:
+                    self.groups.append(legs)
+            self.submissions.clear()
             self.totals['dual_minutes'] += sum(all(a.live.values()) for a in self.accounts.values())
             self.tick += 1
         elif kind != 'quote':
@@ -206,6 +216,11 @@ def analyze(rows):
         raise ValueError('股票日不完整')
     totals = defaultdict(Counter)
     for (_, code), book in books.items():
+        for legs in book.groups:
+            buy = sum(leg.external_qty for leg in legs if leg.side == 'Buy')
+            sell = sum(leg.external_qty for leg in legs if leg.side == 'Sell')
+            book.totals.update(four_orders=1, four_both_filled=int(min(buy, sell) > 0),
+                               four_external_buy=buy, four_external_sell=sell)
         for fees in book.fees.values():
             allocated = fees.allocated()
             book.totals['paired_' + fees.side.lower() + '_fee_cents'] += allocated

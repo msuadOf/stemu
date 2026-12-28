@@ -102,3 +102,12 @@ class TestPairs(unittest.TestCase):
         ledger.execute(1100000)
         ledger.execute(1100000)
         self.assertEqual(ledger.paid, 572)
+
+    def test_two_levels_in_one_observation(self):
+        result = analyze(tape({16: [order(1), order(2, 'Sell'), order(3), order(4, 'Sell')],
+                               17: [trade(1, 8, 1000), trade(9, 4, 1010, 100, 2, 1)],
+                               18: [order(5), order(6, 'Sell')]}))['A']
+        self.assertEqual(result['four_orders'], 1)
+        self.assertEqual(result['four_both_filled'], 1)
+        self.assertEqual(result['four_external_buy'], 100)
+        self.assertEqual(result['four_external_sell'], 100)
