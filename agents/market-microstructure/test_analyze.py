@@ -5,7 +5,7 @@ import unittest
 
 from analyze import analyze
 
-START = dict(type="start", seed=42, codes=["600101"], ticks_per_minute=1, days=1)
+START = dict(type="start", version=1, seed=42, codes=["600101"], ticks_per_minute=1, days=1)
 END = dict(type="end", seed=42)
 
 
@@ -79,6 +79,19 @@ class StreamTest(unittest.TestCase):
         r = run(sealed, broken, trade(end, "Sell"), end)
         self.assertEqual((r["first_seal_tick"], r["first_queue_loss_tick"],
                           r["first_below_tick"]), (1, 2, 3))
+
+    def test_multi_level_active_order(self):
+        row = tick(1, [[98, 300]], [[104, 100]], volume=300)
+        a = trade(row, "Buy")
+        b = a | dict(price_cents=102)
+        r = run(a, a, b, row)
+        self.assertEqual((r["buy_trades"], r["buy_orders_filled"], r["sweep_orders"],
+                          r["max_sweep_levels"]), (3, 1, 1, 2))
+
+    def test_unknown_version(self):
+        with self.assertRaises(ValueError):
+            analyze(map(json.dumps, [START | dict(version=2), *complete([tick(1, volume=0)]), END]),
+                    io.StringIO())
 
     def test_live_before_eof(self):
         out, alerts = io.StringIO(), io.StringIO()
