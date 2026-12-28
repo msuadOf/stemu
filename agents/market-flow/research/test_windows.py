@@ -38,3 +38,23 @@ class TestWindows(unittest.TestCase):
         out = io.StringIO()
         write(out, rows)
         self.assertEqual(out.getvalue(), (here / "comparison.csv").read_text())
+
+    def test_combined_excludes_multi_and_counts_complete_declines(self):
+        import gzip
+        import csv
+        from pathlib import Path
+        from windows import combined
+
+        with gzip.open(Path(__file__).with_name("daily.csv.gz"), "rt") as stream:
+            rows = list(combined(csv.DictReader(stream)))
+        base = next(r for r in rows if r["variant"] == "depth" and r["code"] == "all")
+        self.assertEqual((base["n"], base["zero"], base["all_down"]), (4375, 16, 17))
+        self.assertEqual((base["next_days"], base["up_after"]), (756, 48))
+        self.assertFalse(any(r["variant"] == "rgap" for r in rows))
+
+    def test_empty_combined_report_has_no_rows(self):
+        import io
+        from windows import write
+        out = io.StringIO()
+        write(out, [])
+        self.assertEqual(out.getvalue(), "")

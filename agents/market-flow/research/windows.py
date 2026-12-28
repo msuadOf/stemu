@@ -40,6 +40,10 @@ def summarize_group(version, group, rows):
             raise ValueError("各组日期不一致")
     if len(rows) != sum(len(SEEDS[p]) * len(dates) * len(CODES) for p in GROUPS[group]):
         raise ValueError("存在未知种子")
+    yield from aggregate(version, group, rows)
+
+
+def aggregate(version, group, rows):
     for code in ["all", *CODES]:
         subset = [r for r in rows if code == "all" or r["code"] == code]
         n, up, above, missing = rebound(subset)
@@ -76,7 +80,36 @@ def summary(rows):
         yield from summarize_group(version, group, sample)
 
 
+def combined(rows):
+    """只合并两组完整的 25 日分钟样本，分开统计所有 25 日都收跌的证券路径。"""
+    samples = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        raw = dict(row)
+        samples[raw.pop("variant")][raw.pop("group")].append(parse(raw))
+    for version, groups in samples.items():
+        if "original" not in groups or "hold" not in groups:
+            continue
+        full = []
+        counts = defaultdict(int)
+        for name in ("original", "hold"):
+            part = groups[name]
+            for key in GROUPS[name]:
+                validate([r for r in part if r["seed"] in SEEDS[key]], key)
+            full.extend(part)
+        if len(full) != 4375 or len({r["date"] for r in full}) != 25:
+            raise ValueError("两组股票日不完整或日期不同")
+        for r in full:
+            if r["qty"] and r["close"] < r["prev"]:
+                counts[r["seed"], r["code"]] += 1
+        for row in aggregate(version, "combined", full):
+            row["all_down"] = sum(n == 25 and row["code"] in ("all", code)
+                                  for (_, code), n in counts.items())
+            yield row
+
+
 def write(out, rows):
+    if not rows:
+        return
     writer = csv.DictWriter(out, fieldnames=list(rows[0]), lineterminator="\n")
     writer.writeheader()
     writer.writerows(rows)
@@ -91,3 +124,5 @@ if __name__ == "__main__":
             write(out, records)
     with open("comparison.csv", "w", newline="") as out:
         write(out, result)
+    with open("combined.csv", "w", newline="") as out:
+        write(out, list(combined(records)))
