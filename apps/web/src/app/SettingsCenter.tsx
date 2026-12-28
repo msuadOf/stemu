@@ -1,3 +1,4 @@
+import { advancedSettingsSummary } from "./advanced-settings-summary.ts";
 import type { ReactNode } from "react";
 import { AccountOverview, ChartAttribution, DataManagement, GameStateControls, type UserPanelProps } from "./LocalRefreshViews.tsx";
 import { Segmented, SettingRow, SettingsGroup, ToggleSwitch } from "../ui/primitives.tsx";
@@ -39,14 +40,12 @@ export function NewGameAdvancedSettings({ reportFrequency, onReportFrequencyChan
   /** 宿主新局功能声明：不支持的选项照常列出但禁用并说明原因。 */
   features: NewGameFeatureSupport;
 }) {
-  const reportSummary = reportFrequency === "Quarterly" ? "季度财报（默认）" : reportFrequency === "Monthly" ? "月度财报（排期未选）" : "月度财报";
-  const companySummary = company.enabled ? `公司系统：默认预设 · ${TAX_MODE_LABELS[company.taxMode]}` : "公司系统关闭（默认）";
   const patch = (changes: Partial<CompanyNewGameDraft>) => onCompanyChange({ ...company, ...changes });
   const reason = (key: NewGameFeatureKey) => unsupportedReason(features, key);
   const taxUnsupported = Object.fromEntries((Object.keys(TAX_MODE_FEATURES) as CompanyNewGameDraft["taxMode"][]).flatMap(mode => { const why = reason(TAX_MODE_FEATURES[mode]); return why === null ? [] : [[mode, why]]; }));
   const simulationReason = reason("company_system_simulation") ?? "Web 新局尚未提供 Simulation 配置入口";
   return <details className="new-game-advanced">
-    <summary>高级设置 · {reportSummary} · {companySummary}</summary>
+    <summary>{advancedSettingsSummary(reportFrequency, company)}</summary>
     <ReportFrequencyInput value={reportFrequency} onChange={onReportFrequencyChange} monthlyUnsupportedReason={reason("monthly_reports")} />
     <fieldset className="new-game-company">
       <legend>公司系统（仅新游戏生效）</legend>
@@ -69,7 +68,6 @@ export function NewGameAdvancedSettings({ reportFrequency, onReportFrequencyChan
   </details>;
 }
 
-const TAX_MODE_LABELS: Record<CompanyNewGameDraft["taxMode"], string> = { FlatWithholding: "简税", AShareIndividual: "大 A 方式", Exempt: "不扣税" };
 function yuanToYi(yuan: string): string {
   const [whole] = yuan.split(".");
   return (Number(whole) / 1e8).toFixed(1);

@@ -9,7 +9,7 @@ import { StartupScreen } from "./StartupScreen.tsx";
 
 afterEach(cleanup);
 
-function makeBackendMockClient(): SetupSchemaClient {
+function makeBackendMockClient(startDate = "2030-01-01"): SetupSchemaClient {
   const schema: SetupSchema = {
     schema_version: 1,
     title: "新游戏设置",
@@ -26,7 +26,7 @@ function makeBackendMockClient(): SetupSchemaClient {
             id: "start_date",
             label: "模拟起始日期",
             widget: { kind: "date", min: "2000-01-01", max: "2099-12-31" },
-            default_value: { type: "string", value: "2030-01-01" },
+            default_value: { type: "string", value: startDate },
           },
         ],
       },
@@ -200,4 +200,21 @@ test("已有存档时，切换初始化方式同步更新原档覆盖时点", { 
   fireEvent.click(view.getByRole("radio", { name: /快速初始化/ }));
   assert.equal(view.queryAllByText(/全部预模拟交易日完成并提交成功后/).length, 0);
   assert.ok(view.getByText(/首次日终保存成功后/));
+});
+
+test("本地首屏只读预览基础配置，后端返回后以 Schema 的实际日期为准", async () => {
+  const backend = makeBackendMockClient("2032-04-01");
+  const view = render(<AppRoot
+    renderShell={() => <div />}
+    createCredentialStore={() => { throw new Error("本地测试不访问远程凭据"); }}
+    startup={{ selectTarget: () => ({ kind: "wasm" }), setupSchemaClient: backend }}
+  />);
+  const preview = view.getByRole("group", { name: "本地基础配置预览" });
+  assert.match(preview.textContent!, /模拟起始日期：2030-01-01/);
+  assert.match(preview.textContent!, /高级设置 · 季度财报（默认） · 公司系统关闭（默认）/);
+  assert.equal(preview.querySelector("input, button, select"), null);
+  const date = await view.findByLabelText(/模拟起始日期/);
+  assert.ok(date instanceof HTMLInputElement);
+  assert.equal(date.value, "2032-04-01");
+  assert.equal(view.queryByRole("group", { name: "本地基础配置预览" }), null);
 });

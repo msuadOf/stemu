@@ -2,6 +2,9 @@ import type { CredentialStore } from "../auth/credential-store.ts";
 import { createNewSessionSeed } from "../config/session-seed.ts";
 import { RemoteLoginScreen } from "./RemoteLoginScreen.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactElement, type SetStateAction } from "react";
+import { advancedSettingsSummary } from "./advanced-settings-summary.ts";
+import { reportFrequencyDraftOf } from "./new-game-setup.ts";
+import { companyDraftOf } from "../config/company-default-preset.ts";
 import { DEFAULT_SETUP } from "../config/defaults";
 import type { AutoOrderManager } from "../components/auto-order-manager.ts";
 import { SetupSchemaForm } from "../components/SetupSchemaForm.tsx";
@@ -71,9 +74,11 @@ export interface StartupSelectionPort {
 
 function SetupSchemaPanel({
   form,
+  localPreview,
   onInteraction,
 }: {
   readonly form: UseSetupSchemaFormResult;
+  readonly localPreview?: SessionSetup;
   readonly onInteraction?: () => void;
 }) {
   const [engineProgress, setEngineProgress] = useState<PagesEngineProgress>(() =>
@@ -91,6 +96,13 @@ function SetupSchemaPanel({
         : "正在从后端加载初始化设置选项…";
     return (
       <section className="startup-new-game-settings" aria-label="新游戏设置">
+        {localPreview && form.schema === null && (
+          <div role="group" aria-label="本地基础配置预览">
+            <p>本地基础配置预览，实际选项以加载完成后的表单为准。</p>
+            <p>模拟起始日期：{localPreview.start_date}</p>
+            <p>{advancedSettingsSummary(reportFrequencyDraftOf(localPreview), companyDraftOf(localPreview))}</p>
+          </div>
+        )}
         <p className="setup-schema-status" role="status">
           {statusText}
         </p>
@@ -233,6 +245,7 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
             </fieldset>}
             <SetupSchemaPanel
               form={localSetupForm}
+              localPreview={INITIAL_SESSION_SETUP}
               onInteraction={() => setStartupError(null)}
             />
           </>}
