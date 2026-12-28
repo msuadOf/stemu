@@ -27,6 +27,7 @@ class Day:
     def __init__(self):
         self.orders = {}
         self.pending = defaultdict(list)
+        self.same_t_pending = defaultdict(list)
         self.events = []
         self.tick = 1
         self.sequence = -1
@@ -41,6 +42,9 @@ class Day:
         self.orders[oid] = Order(tick, owner, side, kind, qty)
         for event in self.pending.pop(owner, ()):
             event['next_order'] = oid
+        if kind == 'intraday':
+            for event in self.same_t_pending.pop((owner, side), ()):
+                event['same_t_order'] = oid
 
     def cancel(self, tick, fact):
         oid, qty = fact['order'], int(fact['qty'])
@@ -52,8 +56,9 @@ class Day:
                 and fact['reason'] in ('Voluntary', 'Reprice')):
             event = dict(account=order.owner, old_order=oid, old_side=order.side,
                          old_external=order.external, cancel_qty=qty, reason=fact['reason'],
-                         cancel_tick=tick, remaining_ticks=255-tick, next_order='')
+                         cancel_tick=tick, remaining_ticks=255-tick, next_order='', same_t_order='')
             self.pending[order.owner].append(event)
+            self.same_t_pending[order.owner, order.side].append(event)
             self.events.append(event)
 
     def trade(self, row):
@@ -91,14 +96,17 @@ class Day:
 
     def records(self, seed, date, code):
         for event in self.events:
-            nxt = self.orders.get(event['next_order'])
+            nxt = self.orders[event['next_order']] if event['next_order'] != '' else None
+            same = self.orders[event['same_t_order']] if event['same_t_order'] != '' else None
             tick = event['cancel_tick']
             yield dict(seed=seed, date=date, code=code, **event,
                        next_kind=nxt.kind if nxt else 'censored',
                        direction=('same' if nxt.side == event['old_side'] else 'opposite') if nxt else '',
                        wait=nxt.tick-tick if nxt else '',
                        first_fill_wait=nxt.first_fill-tick if nxt and nxt.first_fill is not None else '',
-                       external=nxt.external if nxt else '')
+                       external=nxt.external if nxt else '',
+                       same_t_wait=same.tick-tick if same else '',
+                       same_t_external=same.external if same else '')
 
 
 def analyze(rows):
@@ -131,30 +139,44 @@ def replay(path):
         return analyze(map(json.loads, stream))
 
 
-def summarize(rows):
-    observed = [r for r in rows if r['next_kind'] != 'censored']
+def window(rows, same_t=False):
+    label = 'same_t_' if same_t else ''
+    order = 'same_t_order' if same_t else 'next_order'
+    observed = [r for r in rows if r[order] != '']
     unique = {}
     for r in observed:
-        key = tuple(r[k] for k in ('seed', 'date', 'code', 'account', 'next_order'))
-        qty = int(r['external'])
+        key = tuple(r[k] for k in ('seed', 'date', 'code', 'account', order))
+        qty = int(r[label+'external'])
         if unique.setdefault(key, qty) != qty:
-            raise ValueError('下一笔申报的成交数量不一致')
-    waits = sorted(int(r['wait']) for r in observed)
+            raise ValueError('再申报委托的成交数量不一致')
+    waits = sorted(int(r[label+'wait']) for r in observed)
+    stats = dict(censored=len(rows)-len(observed), same_tick=waits.count(0),
+                 within5=sum(w <= 5 for w in waits),
+                 p50=waits[(len(waits)-1)//2] if waits else '',
+                 p95=waits[(len(waits)*95-1)//100] if waits else '',
+                 filled=sum(qty > 0 for qty in unique.values()), external=sum(unique.values()))
+    stats['orders' if same_t else 'next_orders'] = len(unique)
+    return {label+k: v for k, v in stats.items()}
+
+
+def summarize(rows):
     return dict(cancelled=len(rows), cancelled_qty=sum(int(r['cancel_qty']) for r in rows),
                 partial=sum(int(r['old_external']) > 0 for r in rows),
-                censored=len(rows)-len(observed),
                 **{f'{kind}_{side}': sum(r['next_kind'] == kind and r['direction'] == side
-                                        for r in observed)
+                                        for r in rows)
                    for kind in ('plan', 'intraday', 'other') for side in ('same', 'opposite')},
-                same_tick=waits.count(0), within5=sum(w <= 5 for w in waits),
-                p50=waits[(len(waits)-1)//2] if waits else '',
-                p95=waits[(len(waits)*95-1)//100] if waits else '',
-                next_orders=len(unique), filled=sum(qty > 0 for qty in unique.values()),
-                external=sum(unique.values()))
+                **window(rows), **window(rows, same_t=True))
 
 
-def write(stream, rows):
-    writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator='\n')
+def write_events(stream, rows):
+    fields = ('seed date code account old_order old_side old_external cancel_qty reason cancel_tick '
+              'remaining_ticks next_order same_t_order next_kind direction wait first_fill_wait '
+              'external same_t_wait same_t_external').split()
+    write(stream, rows, fields)
+
+
+def write(stream, rows, fields=None):
+    writer = csv.DictWriter(stream, fieldnames=fields if fields else list(rows[0]), lineterminator='\n')
     writer.writeheader()
     writer.writerows(rows)
 
@@ -171,7 +193,6 @@ if __name__ == '__main__':
     output.mkdir(parents=True, exist_ok=True)
     with gzip.GzipFile(output/'events.csv.gz', 'wb', mtime=0) as binary:
         with io.TextIOWrapper(binary, encoding='utf-8', newline='') as stream:
-            if all_rows:
-                write(stream, all_rows)
+            write_events(stream, all_rows)
     with (output/'summary.csv').open('w', newline='') as stream:
         write(stream, totals)

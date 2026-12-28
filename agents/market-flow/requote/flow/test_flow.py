@@ -101,3 +101,27 @@ class Flow(unittest.TestCase):
         self.submit(2, 23, 'Sell', motive=PLAN)
         total = summarize(self.records())
         self.assertEqual((total['censored'], total['same_t_censored']), (0, 1))
+
+    def test_no_cancellations_retains_event_schema(self):
+        from flow import write_events
+        import io
+        out = io.StringIO()
+        write_events(out, [])
+        self.assertIn('same_t_order', out.getvalue().splitlines()[0].split(','))
+
+    def test_reproduce_coord(self):
+        import csv
+        import gzip
+        from pathlib import Path
+        root = Path(__file__).resolve().parent / 'coord'
+        with gzip.open(root/'events.csv.gz', 'rt') as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), len({(r['seed'], r['date'], r['code'], r['old_order'])
+                                         for r in rows}))
+        with (root/'summary.csv').open() as f:
+            totals = list(csv.DictReader(f))
+        self.assertEqual([r['seed'] for r in totals], ['7','13','42','89','503','607','709','all'])
+        for total in totals:
+            seed = total.pop('seed')
+            part = [r for r in rows if seed == 'all' or r['seed'] == seed]
+            self.assertEqual(total, {k: str(v) for k, v in summarize(part).items()})
