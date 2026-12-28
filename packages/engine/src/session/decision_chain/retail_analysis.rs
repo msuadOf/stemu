@@ -448,13 +448,14 @@ impl GameSession {
                     .company_facts
                     .issuer_of_stock(*code)
                     .map_err(|error| invariant(error.to_string()))?;
-                signals.fundamental = income::personal_income(
+                income::personal_income(
                     &ctx_info,
                     company,
                     observation.now,
                     &personal.belief,
                     observation.market.stocks[code].last_price,
-                    signals.fundamental,
+                    &mut signals,
+                    &weights,
                 );
             }
             let assessment = blend_candidate(&weights, &signals);

@@ -2,7 +2,10 @@
 use crate::calendar::CivilInstant;
 use crate::company::CompanyId;
 use crate::information::{AnnouncementContent, NpcObservationContext};
-use crate::plans::{SignalContribution, SignalScore};
+use crate::plans::{
+    blend_candidate, CandidateAssessment, CandidateSignals, SignalContribution, SignalScore,
+};
+use crate::strategy::AnalysisWeights;
 use crate::strategy::BeliefBook;
 use crate::Money;
 
@@ -12,23 +15,47 @@ pub(super) fn personal_income<M>(
     now: CivilInstant,
     belief: &BeliefBook,
     price: Money,
-    base: SignalContribution,
-) -> SignalContribution {
+    signals: &mut CandidateSignals,
+    effective_weights: &AnalysisWeights,
+) {
     let weights = belief.analysis().weights();
     if weights.fundamental_bp() == 0 {
-        return base;
+        return;
     }
     // 游戏假设：重基本面且不依赖追涨的账户，更看重未来现金回报。
     let preference = weights.fundamental_bp() * (10_000 - weights.trend_bp()) / 10_000;
-    match last_dividend(ctx, company, now) {
-        Some(gross) => blend_income(
+    if let Some(gross) = last_dividend(ctx, company, now) {
+        apply_income(
+            signals,
+            effective_weights,
             price,
             gross,
             preference,
             belief.assumptions().equity_cost_bp,
-            base,
-        ),
-        None => base,
+        );
+    }
+}
+
+fn apply_income(
+    signals: &mut CandidateSignals,
+    weights: &AnalysisWeights,
+    price: Money,
+    gross: Money,
+    preference: u32,
+    equity_cost_bp: i32,
+) {
+    // 缺少估值时，新增权重会改变混合分母。仅在分红意愿能改善现有综合判断时
+    // 启用该分项，否则保留原有的缺失原因、可用权重和信号归因。
+    let prior = match signals.fundamental.score() {
+        Some(score) => SignalContribution::available(score),
+        None => match blend_candidate(weights, signals) {
+            CandidateAssessment::Scored { score, .. } => SignalContribution::available(score),
+            CandidateAssessment::InsufficientInformation { .. } => signals.fundamental.clone(),
+        },
+    };
+    let updated = blend_income(price, gross, preference, equity_cost_bp, prior.clone());
+    if updated != prior {
+        signals.fundamental = updated;
     }
 }
 
@@ -174,14 +201,23 @@ mod tests {
             );
             let base = SignalContribution::available(SignalScore::new(-5000).unwrap());
             let score = |price| {
+                let mut signals = CandidateSignals {
+                    fundamental: base.clone(),
+                    trend: base.clone(),
+                    technical: base.clone(),
+                    price_volume: base.clone(),
+                    experience: base.clone(),
+                };
                 personal_income(
                     &ctx,
                     CompanyId(0),
                     observed,
                     &belief,
                     Money::from_cents(price),
-                    base.clone(),
-                )
+                    &mut signals,
+                    &analysis.weights(),
+                );
+                signals.fundamental
             };
             assert!(score(800).score().unwrap().value() > 0);
             assert_eq!(score(4000), base);
@@ -210,4 +246,30 @@ mod tests {
             SignalContribution::unavailable(SignalUnavailableReason::FundamentalUnavailable);
         assert!(mix(80, 8000, unavailable).score().unwrap().value() > 0);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dividend_never_dilutes_a_stronger_trend_without_a_valuation() {
+    use crate::plans::{blend_candidate, CandidateSignals, SignalUnavailableReason};
+    let weights = crate::strategy::AnalysisWeights::new(8000, 2000, 0, 0, 0).unwrap();
+    let unavailable =
+        SignalContribution::unavailable(SignalUnavailableReason::FundamentalUnavailable);
+    let mut signals = CandidateSignals {
+        fundamental: unavailable.clone(),
+        trend: SignalContribution::available(SignalScore::new(10_000).unwrap()),
+        technical: unavailable.clone(),
+        price_volume: unavailable.clone(),
+        experience: unavailable,
+    };
+    let before = blend_candidate(&weights, &signals);
+    apply_income(
+        &mut signals,
+        &weights,
+        Money::from_cents(1000),
+        Money::from_cents(50),
+        6400,
+        1200,
+    );
+    assert_eq!(blend_candidate(&weights, &signals), before);
 }
