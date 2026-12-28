@@ -8,6 +8,7 @@
 //!   全部本 tick 日志。`Continue` 只触发落账（进可逆日志），**不是**转正点。
 //! - **Abort**：逆序回放 + 清 staging + 回到 `committed_tick`（失败后可继续重跑）。
 
+mod overnight;
 mod sale_impact;
 
 use super::decision::{decide_account, NpcProfile, PendingOp};
@@ -6636,19 +6637,41 @@ impl GroupState {
                 let raw_qty = ((sellable as f64) * (0.002 + 0.008 * intensity)) as u64;
                 let qty = ((raw_qty.clamp(lot, 40_000).min(sellable)) / lot) * lot;
                 if qty >= lot {
+                    let visible_bid = view
+                        .depth_bids
+                        .first()
+                        .filter(|(price, _)| Some(*price) == view.best_bid)
+                        .map(|&(_, depth)| depth);
+                    // 只复核自由高抛，紧迫减仓和账户风险优先，原有计划子单独立执行。
+                    if urgent_side != Some(Side::Sell)
+                        && behavior.risk_pressure_pause != Some(true)
+                        && visible_bid.is_some_and(|depth| {
+                            overnight::prefer_holding(
+                                observation_price,
+                                view.last_close,
+                                view.order_book_imbalance,
+                                depth,
+                                qty,
+                                belief
+                                    .institution_policy()
+                                    .expect("已校验机构行为策略")
+                                    .adverse_move_threshold_bp(),
+                            )
+                        })
+                    {
+                        continue;
+                    }
                     let active_sell = (vel_bp >= 35 || dev_bp >= 120)
                         && view.best_bid.is_some()
                         && qrng.next_f64()
-                            < match view.depth_bids.first() {
-                                Some(&(price, depth)) if Some(price) == view.best_bid => {
-                                    sale_impact::willingness(
-                                        crossing_probability(Side::Sell),
-                                        qty,
-                                        depth,
-                                    )
-                                }
+                            < match visible_bid {
+                                Some(depth) => sale_impact::willingness(
+                                    crossing_probability(Side::Sell),
+                                    qty,
+                                    depth,
+                                ),
                                 // 只有价格、没有对应档量时无法估计冲击，保留原有意愿。
-                                _ => crossing_probability(Side::Sell),
+                                None => crossing_probability(Side::Sell),
                             };
                     let price = if active_sell {
                         let bid = view.best_bid.expect("主动卖出已确认存在买一");
@@ -9932,6 +9955,33 @@ mod sol_recheck1_tests {
             .account_ids[0] = id;
         state.belief_states[0].as_mut().unwrap().belief = personal(id).belief;
         assert_ne!(second, orders(&state), "不同组的同一 local 也不能共用抽样");
+    }
+
+    #[test]
+    fn intraday_overnight_outlook_defers_discretionary_sales_but_not_urgent_selling() {
+        let (mut state, mut snapshot) = intraday_fixture(1050);
+        state.plan_book = crate::plans::PlanBook::default();
+        let quote = |state: &mut GroupState, snapshot: &Arc<TickSnapshot>| {
+            state.snapshot = Some(Arc::clone(snapshot));
+            state
+                .emit_institution_intraday_t0_ops(0, 12, snapshot, &[])
+                .unwrap()
+                .iter()
+                .any(|op| op.stock == 0 && op.side == Side::Sell)
+        };
+
+        // 同价、同一买一量、未涨停。卖方撤走大半后，延续上涨的预期才值得放弃高抛。
+        let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+        stock.depth_bids = vec![(1049, 90_000)];
+        stock.depth_asks = vec![(1051, 90_000)];
+        stock.order_book_imbalance = 0.0;
+        assert!(quote(&mut state, &snapshot));
+        let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+        stock.depth_asks = vec![(1051, 10_000)];
+        stock.order_book_imbalance = 0.8;
+        assert!(!quote(&mut state, &snapshot));
+        intraday_plan(&mut state, Side::Sell, 3000, crate::plans::Urgency::Urgent);
+        assert!(quote(&mut state, &snapshot));
     }
 
     #[test]
