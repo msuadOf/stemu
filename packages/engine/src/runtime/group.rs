@@ -6641,7 +6641,11 @@ impl GroupState {
                         && qrng.next_f64()
                             < match view.depth_bids.first() {
                                 Some(&(price, depth)) if Some(price) == view.best_bid => {
-                                    sale_impact::willingness(crossing_probability(Side::Sell), qty, depth)
+                                    sale_impact::willingness(
+                                        crossing_probability(Side::Sell),
+                                        qty,
+                                        depth,
+                                    )
                                 }
                                 // 只有价格、没有对应档量时无法估计冲击，保留原有意愿。
                                 _ => crossing_probability(Side::Sell),
@@ -9958,7 +9962,10 @@ mod sol_recheck1_tests {
         // 同一账户、同一拍、同样的拟卖量，只改变买一承接量。深档不能替代买一。
         let thin = sales(vec![(1019, 100), (1018, 100_000)]);
         let thick = sales(vec![(1019, 100_000), (1018, 100_000)]);
-        assert!(thin.iter().zip(&thick).all(|(&(q, a), &(r, b))| q == r && (!a || b)));
+        assert!(thin
+            .iter()
+            .zip(&thick)
+            .all(|(&(q, a), &(r, b))| q == r && (!a || b)));
         assert!(thin.iter().zip(&thick).any(|(&(_, a), &(_, b))| !a && b));
         assert_eq!(sales(vec![(1018, 100)]), sales(Vec::new()));
     }
