@@ -1347,3 +1347,41 @@ fn info_capital_price_unit_change_preserves_epochs_history_and_abort() {
         assert_eq!(s.belief_states[0].as_ref().unwrap(), &original);
     }
 }
+
+#[test]
+fn institutional_share_reduction_ends_holding_without_sale() {
+    let mut s = state(&[AccountId(71)]);
+    Arc::make_mut(&mut s.accounts[0]).shares[0] = 100;
+    let code = StockId(0);
+    let memory = s.belief_states[0].as_mut().unwrap().belief.experience_mut();
+    let moment = crate::experience::ExperienceMoment {
+        civil_date: crate::CivilDate::from_iso("2031-04-01").unwrap(),
+        market_minute: 0,
+        trading_day: 0,
+    };
+    memory
+        .initialize_institutional_holding_dated(&code, None, crate::Money::from_cents(1000), moment)
+        .unwrap();
+    let op = AdminOperation::ShareReduction {
+        local: 0,
+        stock: 0,
+        qty: 100,
+    };
+    let candidate = s
+        .prepare_admin_with_information(AdminTransactionId(1), vec![op], Some(payload(true)))
+        .unwrap();
+    let rows = candidate.information.unwrap().personals;
+    let memory = rows[0].2.belief.experience();
+    assert!(!memory.feedback.stocks.contains_key(&code));
+    assert!(memory.feedback.exit_records.is_empty());
+    s.complete_admin(AdminTransactionId(1), AdminPhase::Abort)
+        .unwrap();
+    assert!(s.belief_states[0]
+        .as_ref()
+        .unwrap()
+        .belief
+        .experience()
+        .feedback
+        .stocks
+        .contains_key(&code));
+}

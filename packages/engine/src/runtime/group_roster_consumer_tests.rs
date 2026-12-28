@@ -67,6 +67,17 @@ fn world_with_stocks_and_counterparty(
             let analysis = crate::strategy::derive_analysis_profile(&profile, owner, &mut rng)
                 .expect("技术分析机构参数");
             personal.belief = crate::strategy::BeliefBook::new(owner, profile, analysis, &mut rng);
+            // 此 fixture 绕过 session 分配持仓，两组均有开局股数、无成本记录。
+            personal.belief.experience_mut().initialize_institutional_holding_dated(
+                &StockId(0),
+                None,
+                Money::from_cents(1_000),
+                crate::experience::ExperienceMoment {
+                    civil_date: spec.civil_start_date,
+                    trading_day: 0,
+                    market_minute: 0,
+                },
+            ).unwrap();
             assert_eq!(personal.belief.analysis().weights().fundamental_bp(), 0);
             Some(BeliefParticipantSnapshot {
                 attention: personal.attention,

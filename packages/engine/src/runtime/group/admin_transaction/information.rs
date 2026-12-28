@@ -326,9 +326,11 @@ impl GroupState {
                             .map_err(reject_price)?;
                     }
                 }
-                if let Some(retail) = &mut next.retail_experience {
-                    for stock in &ended_holdings {
+                for stock in &ended_holdings {
+                    if let Some(retail) = &mut next.retail_experience {
                         retail.end_holding_after_share_reduction(stock);
+                    } else if next.belief.institution_policy().is_some() {
+                        next.belief.experience_mut().clear_stale_institutional_holding(stock);
                     }
                 }
                 if needs_prune {
