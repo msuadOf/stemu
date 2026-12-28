@@ -1,5 +1,7 @@
 //! 游资 decide 内核（动量/反转）。
 
+mod reversal;
+
 use super::sizing::{a_share_scaled_buy_qty, remaining_cash_after_buy};
 use super::*;
 
@@ -270,7 +272,13 @@ pub(super) fn decide_hot_reversal(
             // 高位兑现收集的筹码：拆成 1/3 小单贴卖一温和派发，避免一次性砸崩股价。
             let desired =
                 a_share_scaled_buy_qty(order_size, 1, 3, config.lot_size).unwrap_or(order_size);
-            if let Some(qty) = a_share_sell_qty(desired, sellable) {
+            let tranche = reversal::sale_tranche(
+                desired,
+                strategy.lookback,
+                prices[prices.len() - 2].cents(),
+                prices[prices.len() - 1].cents(),
+            );
+            if let Some(qty) = a_share_sell_qty(tranche, sellable) {
                 out.push(Intent::PlaceLimit {
                     code: *code,
                     side: Side::Sell,
