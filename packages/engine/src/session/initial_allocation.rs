@@ -292,17 +292,48 @@ impl OpeningCosts {
     }
 }
 
+#[cfg(test)]
+fn opening_history(days: &[(i64, i64)]) -> OpeningCosts {
+    let candles = days
+        .iter()
+        .enumerate()
+        .map(|(i, &(open, close))| super::DailyCandle {
+            time: (i as i64 - days.len() as i64) * 86_400,
+            open: crate::Money::from_cents(open),
+            high: crate::Money::from_cents(open.max(close)),
+            low: crate::Money::from_cents(open.min(close)),
+            close: crate::Money::from_cents(close),
+            volume: 100,
+            trade_stats: None,
+        })
+        .collect::<Vec<_>>();
+    OpeningCosts::new(&super::DailyCandleHistory::from(candles))
+}
+
+#[test]
+fn opening_costs_read_the_latest_open_from_daily_history() {
+    let costs = opening_history(&[(1000, 1000), (910, 890)]);
+    assert_eq!(costs.1, Some(crate::Money::from_cents(910)));
+    assert_eq!(
+        costs.0,
+        vec![
+            (100, crate::Money::from_cents(890)),
+            (200, crate::Money::from_cents(1000))
+        ]
+    );
+}
+
 #[test]
 fn opening_cost_tracks_individual_exits_reductions_and_last_close_risk() {
     use crate::strategy::{RetailStyle::*, StrategyData};
     let cost = |style, data: &StrategyData, path: &[i64]| {
-        let history = OpeningCosts(
-            path.iter()
-                .rev()
-                .map(|&price| (1, crate::Money::from_cents(price)))
-                .collect(),
-            None,
-        );
+        // 保留原收盘路径。最后一日高开 1%，使前一天已经减仓的账户
+        // 在收盘前观察时尚未再次触线，昨收的新增风险留给首日。
+        let [entry, prior, last] = *path else {
+            panic!("预期三天价格路径")
+        };
+        let history =
+            opening_history(&[(entry, entry), (entry, prior), (prior + prior / 100, last)]);
         history
             .surviving_cost(
                 path.len() - 1,
@@ -317,6 +348,14 @@ fn opening_cost_tracks_individual_exits_reductions_and_last_close_risk() {
     let mut data = StrategyData::retail(1.0, 100, 0.5);
     assert_eq!(cost(Panic, &data, &[1000, 900, 890]), 900);
     assert_eq!(cost(Momentum, &data, &[1000, 900, 890]), 950);
+    // 同一收盘路径改为平开，收盘前观察时也已触线，应再次减仓。
+    let flat_open = opening_history(&[(1000, 1000), (1000, 900), (900, 890)]);
+    assert_eq!(
+        flat_open
+            .surviving_cost(2, Momentum, &data, 400, 1.0, &mut super::SplitMix64::new(7))
+            .cents(),
+        925
+    );
     assert_eq!(cost(Panic, &data, &[1000, 1100, 1110]), 1100);
     assert_eq!(cost(Panic, &data, &[1000, 1000, 900]), 1000);
     data.stop_loss_threshold = 0.15;
@@ -330,13 +369,7 @@ fn prior_day_observation_updates_only_shares_already_owned() {
     use crate::strategy::{RetailStyle::Panic, StrategyData};
     let data = StrategyData::retail(1.0, 100, 0.5);
     let cost = |entry, open, close, probability| {
-        let history = OpeningCosts(
-            vec![
-                (1, crate::Money::from_cents(close)),
-                (2, crate::Money::from_cents(1000)),
-            ],
-            Some(crate::Money::from_cents(open)),
-        );
+        let history = opening_history(&[(1000, 1000), (open, close)]);
         history
             .surviving_cost(
                 entry,
