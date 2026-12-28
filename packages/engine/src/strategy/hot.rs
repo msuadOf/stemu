@@ -2,6 +2,7 @@
 
 mod chase;
 mod queue;
+mod reversal;
 
 use super::sizing::{a_share_scaled_buy_qty, remaining_cash_after_buy};
 use super::*;
@@ -89,8 +90,8 @@ pub(super) fn decide_hot(
                 && sv.order_book_imbalance > 0.15;
             let (pulse_price, desired_primary) = if strong_impulse {
                 let lifted = Money::from_cents(base_ask.cents().saturating_add(2)).min(buy_limit);
-                let qty = a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size)
-                    .unwrap_or(order_size);
+                let qty =
+                    a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size).unwrap_or(order_size);
                 (lifted, qty)
             } else {
                 (base_ask, order_size)
@@ -311,7 +312,13 @@ pub(super) fn decide_hot_reversal(
             // 高位兑现收集的筹码：拆成 1/3 小单贴卖一温和派发，避免一次性砸崩股价。
             let desired =
                 a_share_scaled_buy_qty(order_size, 1, 3, config.lot_size).unwrap_or(order_size);
-            if let Some(qty) = a_share_sell_qty(desired, sellable) {
+            let tranche = reversal::sale_tranche(
+                desired,
+                strategy.lookback,
+                prices[prices.len() - 2].cents(),
+                prices[prices.len() - 1].cents(),
+            );
+            if let Some(qty) = a_share_sell_qty(tranche, sellable) {
                 out.push(Intent::PlaceLimit {
                     code: *code,
                     side: Side::Sell,
@@ -418,7 +425,13 @@ mod tests {
             cash: Money::from_cents(5_000_000),
             positions: BTreeMap::new(),
         };
-        let intents = decide_hot(&strategy, &market, &own, &GameConfig::proposed_defaults(), |_| false);
+        let intents = decide_hot(
+            &strategy,
+            &market,
+            &own,
+            &GameConfig::proposed_defaults(),
+            |_| false,
+        );
         assert!(matches!(
             intents.as_slice(),
             [Intent::PlaceLimit {
@@ -637,6 +650,32 @@ mod tests {
             ),
             "反转高位派发应拆成小单（600/3=200 股）挂卖一温和出货：{intents:?}"
         );
+    }
+
+    #[test]
+    fn hot_reversal_tapers_profit_taking_when_the_latest_minute_is_flat() {
+        let strategy = StrategyData::hot(20, 0.02, 30_000);
+        let own = SelfView {
+            cash: Money::ZERO,
+            positions: [(
+                StockId(0),
+                PositionView {
+                    qty: 15_000,
+                    sellable_qty: 15_000,
+                    cost_price: Some(Money::from_cents(1000)),
+                },
+            )]
+            .into(),
+        };
+        let config = GameConfig::proposed_defaults();
+        for (last, qty) in [(1050, 500), (1051, 10_000), (1049, 10_000)] {
+            let market = market_with_stock(&[1000, 1050, last], Some(1048), Some(1052), 1.2, 0.1);
+            let intents = decide_hot_reversal(&strategy, &market, &own, &config);
+            assert!(matches!(
+                intents.as_slice(),
+                [Intent::PlaceLimit { side: Side::Sell, qty: actual, .. }] if *actual == qty
+            ));
+        }
     }
 
     #[test]
