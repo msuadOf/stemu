@@ -139,11 +139,23 @@ pub fn decide_data(
     rng: &mut dyn Rng,
     config: &GameConfig,
 ) -> Vec<Intent> {
+    decide_data_with_pending(strategy, market, own, rng, config, |_| false)
+}
+
+/// runtime 提供当前账户逐股在途状态；独立策略评估没有工作单上下文。
+pub(crate) fn decide_data_with_pending(
+    strategy: &StrategyData,
+    market: &MarketView,
+    own: &SelfView,
+    rng: &mut dyn Rng,
+    config: &GameConfig,
+    has_pending: impl Fn(StockId) -> bool,
+) -> Vec<Intent> {
     match strategy.kind {
         AccountKind::Retail => decide_retail(strategy, market, own, rng, config),
         AccountKind::Inst => decide_inst(strategy, market, own, config),
         AccountKind::Hot => match strategy.hot_style {
-            HotStyle::Momentum => decide_hot(strategy, market, own, config),
+            HotStyle::Momentum => decide_hot(strategy, market, own, config, has_pending),
             HotStyle::Reversal => decide_hot_reversal(strategy, market, own, config),
         },
         // 回购专户无策略侧写（不进决策装配），同玩家返回空意图。

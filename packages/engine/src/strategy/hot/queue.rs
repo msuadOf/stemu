@@ -1,5 +1,23 @@
 //! 动量游资用超额动量和成交活跃度权衡排队风险。
 
+// 已经通过动量和量比门槛。超出个人趋势要求的部分越多、量能相对本人
+// 要求越充足，越愿意承担隔夜风险。薄队列需补偿逆向选择，厚队列有等待成本。
+pub(crate) fn queue_budget(
+    size: u64,
+    strength: f64,
+    change: f64,
+    threshold: f64,
+    volume: f64,
+    confirmation: f64,
+) -> u64 {
+    if change <= threshold || volume <= 0.0 || strength <= 0.0 || strength >= 1.0 {
+        return 0;
+    }
+    let conviction = (1.0 - threshold / change) * (volume / (volume + confirmation));
+    let support = strength / (strength + (1.0 - conviction));
+    (size as f64 * conviction * support * (1.0 - strength)) as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

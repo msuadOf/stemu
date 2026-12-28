@@ -21,7 +21,8 @@ use crate::money::Money;
 use crate::orderbook::Side;
 use crate::session::SplitMix64;
 use crate::strategy::{
-    decide_data, Intent, LimitPrice, MarketView, PositionView, SelfView, StockView, StrategyData,
+    decide_data_with_pending, Intent, LimitPrice, MarketView, PositionView, SelfView, StockView,
+    StrategyData,
 };
 use crate::StockId;
 use std::collections::BTreeMap;
@@ -109,7 +110,10 @@ pub fn decide_account(
     // 函数投影——逐位等价，RNG 流不变）。
     let mut rng = SplitMix64::new(profile.seed ^ group_seed_mix ^ tick ^ local as u64);
     let own = build_self_view(account);
-    let intents = decide_data(&profile.strategy, market, &own, &mut rng, config);
+    let intents =
+        decide_data_with_pending(&profile.strategy, market, &own, &mut rng, config, |code| {
+            account.foreign_active[code.0 as usize] != 0
+        });
     let mut ops = Vec::with_capacity(intents.len());
     let mut cancel_skipped = 0usize;
     for intent in intents {

@@ -35,6 +35,7 @@ pub use analysis_profile::{
     PersistedAnalysisProfile,
 };
 pub use beliefs::{BeliefBook, BeliefEntry, BeliefError, BeliefInputs};
+pub(crate) use data::decide_data_with_pending;
 pub use data::{decide_data, StrategyData};
 pub use factory::StrategyFactory;
 pub use factory_profiles::{

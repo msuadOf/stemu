@@ -1,5 +1,7 @@
 //! 游资 decide 内核（动量/反转）。
 
+mod queue;
+
 use super::sizing::{a_share_scaled_buy_qty, remaining_cash_after_buy};
 use super::*;
 
@@ -14,6 +16,7 @@ pub(super) fn decide_hot(
     market: &MarketView,
     own: &SelfView,
     config: &GameConfig,
+    has_pending: impl Fn(StockId) -> bool,
 ) -> Vec<Intent> {
     let mut out = Vec::new();
     let mut available_cash = own.cash;
@@ -35,7 +38,36 @@ pub(super) fn decide_hot(
             && sv.relative_volume >= strategy.volume_confirmation
             && sv.order_book_imbalance > -0.50
         {
-            // 卖盘已枯竭或价格已封死涨停时，游资停止继续叠加数万手封板买单。
+            // 买一确实在涨停价排队时，动量资金权衡承接强度和排队等待成本。
+            // 不把最新成交价等同于有效买盘，也不对同一股票反复叠加挂单。
+            if sv.best_ask.is_none() && sv.best_bid == Some(sv.daily_upper_limit) {
+                let price = sv.daily_upper_limit;
+                let locked = own
+                    .positions
+                    .get(code)
+                    .is_some_and(|p| p.qty > p.sellable_qty);
+                if price > sv.max_buy_price || locked || has_pending(*code) {
+                    continue;
+                }
+                let desired = queue::queue_budget(
+                    order_size,
+                    sv.effective_limit_seal_ratio(),
+                    change,
+                    strategy.trend_threshold,
+                    sv.relative_volume,
+                    strategy.volume_confirmation,
+                );
+                if let Some(qty) = affordable_buy_qty(desired, price, available_cash, config) {
+                    out.push(Intent::PlaceLimit {
+                        code: *code,
+                        side: Side::Buy,
+                        price: LimitPrice::Fixed(price),
+                        qty,
+                    });
+                    available_cash = remaining_cash_after_buy(available_cash, price, qty, config);
+                }
+                continue;
+            }
             let base_ask = sv.best_ask.unwrap_or(sv.last_price).min(sv.max_buy_price);
             if sv.best_ask.is_none()
                 && sv.last_price.cents() >= sv.daily_upper_limit.cents().saturating_sub(1)
@@ -48,8 +80,8 @@ pub(super) fn decide_hot(
             let (pulse_price, desired_primary) = if strong_impulse {
                 let lifted =
                     Money::from_cents(base_ask.cents().saturating_add(2)).min(sv.max_buy_price);
-                let qty = a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size)
-                    .unwrap_or(order_size);
+                let qty =
+                    a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size).unwrap_or(order_size);
                 (lifted, qty)
             } else {
                 (base_ask, order_size)
@@ -311,8 +343,8 @@ fn try_trapped_hot_self_rescue(
     if unrealized > -0.07 {
         return None;
     }
-    let illiquid_down = sv.is_sealed_lower_limit()
-        || (sv.best_bid.is_none() && sv.order_book_imbalance < -0.50);
+    let illiquid_down =
+        sv.is_sealed_lower_limit() || (sv.best_bid.is_none() && sv.order_book_imbalance < -0.50);
     if !illiquid_down || sv.effective_limit_seal_ratio() > 0.75 {
         return None;
     }
@@ -380,7 +412,7 @@ mod tests {
             positions: BTreeMap::new(),
         };
         let config = GameConfig::proposed_defaults();
-        let intents = decide_hot(&strategy, &market, &own, &config);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_| false);
 
         assert_eq!(
             intents.len(),
@@ -443,7 +475,7 @@ mod tests {
             cash: exact_primary,
             positions: BTreeMap::new(),
         };
-        let intents = decide_hot(&strategy, &market, &own, &config);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_| false);
         assert_eq!(
             intents.len(),
             1,
@@ -496,7 +528,7 @@ mod tests {
             .into(),
         };
         let config = GameConfig::proposed_defaults();
-        let intents = decide_hot(&strategy, &market, &own, &config);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_| false);
 
         assert_eq!(
             intents.len(),
@@ -602,7 +634,7 @@ mod tests {
             )]
             .into(),
         };
-        let rescue = decide_hot(&strategy, &market, &trapped_own, &config);
+        let rescue = decide_hot(&strategy, &market, &trapped_own, &config, |_| false);
         assert!(
             matches!(
                 rescue.as_slice(),
