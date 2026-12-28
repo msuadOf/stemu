@@ -9958,6 +9958,33 @@ mod sol_recheck1_tests {
     }
 
     #[test]
+    fn intraday_overnight_outlook_defers_discretionary_sales_but_not_urgent_selling() {
+        let (mut state, mut snapshot) = intraday_fixture(1050);
+        state.plan_book = crate::plans::PlanBook::default();
+        let quote = |state: &mut GroupState, snapshot: &Arc<TickSnapshot>| {
+            state.snapshot = Some(Arc::clone(snapshot));
+            state
+                .emit_institution_intraday_t0_ops(0, 12, snapshot, &[])
+                .unwrap()
+                .iter()
+                .any(|op| op.stock == 0 && op.side == Side::Sell)
+        };
+
+        // 同价、同一买一量、未涨停。卖方撤走大半后，延续上涨的预期才值得放弃高抛。
+        let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+        stock.depth_bids = vec![(1049, 90_000)];
+        stock.depth_asks = vec![(1051, 90_000)];
+        stock.order_book_imbalance = 0.0;
+        assert!(quote(&mut state, &snapshot));
+        let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+        stock.depth_asks = vec![(1051, 10_000)];
+        stock.order_book_imbalance = 0.8;
+        assert!(!quote(&mut state, &snapshot));
+        intraday_plan(&mut state, Side::Sell, 3000, crate::plans::Urgency::Urgent);
+        assert!(quote(&mut state, &snapshot));
+    }
+
+    #[test]
     fn intraday_sale_waits_more_often_when_visible_best_bid_is_thin() {
         let (mut state, snapshot) = intraday_fixture(1020);
         state.plan_book = crate::plans::PlanBook::default();
