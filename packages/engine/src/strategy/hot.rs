@@ -1,5 +1,9 @@
 //! 游资 decide 内核（动量/反转）。
 
+mod chase;
+mod queue;
+mod reversal;
+
 use super::sizing::{a_share_scaled_buy_qty, remaining_cash_after_buy};
 use super::*;
 
@@ -8,12 +12,13 @@ use super::*;
 /// 按趋势与量价强弱区分常规顺势与脉冲操作：
 /// - 放量强势拉升：放大单量并上提吃掉上方卖盘形成短时间脉冲，若剩余现金充足则在脉冲价下方挂一笔整手垫单托底，防止买盘空虚导致股价快速回落；
 /// - 放量强势砸盘：放大单量并下探砸掉下方买盘形成下跌脉冲，若仍有剩余可卖股数则在砸盘价上方挂一笔压单盖盘，防止卖盘空虚导致股价快速反抽；
-/// - 常规顺势涨跌：按个体单笔规模主动吃对手一档。
+/// - 常规顺势涨跌：按个体单笔规模交易。追涨成本过高时仅挂限价等待。
 pub(super) fn decide_hot(
     strategy: &StrategyData,
     market: &MarketView,
     own: &SelfView,
     config: &GameConfig,
+    can_queue: impl Fn(StockId) -> bool,
 ) -> Vec<Intent> {
     let mut out = Vec::new();
     let mut available_cash = own.cash;
@@ -35,21 +40,58 @@ pub(super) fn decide_hot(
             && sv.relative_volume >= strategy.volume_confirmation
             && sv.order_book_imbalance > -0.50
         {
-            // 卖盘已枯竭或价格已封死涨停时，游资停止继续叠加数万手封板买单。
-            let base_ask = sv.best_ask.unwrap_or(sv.last_price).min(sv.max_buy_price);
+            // 预期下一分钟延续本人观察窗口内的平均涨速。孤立高卖价不抬高追价预算。
+            let buy_limit = Money::from_cents(chase::ceiling(
+                sv.last_price.cents(),
+                p[start].cents(),
+                p[p.len() - 1].cents(),
+                p.len() - start - 1,
+            ))
+            .min(sv.max_buy_price);
+            // 买一确实在涨停价排队时，动量资金权衡承接强度和排队等待成本。
+            // 不把最新成交价等同于有效买盘，也不对同一股票反复叠加挂单。
+            if sv.best_ask.is_none() && sv.best_bid == Some(sv.daily_upper_limit) {
+                let price = sv.daily_upper_limit;
+                let locked = own
+                    .positions
+                    .get(code)
+                    .is_some_and(|p| p.qty > p.sellable_qty);
+                if price > buy_limit || locked || !can_queue(*code) {
+                    continue;
+                }
+                let desired = queue::queue_budget(
+                    order_size,
+                    sv.effective_limit_seal_ratio(),
+                    change,
+                    strategy.trend_threshold,
+                    sv.relative_volume,
+                    strategy.volume_confirmation,
+                );
+                if let Some(qty) = affordable_buy_qty(desired, price, available_cash, config) {
+                    out.push(Intent::PlaceLimit {
+                        code: *code,
+                        side: Side::Buy,
+                        price: LimitPrice::Fixed(price),
+                        qty,
+                    });
+                    available_cash = remaining_cash_after_buy(available_cash, price, qty, config);
+                }
+                continue;
+            }
+            let base_ask = sv.best_ask.unwrap_or(sv.last_price).min(buy_limit);
             if sv.best_ask.is_none()
                 && sv.last_price.cents() >= sv.daily_upper_limit.cents().saturating_sub(1)
             {
                 continue;
             }
-            let strong_impulse = change >= strategy.trend_threshold * 1.5
+            let strong_impulse = sv.best_ask.is_none_or(|ask| ask <= buy_limit)
+                && change >= strategy.trend_threshold * 1.5
                 && sv.relative_volume >= (strategy.volume_confirmation * 1.5).max(1.2)
                 && sv.order_book_imbalance > 0.15;
             let (pulse_price, desired_primary) = if strong_impulse {
-                let lifted =
-                    Money::from_cents(base_ask.cents().saturating_add(2)).min(sv.max_buy_price);
-                let qty = a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size)
-                    .unwrap_or(order_size);
+                let lifted = Money::from_cents(base_ask.cents().saturating_add(2)).min(buy_limit);
+                let qty =
+                    a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size).unwrap_or(order_size);
                 (lifted, qty)
             } else {
                 (base_ask, order_size)
@@ -270,7 +312,13 @@ pub(super) fn decide_hot_reversal(
             // 高位兑现收集的筹码：拆成 1/3 小单贴卖一温和派发，避免一次性砸崩股价。
             let desired =
                 a_share_scaled_buy_qty(order_size, 1, 3, config.lot_size).unwrap_or(order_size);
-            if let Some(qty) = a_share_sell_qty(desired, sellable) {
+            let tranche = reversal::sale_tranche(
+                desired,
+                strategy.lookback,
+                prices[prices.len() - 2].cents(),
+                prices[prices.len() - 1].cents(),
+            );
+            if let Some(qty) = a_share_sell_qty(tranche, sellable) {
                 out.push(Intent::PlaceLimit {
                     code: *code,
                     side: Side::Sell,
@@ -311,8 +359,8 @@ fn try_trapped_hot_self_rescue(
     if unrealized > -0.07 {
         return None;
     }
-    let illiquid_down = sv.is_sealed_lower_limit()
-        || (sv.best_bid.is_none() && sv.order_book_imbalance < -0.50);
+    let illiquid_down =
+        sv.is_sealed_lower_limit() || (sv.best_bid.is_none() && sv.order_book_imbalance < -0.50);
     if !illiquid_down || sv.effective_limit_seal_ratio() > 0.75 {
         return None;
     }
@@ -370,6 +418,32 @@ mod tests {
     }
 
     #[test]
+    fn hot_momentum_waits_instead_of_lifting_a_remote_ask() {
+        let strategy = StrategyData::hot(3, 0.02, 400);
+        let market = market_with_stock(&[1000, 1020, 1050], Some(1050), Some(1120), 1.6, 0.30);
+        let own = SelfView {
+            cash: Money::from_cents(5_000_000),
+            positions: BTreeMap::new(),
+        };
+        let intents = decide_hot(
+            &strategy,
+            &market,
+            &own,
+            &GameConfig::proposed_defaults(),
+            |_| false,
+        );
+        assert!(matches!(
+            intents.as_slice(),
+            [Intent::PlaceLimit {
+                side: Side::Buy,
+                price: LimitPrice::Fixed(price),
+                qty: 400,
+                ..
+            }] if price.cents() == 1075
+        ));
+    }
+
+    #[test]
     fn hot_momentum_strong_impulse_sweeps_higher_with_larger_size_and_pads_cushion_bid() {
         let mut strategy = StrategyData::hot(3, 0.02, 400);
         strategy.volume_confirmation = 0.60;
@@ -380,7 +454,7 @@ mod tests {
             positions: BTreeMap::new(),
         };
         let config = GameConfig::proposed_defaults();
-        let intents = decide_hot(&strategy, &market, &own, &config);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_| false);
 
         assert_eq!(
             intents.len(),
@@ -443,7 +517,7 @@ mod tests {
             cash: exact_primary,
             positions: BTreeMap::new(),
         };
-        let intents = decide_hot(&strategy, &market, &own, &config);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_| false);
         assert_eq!(
             intents.len(),
             1,
@@ -496,7 +570,7 @@ mod tests {
             .into(),
         };
         let config = GameConfig::proposed_defaults();
-        let intents = decide_hot(&strategy, &market, &own, &config);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_| false);
 
         assert_eq!(
             intents.len(),
@@ -579,6 +653,32 @@ mod tests {
     }
 
     #[test]
+    fn hot_reversal_tapers_profit_taking_when_the_latest_minute_is_flat() {
+        let strategy = StrategyData::hot(20, 0.02, 30_000);
+        let own = SelfView {
+            cash: Money::ZERO,
+            positions: [(
+                StockId(0),
+                PositionView {
+                    qty: 15_000,
+                    sellable_qty: 15_000,
+                    cost_price: Some(Money::from_cents(1000)),
+                },
+            )]
+            .into(),
+        };
+        let config = GameConfig::proposed_defaults();
+        for (last, qty) in [(1050, 500), (1051, 10_000), (1049, 10_000)] {
+            let market = market_with_stock(&[1000, 1050, last], Some(1048), Some(1052), 1.2, 0.1);
+            let intents = decide_hot_reversal(&strategy, &market, &own, &config);
+            assert!(matches!(
+                intents.as_slice(),
+                [Intent::PlaceLimit { side: Side::Sell, qty: actual, .. }] if *actual == qty
+            ));
+        }
+    }
+
+    #[test]
     fn trapped_hot_money_attempts_liquidity_self_rescue_on_lower_limit_seal() {
         let mut strategy = StrategyData::hot(3, 0.02, 400);
         strategy.volume_confirmation = 0.60;
@@ -602,7 +702,7 @@ mod tests {
             )]
             .into(),
         };
-        let rescue = decide_hot(&strategy, &market, &trapped_own, &config);
+        let rescue = decide_hot(&strategy, &market, &trapped_own, &config, |_| false);
         assert!(
             matches!(
                 rescue.as_slice(),
