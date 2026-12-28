@@ -593,6 +593,15 @@ impl GroupState {
                     if qty == 0 {
                         continue;
                     }
+                    // 只撤与目标限价冲突的本人委托。集合竞价等待，连续竞价撤后另行复核。
+                    let stock = stock_idx as StockIdx;
+                    let mut conflicts = self.crossing(local, stock, plan.direction(), price.cents()).peekable();
+                    if conflicts.peek().is_some() {
+                        if is_continuous {
+                            cancels.extend(conflicts.map(|serial| (local, stock, serial)));
+                        }
+                        continue;
+                    }
                     submits.push((
                         plan_id,
                         *code,

@@ -1155,8 +1155,8 @@ pub(crate) enum GroupIn {
     /// Continue 前到达"的 Sol 三审时序裁决不变（D3a sol3_continuation
     /// 守卫测试仍绿）。
     AcceptedBatch {
-        /// 本组受理条目（股、所有者、desk 序号——同 ChildAccepted 载荷）。
-        entries: Vec<(StockIdx, Owner, u64)>,
+        /// 本组真实入簿回报，保留委托方向和限价供本人复核。
+        entries: Vec<DeskLifecycleFact>,
     },
     /// D3b 件 5：个人态注入通道（cfg(test)）——restructure fixture 的
     /// 组内等价（session 版 personal.install 的下行面；组权威个人态

@@ -1113,3 +1113,90 @@ fn sol1_quote_classification_prefers_pre_existing_under_budget_constraint() {
         ops.iter().map(|(_, op)| op.stock).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn plan_withdraws_only_its_own_crossing_quotes_before_selling() {
+    let account = crate::AccountId(9);
+    let (mut state, snapshot) = intraday_fixture(1000);
+    intraday_plan(&mut state, Side::Sell, 8000, crate::plans::Urgency::Normal);
+    let projection = state.root_projection.clone().unwrap();
+    let quote = |state: &mut GroupState| {
+        state
+            .chain_quote_children(
+                0,
+                account,
+                &projection,
+                &personal(account),
+                &snapshot,
+                &super::super::decision::build_market_view(&snapshot),
+                &[],
+            )
+            .unwrap()
+    };
+    let before = state.state_hash();
+    state.note_quote(0, 0, 11, Side::Buy, 999);
+    state.note_quote(0, 0, 12, Side::Buy, 998);
+    state.note_quote(0, 0, 13, Side::Sell, 1001);
+    let (ops, cancels) = quote(&mut state);
+    assert!(ops.is_empty());
+    assert_eq!(cancels, vec![(0, 0, 11)]);
+    assert!(state.child_in_flight.is_empty());
+    state.rollback();
+    assert_eq!(before, state.state_hash());
+    assert_eq!(quote(&mut state).0.len(), 1);
+}
+
+#[test]
+fn own_limits_are_local_and_survive_rollback_of_close() {
+    let (mut state, _) = intraday_fixture(1000);
+    state.note_quote(0, 1, 1 << 32 | 18, Side::Sell, 1001);
+    state.undo.clear();
+    let before = state.state_hash();
+    assert!(state.crossing(0, 0, Side::Buy, 1002).next().is_none());
+    assert!(state.crossing(1, 1, Side::Buy, 1002).next().is_none());
+    assert!(state.crossing(0, 1, Side::Buy, 1000).next().is_none());
+    assert_eq!(state.crossing(0, 1, Side::Buy, 1001).next(), Some(18));
+    state.release_child_ticket(1, 0, 1 << 32 | 18).unwrap();
+    assert!(state.crossing(0, 1, Side::Buy, 1001).next().is_none());
+    state.rollback();
+    assert_eq!(before, state.state_hash());
+    assert_eq!(state.crossing(0, 1, Side::Buy, 1001).next(), Some(18));
+}
+
+#[test]
+fn closing_auction_waits_for_crossing_seed_without_cancelling() {
+    let account = crate::AccountId(9);
+    let (mut state, mut snapshot) = intraday_fixture(1000);
+    intraday_plan(&mut state, Side::Sell, 8000, crate::plans::Urgency::Normal);
+    let input = Arc::make_mut(&mut snapshot);
+    input.tick = 253;
+    input.calendar =
+        super::super::calendar_test_support::open_tick(253, 255, 15, 3, 2, input.civil_date);
+    state.snapshot = Some(snapshot.clone());
+    state.seed_own_quote(0, 0, 17, Side::Buy, 1000);
+    let projection = state.root_projection.clone().unwrap();
+    let (ops, cancels) = state
+        .chain_quote_children(
+            0,
+            account,
+            &projection,
+            &personal(account),
+            &snapshot,
+            &super::super::decision::build_market_view(&snapshot),
+            &[],
+        )
+        .unwrap();
+    assert!(ops.is_empty() && cancels.is_empty());
+    assert_eq!(state.crossing(0, 0, Side::Sell, 999).next(), Some(17));
+}
+
+#[test]
+fn same_round_rest_and_close_leaves_no_conflict_or_rollback_residue() {
+    let (mut state, _) = intraday_fixture(1000);
+    let before = state.state_hash();
+    state.note_quote(0, 0, 9, Side::Buy, 1001);
+    state.release_child_ticket(0, 0, 9).unwrap();
+    assert_eq!(before, state.state_hash());
+    state.rollback();
+    assert_eq!(before, state.state_hash());
+}

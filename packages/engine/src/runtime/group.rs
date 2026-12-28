@@ -8,6 +8,7 @@
 //!   全部本 tick 日志。`Continue` 只触发落账（进可逆日志），**不是**转正点。
 //! - **Abort**：逆序回放 + 清 staging + 回到 `committed_tick`（失败后可继续重跑）。
 
+mod coordination;
 mod opportunity;
 mod overnight;
 mod rebound;
@@ -751,6 +752,7 @@ pub(crate) fn desk_order_serial(id: u64) -> u64 {
 /// 覆盖：决策期扣除（purse/股票）、实体落账、`foreign_active` 增减。
 #[derive(Clone, Debug)]
 enum GroupUndo {
+    OwnLimit { key: coordination::QuoteKey, prev: Option<(Side, i64)> },
     /// 现金变动（扣除为负、落账为正）。
     Cash { local: LocalIdx, delta: i64 },
     /// 持仓变动（卖出扣除为负、回流为正）。
@@ -1115,6 +1117,7 @@ pub struct GroupState {
     /// 防止前几拍挂在盘口的做 T 委托在新一轮计划子单尚未 adopt order_id 的 1 拍窗口内
     /// 先行成交并被 `apply_fill_to_plan` 误认为计划子单，导致计划余量下穿 panic。
     non_plan_orders: std::collections::HashSet<u64>,
+    own_limits: coordination::OwnLimits,
     /// 构造期冻结的实际专户身份，不从 INFO 公开事实猜账户角色。
     pub(crate) admin_treasury_bindings: Vec<super::protocol::AdminTreasuryBinding>,
     /// Sol 整改 1：簿快照已保存标志（本 tick 内首个簿变更前保存一次；
@@ -1451,6 +1454,7 @@ impl GroupState {
             root_projection,
             child_in_flight: Default::default(),
             non_plan_orders: Default::default(),
+            own_limits: Default::default(),
             admin_treasury_bindings: Vec::new(),
             plan_undo_saved: false,
             pending_force_due: Vec::new(),
@@ -1665,6 +1669,11 @@ impl GroupState {
                 }
             }
         }
+        for (&(local, stock, serial), &(side, price)) in &self.own_limits {
+            for value in [u64::from(local), u64::from(stock), serial, u64::from(side == Side::Buy), price as u64] {
+                h = fnv(h, value);
+            }
+        }
         h
     }
 
@@ -1672,6 +1681,10 @@ impl GroupState {
     fn rollback(&mut self) {
         for entry in self.undo.drain(..).rev() {
             match entry {
+                GroupUndo::OwnLimit { key, prev } => match prev {
+                    Some(value) => { self.own_limits.insert(key, value); }
+                    None => { self.own_limits.remove(&key); }
+                },
                 GroupUndo::Cash { local, delta } => {
                     std::sync::Arc::make_mut(&mut self.accounts[local as usize]).cash -= delta;
                 }
@@ -1836,7 +1849,8 @@ impl GroupState {
             | GroupUndo::BuyPurseHeld { local, .. } => {
                 self.account_dirty_set.insert(*local);
             }
-            GroupUndo::NextDue { .. }
+            GroupUndo::OwnLimit { .. }
+            | GroupUndo::NextDue { .. }
             | GroupUndo::Personal { .. }
             | GroupUndo::PlanBook { .. }
             | GroupUndo::ChildInFlight { .. }
@@ -2556,6 +2570,10 @@ impl GroupState {
         local: LocalIdx,
         order_serial: u64,
     ) -> Result<(), RuntimeError> {
+        let key = (local, stock, order_serial);
+        if let Some(prev) = self.own_limits.remove(&key) {
+            self.push_undo(GroupUndo::OwnLimit { key, prev: Some(prev) });
+        }
         self.non_plan_orders.remove(&order_serial);
         if self.company_child_at(local, stock) {
             return Ok(());
@@ -5065,8 +5083,10 @@ pub(crate) fn group_main(
                 // 消费路径（Observed 记录+adopt——发送侧已按 owner 分桶，
                 // 过滤判定保留为防御不变式）。批内顺序=该轮 desk_lifecycle
                 // 原序；任一条失败即整轮失败（不静默跳过）。
-                for (stock, owner, order_serial) in entries {
+                for fact in entries {
+                    let (stock, owner, order_serial) = (fact.stock, fact.owner, fact.order_serial);
                     if owner.0 == state.group {
+                        state.note_quote(owner.1, stock, order_serial, fact.side, fact.price);
                         state
                             .observed
                             .push(Observed::ChildAccepted(stock, owner, order_serial));
@@ -5649,8 +5669,10 @@ pub(crate) fn group_main(
                             }
                         }
                         Ok(GroupIn::AcceptedBatch { entries }) => {
-                            for (stock, owner, order_serial) in entries {
+                            for fact in entries {
+                                let (stock, owner, order_serial) = (fact.stock, fact.owner, fact.order_serial);
                                 if owner.0 == state.group {
+                                    state.note_quote(owner.1, stock, order_serial, fact.side, fact.price);
                                     state.observed.push(Observed::ChildAccepted(
                                         stock,
                                         owner,
