@@ -39,3 +39,15 @@ class TestBook(unittest.TestCase):
         b.pending = None
         b.quote(1001, 1009)
         self.assertEqual(b.data['Retail']['improved'], 0)
+
+    def test_tick_sequence_and_reference_are_checked(self):
+        from cost import validate_tick, best
+        validate_tick(16, 0)
+        with self.assertRaises(ValueError):
+            validate_tick(16, 1)
+        self.assertEqual(best(dict(bid_cents='1000', ask_cents=None)), (1000, None))
+        b = Book()
+        b.quote(1000, 1010)
+        b.submit(1, 'Buy', 'Retail')
+        with self.assertRaises(ValueError):
+            b.trade(1, 2, 1011, 100, False, (1000, 1011))
