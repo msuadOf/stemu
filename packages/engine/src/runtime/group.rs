@@ -6565,6 +6565,7 @@ impl GroupState {
             let opportunity = if view.daily_active_trade_count == 0 {
                 opportunity::executable_reference(
                     observation_price,
+                    anchor,
                     view.best_bid,
                     view.best_ask,
                     acct.foreign_active[stock_idx] != 0,
