@@ -22,3 +22,28 @@ class ArchiveTest(unittest.TestCase):
             write(output, result)
             self.assertEqual(output.getvalue(), (HERE / filename).read_text())
             self.assertGreaterEqual(len({r["variant"] for r in result}), 2)
+
+    def test_rounds_reconcile_with_tape(self):
+        from collections import Counter
+
+        for name in ["rounds.csv", "fretail-rounds.csv", "fbelief-rounds.csv"]:
+            tape = HERE / (name.replace("rounds", "path") if name != "rounds.csv"
+                           else "../research/rpair-path.csv")
+            totals = Counter()
+            with tape.open() as stream:
+                for r in csv.DictReader(stream):
+                    totals[int(r["seed"]), r["code"]] += int(r["qty"]) - int(r["self_qty"])
+            buys, sells, seen = Counter(), Counter(), set()
+            with (HERE / name).open() as stream:
+                for r in csv.DictReader(stream):
+                    key = int(r["seed"]), r["code"]
+                    self.assertNotIn((key, r["kind"]), seen)
+                    seen.add((key, r["kind"]))
+                    buys[key] += int(r["buy"])
+                    sells[key] += int(r["sell"])
+                    self.assertLessEqual(int(r["dip_same_higher"]) + int(r["dip_later_higher"]),
+                                         int(r["dip_buy"]))
+                    self.assertLessEqual(int(r["opposed_ticks"]), int(r["order_ticks"]))
+            self.assertEqual(len(seen), 105)
+            self.assertEqual(buys, totals)
+            self.assertEqual(sells, totals)
