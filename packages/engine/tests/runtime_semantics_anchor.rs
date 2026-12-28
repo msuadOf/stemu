@@ -112,7 +112,7 @@ fn t1_today_buy_frozen_and_day_end_unfreeze() {
     }
     // 玩家账户口径（local 0）：注入对归属确定，NPC 有机买入（他账户）
     // 不影响本 oracle——并发调度下不闪红。
-    let frozen_before: u32 = driver.world_accounts_snapshot().expect("日结前快照")[0].1[0]
+    let frozen_before: u64 = driver.world_accounts_snapshot().expect("日结前快照")[0].1[0]
         .frozen_today
         .iter()
         .sum();
@@ -123,12 +123,12 @@ fn t1_today_buy_frozen_and_day_end_unfreeze() {
     driver
         .day_end_with_runtime_market_day(&mut session)
         .expect("日结");
-    let frozen_after: u32 = driver
+    let frozen_after: u64 = driver
         .world_accounts_snapshot()
         .expect("日结后快照")
         .into_iter()
         .flat_map(|(_, accounts)| accounts)
-        .map(|a| a.frozen_today.iter().sum::<u32>())
+        .map(|a| a.frozen_today.iter().sum::<u64>())
         .sum();
     assert_eq!(
         frozen_after, 0,
@@ -166,7 +166,7 @@ fn exact_closure_on_no_trade_fixture() {
             .any(|e| matches!(e, Event::OrderAccepted { .. })),
         "候选序 300..340 内存在有受理且无成交形态"
     );
-    let mut orders: BTreeMap<(u64, u32, u64), (u32, u32, u32)> = BTreeMap::new();
+    let mut orders: BTreeMap<(u64, u32, u64), (u64, u32, u64)> = BTreeMap::new();
     let mut trades = 0u64;
     for e in &events {
         match e {
@@ -209,14 +209,7 @@ fn exact_closure_on_no_trade_fixture() {
 /// 后续保存、civil 日结、市场步进和手动日结均不得重跑或再发布事件。
 #[test]
 fn civil_day_end_failure_preserves_installed_market_close_and_first_error() {
-    let mut session = GameSession::new(setup_1stock(), 306).expect("会话");
-    let mut driver = RuntimeDriver::from_session(&mut session).expect("驱动器");
-    driver.adopt_session_seq(&session);
-    for _ in 1..=240 {
-        driver.step_frame_equivalent(&mut session).expect("步进");
-        driver.install_market_views(&mut session).expect("行情");
-        driver.install_candles(&mut session).expect("K");
-    }
+    let (mut session, mut driver) = common::flip_helpers::before_first_day_end(306);
     assert_eq!(
         (session.tick(), session.day()),
         (240, 0),
@@ -495,7 +488,7 @@ fn fee_settlement_formulas_with_minimum_commission_and_marginal_split() {
         seller_shares0 >= 3_000,
         "前置：卖方 float 持仓充足（实测 {seller_shares0}）"
     );
-    let sell = |qty: u32| engine::ReceiptBearingIntent {
+    let sell = |qty: u64| engine::ReceiptBearingIntent {
         owner: engine::AccountId(1),
         intent: engine::Intent::PlaceLimit {
             code: engine::StockId(0),
@@ -566,7 +559,7 @@ fn fee_settlement_formulas_with_minimum_commission_and_marginal_split() {
     // 检索注入对的两腿——qty 100/2900 组合在本 fixture 唯一）。
     // 以 taker=玩家（local 0）过滤本注入对的两腿——NPC 有机成交
     // （qty 碰撞）不会误配（并发调度下不闪红）。
-    let legs: Vec<(u32, i64, i64)> = driver
+    let legs: Vec<(u64, i64, i64)> = driver
         .world_report_log()
         .iter()
         .flat_map(|r| r.desk_trades.iter())

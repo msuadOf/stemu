@@ -211,7 +211,7 @@ pub fn inject_crossing_pair_at_1000(driver: &mut RuntimeDriver) {
 pub fn assert_order_event_invariants(events: &[Event]) {
     use std::collections::BTreeMap;
     // (account, code, id) → 受理余量。
-    let mut accepted: BTreeMap<(u64, u32, u64), u32> = BTreeMap::new();
+    let mut accepted: BTreeMap<(u64, u32, u64), u64> = BTreeMap::new();
     // (account, code, id) → 已见撤单（恰一条）。
     let mut canceled: BTreeMap<(u64, u32, u64), ()> = BTreeMap::new();
     // (account, code) → (受理总量, 撤销总量)。
@@ -284,7 +284,7 @@ mod closure_tests {
     use engine::orderbook::Side;
     use engine::{AccountId, Event, Money, OrderId, StockId};
 
-    fn accept(seq: u64, id: u64, rem: u32) -> Event {
+    fn accept(seq: u64, id: u64, rem: u64) -> Event {
         Event::OrderAccepted {
             seq,
             account: AccountId(1),
@@ -296,7 +296,7 @@ mod closure_tests {
         }
     }
 
-    fn cancel(seq: u64, id: u64, rem: u32) -> Event {
+    fn cancel(seq: u64, id: u64, rem: u64) -> Event {
         Event::OrderCanceled {
             seq,
             account: AccountId(1),
@@ -343,4 +343,17 @@ mod closure_tests {
         let result = std::panic::catch_unwind(|| assert_order_event_invariants(&events));
         assert!(result.is_err(), "撤单余量超受理必须被拒绝");
     }
+}
+
+/// 保留同一个 driver 和尚未日结的末拍，供两个独立 seed 的失步断言使用。
+pub fn before_first_day_end(seed: u64) -> (GameSession, RuntimeDriver) {
+    let mut session = GameSession::new(setup_1stock(), seed).expect("会话");
+    let mut driver = RuntimeDriver::from_session(&mut session).expect("驱动器");
+    driver.adopt_session_seq(&session);
+    for _ in 1..=240 {
+        driver.step_frame_equivalent(&mut session).expect("步进");
+        driver.install_market_views(&mut session).expect("行情安装");
+        driver.install_candles(&mut session).expect("K 安装");
+    }
+    (session, driver)
 }
