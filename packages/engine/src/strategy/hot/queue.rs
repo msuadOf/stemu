@@ -38,3 +38,10 @@ mod tests {
         assert_eq!(budget(1.0, 0.08, 0.8), 0);
     }
 }
+
+#[test]
+fn signal_budget_deducts_locked_inventory_without_reusing_pending_cash() {
+    assert_eq!(remaining(2_000, 600), 1_400);
+    assert_eq!(remaining(2_000, 2_400), 0);
+    assert_eq!(remaining(250, 100), 150);
+}
