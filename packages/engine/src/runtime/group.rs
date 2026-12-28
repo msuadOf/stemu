@@ -5064,6 +5064,7 @@ impl GroupState {
             crate::session::pipeline::TickPhase::DecisionAndContinuation,
         );
         let mut pendings: Vec<Pending> = Vec::new();
+        let mut momentum_reviews = Vec::new();
         // D3a-3：profiles 借用期内的 next_due 重排待办（undo 入账延后到
         // 借用释放——Sol 二审修复集 5 语义不变）。
         let mut pending_next_due: Vec<(LocalIdx, u64)> = Vec::new();
@@ -5238,7 +5239,7 @@ impl GroupState {
                         self.attention_evolved.push(local);
                         if observes {
                             decide_calls += 1;
-                            let (ops, cancels) = decide_account_with_queue_access(
+                            let (ops, cancels, reviews) = decide_account_with_queue_access(
                                 &mut profiles[local as usize],
                                 group_mix,
                                 tick,
@@ -5248,6 +5249,9 @@ impl GroupState {
                                 &self.config,
                                 Some(snapshot.calendar.phase_before()),
                             );
+                            for (stock, price) in reviews {
+                                momentum_reviews.push((local, stock, price));
+                            }
                             cancel_intents_skipped += cancels as u64;
                             self.cancel_intents_total += cancels as u64;
                             #[cfg(feature = "simulation-diagnostics")]
@@ -5545,6 +5549,14 @@ impl GroupState {
                 #[cfg(feature = "simulation-diagnostics")]
                 source: super::diagnostics::OperationSource::InstitutionCancel,
             });
+        }
+        for (local, stock, price) in momentum_reviews {
+            if self.stock_is_open(stock)? {
+                buffers[stock as usize].push(DeskIn::CancelBidsBelow {
+                    owner: (group, local),
+                    price,
+                });
+            }
         }
         let mut external_cancel_buffer: Vec<(LocalIdx, super::StockIdx, u64)> = external_cancels;
         let mut buffered = 0usize;

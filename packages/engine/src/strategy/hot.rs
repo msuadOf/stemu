@@ -18,7 +18,7 @@ pub(super) fn decide_hot(
     market: &MarketView,
     own: &SelfView,
     config: &GameConfig,
-    can_buy: impl Fn(StockId, bool) -> bool,
+    mut can_buy: impl FnMut(StockId, bool, Money) -> bool,
 ) -> Vec<Intent> {
     let mut out = Vec::new();
     let mut available_cash = own.cash;
@@ -51,9 +51,6 @@ pub(super) fn decide_hot(
             // 买一确实在涨停价排队时，动量资金权衡承接强度和排队等待成本。
             // 不把最新成交价等同于有效买盘，也不对同一股票反复叠加挂单。
             let queueing = sv.best_ask.is_none() && sv.best_bid == Some(sv.daily_upper_limit);
-            if !can_buy(*code, queueing) {
-                continue;
-            }
             let locked = own
                 .positions
                 .get(code)
@@ -72,6 +69,9 @@ pub(super) fn decide_hot(
                     strategy.volume_confirmation,
                 );
                 let remaining = queue::remaining(desired, locked);
+                if remaining < lot || !can_buy(*code, true, price) {
+                    continue;
+                }
                 if let Some(qty) = affordable_buy_qty(remaining, price, available_cash, config) {
                     out.push(Intent::PlaceLimit {
                         code: *code,
@@ -103,6 +103,9 @@ pub(super) fn decide_hot(
             };
             // 主单与垫单属于同一批。已有在途单时保留本人排队，已成交的部分不再追买。
             let remaining = queue::remaining(desired_primary, locked);
+            if remaining < lot || !can_buy(*code, false, pulse_price) {
+                continue;
+            }
             if let Some(qty) = affordable_buy_qty(remaining, pulse_price, available_cash, config) {
                 out.push(Intent::PlaceLimit {
                     code: *code,
@@ -435,7 +438,7 @@ mod tests {
             &market,
             &own,
             &GameConfig::proposed_defaults(),
-            |_, queue| !queue,
+            |_, queue, _| !queue,
         );
         assert!(matches!(
             intents.as_slice(),
@@ -459,7 +462,7 @@ mod tests {
             positions: BTreeMap::new(),
         };
         let config = GameConfig::proposed_defaults();
-        let intents = decide_hot(&strategy, &market, &own, &config, |_, queue| !queue);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_, queue, _| !queue);
 
         assert_eq!(
             intents.len(),
@@ -522,7 +525,7 @@ mod tests {
             cash: exact_primary,
             positions: BTreeMap::new(),
         };
-        let intents = decide_hot(&strategy, &market, &own, &config, |_, queue| !queue);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_, queue, _| !queue);
         assert_eq!(
             intents.len(),
             1,
@@ -575,7 +578,7 @@ mod tests {
             .into(),
         };
         let config = GameConfig::proposed_defaults();
-        let intents = decide_hot(&strategy, &market, &own, &config, |_, queue| !queue);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_, queue, _| !queue);
 
         assert_eq!(
             intents.len(),
@@ -707,7 +710,7 @@ mod tests {
             )]
             .into(),
         };
-        let rescue = decide_hot(&strategy, &market, &trapped_own, &config, |_, queue| !queue);
+        let rescue = decide_hot(&strategy, &market, &trapped_own, &config, |_, queue, _| !queue);
         assert!(
             matches!(
                 rescue.as_slice(),

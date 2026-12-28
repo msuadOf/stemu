@@ -925,7 +925,10 @@ fn hot_momentum_queue_considers_depth_pending_risk_and_cash() {
             &config,
             Some(phase),
         );
-        assert!(orders.is_empty() && reviews.is_empty(), "{phase:?} 不依照冻结的买一排队");
+        assert!(
+            orders.is_empty() && reviews.is_empty(),
+            "{phase:?} 不依照冻结的买一排队"
+        );
     }
     let orders = decide(&market, &own);
     assert_eq!(orders.len(), 1);
@@ -949,7 +952,13 @@ fn hot_momentum_queue_considers_depth_pending_risk_and_cash() {
     own.foreign_active[0] = 1;
     assert!(decide(&market, &own).is_empty(), "已有在途单，不反复排队");
     let (_, _, reviews) = super::decision::decide_account_with_queue_access(
-        &mut profile.clone(), 2, 10, 0, &market, &own, &config,
+        &mut profile.clone(),
+        2,
+        10,
+        0,
+        &market,
+        &own,
+        &config,
         Some(crate::TradingPhase::Continuous),
     );
     assert_eq!(reviews, vec![(0, 1100)], "只重审买价更低的原挂单");
@@ -1012,7 +1021,7 @@ fn hot_momentum_respects_pending_work_and_locked_position_when_chasing() {
     own.buy_purse_held_cents = 1_500_000;
     let before = own.clone();
     let (orders, cancels, reviews) = decide(&own);
-    assert_eq!(reviews, vec![(0,1051)]);
+    assert_eq!(reviews, vec![(0, 1051)]);
     assert!(orders.is_empty() && cancels == 0);
     assert_eq!(own, before, "保留本人在途单及冻结资金");
     own.foreign_active[0] = 0;

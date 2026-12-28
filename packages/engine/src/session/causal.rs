@@ -425,6 +425,26 @@ impl GameSession {
                                 }
                             }
                         }
+                        OperationSource::ObservedNpc {
+                            kind: AccountKind::Hot,
+                            observed_tick,
+                        } => {
+                            let valid = observed_tick == tick
+                                && decisions.get(&account).is_some_and(|(_, trace)| {
+                                    trace.kind == AccountKind::Hot
+                                        && matches!(
+                                            trace.choice,
+                                            ObservedChoice::Hot(crate::strategy::HotStyle::Momentum)
+                                        )
+                                        && trace.record.codes.contains(&code)
+                                });
+                            if !valid {
+                                return Err(fail(format!(
+                                    "游资复核撤单与当拍观察错配：{account:?} {code:?}"
+                                )));
+                            }
+                            Termination::Voluntary
+                        }
                         OperationSource::InstitutionCancel => {
                             if self.account(account).map(|account| account.kind())
                                 != Some(AccountKind::Inst)

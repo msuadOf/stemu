@@ -139,7 +139,7 @@ pub fn decide_data(
     rng: &mut dyn Rng,
     config: &GameConfig,
 ) -> Vec<Intent> {
-    decide_data_with_queue_access(strategy, market, own, rng, config, |_, queue| !queue)
+    decide_data_with_queue_access(strategy, market, own, rng, config, |_, queue, _| !queue)
 }
 
 /// runtime 验证连续竞价阶段和本人在途状态。独立评估缺失两者，不新增排队委托。
@@ -149,7 +149,7 @@ pub(crate) fn decide_data_with_queue_access(
     own: &SelfView,
     rng: &mut dyn Rng,
     config: &GameConfig,
-    can_buy: impl Fn(StockId, bool) -> bool,
+    can_buy: impl FnMut(StockId, bool, Money) -> bool,
 ) -> Vec<Intent> {
     match strategy.kind {
         AccountKind::Retail => decide_retail(strategy, market, own, rng, config),
