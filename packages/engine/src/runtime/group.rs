@@ -9922,6 +9922,39 @@ mod sol_recheck1_tests {
     }
 
     #[test]
+    fn intraday_sale_waits_more_often_when_visible_best_bid_is_thin() {
+        let (mut state, snapshot) = intraday_fixture(1020);
+        state.plan_book = crate::plans::PlanBook::default();
+        let mut sales = |bids: Vec<(i64, u64)>| {
+            let mut input = (*snapshot).clone();
+            Arc::make_mut(&mut input.stocks)[0].depth_bids = bids;
+            state.snapshot = Some(Arc::new(input.clone()));
+            (12..140)
+                .map(|tick| {
+                    let ops = state
+                        .emit_institution_intraday_t0_ops(0, tick, &input, &[])
+                        .unwrap();
+                    let [sale] = ops.as_slice() else {
+                        panic!("高抛底仓时应产生一笔卖单");
+                    };
+                    assert_eq!((sale.stock, sale.side), (0, Side::Sell));
+                    let RoutedPrice::Fixed(price) = sale.routed else {
+                        panic!("底仓卖单须有固定限价");
+                    };
+                    assert!(price == 1019 || price >= 1021);
+                    (sale.qty, price == 1019)
+                })
+                .collect::<Vec<_>>()
+        };
+        // 同一账户、同一拍、同样的拟卖量，只改变买一承接量。深档不能替代买一。
+        let thin = sales(vec![(1019, 100), (1018, 100_000)]);
+        let thick = sales(vec![(1019, 100_000), (1018, 100_000)]);
+        assert!(thin.iter().zip(&thick).all(|(&(q, a), &(r, b))| q == r && (!a || b)));
+        assert!(thin.iter().zip(&thick).any(|(&(_, a), &(_, b))| !a && b));
+        assert_eq!(sales(vec![(1018, 100)]), sales(Vec::new()));
+    }
+
+    #[test]
     fn intraday_plan_confidence_reduces_opposite_aggression_without_banning_sales() {
         let (mut state, snapshot) = intraday_fixture(1020);
         let orders = |state: &GroupState| {
