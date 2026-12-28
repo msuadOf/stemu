@@ -47,6 +47,13 @@ class Ledger(unittest.TestCase):
         row, = analyze(tape({16:[order(1,'Buy'),order(2,'Sell'),fill(1,2,1000,1,1)]}))
         self.assertEqual((row['fees'],row['net'],row['gross'],row['pnl']), (1052,0,0,-1052))
         self.assertEqual(row['self_leg_qty'], 200)
+        self.assertEqual(row['self_fee_delta'], 1052)
+
+    def test_self_fee_is_the_increment_when_the_fill_occurs(self):
+        row, = analyze(tape({16:[order(1,'Buy',qty=200),fill(1,2,1000)],
+                             17:[fill(1,3,1000,1,1)]}))
+        self.assertEqual((row['self_fee_delta'],row['fees']), (1,502))
+        self.assertEqual(row['net'], 100)
 
     def test_separate_accounts(self):
         a,b = analyze(tape({16:[order(1,'Buy'),order(2,'Sell',2),fill(1,2,1000)]}))
@@ -57,3 +64,21 @@ class Ledger(unittest.TestCase):
                      tape({16:[order(1,'Buy'),fill(1,2,999,3,2)]})):
             with self.assertRaises(ValueError):
                 analyze(rows)
+
+    def test_archived_ledger(self):
+        import csv
+        import gzip
+        import io
+        from pathlib import Path
+        from ledger import summary, write
+        root = Path(__file__).parent
+        with gzip.open(root / 'accounts.csv.gz','rt') as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len({(r['seed'],r['date'],r['code'],r['account']) for r in rows}), len(rows))
+        self.assertEqual({int(r['seed']) for r in rows}, {7,13,42,89,503,607,709,*range(1001,1008)})
+        for r in rows:
+            self.assertEqual(int(r['pnl']), int(r['gross']) + int(r['open_pnl']) - int(r['fees']))
+            self.assertLessEqual(int(r['self_fee_delta']), int(r['fees']))
+        out = io.StringIO()
+        write(out,summary(rows))
+        self.assertEqual(out.getvalue(),(root/'summary.csv').read_text())
