@@ -1,3 +1,5 @@
+mod outlook;
+
 use super::*;
 use crate::behavior::BehaviorMarketObservation;
 #[cfg(test)]
@@ -427,7 +429,7 @@ impl GameSession {
         })?;
         let mut assessments = BTreeMap::new();
         for code in &candidates {
-            let signals = Self::retail_candidate_signals_core(
+            let mut signals = Self::retail_candidate_signals_core(
                 ctx,
                 account_experience,
                 RetailCandidateInput {
@@ -443,6 +445,21 @@ impl GameSession {
                 .record_public_history_read(code, minute, &mut personal.history_reads)
                 .map_err(|error| invariant(error.to_string()))?;
             let weights = personal.belief.analysis().weights();
+            if ctx.library.announcement_count() > 0 && weights.fundamental_bp() > 0 {
+                let company = ctx
+                    .company_facts
+                    .issuer_of_stock(*code)
+                    .map_err(|error| invariant(error.to_string()))?;
+                income::personal_income(
+                    &ctx_info,
+                    company,
+                    observation.now,
+                    &personal.belief,
+                    observation.market.stocks[code].last_price,
+                    &mut signals,
+                    &weights,
+                );
+            }
             let assessment = blend_candidate(&weights, &signals);
             if let (Some(drivers), CandidateAssessment::Scored { score, .. }) =
                 (drivers.as_deref_mut(), &assessment)
@@ -501,8 +518,14 @@ impl GameSession {
                 SignalContribution::unavailable(SignalUnavailableReason::FundamentalUnavailable)
             });
         let thirty = ratio_to_bp(path.thirty_minute.return_ratio);
-        let trend = trend_signal(thirty, ratio_to_bp(path.five_day.return_ratio))
-            .map_err(|error| error.to_string())?;
+        let weights = personal.belief.analysis().weights();
+        let five = outlook::outlook(
+            thirty,
+            ratio_to_bp(path.five_day.return_ratio),
+            weights.trend_bp(),
+            weights.technical_bp(),
+        );
+        let trend = trend_signal(thirty, five).map_err(|error| error.to_string())?;
         let imbalance = normalized_score(
             i64::from(
                 ratio_to_bp(Some(stock.order_book_imbalance))

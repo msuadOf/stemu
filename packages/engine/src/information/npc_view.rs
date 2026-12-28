@@ -78,6 +78,31 @@ impl<'a, Market> NpcObservationContext<'a, Market> {
         self.entries_of_kind(AcquiredKind::Announcement)
     }
 
+    /// 当前个人信息集中的公司公告，含日结已压缩的连续前缀。
+    /// 水位不保存首次获知时刻，只能用于与当前状态同拍的判断，不能回推历史认知。
+    pub(crate) fn known_company_announcements(
+        &self,
+        company: CompanyId,
+        now: CivilInstant,
+    ) -> Vec<&'a Announcement> {
+        let records = self.state.records_for_company(&company);
+        let compacted = self.state.compacted_announcements().get(&company);
+        if compacted.is_none() && !records.iter().any(|r| r.kind == AcquiredKind::Announcement) {
+            return Vec::new();
+        }
+        let mut known = self.library.announcements_for_company(&company, now);
+        known.retain(|item| {
+            compacted.is_some_and(|prefix| item.id <= prefix.through)
+                || records
+                    .binary_search_by_key(&item.id, |r| r.id)
+                    .is_ok_and(|i| {
+                        records[i].kind == AcquiredKind::Announcement
+                            && records[i].observed_at <= now
+                    })
+        });
+        known
+    }
+
     /// 按获知时点读取已获知报告（as_of = 首次获知时点 ⇒ 钉死获知版本；
     /// 未获知 id ⇒ NotAcquired；篡改状态里的库外 id 透传公开库错误）。
     pub fn report(&self, id: PublicationId) -> Result<&'a PublishedReport, AcquisitionError> {
