@@ -528,6 +528,8 @@ fn sol6th_same_tick_settlement_full_projection() {
         .unwrap()
         .grant_position(code, 100, price)
         .unwrap();
+    // fixture 人工分配的底仓同样需要开局持仓经历，没有历史佣金或买入单。
+    session.reconcile_institutional_holdings().unwrap();
     session.seed_order_for_test(
         seller,
         Intent::PlaceLimit {
@@ -609,6 +611,10 @@ fn sol6th_same_tick_settlement_full_projection() {
         seller_cash.add(seller_net).unwrap(),
         "同拍：卖方现金净得入账"
     );
+    let memory = session.state.belief_participants[&seller].belief().experience();
+    assert!(!memory.feedback.stocks.contains_key(&code));
+    assert_eq!(memory.feedback.exit_records.len(), 1);
+    assert!(!memory.feedback.exit_records[0].realized_profit, "平价卖出扣费后不盈利");
     // 下一拍不双计（整值回写对齐——值保持）。
     session.step().expect("下一拍（无成交）");
     assert_eq!(
