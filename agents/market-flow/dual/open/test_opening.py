@@ -35,6 +35,11 @@ class Opening(unittest.TestCase):
         self.assertEqual(buy['residual'], 100)
         self.assertEqual(sell['cause'], 'matched')
         self.assertEqual(sell['pre_aborted'], 1)
+        self.assertEqual(sell['pre_accounts'], 1)
+        self.assertEqual(sell['repeat1'], 1)
+        self.assertEqual(sell['repeat5'], 1)
+        self.assertEqual(sell['repeat_day'], 1)
+        self.assertEqual(buy['repeat_day'], 0)
         self.assertEqual(sell['first'], 1)
         self.assertEqual(sell['return_minute'], 3)
         self.assertEqual(sell['ordinary5'], 2)
@@ -61,3 +66,30 @@ class Opening(unittest.TestCase):
         for bad in (rows[:-1], rows[:16]+rows[17:], tape({}, lambda t: (BIDS, []))):
             with self.assertRaises(ValueError):
                 analyze(bad)
+
+class Archive(unittest.TestCase):
+    def test_reconcile(self):
+        from collections import Counter
+        import csv
+        import gzip
+        from pathlib import Path
+        here = Path(__file__).resolve().parent
+        with gzip.open(here / 'baseline.csv.gz', 'rt') as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(len(rows), 3500)
+        self.assertEqual(len({(r['seed'], r['date'], r['code'], r['side']) for r in rows}), len(rows))
+        observed, expected = Counter(), Counter()
+        for r in rows:
+            observed[r['seed']] += int(r['ordinary5'])
+            self.assertLessEqual(int(r['repeat1']), int(r['repeat5']))
+            self.assertLessEqual(int(r['repeat5']), int(r['repeat_day']))
+            self.assertLessEqual(int(r['repeat_day']), int(r['pre_accounts']))
+            self.assertEqual(r['pre_submitted'], r['pre_aborted'])
+            if r['initial'] == 'ordinary' and r['first_gap'] == 'True':
+                self.assertEqual(r['first_submitted_qty'], r['first_matched_qty'])
+        for suffix in ('', '-check'):
+            with (here.parents[1] / 'relist' / ('fpositive' + suffix + '-gaps.csv')).open() as fh:
+                for r in csv.DictReader(fh):
+                    if r['period'] in ('first', 'next4') and r['state'] == 'inside':
+                        expected[r['seed']] += int(r['minutes'])
+        self.assertEqual(expected, observed)

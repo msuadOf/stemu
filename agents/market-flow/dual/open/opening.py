@@ -22,10 +22,14 @@ class Day:
     def __init__(self):
         self.tick = 1
         self.orders = {}
+        self.pre_accounts = {side: set() for side in SIDES}
+        self.repeated = {side: set() for side in SIDES}
         self.stats = {s: dict(side=s, auction=0, aborted=0, withdrawn=0, matched=0,
-                              residual=0, pre_submitted=0, pre_aborted=0, first=None,
+                              residual=0, pre_submitted=0, pre_aborted=0, pre_retail=0,
+                              pre_accounts=0, repeat1=0, repeat5=0, repeat_day=0, first=None,
                               first_kind=None, first_minute_orders=0, return_minute=None,
-                              ordinary5=0, first_gap=False) for s in SIDES}
+                              first_submitted_qty=0, first_matched_qty=0,
+                              first_active_external_qty=0, ordinary5=0, first_gap=False) for s in SIDES}
 
     def event(self, row):
         t, kind = row['tick'], row['type']
@@ -46,9 +50,17 @@ class Day:
                     data['auction'] += qty
                 else:
                     data['pre_submitted'] += 1
+                    data['pre_retail'] += int(isinstance(o['motive'], dict) and 'Retail' in o['motive'])
             else:
+                account, side = o['account'], o['side']
+                if account in self.pre_accounts[side] and account not in self.repeated[side]:
+                    self.repeated[side].add(account)
+                    data['repeat1'] += int(t == 16)
+                    data['repeat5'] += int(t <= 20)
+                    data['repeat_day'] += 1
                 if t == 16:
                     data['first_minute_orders'] += 1
+                    data['first_submitted_qty'] += qty
                 if data['first'] is None:
                     data['first'] = t - 15
                     motive = o['motive']
@@ -65,11 +77,20 @@ class Day:
                 self.stats[side][key] += int(c['qty'])
             elif c['reason'] == 'Aborted':
                 self.stats[side]['pre_aborted'] += 1
+                self.pre_accounts[side].add(account)
+                self.stats[side]['pre_accounts'] = len(self.pre_accounts[side])
         elif kind == 'trade' and t <= 15:
             if t != 10 or row['qty'] <= 0:
                 raise ValueError('开盘成交时点或股数异常')
             for data in self.stats.values():
                 data['matched'] += row['qty']
+        elif kind == 'trade' and t == 16:
+            if row['side'] not in SIDES or row['qty'] <= 0:
+                raise ValueError('首分钟成交缺少主动方向或股数异常')
+            for data in self.stats.values():
+                data['first_matched_qty'] += row['qty']
+            if row['buyer'] != row['seller']:
+                self.stats[row['side']]['first_active_external_qty'] += row['qty']
         elif kind == 'tick':
             for side, data in self.stats.items():
                 state = status(row, side)
