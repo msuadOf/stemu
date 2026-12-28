@@ -57,3 +57,33 @@ class Dip(unittest.TestCase):
                          ('InstitutionPlan','','News','negative'))
         self.assertEqual(classify({'Hot':dict(style='Limit')}), ('Hot','Limit','',''))
         self.assertEqual(classify(None), ('unknown','','',''))
+
+class Archive(unittest.TestCase):
+    def test_daily_against_archive(self):
+        import csv
+        import gzip
+        from collections import defaultdict
+        from dip import ROOT, PRIMARY, VERIFY
+        by_stock = defaultdict(list)
+        with gzip.open(ROOT / 'requote/daily.csv.gz', 'rt') as f:
+            for r in csv.DictReader(f):
+                if r['variant'] == 'rqfull' and int(r['seed']) in PRIMARY | VERIFY and r['group'] != 'multi':
+                    by_stock[r['seed'],r['code']].append(dict(
+                        date=r['date'],prev=int(r['prev']),close=int(r['close']),qty=int(r['qty'])))
+        self.assertEqual(len(by_stock), 70)
+        expected = {}
+        for (seed, code), rows in by_stock.items():
+            self.assertEqual(len(rows), 25)
+            rows.sort(key=lambda r:r['date'])
+            for i, streak, result in opportunities(rows):
+                expected[seed,code,rows[i]['date']] = (streak, result, rows[i]['qty'])
+        with open('rqfull/windows.csv') as f:
+            observed = list(csv.DictReader(f))
+        self.assertEqual(len(observed), len(expected))
+        self.assertEqual({(r['seed'],r['code'],r['date']):
+                          (int(r['streak']),r['result'],int(r['qty'])) for r in observed}, expected)
+
+    def test_summary(self):
+        from pathlib import Path
+        from dip import report
+        self.assertEqual(report(Path('rqfull')), Path('rqfull/summary.csv').read_text())
