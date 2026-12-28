@@ -1,5 +1,7 @@
 //! 散户 ZiNoiseStrategy：trait 封壳，委托数据驱动内核并叠加个体行为判断。
 
+mod wait_cost;
+
 use super::*;
 
 use super::retail::decide_retail;
@@ -415,7 +417,24 @@ fn retail_price_choice(
             let buy_taker_prob = if sealed_down {
                 (0.15 * (1.0 - 0.80 * stock.effective_limit_seal_ratio().sqrt())).clamp(0.02, 0.15)
             } else {
-                (0.28 + 0.36 * greed + 0.16 * fear).clamp(0.15, 0.72)
+                let base = (0.28 + 0.36 * greed + 0.16 * fear).clamp(0.15, 0.72);
+                match (stock.best_bid, stock.best_ask) {
+                    (Some(bid), Some(ask))
+                        if ctx.continuous
+                            && ask <= stock.max_buy_price
+                            && (!patient
+                                || ask.cents()
+                                    <= personal_reference(strategy, stock).saturating_add(1)) =>
+                    {
+                        wait_cost::buy_probability(
+                            base,
+                            strategy.chase_prob,
+                            signed_imbalance,
+                            ask.cents() - bid.cents(),
+                        )
+                    }
+                    _ => base,
+                }
             };
             if tier < buy_taker_prob {
                 stock
@@ -1509,6 +1528,27 @@ mod passive_quote_tests {
             }] if *actual == side => Some(price.cents()),
             _ => panic!("预期不申报或仅有一手同向限价单，实际为 {intents:?}"),
         }
+    }
+
+    #[test]
+    fn buyer_weighs_missed_quote_only_inside_personal_limit() {
+        let buys = |ask, chase| {
+            (1..=128)
+                .filter(|&seed| {
+                    quote_with(
+                        Side::Buy,
+                        Some(999),
+                        Some(ask),
+                        1000,
+                        0.,
+                        seed,
+                        |data, _, _| data.chase_prob = chase,
+                    ) == Some(ask)
+                })
+                .count()
+        };
+        assert!(buys(1000, 1.) > buys(1000, 0.));
+        assert_eq!(buys(1002, 1.), 0);
     }
 
     #[test]
