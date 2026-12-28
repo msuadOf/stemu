@@ -42,3 +42,19 @@ class Cases(unittest.TestCase):
             day.order(dict(order=i, account=owner, side='Buy', motive={
                 'InstitutionPlan': dict(opinion=dict(signal_score_bp=score))}))
         self.assertEqual((day.result()['positive'], day.result()['negative']), (1, 1))
+
+    def test_account_overlap_and_passive_spread(self):
+        day = Day()
+        for i, owner, side in [(1, 1, 'Buy'), (2, 2, 'Sell'), (3, 1, 'Sell'), (4, 3, 'Buy')]:
+            day.order(dict(order=i, account=owner, side=side, motive='InstitutionIntraday', qty=300))
+        day.snapshot()
+        day.trade(dict(buyer=1, seller=2, buy_order=1, sell_order=2, side='Sell',
+                       qty=300, price_cents=101))
+        day.trade(dict(buyer=3, seller=1, buy_order=4, sell_order=3, side='Buy',
+                       qty=200, price_cents=103))
+        day.snapshot()
+        day.cancel(dict(order=3, account=1, qty=100))
+        self.assertEqual(day.result()['t_dual_minutes'], 1)
+        self.assertEqual(day.result()['passive_gross_cents'], 400)
+        with self.assertRaises(ValueError):
+            day.cancel(dict(order=4, account=3, qty=200))
