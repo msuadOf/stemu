@@ -4841,6 +4841,13 @@ impl GroupState {
                 } else {
                     (u64::from(params.order_size) / 8).max(lot)
                 };
+                // Normal 按买一试探，更深的买盘不能承接这张限价单。
+                // 用买一股数约束拆单基数，再由原有 Normal 规则减半并处理整手和清仓零股。
+                // Patient 挂卖一等待，Urgent 优先执行，两者沿用原有深度预算。
+                let cap = match (plan.urgency(), view.depth_bids.first()) {
+                    (crate::plans::Urgency::Normal, Some((_, qty))) => cap.min((*qty).max(lot)),
+                    _ => cap,
+                };
                 u64::from(params.order_size).min(cap)
             } else {
                 u64::from(params.order_size)
