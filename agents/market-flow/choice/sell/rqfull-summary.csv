@@ -1,0 +1,5 @@
+group,n,first_tick,book_covers,now,eventually,qty,hit,later,cancelled
+all,186,106,184,172,181,655700,600758,41500,13442
+excess,27,21,26,16,24,186000,140858,34400,10742
+excess_upper,1,0,1,0,0,23400,14358,0,9042
+excess_other,26,21,25,16,24,162600,126500,34400,1700
