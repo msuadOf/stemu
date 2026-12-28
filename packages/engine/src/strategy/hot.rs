@@ -1,5 +1,7 @@
 //! 游资 decide 内核（动量/反转）。
 
+mod chase;
+
 use super::sizing::{a_share_scaled_buy_qty, remaining_cash_after_buy};
 use super::*;
 
@@ -8,7 +10,7 @@ use super::*;
 /// 按趋势与量价强弱区分常规顺势与脉冲操作：
 /// - 放量强势拉升：放大单量并上提吃掉上方卖盘形成短时间脉冲，若剩余现金充足则在脉冲价下方挂一笔整手垫单托底，防止买盘空虚导致股价快速回落；
 /// - 放量强势砸盘：放大单量并下探砸掉下方买盘形成下跌脉冲，若仍有剩余可卖股数则在砸盘价上方挂一笔压单盖盘，防止卖盘空虚导致股价快速反抽；
-/// - 常规顺势涨跌：按个体单笔规模主动吃对手一档。
+/// - 常规顺势涨跌：按个体单笔规模交易。追涨成本过高时仅挂限价等待。
 pub(super) fn decide_hot(
     strategy: &StrategyData,
     market: &MarketView,
@@ -36,18 +38,26 @@ pub(super) fn decide_hot(
             && sv.order_book_imbalance > -0.50
         {
             // 卖盘已枯竭或价格已封死涨停时，游资停止继续叠加数万手封板买单。
-            let base_ask = sv.best_ask.unwrap_or(sv.last_price).min(sv.max_buy_price);
+            // 预期下一分钟延续本人观察窗口内的平均涨速。孤立高卖价不抬高追价预算。
+            let buy_limit = Money::from_cents(chase::ceiling(
+                sv.last_price.cents(),
+                p[start].cents(),
+                p[p.len() - 1].cents(),
+                p.len() - start - 1,
+            ))
+            .min(sv.max_buy_price);
+            let base_ask = sv.best_ask.unwrap_or(sv.last_price).min(buy_limit);
             if sv.best_ask.is_none()
                 && sv.last_price.cents() >= sv.daily_upper_limit.cents().saturating_sub(1)
             {
                 continue;
             }
-            let strong_impulse = change >= strategy.trend_threshold * 1.5
+            let strong_impulse = sv.best_ask.is_none_or(|ask| ask <= buy_limit)
+                && change >= strategy.trend_threshold * 1.5
                 && sv.relative_volume >= (strategy.volume_confirmation * 1.5).max(1.2)
                 && sv.order_book_imbalance > 0.15;
             let (pulse_price, desired_primary) = if strong_impulse {
-                let lifted =
-                    Money::from_cents(base_ask.cents().saturating_add(2)).min(sv.max_buy_price);
+                let lifted = Money::from_cents(base_ask.cents().saturating_add(2)).min(buy_limit);
                 let qty = a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size)
                     .unwrap_or(order_size);
                 (lifted, qty)
@@ -367,6 +377,26 @@ mod tests {
             tick: 10,
             market_minute: 5,
         }
+    }
+
+    #[test]
+    fn hot_momentum_waits_instead_of_lifting_a_remote_ask() {
+        let strategy = StrategyData::hot(3, 0.02, 400);
+        let market = market_with_stock(&[1000, 1020, 1050], Some(1050), Some(1120), 1.6, 0.30);
+        let own = SelfView {
+            cash: Money::from_cents(5_000_000),
+            positions: BTreeMap::new(),
+        };
+        let intents = decide_hot(&strategy, &market, &own, &GameConfig::proposed_defaults());
+        assert!(matches!(
+            intents.as_slice(),
+            [Intent::PlaceLimit {
+                side: Side::Buy,
+                price: LimitPrice::Fixed(price),
+                qty: 400,
+                ..
+            }] if price.cents() == 1075
+        ));
     }
 
     #[test]
