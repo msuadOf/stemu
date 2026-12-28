@@ -10412,6 +10412,61 @@ mod sol_recheck1_tests {
     }
 
     #[test]
+    fn normal_sale_sizes_against_executable_bid_not_deeper_levels() {
+        use crate::plans::Urgency::{Normal, Patient, Urgent};
+        let account = crate::AccountId(9);
+        for (urgency, best, expected) in [
+            (Normal, 400, 200),
+            (Normal, 50, 100),
+            (Normal, 8_000, 2_000),
+            (Urgent, 400, 4_000),
+            (Patient, 400, 1_000),
+        ] {
+            let (mut state, mut snapshot) = intraday_fixture(1000);
+            let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+            stock.depth_bids = vec![(999, best), (998, 20_000)];
+            let projection = state.root_projection.as_mut().unwrap();
+            Arc::get_mut(projection).unwrap().chain_params[0]
+                .as_mut()
+                .unwrap()
+                .0
+                .order_size = 4_000;
+            let projection = Arc::clone(projection);
+            state.plan_book = crate::plans::PlanBook::default();
+            let id = state
+                .plan_book
+                .create(crate::plans::PlanOpen {
+                    account,
+                    code: crate::StockId(0),
+                    direction: Side::Sell,
+                    target: crate::plans::PlanTarget::ShareCount(10_000),
+                    opinion: crate::plans::PlanOpinion {
+                        signal_score_bp: -5_000,
+                        source: crate::plans::OpinionSource::Blended,
+                    },
+                    confidence_bp: 8_000,
+                    urgency,
+                    horizon_trading_days: 1,
+                    created_trading_day: 0,
+                })
+                .unwrap();
+            let (ops, _) = state
+                .chain_quote_children(
+                    0,
+                    account,
+                    &projection,
+                    &personal(account),
+                    &snapshot,
+                    &super::super::decision::build_market_view(&snapshot),
+                    &[id],
+                )
+                .unwrap();
+            assert_eq!(ops.len(), 1);
+            assert_eq!(ops[0].1.qty, expected, "{urgency:?} 买一 {best} 股");
+        }
+    }
+
+    #[test]
     fn deadline_slice_group_only_restricts_due_multiday_children() {
         let account = crate::AccountId(9);
         for (side, horizon, peak, expected) in [
