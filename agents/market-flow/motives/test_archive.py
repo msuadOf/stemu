@@ -26,7 +26,7 @@ class ArchiveTest(unittest.TestCase):
     def test_rounds_reconcile_with_tape(self):
         from collections import Counter
 
-        for name in ["rounds.csv", "fretail-rounds.csv", "fbelief-rounds.csv"]:
+        for name in ["rounds.csv", "fretail-rounds.csv", "fbelief-rounds.csv", "fpositive-rounds.csv"]:
             tape = HERE / (name.replace("rounds", "path") if name != "rounds.csv"
                            else "../research/rpair-path.csv")
             totals = Counter()
