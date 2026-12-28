@@ -79,3 +79,25 @@ class Flow(unittest.TestCase):
         h = dict(type='start', version=1, seed=7, days=1, codes=['000812'], ticks_per_minute=1)
         with self.assertRaises(ValueError):
             analyze([h, dict(type='end', seed=7)])
+
+    def test_same_side_intraday_return_can_follow_the_first_plan(self):
+        self.submit(1, 20)
+        self.cancel(1, 21)
+        self.submit(2, 22, 'Sell', motive=PLAN)
+        self.submit(3, 23, motive=PLAN)
+        self.submit(4, 24, 'Sell')
+        self.submit(5, 32)
+        self.submit(6, 33, 'Sell', 2)
+        self.trade(34, 5, 6, 100)
+        r, = self.records()
+        self.assertEqual((r['next_order'], r['same_t_order'], r['same_t_wait']), (2, 5, 11))
+        total = summarize([r])
+        self.assertEqual((total['same_t_orders'], total['same_t_filled'],
+                          total['same_t_external']), (1, 1, 100))
+
+    def test_no_same_side_intraday_by_close(self):
+        self.submit(1, 20)
+        self.cancel(1, 21)
+        self.submit(2, 23, 'Sell', motive=PLAN)
+        total = summarize(self.records())
+        self.assertEqual((total['censored'], total['same_t_censored']), (0, 1))
