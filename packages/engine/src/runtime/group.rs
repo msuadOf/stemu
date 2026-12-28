@@ -364,6 +364,7 @@ mod retail_quote_review_tests {
                 &GameConfig::proposed_defaults(),
                 None,
                 Some(RetailQuoteContext {
+                    pre_trade_reference: None,
                     continuous: true,
                     dispersion_seed: 48,
                     bid_depth_shares: 500,
@@ -3664,6 +3665,7 @@ impl GroupState {
             let stock_pub = snapshot.stocks.get(code.0 as usize)?;
             let bid_depth_shares = stock_pub.depth_bids.iter().map(|(_, qty)| *qty).sum();
             Some(crate::strategy::RetailQuoteContext {
+                pre_trade_reference: None,
                 continuous: snapshot.calendar.phase_before() == crate::TradingPhase::Continuous,
                 dispersion_seed: npc_seed ^ 0x9E37_79B9_7F4A_7C15,
                 bid_depth_shares,
