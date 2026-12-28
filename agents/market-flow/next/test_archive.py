@@ -27,3 +27,21 @@ class TestArchive(unittest.TestCase):
     def test_duplicate_daily_summary(self):
         with self.assertRaises(ValueError):
             micro([dict(seed=42, date="2030-01-02", code="600101")] * 375)
+
+    def test_archive_reproduces_complete_fifteen_seed_groups(self):
+        import csv
+        import gzip
+        import io
+        from archive import comparisons, write
+
+        root = Path(__file__).parent
+        with gzip.open(root / "samples.csv.gz", "rt") as source:
+            rows = list(comparisons(csv.DictReader(source)))
+        complete = {row["variant"]: row["n"] for row in rows
+                    if row["group"] == "fifteen" and row["code"] == "all"}
+        self.assertEqual(complete["accepted"], 1875)
+        self.assertEqual(complete["base"], 1875)
+        self.assertNotIn("buy", complete)
+        output = io.StringIO()
+        write(output, rows)
+        self.assertEqual(output.getvalue(), (root / "comparison.csv").read_text())

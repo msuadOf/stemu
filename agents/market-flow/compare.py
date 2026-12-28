@@ -80,7 +80,7 @@ def parse(row):
             for k, v in row.items()}
 
 
-def summarize(records):
+def summarize(records, *, include_fifteen=False):
     """从归档复算，保留各版本首次出现顺序，额外验证组不计入 nine。"""
     variants = defaultdict(lambda: defaultdict(list))
     for record in records:
@@ -92,6 +92,8 @@ def summarize(records):
         primary = ("train", "extra", "fresh")
         if all(group in groups for group in primary):
             groups["nine"] = [r for group in primary for r in groups[group]]
+            if include_fifteen and "check" in groups:
+                groups["fifteen"] = groups["nine"] + groups["check"]
         for group, rows in groups.items():
             for code in ["all", *CODES]:
                 subset = rows if code == "all" else [r for r in rows if r["code"] == code]

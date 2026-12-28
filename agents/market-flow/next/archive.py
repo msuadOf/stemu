@@ -41,10 +41,15 @@ def write(out, rows):
     writer.writerows(rows)
 
 
+def comparisons(records):
+    """合并四组分钟档，不把大规模档或已汇总的样本重复计入。"""
+    return summarize(records, include_fifteen=True)
+
+
 def main(paths):
     folders = [Path(p) for p in paths]
     records = collect([p for p in folders if not p.name.endswith("-trace")])
-    daily = list(summarize(records))
+    daily = list(comparisons(records))
     flow = []
     for folder in folders:
         if not folder.name.endswith("-trace"):
