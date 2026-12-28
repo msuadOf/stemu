@@ -8,6 +8,7 @@
 //!   全部本 tick 日志。`Continue` 只触发落账（进可逆日志），**不是**转正点。
 //! - **Abort**：逆序回放 + 清 staging + 回到 `committed_tick`（失败后可继续重跑）。
 
+mod overnight;
 mod sale_impact;
 
 use super::decision::{decide_account, NpcProfile, PendingOp};
@@ -6636,19 +6637,41 @@ impl GroupState {
                 let raw_qty = ((sellable as f64) * (0.002 + 0.008 * intensity)) as u64;
                 let qty = ((raw_qty.clamp(lot, 40_000).min(sellable)) / lot) * lot;
                 if qty >= lot {
+                    let visible_bid = view
+                        .depth_bids
+                        .first()
+                        .filter(|(price, _)| Some(*price) == view.best_bid)
+                        .map(|&(_, depth)| depth);
+                    // 只复核自由高抛，紧迫减仓和账户风险优先，原有计划子单独立执行。
+                    if urgent_side != Some(Side::Sell)
+                        && behavior.risk_pressure_pause != Some(true)
+                        && visible_bid.is_some_and(|depth| {
+                            overnight::prefer_holding(
+                                observation_price,
+                                view.last_close,
+                                view.order_book_imbalance,
+                                depth,
+                                qty,
+                                belief
+                                    .institution_policy()
+                                    .expect("已校验机构行为策略")
+                                    .adverse_move_threshold_bp(),
+                            )
+                        })
+                    {
+                        continue;
+                    }
                     let active_sell = (vel_bp >= 35 || dev_bp >= 120)
                         && view.best_bid.is_some()
                         && qrng.next_f64()
-                            < match view.depth_bids.first() {
-                                Some(&(price, depth)) if Some(price) == view.best_bid => {
-                                    sale_impact::willingness(
-                                        crossing_probability(Side::Sell),
-                                        qty,
-                                        depth,
-                                    )
-                                }
+                            < match visible_bid {
+                                Some(depth) => sale_impact::willingness(
+                                    crossing_probability(Side::Sell),
+                                    qty,
+                                    depth,
+                                ),
                                 // 只有价格、没有对应档量时无法估计冲击，保留原有意愿。
-                                _ => crossing_probability(Side::Sell),
+                                None => crossing_probability(Side::Sell),
                             };
                     let price = if active_sell {
                         let bid = view.best_bid.expect("主动卖出已确认存在买一");
