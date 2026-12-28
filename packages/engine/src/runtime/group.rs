@@ -6587,10 +6587,16 @@ impl GroupState {
             // 同拍双边申报也不能互穿。没有合法空间时仅放弃该方向。
             let sell_floor = view.min_sell_price.max(1);
             let buy_floor = view.daily_lower_limit.max(1);
+            // 本方缺档时，以个人观察价和对手价外一分中更保守的一侧为起点。
+            // 仍按个人偏移等待，不能因昨收已越过对手价就放弃所有合法挂单。
             let passive_ask = |offset| {
                 let price = view
                     .best_ask
-                    .unwrap_or(observation_price)
+                    .unwrap_or_else(|| {
+                        view.best_bid.map_or(observation_price, |bid| {
+                            observation_price.max(bid.saturating_add(1))
+                        })
+                    })
                     .saturating_add(offset)
                     .max(sell_floor);
                 (price <= view.daily_upper_limit && view.best_bid.is_none_or(|bid| price > bid))
@@ -6599,7 +6605,11 @@ impl GroupState {
             let passive_bid = |offset| {
                 let price = view
                     .best_bid
-                    .unwrap_or(observation_price)
+                    .unwrap_or_else(|| {
+                        view.best_ask.map_or(observation_price, |ask| {
+                            observation_price.min(ask.saturating_sub(1))
+                        })
+                    })
                     .saturating_sub(offset)
                     .min(view.max_buy_price);
                 (price >= buy_floor && view.best_ask.is_none_or(|ask| price < ask)).then_some(price)
@@ -9998,6 +10008,39 @@ mod sol_recheck1_tests {
                 }),
                 "被动报价不能吃掉对手挂单"
             );
+        }
+    }
+
+    #[test]
+    fn intraday_one_sided_waiting_price_respects_the_opposite_quote_and_own_limit() {
+        for (side, opposite, range) in [
+            (Side::Buy, 984, 980..=983),
+            (Side::Sell, 1016, 1017..=1020),
+            (Side::Buy, 1020, 997..=1000),
+            (Side::Sell, 980, 1000..=1003),
+        ] {
+            let (mut state, mut snapshot) = intraday_fixture(1000);
+            state.plan_book = crate::plans::PlanBook::default();
+            let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+            stock.daily_active_trade_count = 0;
+            stock.best_bid = (side == Side::Sell).then_some(opposite);
+            stock.best_ask = (side == Side::Buy).then_some(opposite);
+            state.snapshot = Some(Arc::clone(&snapshot));
+            let orders: Vec<_> = (12..140)
+                .flat_map(|tick| {
+                    state
+                        .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                        .unwrap()
+                })
+                .filter(|op| op.side == side && op.stock == 0)
+                .collect();
+            assert!(
+                !orders.is_empty(),
+                "{side:?} 对手价 {opposite} 存在等待空间"
+            );
+            assert!(orders.iter().all(|op| {
+                matches!(op.routed, RoutedPrice::Fixed(price) if range.contains(&price))
+            }));
         }
     }
 
