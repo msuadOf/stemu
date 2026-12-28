@@ -50,3 +50,10 @@ fn signal_budget_deducts_locked_inventory_without_reusing_pending_cash() {
     assert_eq!(remaining(2_000, 2_400), 0);
     assert_eq!(remaining(250, 100), 150);
 }
+
+#[test]
+fn only_new_highs_in_the_window_justify_another_tranche() {
+    assert_eq!(tranches([100, 105, 105, 102, 105]), 1);
+    assert_eq!(tranches([100, 105, 104, 106, 110]), 3);
+    assert_eq!(tranches([100, 98, 101]), 1);
+}
