@@ -61,3 +61,21 @@ class TestRounds(unittest.TestCase):
         next(row for row in rows if row["type"] == "trade")["qty"] = 101
         with self.assertRaises(ValueError):
             analyze(iter(rows))
+
+    def test_plan_and_intraday_share_queue_but_auction_is_not_continuous(self):
+        rows = list(trace([[(10, 1, 2, 90, 100), (16, 11, 1, 95, 100)]]))
+        orders = [row["fact"]["kind"]["Submitted"] for row in rows if row["type"] == "order"]
+        orders[0]["motive"] = {"InstitutionPlan": {}}
+        orders[2]["motive"] = {"Hot": {}}
+        groups = {row["kind"]: row for row in analyze(rows)}
+        self.assertEqual(groups["Hot"]["buy"], 100)
+        self.assertEqual(groups["Institution"]["opposed_ticks"], 0)
+        self.assertEqual(groups["Institution"]["dip_same_higher"], 100)
+
+    def test_invalid_daily_volume_or_missing_tick(self):
+        rows = list(trace([[]]))
+        with self.assertRaises(ValueError):
+            analyze(rows[:10] + rows[11:])
+        rows[-2]["bar"]["volume"] += 100
+        with self.assertRaises(ValueError):
+            analyze(rows)
