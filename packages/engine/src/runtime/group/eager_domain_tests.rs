@@ -613,3 +613,66 @@ fn delta_undo_shuffled_replay_equivalence() {
         );
     }
 }
+
+#[test]
+fn institutional_partial_buy_records_average_fees_and_rollback() {
+    let mut state = domain_harness();
+    let acct = Arc::make_mut(&mut state.accounts[0]);
+    acct.shares[0] = 0;
+    acct.pending_sell_qty[0] = 0;
+    acct.buy_purse_held_cents = 200_212;
+    let personal = crate::runtime::information_fixture::personal(crate::AccountId(1));
+    state.belief_states = vec![Some(personal.clone()), None];
+    state.belief_dirty = vec![false; 2];
+    let mut buy = sell_fill(100);
+    buy.side = Side::Buy;
+    buy.stamp_tax = 0;
+    for (round, price) in [(0, 1000), (1, 1002)] {
+        buy.price = price;
+        state.apply_batch_immediate(DeskBatch {
+            repurchase: Vec::new(), stock: 0, tick: 1, round,
+            entities: vec![Entity::BoughtShares { local: 0, qty: 100 }],
+            fills: vec![buy.clone()], receipts: Vec::new(),
+        }, 1, round).unwrap();
+    }
+    state.apply_deferred().unwrap();
+    state.flush_retail_fills(test_moment()).unwrap();
+    let code = crate::StockId(0);
+    let memory = state.belief_states[0].as_ref().unwrap().belief.experience();
+    assert_eq!(memory.stocks[&code].last_buy_price, Some(Money::from_cents(1001)));
+    assert_eq!(memory.stocks[&code].last_buy_order_id, Some(order_id_of(&buy.order).0));
+    assert_eq!(memory.feedback.stocks[&code].institutional_fees_paid, Some(Money::from_cents(12)));
+    assert!(state.belief_dirty[0]);
+    state.rollback();
+    assert_eq!(state.belief_states[0], Some(personal));
+    assert_eq!(state.accounts[0].frozen_today[0], 0);
+}
+
+#[test]
+fn institutional_exit_uses_unrounded_cost_and_all_fees() {
+    for (invested, profit) in [(199_980, true), (199_981, false)] {
+        let mut state = domain_harness();
+        let acct = Arc::make_mut(&mut state.accounts[0]);
+        acct.shares[0] = 0;
+        acct.invested_cents[0] = invested;
+        let code = crate::StockId(0);
+        let mut personal = crate::runtime::information_fixture::personal(crate::AccountId(1));
+        personal.belief.experience_mut().record_institutional_fill_dated(
+            &code, Side::Buy, Money::from_cents(999), 0, 200, Money::from_cents(5), false, 4, test_moment(),
+        ).unwrap();
+        state.belief_states = vec![Some(personal), None];
+        state.belief_dirty = vec![false; 2];
+        let mut second = sell_fill(100);
+        second.order = (0, 8);
+        state.apply_batch_immediate(DeskBatch {
+            repurchase: Vec::new(), stock: 0, tick: 1, round: 0,
+            entities: Vec::new(), fills: vec![sell_fill(100), second], receipts: Vec::new(),
+        }, 1, 0).unwrap();
+        state.apply_deferred().unwrap();
+        state.flush_retail_fills(test_moment()).unwrap();
+        let memory = state.belief_states[0].as_ref().unwrap().belief.experience();
+        assert!(!memory.feedback.stocks.contains_key(&code));
+        assert_eq!(memory.feedback.exit_records.len(), 1);
+        assert_eq!(memory.feedback.exit_records[0].realized_profit, profit);
+    }
+}
