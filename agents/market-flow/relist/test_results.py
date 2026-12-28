@@ -33,3 +33,24 @@ class Results(unittest.TestCase):
             out = io.StringIO()
             write(out, list(func(rows)))
             self.assertEqual(out.getvalue(), (HERE / (name + '.csv')).read_text())
+
+    def test_each_seed(self):
+        from collections import Counter
+        from report import report
+        out = io.StringIO()
+        write(out, list(report(HERE)))
+        self.assertEqual(out.getvalue(), (HERE / 'relist.csv').read_text())
+        for version in ('fpositive', 'qlive', 'rcover', 'rpartial', 'fpositive-check', 'rcover-check'):
+            gap, expected = Counter(), Counter()
+            cost = {'fpositive': '../slippage/fpositive.csv', 'qlive': '../queue/qlive.csv'}.get(
+                version, version + '-cost.csv')
+            with (HERE / cost).open() as f:
+                for row in csv.DictReader(f):
+                    expected[row['seed']] += int(row['ticks']) - int(row['both'])
+            with (HERE / (version + '-gaps.csv')).open() as f:
+                for row in csv.DictReader(f):
+                    self.assertIn(row['state'], ('inside', 'limit', 'empty'))
+                    self.assertIn(row['period'], ('first', 'next4', 'later'))
+                    gap[row['seed']] += int(row['minutes']) * (-1 if row['side'] == 'both' else 1)
+            self.assertEqual(len(expected), 7)
+            self.assertEqual(gap, expected)

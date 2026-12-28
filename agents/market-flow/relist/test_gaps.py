@@ -26,3 +26,16 @@ class TestGap(TestCase):
         self.assertEqual(g.close(False), ('trade', True))
         with self.assertRaises(ValueError):
             g.close(True)
+
+    def test_limit_and_two_sided_absence(self):
+        from gaps import state
+        row = dict(upper=1100, lower=900, bids=[[1100, 100]], asks=[])
+        self.assertEqual(state(row, 'ask'), 'limit')
+        self.assertEqual(state(dict(row, bids=[[1099, 100]]), 'ask'), 'inside')
+        self.assertEqual(state(dict(row, bids=[]), 'ask'), 'empty')
+        self.assertEqual(state(dict(row, bids=[], asks=[[900, 100]]), 'bid'), 'limit')
+
+    def test_opening_period(self):
+        from gaps import period
+        self.assertEqual([period(t) for t in (16, 17, 20, 21, 252)],
+                         ['first', 'next4', 'next4', 'later', 'later'])
