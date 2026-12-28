@@ -1,3 +1,4 @@
+import { rejectionText } from "../../utils/format.ts";
 import type { ContinuousPoint } from "../../types/generated/ContinuousPoint.ts";
 import { ProtocolError, type AutomaticOrderPoint, type ProtocolEffect } from "./types.ts";
 import { codedFactIdentity, type CodedEvent, type CodedEventFact } from "./stock-identity.ts";
@@ -8,7 +9,7 @@ function assertNever(value: never): never {
 
 function effectsFromEvent(event: CodedEvent, tick: number): readonly ProtocolEffect[] {
   if ("IntentRejected" in event) {
-    const reason = rejectionMessage(event.IntentRejected.reason);
+    const reason = rejectionText(event.IntentRejected.reason, assertNever);
     // account 0 是现有玩家账户；NPC 业务拒单保留为事实，不冒充玩家操作反馈。
     if (event.IntentRejected.account !== "0") return [];
     return [{ kind: "notice", message: `委托被拒：${event.IntentRejected.code} - ${reason}` }];
@@ -18,39 +19,6 @@ function effectsFromEvent(event: CodedEvent, tick: number): readonly ProtocolEff
   }
   if ("Trade" in event) return [{ kind: "trade", event: { ...event.Trade, tick } }];
   return [];
-}
-
-function rejectionMessage(reason: Extract<CodedEvent, { IntentRejected: unknown }>["IntentRejected"]["reason"]): string {
-  switch (reason) {
-    case "InsufficientCash":
-      return "资金不足";
-    case "InsufficientShares":
-      return "持仓不足";
-    case "LimitExceeded":
-      return "超出涨跌停限制";
-    case "PriceCageExceeded":
-      return "委托价格超出连续竞价价格笼子";
-    case "UnknownStock":
-      return "未知股票";
-    case "ExchangeClosed":
-      return "该证券所属交易所今日休市";
-    case "AuctionLimitOrderRequired":
-      return "集合竞价仅接受限价委托";
-    case "AuctionOrderNotCancelable":
-      return "集合竞价委托当前不可撤销";
-    case "AuctionOrderEntryClosed":
-      return "09:25-09:30 不接受新委托";
-    case "InvalidQuantity":
-      return "委托数量不符合 A 股交易单位";
-    case "OrderNotFound":
-      return "委托不存在或已撤销";
-    case "OrderAlreadyFilled":
-      return "委托已全部成交，无法撤单";
-    case "NotOrderOwner":
-      return "不能撤销其他账户的委托";
-    default:
-      return assertNever(reason);
-  }
 }
 
 function sortedPoints(points: Readonly<Record<string, ContinuousPoint>>): readonly AutomaticOrderPoint[] {

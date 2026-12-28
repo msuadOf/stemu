@@ -166,7 +166,7 @@ export function colorClass(diff: number): string {
 }
 
 /** 把引擎的拒单原因枚举翻成中文提示。 */
-export function rejectionText(reason: IntentRejectedEvent["reason"]): string {
+export function rejectionText(reason: IntentRejectedEvent["reason"], unknownReason?: (reason: never) => never): string {
   switch (reason) {
     case "InsufficientCash":
       return "资金不足";
@@ -195,4 +195,6 @@ export function rejectionText(reason: IntentRejectedEvent["reason"]): string {
     case "NotOrderOwner":
       return "不能撤销其他账户的委托";
   }
+  if (unknownReason) return unknownReason(reason);
+  throw new Error(`未处理拒单原因：${String(reason)}`);
 }
