@@ -1,4 +1,6 @@
-import type { GameConfig, Intent, MarketSnap, SessionSetup, Snapshot } from "../types/engine.ts";
+import { buyReservation, buyingCapacity } from "./buy-estimate.ts";
+export { applyFeeRate, buyReservation, buyingCapacity } from "./buy-estimate.ts";
+import type { Intent, MarketSnap, SessionSetup, Snapshot } from "../types/engine.ts";
 import { aSharePriceLimits, MAX_INTENT_SHARES, parseShareQuantity, parseYuanPrice, validateAShareQuantity } from "../utils/trade-input.ts";
 import { moneyToBigInt, moneyFromBigInt, centsToYuanText, yuanTextToCents } from "../utils/money.ts";
 import { checkSplitPlan, decideSplit, outcomeMatches, SPLIT_STATUS_LABELS, SPLIT_WAIT_MESSAGES, type SplitJob, type SplitOutcomeFact, type SplitPlanInput } from "./split-order.ts";
@@ -15,39 +17,6 @@ interface Options { setup(): SessionSetup; snapshot(): Snapshot | null; autoAllo
 export function fractionLots(lots: bigint, divisor: number): bigint {
   if (!Number.isSafeInteger(divisor) || divisor < 1 || lots < 0n) throw new Error("数量比例必须使用非负手数和正整数除数");
   return lots / BigInt(divisor);
-}
-function roundEven(value: bigint, shift: number): bigint {
-  if (shift <= 0) return value << BigInt(-shift);
-  const divisor = 1n << BigInt(shift), quotient = value / divisor, remainder = value % divisor;
-  return quotient + (remainder * 2n > divisor || (remainder * 2n === divisor && quotient % 2n !== 0n) ? 1n : 0n);
-}
-function binaryFloat(value: bigint, exponent: number): [bigint, number] {
-  const shift = Math.max(0, value.toString(2).length - 53);
-  return [roundEven(value, shift), exponent + shift];
-}
-/** 与 engine Money::apply_rate 的 binary64 乘法及银行家舍入一致，金额始终用 BigInt。 */
-export function applyFeeRate(gross: bigint, rate: number): bigint {
-  if (gross < 0n || !Number.isFinite(rate) || rate < 0) throw new Error("费用计算必须使用非负金额与有限非负费率");
-  if (rate === 0 || gross === 0n) return 0n;
-  if (rate === 1) return gross;
-  const buffer = new ArrayBuffer(8), view = new DataView(buffer);
-  view.setFloat64(0, rate); const bits = view.getBigUint64(0);
-  const encodedExponent = Number((bits >> 52n) & 2047n);
-  const significand = (bits & ((1n << 52n) - 1n)) + (encodedExponent === 0 ? 0n : 1n << 52n);
-  const [integer, integerExponent] = binaryFloat(gross, 0);
-  const [product, exponent] = binaryFloat(integer * significand, integerExponent + (encodedExponent === 0 ? -1074 : encodedExponent - 1075));
-  return roundEven(product, -exponent);
-}
-export function buyReservation(gross: bigint, config: GameConfig): bigint {
-  const commission = applyFeeRate(gross, config.commission_rate), minimum = moneyToBigInt(config.commission_min);
-  return gross + (commission > minimum ? commission : minimum) + applyFeeRate(gross, 0.00001);
-}
-export function buyingCapacity(cash: string, price: string, config: GameConfig): bigint {
-  const available = moneyToBigInt(cash), limit = moneyToBigInt(price);
-  if (available < 0n || limit <= 0n) throw new Error("可买计算缺少合法可用资金或价格");
-  let low = 0n, high = available / limit / 100n;
-  while (low < high) { const middle = (low + high + 1n) / 2n; if (buyReservation(middle * 100n * limit, config) <= available) low = middle; else high = middle - 1n; }
-  return low;
 }
 export function pickBookDraft(market: MarketSnap, side: TradeSide, index: number, field: BookField, quantityText: string, capacity: bigint) {
   const levels = side === "Buy" ? market.asks : market.bids;
@@ -364,7 +333,7 @@ export class QuickTrading {
   async cancelAll(orders: readonly { code: string; id: number }[]): Promise<void> {
     const epoch = this.epoch;
     const failures: string[] = [];
-    for (const order of orders) {
+    for (const order of [...orders]) {
       if (epoch !== this.epoch) throw new Error("游戏会话已发生变化，剩余撤单请求已停止；请核对当前挂单");
       try { await this.options.submit({ Cancel: { code: order.code, id: order.id } }); } catch (error) { failures.push(`#${order.id}：${error instanceof Error ? error.message : String(error)}`); }
     }

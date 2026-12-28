@@ -63,3 +63,11 @@ test("MarketMonitorPanel 显式呈现错误与读档无初始基准状态", () =
   assert.ok(view.getByRole("alert").textContent?.includes("连接超时"));
   assert.ok(view.getByText("读档无初始基准"));
 });
+
+test("市场监控用整数分舍入，并显示万亿档", () => {
+  const view = render(<MarketMonitorPanel snapshot={{
+    ...sampleSnapshot, current_total_cash: "1005000", current_total_market_value: "625000000000000",
+  }} loading={false} error={null} onRefresh={() => {}} />);
+  assert.ok(view.getByText("1.01 万元"));
+  assert.ok(view.getByText("6.25 万亿元"));
+});

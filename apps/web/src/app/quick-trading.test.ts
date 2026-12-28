@@ -348,3 +348,12 @@ test("跨日后自动单开关保持开启，次日进入连续竞价继续自�
   assert.equal(f.submitted.length, 1);
   assert.equal(f.trading.jobs().find(j => j.code === "600101" && j.side === "Buy")?.enabled, true);
 });
+
+test("取消所有固定点击时的目标，提交期间新受理的挂单不补撤", async () => {
+  const f = fixture();
+  const orders = [{ code: "600101", id: 1 }];
+  const pending = f.trading.cancelAll(orders);
+  orders.push({ code: "002156", id: 2 });
+  await pending;
+  assert.deepEqual(f.submitted, [{ Cancel: { code: "600101", id: 1 } }]);
+});

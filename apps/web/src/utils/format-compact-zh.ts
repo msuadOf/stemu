@@ -13,6 +13,7 @@ function toBigIntInteger(value: number | bigint, label: string): bigint {
   if (!Number.isFinite(value) || !Number.isInteger(value)) {
     throw new Error(`${label} 必须是有限整数，实际收到：${String(value)}`);
   }
+  if (!Number.isSafeInteger(value)) throw new RangeError(`${label} 超出安全整数范围，请使用 bigint`);
   return BigInt(value);
 }
 
@@ -21,15 +22,16 @@ function formatScaledHundredthsZh(
   negative: boolean,
   unit: string,
   alwaysTwoDecimalsSmall: boolean,
+  separator: string,
 ): string {
   const sign = negative && absHundredths > 0n ? "-" : "";
   const whole = absHundredths / 100n;
   const frac = absHundredths % 100n;
   if (whole < WAN) {
     if (alwaysTwoDecimalsSmall || frac !== 0n) {
-      return `${sign}${whole.toString()}.${frac.toString().padStart(2, "0")}${unit}`;
+      return `${sign}${whole.toString()}.${frac.toString().padStart(2, "0")}${separator}${unit}`;
     }
-    return `${sign}${whole.toString()}${unit}`;
+    return `${sign}${whole.toString()}${separator}${unit}`;
   }
   let divisor: bigint;
   let scale: string;
@@ -44,30 +46,30 @@ function formatScaledHundredthsZh(
     scale = "万";
   }
   const scaledHundredths = (absHundredths + divisor / 2n) / divisor;
-  return `${sign}${(scaledHundredths / 100n).toString()}.${(scaledHundredths % 100n).toString().padStart(2, "0")}${scale}${unit}`;
+  return `${sign}${(scaledHundredths / 100n).toString()}.${(scaledHundredths % 100n).toString().padStart(2, "0")}${separator}${scale}${unit}`;
 }
 
 /** 将整数数量（股/份等）按 `<1万` / `万` / `亿` / `万亿` 紧凑格式化。 */
-export function formatCompactZhInteger(value: number | bigint, unit = ""): string {
+export function formatCompactZhInteger(value: number | bigint, unit = "", separator = ""): string {
   const n = toBigIntInteger(value, "formatCompactZhInteger");
   const negative = n < 0n;
   const abs = negative ? -n : n;
-  if (abs < WAN) return `${negative ? "-" : ""}${abs.toString()}${unit}`;
-  return formatScaledHundredthsZh(abs * 100n, negative, unit, false);
+  if (abs < WAN) return `${negative ? "-" : ""}${abs.toString()}${separator}${unit}`;
+  return formatScaledHundredthsZh(abs * 100n, negative, unit, false, separator);
 }
 
 /** 将股数/份数按 A 股「手」（100 股 = 1 手）紧凑格式化（整手省去 `.00`，碎手保留 2 位小数）。 */
-export function formatCompactZhLotsFromShares(shares: number | bigint, unit = "手"): string {
+export function formatCompactZhLotsFromShares(shares: number | bigint, unit = "手", separator = ""): string {
   const n = toBigIntInteger(shares, "formatCompactZhLotsFromShares");
   const negative = n < 0n;
   const abs = negative ? -n : n;
-  return formatScaledHundredthsZh(abs, negative, unit, false);
+  return formatScaledHundredthsZh(abs, negative, unit, false, separator);
 }
 
 /** 将以「分」计价的金额（`Money`）按中文量级紧凑格式化（如 `6.25万亿元`、`-5.25万亿元`）。 */
-export function formatCompactZhCents(cents: number | bigint, unit = "元"): string {
+export function formatCompactZhCents(cents: number | bigint, unit = "元", separator = ""): string {
   const n = toBigIntInteger(cents, "formatCompactZhCents");
   const negative = n < 0n;
   const abs = negative ? -n : n;
-  return formatScaledHundredthsZh(abs, negative, unit, true);
+  return formatScaledHundredthsZh(abs, negative, unit, true, separator);
 }
