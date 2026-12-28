@@ -1345,7 +1345,19 @@ impl GameSession {
         let mut personal_history = self.state.history_reads.clone();
         let mut retail = self.state.retail_experience.clone();
         for (id, (_, value)) in &personals {
-            npc_attention.insert_arc(*id, Arc::clone(&value.attention));
+            // 成交或记忆裁剪可独立发布个人态。调度由组内 NpcProfile 持有，
+            // 未收到新调度时保留上次已安装值，随后再叠加本窗口的真实调度回报。
+            let scheduled = self.state.npc_attention.get(id)
+                .ok_or_else(|| format!("个人镜像缺已提交调度：{id:?}"))?;
+            let mut merged = Arc::clone(&value.attention);
+            if merged.next_attention_candidate_tick != scheduled.next_attention_candidate_tick
+                || merged.rng_state != scheduled.rng_state
+            {
+                let row = Arc::make_mut(&mut merged);
+                row.next_attention_candidate_tick = scheduled.next_attention_candidate_tick;
+                row.rng_state = scheduled.rng_state;
+            }
+            npc_attention.insert_arc(*id, merged);
             beliefs.insert_arc(*id, Arc::clone(&value.participant));
             personal_history.insert_arc(*id, Arc::clone(&value.history_reads));
             if let Some(row) = &value.retail_experience {
