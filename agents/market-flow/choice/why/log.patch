@@ -1,0 +1,147 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 4a637950..8d7dd3c2 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -2405,6 +2405,8 @@ impl GroupState {
+             };
+             remaining
+         };
++        let tracked = self.plan_book.active_investor_plan(account, &code)
++            .expect("成交推进前的活跃计划").plan_id();
+         let pushed = self
+             .plan_book
+             .record_child_fill(account, &code, fill.side, order_id, fill.qty, day)
+@@ -2418,6 +2420,9 @@ impl GroupState {
+                 ),
+             });
+         }
++        if self.plan_book.plan(tracked).expect("成交后计划").status() == crate::plans::PlanStatus::Completed {
++            eprintln!("F,{},{},{},{:?},Completed", self.cur_tick, account.0, code.0, fill.side);
++        }
+         // Sol 二审修复集 2：票的实时余量随 fill 推进（组读面三面统一）；
+         // Sol 四审修复 1：买腿同步累计 desk 实际扣减。余量下穿/扣减溢出
+         // =票/簿推进失同步，显式失败（铁律二）。
+diff --git a/packages/engine/src/runtime/group/plan_execution.rs b/packages/engine/src/runtime/group/plan_execution.rs
+index 73100ccc..959fdf86 100644
+--- a/packages/engine/src/runtime/group/plan_execution.rs
++++ b/packages/engine/src/runtime/group/plan_execution.rs
+@@ -222,6 +222,8 @@ impl GroupState {
+         let mut withdrawals: Vec<crate::plans::PlanId> = Vec::new();
+         let is_continuous = snapshot.calendar.phase_before() == crate::TradingPhase::Continuous;
+         let plan_ids = self.plan_book.active_investor_plan_ids_for_account(account);
++        // 独立研究探针。标明本次本人评估包含的计划数，排除无计划与未到观察时刻。
++        eprintln!("C,{},{},{},All,Review", snapshot.tick, account.0, plan_ids.len());
+         if plan_ids.is_empty() {
+             return Ok((ops, cancels));
+         }
+@@ -390,6 +392,10 @@ impl GroupState {
+                 .plan_book
+                 .plan(plan_id)
+                 .unwrap_or_else(|error| panic!("组内计划读取失败 {plan_id:?}: {error}"));
++            let record = |why: &str| {
++                eprintln!("Q,{},{},{},{:?},{}", snapshot.tick, account.0,
++                          plan.code().0, plan.direction(), why);
++            };
+             let Some(stock_day) = snapshot
+                 .calendar
+                 .before_projection()
+@@ -399,6 +405,7 @@ impl GroupState {
+                 })?
+                 .date_session_ordinal()
+             else {
++                record("Closed");
+                 continue;
+             };
+             // D3b 件 3：Paused 计划放行到报价决策（共享 decide_plan_quote
+@@ -411,9 +418,11 @@ impl GroupState {
+             ) || (matches!(plan.status(), crate::plans::PlanStatus::Active)
+                 && self.child_in_flight.contains_key(&(account, *plan.code())))
+             {
++                record(if plan.is_terminal() { "Terminal" } else { "InFlight" });
+                 continue;
+             }
+             let Some(remaining) = plan.remaining_share_qty() else {
++                record("NoRemaining");
+                 continue;
+             };
+             // D3b 件 3：暂停/撤买前置分支（session generate_next_plan_quote
+@@ -432,6 +441,10 @@ impl GroupState {
+                     && !reversing_to_sell;
+                 let paused = matches!(plan.status(), crate::plans::PlanStatus::Paused { .. });
+                 if paused || withdraw {
++                    match plan.status() {
++                        crate::plans::PlanStatus::Paused { reason } => record(&format!("{reason:?}")),
++                        _ => record("Withdraw"),
++                    }
+                     match plan.active_child_order_id() {
+                         // 不可撤时沿用复审的等待决定，保留子单身份以接收后续成交。
+                         Some(_) if !is_continuous => continue,
+@@ -454,6 +467,7 @@ impl GroupState {
+                 .and_then(|result| result.grants.iter().find(|g| g.plan_id == plan_id))
+                 .cloned()
+             else {
++                record("NoGrant");
+                 continue;
+             };
+             let code = plan.code();
+@@ -549,6 +563,7 @@ impl GroupState {
+                 config: &self.config,
+             });
+             let Some(decision) = decision else {
++                record("NoRoutableQty");
+                 continue;
+             };
+             #[cfg(feature = "simulation-diagnostics")]
+@@ -584,6 +599,7 @@ impl GroupState {
+                                 lot,
+                                 max_order_qty,
+                             ) else {
++                                record("NoDepthQty");
+                                 continue;
+                             };
+                             reduced
+@@ -591,17 +607,29 @@ impl GroupState {
+                         _ => qty,
+                     };
+                     if qty == 0 {
++                        record("ZeroQty");
+                         continue;
+                     }
+                     // 只撤与目标限价冲突的本人委托。集合竞价等待，连续竞价撤后另行复核。
+                     let stock = stock_idx as StockIdx;
+                     let mut conflicts = self.crossing(local, stock, plan.direction(), price.cents()).peekable();
+                     if conflicts.peek().is_some() {
++                        record("OwnConflict");
+                         if is_continuous {
+                             cancels.extend(conflicts.map(|serial| (local, stock, serial)));
+                         }
+                         continue;
+                     }
++                    record(if !is_continuous {
++                        "SubmitAuction"
++                    } else if match plan.direction() {
++                        Side::Buy => view.best_ask.is_some_and(|ask| price.cents() >= ask),
++                        Side::Sell => view.best_bid.is_some_and(|bid| price.cents() <= bid),
++                    } {
++                        "SubmitCross"
++                    } else {
++                        "SubmitPassive"
++                    });
+                     submits.push((
+                         plan_id,
+                         *code,
+@@ -612,12 +640,13 @@ impl GroupState {
+                     ));
+                 }
+                 crate::plans::QuoteAction::Cancel { order_id } => {
++                    record("Cancel");
+                     // D3b 件 3：定向撤单路由（OrderRef 合成逆——serial=
+                     // 低 48 位；票保留至 Closed 释放）。
+                     let serial = desk_order_serial(order_id.0);
+                     cancels.push((local, stock_idx as StockIdx, serial));
+                 }
+-                _ => {}
++                _ => record(&format!("{:?}", decision.reason)),
+             }
+         }
+         // D3b 件 3：撤买终止（session Terminate 动作的组内等价——
