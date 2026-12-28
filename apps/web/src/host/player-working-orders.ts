@@ -1,17 +1,10 @@
 import { parseMoney, compareMoney } from "../utils/money.ts";
-import type { Cents } from "../types/engine.ts";
+import type { PlayerWorkingOrder as WireOrder } from "../types/generated/PlayerWorkingOrder.ts";
 import type { CatalogResolver } from "./catalog-resolver.ts";
 import { wireExactKeys, wireRecord, wireSafeNonNegInt } from "./wire-codec.ts";
 
-export type PlayerWorkingOrder = {
-  readonly id: number;
-  readonly code: string;
-  readonly side: "Buy" | "Sell";
-  readonly price: Cents;
-  readonly remainingQty: number;
-  readonly venue: "Auction" | "Continuous";
-  readonly frozen: "Cash" | "Shares";
-};
+/** 展示层只替换数值 StockId，其余字段沿用 Rust DTO。 */
+export type PlayerWorkingOrder = Readonly<Omit<WireOrder, "code"> & { code: string }>;
 
 const record = (value: unknown, path: string) => wireRecord(value, path, TypeError);
 const nonnegativeSafeInteger = (value: unknown, path: string) => wireSafeNonNegInt(value, path, TypeError);
@@ -33,7 +26,6 @@ export function normalizePlayerWorkingOrders(value: unknown, identity: CatalogRe
     if (compareMoney(price, "0") <= 0) throw new TypeError(`${path}.price 必须是正数（Money 原始分值）`);
     const remainingQty = nonnegativeSafeInteger(order.remainingQty, `${path}.remainingQty`);
     if (remainingQty === 0) throw new TypeError(`${path}.remainingQty 必须是正股数`);
-    if (remainingQty > 0xffff_ffff) throw new TypeError(`${path}.remainingQty 必须是 u32`);
     return {
       id: nonnegativeSafeInteger(order.id, `${path}.id`),
       code: identity.stockCode(order.code, `${path}.code`),

@@ -257,3 +257,19 @@ test("exact delta, snapshot, and civil retries survive later mirror-origin advan
   assert.equal(retriedCivil.state, afterCivil);
   assert.deepEqual(retriedCivil.effects, []);
 });
+
+test("活动委托查询和增量共用 Rust js_safe_u64 余量范围，证券身份仍为 u32", async () => {
+  const { normalizePlayerWorkingOrders } = await import("../player-working-orders.ts");
+  const read = (remainingQty: number) => normalizePlayerWorkingOrders([{ ...order, remainingQty }], defaultCatalogFixture);
+  const apply = (remainingQty: number) => reduceEngineUpdate(initial(), "1", batch({
+    ...delta(), working_orders: { reset: true, upserts: [{ ...order, remainingQty }], removed: [] },
+  }));
+  for (const qty of [2 ** 32, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(read(qty)[0]?.remainingQty, qty);
+    assert.equal(apply(qty).state.playerWorkingOrders[1]?.remainingQty, qty);
+  }
+  for (const qty of [0, -1, 0.5, 2 ** 53]) {
+    assert.throws(() => read(qty));
+    assert.throws(() => apply(qty));
+  }
+});
