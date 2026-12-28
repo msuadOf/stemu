@@ -21,8 +21,8 @@ use crate::money::Money;
 use crate::orderbook::Side;
 use crate::session::SplitMix64;
 use crate::strategy::{
-    decide_data_with_pending, Intent, LimitPrice, MarketView, PositionView, SelfView, StockView,
-    StrategyData,
+    decide_data_with_queue_access, Intent, LimitPrice, MarketView, PositionView, SelfView,
+    StockView, StrategyData,
 };
 use crate::StockId;
 use std::collections::BTreeMap;
@@ -102,6 +102,29 @@ pub fn decide_account(
     account: &GroupAccount,
     config: &GameConfig,
 ) -> (Vec<PendingOp>, usize) {
+    decide_account_with_queue_access(
+        profile,
+        group_seed_mix,
+        tick,
+        local,
+        market,
+        account,
+        config,
+        None,
+    )
+}
+
+/// 只有来自实际 Calendar 的连续竞价快照才可用于新排队，不沿用竞价阶段的冻结盘口。
+pub(super) fn decide_account_with_queue_access(
+    profile: &mut NpcProfile,
+    group_seed_mix: u64,
+    tick: u64,
+    local: LocalIdx,
+    market: &MarketView,
+    account: &GroupAccount,
+    config: &GameConfig,
+    phase: Option<crate::TradingPhase>,
+) -> (Vec<PendingOp>, usize) {
     // D5 #2：due/observe 门由调用方（run_round 的 evaluate 链）控制——
     // 本函数纯决策（此前内嵌 due 判在 evaluate 排期后恒假）。
     // 决策 RNG：注意力流（evaluate 续传）经组混合因子派生——决策流与
@@ -111,8 +134,9 @@ pub fn decide_account(
     let mut rng = SplitMix64::new(profile.seed ^ group_seed_mix ^ tick ^ local as u64);
     let own = build_self_view(account);
     let intents =
-        decide_data_with_pending(&profile.strategy, market, &own, &mut rng, config, |code| {
-            account.foreign_active[code.0 as usize] != 0
+        decide_data_with_queue_access(&profile.strategy, market, &own, &mut rng, config, |code| {
+            phase == Some(crate::TradingPhase::Continuous)
+                && account.foreign_active[code.0 as usize] == 0
         });
     let mut ops = Vec::with_capacity(intents.len());
     let mut cancel_skipped = 0usize;

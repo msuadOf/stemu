@@ -10,7 +10,7 @@
 
 mod sale_impact;
 
-use super::decision::{decide_account, NpcProfile, PendingOp};
+use super::decision::{decide_account_with_queue_access, NpcProfile, PendingOp};
 use super::fees::buy_purse_limit;
 use super::opening_motive::OpeningMotive;
 use super::plans::PlanChain;
@@ -5238,7 +5238,7 @@ impl GroupState {
                         self.attention_evolved.push(local);
                         if observes {
                             decide_calls += 1;
-                            let (ops, cancels) = decide_account(
+                            let (ops, cancels) = decide_account_with_queue_access(
                                 &mut profiles[local as usize],
                                 group_mix,
                                 tick,
@@ -5246,6 +5246,7 @@ impl GroupState {
                                 &shared_market,
                                 account,
                                 &self.config,
+                                Some(snapshot.calendar.phase_before()),
                             );
                             cancel_intents_skipped += cancels as u64;
                             self.cancel_intents_total += cancels as u64;

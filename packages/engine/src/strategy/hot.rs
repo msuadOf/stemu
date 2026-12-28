@@ -16,7 +16,7 @@ pub(super) fn decide_hot(
     market: &MarketView,
     own: &SelfView,
     config: &GameConfig,
-    has_pending: impl Fn(StockId) -> bool,
+    can_queue: impl Fn(StockId) -> bool,
 ) -> Vec<Intent> {
     let mut out = Vec::new();
     let mut available_cash = own.cash;
@@ -46,7 +46,7 @@ pub(super) fn decide_hot(
                     .positions
                     .get(code)
                     .is_some_and(|p| p.qty > p.sellable_qty);
-                if price > sv.max_buy_price || locked || has_pending(*code) {
+                if price > sv.max_buy_price || locked || !can_queue(*code) {
                     continue;
                 }
                 let desired = queue::queue_budget(

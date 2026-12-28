@@ -898,14 +898,33 @@ fn hot_momentum_queue_considers_depth_pending_risk_and_cash() {
     sv.order_book_imbalance = 1.0;
     let mut own = GroupAccount::new(5_000_000, 1);
     let decide = |market: &MarketView, own: &GroupAccount| {
-        decide_account(&mut profile.clone(), 2, 10, 0, market, own, &config).0
+        super::decision::decide_account_with_queue_access(
+            &mut profile.clone(),
+            2,
+            10,
+            0,
+            market,
+            own,
+            &config,
+            Some(crate::TradingPhase::Continuous),
+        )
+        .0
     };
     for phase in [
         crate::TradingPhase::CallAuction,
         crate::TradingPhase::PreOpen,
         crate::TradingPhase::ClosingAuction,
     ] {
-        let (orders, _) = decide_account(&mut profile.clone(), 2, 10, 0, &market, &own, &config, phase);
+        let (orders, _) = super::decision::decide_account_with_queue_access(
+            &mut profile.clone(),
+            2,
+            10,
+            0,
+            &market,
+            &own,
+            &config,
+            Some(phase),
+        );
         assert!(orders.is_empty(), "{phase:?} 不依照冻结的买一排队");
     }
     let orders = decide(&market, &own);
