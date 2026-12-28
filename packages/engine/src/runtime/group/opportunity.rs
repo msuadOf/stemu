@@ -14,6 +14,28 @@ mod tests {
         assert_eq!(price(1160, 1160), 1150);
         assert_eq!(executable_reference(1150, Some(1160), None, false), 1150);
         assert_eq!(executable_reference(1150, None, Some(1140), false), 1150);
-        assert_eq!(executable_reference(1150, Some(1160), Some(1163), true), 1150);
+        assert_eq!(
+            executable_reference(1150, Some(1160), Some(1163), true),
+            1150
+        );
     }
+}
+
+// 本人有在途单时无法排除公开盘口中的本人报价。偏离不足一档价差时宁愿等待。
+pub(super) fn executable_reference(
+    last: i64,
+    bid: Option<i64>,
+    ask: Option<i64>,
+    pending: bool,
+) -> i64 {
+    match (bid, ask) {
+        (Some(b), Some(a)) if !pending && b > 0 && b < a => {
+            let executable = last.clamp(b, a);
+            if executable.abs_diff(last) > a.abs_diff(b) {
+                return executable;
+            }
+        }
+        _ => {}
+    }
+    last
 }
