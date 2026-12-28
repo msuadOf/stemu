@@ -1,5 +1,4 @@
 """核对日内分账向跨日库存和损益的转换。"""
-import csv
 import io
 import unittest
 from memory import HERE, Leg, archive, reconcile, summarize, write
@@ -44,6 +43,15 @@ class Mark(unittest.TestCase):
         with self.assertRaises(ValueError):
             reconcile(dict(t_net=5, p_net=0, net=10, t_external=5, p_external=0, external=5,
                            p_pnl=0, t_pnl=-10, pnl=-10))
+
+    def test_opposite_exposure_excludes_flat(self):
+        rows = [dict(seed=7, t_external=1, p_external=1, t_pnl=-1, p_pnl=1,
+                     t_day_sum=-1, p_day_sum=1, t_net=-1, p_net=net,
+                     **{role+k:0 for role in ("t_", "p_")
+                        for k in ("entry", "add", "reduce", "exit", "reentry")})
+                for net in (-1, 0, 1)]
+        total = list(summarize(rows))[-1]
+        self.assertEqual((total["opposite"], total["reverse_net"], total["opposite_reverse_net"]), (3, 1, 1))
 
     def test_archive(self):
         paths = list(archive())
