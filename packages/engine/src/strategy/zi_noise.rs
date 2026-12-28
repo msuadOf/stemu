@@ -375,6 +375,10 @@ fn retail_price_choice(
         // - 贪婪区（sentiment > 0）：买方 FOMO 追价意愿上升，卖方逢高主动砸买一兑现意愿亦上升，
         //   双方在同一拉升价位自然碰撞放量；
         // - 恐慌区（sentiment < 0）：卖方恐慌主动砸买一逃离，买方更为谨慎仅温和低吸。
+        let reference = || match (decision.reason, ctx.pre_trade_reference) {
+            (DecisionReason::PersonalAnalysis, Some(price)) => price.cents(),
+            _ => personal_reference(strategy, stock),
+        };
         let mut qrng = crate::session::SplitMix64::new(ctx.dispersion_seed);
         let tier = qrng.next_f64();
         let spread_u = qrng.next_f64();
@@ -424,9 +428,7 @@ fn retail_price_choice(
                     (Some(bid), Some(ask))
                         if ctx.continuous
                             && ask <= stock.max_buy_price
-                            && (!patient
-                                || ask.cents()
-                                    <= personal_reference(strategy, stock).saturating_add(1)) =>
+                            && (!patient || ask.cents() <= reference().saturating_add(1)) =>
                     {
                         wait_cost::buy_probability(
                             base,
@@ -502,7 +504,7 @@ fn retail_price_choice(
         // 连续竞价的耐心调仓即使选中主动成交，也只愿在个人参考价上让一分。
         // 在此收紧限价不会把被动单改成主动单。无合法交集时保留筹码或现金。
         if patient && ctx.continuous {
-            let reference = personal_reference(strategy, stock);
+            let reference = reference();
             if decision.desired_delta_shares > 0 {
                 let ceiling = Money::from_cents(reference.saturating_add(1));
                 if ceiling < stock.effective_lower_limit() {

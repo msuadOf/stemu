@@ -69,6 +69,14 @@ impl OpeningEstimate {
         })
     }
 
+    /// 将相对判断落在当日观察价上。个人参考价本身不受买卖方向的申报边界截断。
+    pub(crate) fn reference(self, last: Money) -> Money {
+        let offset = last
+            .apply_rate(self.revision)
+            .expect("历史相对涨幅折算为分");
+        Money::from_cents(last.cents().saturating_add(offset.cents()))
+    }
+
     pub(crate) fn quote(
         self,
         stock: &StockView,
@@ -77,9 +85,6 @@ impl OpeningEstimate {
         chase: f64,
     ) -> Money {
         let last = stock.last_price;
-        let offset = last
-            .apply_rate(self.revision)
-            .expect("历史相对涨幅折算为分");
         let concession = if patient {
             0
         } else {
@@ -89,8 +94,8 @@ impl OpeningEstimate {
                 .max(1)
         };
         Money::from_cents(
-            last.cents()
-                .saturating_add(offset.cents())
+            self.reference(last)
+                .cents()
                 .saturating_add(direction * concession),
         )
         .clamp(stock.min_sell_price, stock.max_buy_price)

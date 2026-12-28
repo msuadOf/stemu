@@ -3639,11 +3639,15 @@ impl GroupState {
                 &mut rng,
             )
         };
-        let opening = position
+        let continuous = snapshot.calendar.phase_before() == crate::TradingPhase::Continuous;
+        let estimate = position
             .code
-            .filter(|_| {
-                position.executable_delta_shares != 0
-                    && snapshot.calendar.phase_before() == crate::TradingPhase::CallAuction
+            .filter(|code| {
+                (is_opening && position.executable_delta_shares != 0)
+                    || (continuous
+                        && position.reason == crate::behavior::DecisionReason::PersonalAnalysis
+                        && position.desired_delta_shares != 0
+                        && snapshot.stocks[code.0 as usize].daily_active_trade_count == 0)
             })
             .and_then(|code| {
                 // 同一人、同一股、同一交易日保持相同分歧，不因重复观察重抽估价。
@@ -3665,8 +3669,11 @@ impl GroupState {
             let stock_pub = snapshot.stocks.get(code.0 as usize)?;
             let bid_depth_shares = stock_pub.depth_bids.iter().map(|(_, qty)| *qty).sum();
             Some(crate::strategy::RetailQuoteContext {
-                pre_trade_reference: None,
-                continuous: snapshot.calendar.phase_before() == crate::TradingPhase::Continuous,
+                // 首笔前复用当日分歧，允许本人的分析分数更新。成交后恢复分钟参考价。
+                pre_trade_reference: estimate
+                    .filter(|_| continuous)
+                    .map(|view| view.reference(market.stocks[&code].last_price)),
+                continuous,
                 dispersion_seed: npc_seed ^ 0x9E37_79B9_7F4A_7C15,
                 bid_depth_shares,
             })
@@ -3679,7 +3686,7 @@ impl GroupState {
             market,
             &available,
             &self.config,
-            opening,
+            estimate.filter(|_| is_opening),
             quote_ctx,
         );
         let reviewed_stocks: std::collections::BTreeSet<crate::StockId> =
