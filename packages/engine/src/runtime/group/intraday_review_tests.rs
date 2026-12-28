@@ -1200,3 +1200,28 @@ fn same_round_rest_and_close_leaves_no_conflict_or_rollback_residue() {
     state.rollback();
     assert_eq!(before, state.state_hash());
 }
+
+#[test]
+fn rejected_self_cross_does_not_reduce_another_stocks_intraday_budget() {
+    let (mut state, mut snapshot) = intraday_fixture(980);
+    let stocks = Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks);
+    stocks[1] = stocks[0].clone();
+    let account = Arc::make_mut(&mut state.accounts[0]);
+    account.cash = 2_500_000;
+    account.shares[1] = 100_000;
+    account.invested_cents[1] = 100_000_000;
+    state.snapshot = Some(snapshot.clone());
+    // 两股各自能申买一手，若先扣了第一股的试算金额，第二股就不足一手。
+    let orders = |state: &GroupState, tick| {
+        state.emit_institution_intraday_t0_ops(0, tick, &snapshot, &[]).unwrap()
+    };
+    let tick = (12..100).find(|&tick| {
+        let ops = orders(&state, tick);
+        ops.iter().any(|op| op.stock == 0 && op.routed == RoutedPrice::Fixed(981))
+    }).expect("存在主动低吸意愿");
+    assert!(!orders(&state, tick).iter().any(|op| op.stock == 1));
+    state.seed_own_quote(0, 0, 11, Side::Sell, 981);
+    let ops = orders(&state, tick);
+    assert!(ops.iter().any(|op| op.stock == 1 && op.side == Side::Buy && op.qty == 100));
+    assert!(!ops.iter().any(|op| op.stock == 0));
+}
