@@ -8,6 +8,8 @@
 //!   全部本 tick 日志。`Continue` 只触发落账（进可逆日志），**不是**转正点。
 //! - **Abort**：逆序回放 + 清 staging + 回到 `committed_tick`（失败后可继续重跑）。
 
+mod sale_impact;
+
 use super::decision::{decide_account, NpcProfile, PendingOp};
 use super::fees::buy_purse_limit;
 use super::opening_motive::OpeningMotive;
@@ -6636,7 +6638,14 @@ impl GroupState {
                 if qty >= lot {
                     let active_sell = (vel_bp >= 35 || dev_bp >= 120)
                         && view.best_bid.is_some()
-                        && qrng.next_f64() < crossing_probability(Side::Sell);
+                        && qrng.next_f64()
+                            < match view.depth_bids.first() {
+                                Some(&(price, depth)) if Some(price) == view.best_bid => {
+                                    sale_impact::willingness(crossing_probability(Side::Sell), qty, depth)
+                                }
+                                // 只有价格、没有对应档量时无法估计冲击，保留原有意愿。
+                                _ => crossing_probability(Side::Sell),
+                            };
                     let price = if active_sell {
                         let bid = view.best_bid.expect("主动卖出已确认存在买一");
                         if bid < sell_floor || bid > view.daily_upper_limit {
