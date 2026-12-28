@@ -21,7 +21,8 @@ use crate::money::Money;
 use crate::orderbook::Side;
 use crate::session::SplitMix64;
 use crate::strategy::{
-    decide_data, Intent, LimitPrice, MarketView, PositionView, SelfView, StockView, StrategyData,
+    decide_data_with_queue_access, Intent, LimitPrice, MarketView, PositionView, SelfView,
+    StockView, StrategyData,
 };
 use crate::StockId;
 use std::collections::BTreeMap;
@@ -101,6 +102,30 @@ pub fn decide_account(
     account: &GroupAccount,
     config: &GameConfig,
 ) -> (Vec<PendingOp>, usize) {
+    let (ops, skipped, _) = decide_account_with_queue_access(
+        profile,
+        group_seed_mix,
+        tick,
+        local,
+        market,
+        account,
+        config,
+        None,
+    );
+    (ops, skipped)
+}
+
+/// 只有来自实际 Calendar 的连续竞价快照才可用于新排队，不沿用竞价阶段的冻结盘口。
+pub(super) fn decide_account_with_queue_access(
+    profile: &mut NpcProfile,
+    group_seed_mix: u64,
+    tick: u64,
+    local: LocalIdx,
+    market: &MarketView,
+    account: &GroupAccount,
+    config: &GameConfig,
+    phase: Option<crate::TradingPhase>,
+) -> (Vec<PendingOp>, usize, Vec<(StockIdx, i64)>) {
     // D5 #2：due/observe 门由调用方（run_round 的 evaluate 链）控制——
     // 本函数纯决策（此前内嵌 due 判在 evaluate 排期后恒假）。
     // 决策 RNG：注意力流（evaluate 续传）经组混合因子派生——决策流与
@@ -109,7 +134,23 @@ pub fn decide_account(
     // 函数投影——逐位等价，RNG 流不变）。
     let mut rng = SplitMix64::new(profile.seed ^ group_seed_mix ^ tick ^ local as u64);
     let own = build_self_view(account);
-    let intents = decide_data(&profile.strategy, market, &own, &mut rng, config);
+    let mut reviews = Vec::new();
+    let intents = decide_data_with_queue_access(
+        &profile.strategy,
+        market,
+        &own,
+        &mut rng,
+        config,
+        |code, queue, price| {
+            let continuous = phase == Some(crate::TradingPhase::Continuous);
+            let pending = account.foreign_active[code.0 as usize] != 0;
+            if continuous && pending && account.pending_sell_qty[code.0 as usize] == 0 {
+                // 本拍只复核本人旧买单，下一次观察时按届时可用现金重新评估。
+                reviews.push((code.0 as StockIdx, price.cents()));
+            }
+            (!queue || continuous) && !pending
+        },
+    );
     let mut ops = Vec::with_capacity(intents.len());
     let mut cancel_skipped = 0usize;
     for intent in intents {
@@ -119,7 +160,7 @@ pub fn decide_account(
             cancel_skipped += 1;
         }
     }
-    (ops, cancel_skipped)
+    (ops, cancel_skipped, reviews)
 }
 
 /// 单条 Intent → PendingOp（None=Cancel 意图：OrderRef 账户侧跟踪随批 6 计划

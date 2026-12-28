@@ -682,3 +682,84 @@ fn repurchase_x_transport_08_invalid_source_and_serial_exhaustion_publish_no_com
         assert!(state.out.iter().all(Vec::is_empty));
     }
 }
+
+#[test]
+fn momentum_review_only_cancels_own_lower_bids_and_keeps_queue_priority() {
+    let mut desk = state();
+    let bid = |owner, price, qty| DeskIn::Place {
+        player_order: false,
+        motive: None,
+        owner,
+        side: Side::Buy,
+        price: RoutedPrice::Fixed(price),
+        qty,
+        purse: buy_purse_limit(&desk.config, Money::from_cents(price), qty, Money::ZERO)
+            .unwrap()
+            .cents(),
+        #[cfg(feature = "simulation-diagnostics")]
+        source: super::super::diagnostics::OperationSource::NonPlayerUnresolved,
+    };
+    let mut counterparty = ordinary_sell(990, 100);
+    if let DeskIn::Place { owner, .. } = &mut counterparty {
+        *owner = (1, 0);
+    }
+    let orders = vec![
+        bid(SELLER, 990, 200),
+        counterparty,
+        bid(SELLER, 1000, 100),
+        bid((1, 0), 990, 100),
+        ordinary_sell(1010, 100),
+    ];
+    desk.apply_ops(1, orders).unwrap();
+    let old = desk.bids[&990]
+        .iter()
+        .find(|o| o.owner == SELLER)
+        .unwrap()
+        .clone();
+    assert_eq!((old.filled_qty, old.qty), (100, 100));
+    let before = desk
+        .bids
+        .values()
+        .flatten()
+        .find(|o| o.price == 1000)
+        .unwrap()
+        .clone();
+    desk.apply_ops(
+        1,
+        vec![DeskIn::CancelBidsBelow {
+            owner: SELLER,
+            price: 1000,
+        }],
+    )
+    .unwrap();
+    let visible = desk.build_public(1).unwrap();
+    assert_eq!(visible.depth_bids, vec![(1000, 100), (990, 100)]);
+    assert_eq!(visible.depth_asks, vec![(1010, 100)]);
+    assert_eq!(
+        desk.bids.values().flatten().find(|o| o.price == 1000),
+        Some(&before)
+    );
+    assert_eq!(desk.cancelled_orders, 1);
+    let refunds: Vec<_> = desk.out[0]
+        .iter()
+        .filter_map(|entity| match entity {
+            Entity::CashRefund { local: 0, amount } => Some(*amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refunds, vec![old.purse], "仅回流本人低价旧单剩余资金");
+    let closed: Vec<_> = desk.out[0]
+        .iter()
+        .filter_map(|entity| match entity {
+            Entity::Closed {
+                local: 0,
+                order_serial,
+            } => Some(*order_serial),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        closed,
+        vec![(u64::from(old.order_ref.0) << 32) | old.order_ref.1]
+    );
+}

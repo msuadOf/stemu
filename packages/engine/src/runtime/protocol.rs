@@ -56,6 +56,8 @@ pub enum DeskIn {
         #[cfg(feature = "simulation-diagnostics")]
         source: super::diagnostics::OperationSource,
     },
+    /// 账户复核自己的在簿买单。只撤严格低于新意愿的旧买价，不改同价优先权。
+    CancelBidsBelow { owner: Owner, price: i64 },
     /// 对齐撤单：撤该 owner 在本交易部的全部挂单（实体原路回流）。
     CancelAll {
         /// 撤单账户身份。

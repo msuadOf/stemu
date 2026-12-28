@@ -1295,6 +1295,16 @@ impl DeskState {
                         source,
                     )?;
                 }
+                DeskIn::CancelBidsBelow { owner, price } => self.cancel_all_for(
+                    tick,
+                    owner,
+                    Some(price),
+                    #[cfg(feature = "simulation-diagnostics")]
+                    super::diagnostics::OperationSource::ObservedNpc {
+                        kind: crate::AccountKind::Hot,
+                        observed_tick: tick,
+                    },
+                )?,
                 DeskIn::CancelAll {
                     owner,
                     #[cfg(feature = "simulation-diagnostics")]
@@ -1302,6 +1312,7 @@ impl DeskState {
                 } => self.cancel_all_for(
                     tick,
                     owner,
+                    None,
                     #[cfg(feature = "simulation-diagnostics")]
                     source,
                 )?,
@@ -2304,6 +2315,7 @@ impl DeskState {
         &mut self,
         tick: u64,
         owner: Owner,
+        bids_below: Option<i64>,
         #[cfg(feature = "simulation-diagnostics")] source: super::diagnostics::OperationSource,
     ) -> Result<(), RuntimeError> {
         // D5 off-by-one 对齐：撤单门禁与受理同窗（phase(tick-1 - day_start_tick)）。
@@ -2315,7 +2327,10 @@ impl DeskState {
             .values()
             .chain(self.asks.values())
             .flat_map(|l| l.iter())
-            .filter(|o| o.owner == owner)
+            .filter(|o| {
+                o.owner == owner
+                    && bids_below.is_none_or(|price| o.side == Side::Buy && o.price < price)
+            })
             .cloned()
             .collect();
         if targets.is_empty() {
