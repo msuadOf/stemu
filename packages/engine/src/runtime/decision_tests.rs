@@ -915,7 +915,7 @@ fn hot_momentum_queue_considers_depth_pending_risk_and_cash() {
         crate::TradingPhase::PreOpen,
         crate::TradingPhase::ClosingAuction,
     ] {
-        let (orders, _) = super::decision::decide_account_with_queue_access(
+        let (orders, _, reviews) = super::decision::decide_account_with_queue_access(
             &mut profile.clone(),
             2,
             10,
@@ -925,7 +925,10 @@ fn hot_momentum_queue_considers_depth_pending_risk_and_cash() {
             &config,
             Some(phase),
         );
-        assert!(orders.is_empty(), "{phase:?} 不依照冻结的买一排队");
+        assert!(
+            orders.is_empty() && reviews.is_empty(),
+            "{phase:?} 不依照冻结的买一排队"
+        );
     }
     let orders = decide(&market, &own);
     assert_eq!(orders.len(), 1);
@@ -948,6 +951,17 @@ fn hot_momentum_queue_considers_depth_pending_risk_and_cash() {
         .recent_market_minute_prices[0] = Money::from_cents(1000);
     own.foreign_active[0] = 1;
     assert!(decide(&market, &own).is_empty(), "已有在途单，不反复排队");
+    let (_, _, reviews) = super::decision::decide_account_with_queue_access(
+        &mut profile.clone(),
+        2,
+        10,
+        0,
+        &market,
+        &own,
+        &config,
+        Some(crate::TradingPhase::Continuous),
+    );
+    assert_eq!(reviews, vec![(0, 1100)], "只重审买价更低的原挂单");
     own.foreign_active[0] = 0;
     own.shares[0] = 500;
     own.frozen_today[0] = 500;
@@ -969,4 +983,51 @@ fn hot_momentum_queue_considers_depth_pending_risk_and_cash() {
         decide(&market, &own).is_empty(),
         "仅凭最新成交价不能判定有人排队"
     );
+}
+
+#[test]
+fn hot_momentum_respects_pending_work_and_locked_position_when_chasing() {
+    let config = GameConfig::proposed_defaults();
+    let profile = NpcProfile {
+        strategy: StrategyData::hot(3, 0.03, 2000),
+        seed: 41,
+        next_due: 0,
+        attention_base: 1.0,
+        retail_style: None,
+    };
+    let mut market = build_market_view(&snapshot_one_stock(1050, 1100, 900));
+    let sv = market.stocks.get_mut(&StockId(0)).unwrap();
+    sv.best_bid = Some(Money::from_cents(1049));
+    sv.best_ask = Some(Money::from_cents(1051));
+    sv.recent_market_minute_prices = vec![Money::from_cents(1000), Money::from_cents(1050)];
+    sv.relative_volume = 1.0;
+    let mut own = GroupAccount::new(5_000_000, 1);
+    let decide = |own: &GroupAccount| {
+        super::decision::decide_account_with_queue_access(
+            &mut profile.clone(),
+            2,
+            10,
+            0,
+            &market,
+            own,
+            &config,
+            Some(crate::TradingPhase::Continuous),
+        )
+    };
+    assert_eq!(decide(&own).0[0].qty, 2000);
+    own.shares[0] = 600;
+    own.frozen_today[0] = 600;
+    own.foreign_active[0] = 1;
+    own.buy_purse_held_cents = 1_500_000;
+    let before = own.clone();
+    let (orders, cancels, reviews) = decide(&own);
+    assert_eq!(reviews, vec![(0, 1051)]);
+    assert!(orders.is_empty() && cancels == 0);
+    assert_eq!(own, before, "保留本人在途单及冻结资金");
+    own.foreign_active[0] = 0;
+    own.buy_purse_held_cents = 0;
+    assert_eq!(decide(&own).0[0].qty, 1400);
+    own.shares[0] = 2000;
+    own.frozen_today[0] = 2000;
+    assert!(decide(&own).0.is_empty());
 }

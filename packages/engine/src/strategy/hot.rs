@@ -18,7 +18,7 @@ pub(super) fn decide_hot(
     market: &MarketView,
     own: &SelfView,
     config: &GameConfig,
-    can_queue: impl Fn(StockId) -> bool,
+    mut can_buy: impl FnMut(StockId, bool, Money) -> bool,
 ) -> Vec<Intent> {
     let mut out = Vec::new();
     let mut available_cash = own.cash;
@@ -50,13 +50,14 @@ pub(super) fn decide_hot(
             .min(sv.max_buy_price);
             // 买一确实在涨停价排队时，动量资金权衡承接强度和排队等待成本。
             // 不把最新成交价等同于有效买盘，也不对同一股票反复叠加挂单。
-            if sv.best_ask.is_none() && sv.best_bid == Some(sv.daily_upper_limit) {
+            let queueing = sv.best_ask.is_none() && sv.best_bid == Some(sv.daily_upper_limit);
+            let locked = own
+                .positions
+                .get(code)
+                .map_or(0, |p| p.qty - p.sellable_qty);
+            if queueing {
                 let price = sv.daily_upper_limit;
-                let locked = own
-                    .positions
-                    .get(code)
-                    .is_some_and(|p| p.qty > p.sellable_qty);
-                if price > buy_limit || locked || !can_queue(*code) {
+                if price > buy_limit {
                     continue;
                 }
                 let desired = queue::queue_budget(
@@ -67,7 +68,11 @@ pub(super) fn decide_hot(
                     sv.relative_volume,
                     strategy.volume_confirmation,
                 );
-                if let Some(qty) = affordable_buy_qty(desired, price, available_cash, config) {
+                let remaining = queue::remaining(desired, locked);
+                if remaining < lot || !can_buy(*code, true, price) {
+                    continue;
+                }
+                if let Some(qty) = affordable_buy_qty(remaining, price, available_cash, config) {
                     out.push(Intent::PlaceLimit {
                         code: *code,
                         side: Side::Buy,
@@ -96,9 +101,12 @@ pub(super) fn decide_hot(
             } else {
                 (base_ask, order_size)
             };
-            if let Some(qty) =
-                affordable_buy_qty(desired_primary, pulse_price, available_cash, config)
-            {
+            // 主单与垫单属于同一批。已有在途单时保留本人排队，已成交的部分不再追买。
+            let remaining = queue::remaining(desired_primary, locked);
+            if remaining < lot || !can_buy(*code, false, pulse_price) {
+                continue;
+            }
+            if let Some(qty) = affordable_buy_qty(remaining, pulse_price, available_cash, config) {
                 out.push(Intent::PlaceLimit {
                     code: *code,
                     side: Side::Buy,
@@ -430,7 +438,7 @@ mod tests {
             &market,
             &own,
             &GameConfig::proposed_defaults(),
-            |_| false,
+            |_, queue, _| !queue,
         );
         assert!(matches!(
             intents.as_slice(),
@@ -454,7 +462,7 @@ mod tests {
             positions: BTreeMap::new(),
         };
         let config = GameConfig::proposed_defaults();
-        let intents = decide_hot(&strategy, &market, &own, &config, |_| false);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_, queue, _| !queue);
 
         assert_eq!(
             intents.len(),
@@ -517,7 +525,7 @@ mod tests {
             cash: exact_primary,
             positions: BTreeMap::new(),
         };
-        let intents = decide_hot(&strategy, &market, &own, &config, |_| false);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_, queue, _| !queue);
         assert_eq!(
             intents.len(),
             1,
@@ -570,7 +578,7 @@ mod tests {
             .into(),
         };
         let config = GameConfig::proposed_defaults();
-        let intents = decide_hot(&strategy, &market, &own, &config, |_| false);
+        let intents = decide_hot(&strategy, &market, &own, &config, |_, queue, _| !queue);
 
         assert_eq!(
             intents.len(),
@@ -702,7 +710,7 @@ mod tests {
             )]
             .into(),
         };
-        let rescue = decide_hot(&strategy, &market, &trapped_own, &config, |_| false);
+        let rescue = decide_hot(&strategy, &market, &trapped_own, &config, |_, queue, _| !queue);
         assert!(
             matches!(
                 rescue.as_slice(),
