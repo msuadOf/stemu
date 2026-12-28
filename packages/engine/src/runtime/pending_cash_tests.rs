@@ -82,7 +82,8 @@ fn price_improvement_world() -> World {
         retail_style: None,
     };
     spec.decision = Some(DecisionSetup {
-        profiles: vec![profile(u64::MAX), profile(2)],
+        // 订单由场景显式投递，保留机构的真实派生读面，避免自动报价改变价优前提。
+        profiles: vec![profile(u64::MAX), profile(u64::MAX)],
         attention_gap_ticks: 0,
     });
     World::spawn(
@@ -126,6 +127,12 @@ fn price_improvement_refund_is_counted_once_in_root_equity_across_real_ticks() {
     );
     world.run_ticks(1).expect("先挂真实对手卖单");
     install_buy_assessment(&mut world);
+    // 普通机构按卖一报价不会产生价优退款。显式给机构投递高于卖一的买单，
+    // 由真实交易部完成部分成交、退回差额和剩余挂单占用。
+    world.broadcast_external_plan(
+        vec![PendingOp { local: 1, ..external_buy(0, 1_040, 700) }],
+        Vec::new(),
+    );
     world.run_ticks(1).expect("机构买入后部分成交");
     let (resting, _) = world.collect_desk_resting().expect("实际交易部占用");
     let order = resting[0]

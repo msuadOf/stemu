@@ -1,3 +1,4 @@
+import { formatCompactZhCents, formatCompactZhInteger } from "../utils/format-compact-zh.ts";
 import { useMemo } from "react";
 import { STOCK_NAMES } from "../config/defaults.ts";
 import type { MarketMonitorAccountKind, MarketMonitorSnapshot } from "../host/market-monitor.ts";
@@ -11,22 +12,13 @@ const KIND_LABELS: Readonly<Record<MarketMonitorAccountKind, string>> = {
   Hot: "游资",
 };
 
-function formatYuanCompact(centsStr: string): string {
-  const cents = BigInt(centsStr);
-  const sign = cents < 0n ? "-" : "";
-  const abs = cents < 0n ? -cents : cents;
-  const yuan = Number(abs) / 100;
-  if (yuan >= 1e8) return `${sign}${(yuan / 1e8).toFixed(2)} 亿元`;
-  if (yuan >= 1e4) return `${sign}${(yuan / 1e4).toFixed(2)} 万元`;
-  return `${sign}${yuan.toFixed(2)} 元`;
+function formatYuanCompact(cents: string): string {
+  return formatCompactZhCents(BigInt(cents), "元", " ");
 }
 
-function formatSharesCompact(sharesStr: string | number): string {
-  const value = typeof sharesStr === "number" ? sharesStr : Number(sharesStr);
-  if (!Number.isFinite(value)) return String(sharesStr);
-  if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 亿股`;
-  if (value >= 1e4) return `${(value / 1e4).toFixed(2)} 万股`;
-  return `${value.toLocaleString("zh-CN")} 股`;
+function formatSharesCompact(shares: string | number): string {
+  const value = typeof shares === "number" ? shares : BigInt(shares);
+  return value < 10_000 ? `${value.toLocaleString("zh-CN")} 股` : formatCompactZhInteger(value, "股", " ");
 }
 
 function formatPct(part: number, total: number): string {

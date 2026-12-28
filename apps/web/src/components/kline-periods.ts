@@ -1,4 +1,4 @@
-import type { CalendarCandlePeriod } from "../mobile/calendar-candles.ts";
+import type { CalendarCandlePeriod } from "../market/calendar-candles.ts";
 
 export const MINUTE_KLINE_PERIODS = [120, 60, 30, 15, 5, 1] as const;
 export type MinuteKlinePeriod = typeof MINUTE_KLINE_PERIODS[number];

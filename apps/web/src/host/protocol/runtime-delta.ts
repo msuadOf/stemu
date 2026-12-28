@@ -23,19 +23,22 @@ export function parseRuntimeMirrorOrigin(value: unknown, path: string): RuntimeM
   };
 }
 
-/** wire 活动委托：code 为数值 StockId（ADR 0041），翻译发生在 stock-identity.ts。 */
-function wireWorkingOrder(value: unknown, path: string): WirePlayerWorkingOrder {
+/** wire 的 StockId 和已翻译的代码串分别校验，委托字段与冻结资源共用一份契约。 */
+function parseWorkingOrder<T extends string | number>(
+  value: unknown, path: string, parseCode: (value: unknown, path: string) => T,
+) {
   const source = record(value, path);
   exact(source, ["id", "code", "side", "price", "remainingQty", "venue", "frozen"], path);
   const order = {
     id: safeInteger(field(source, "id", path), `${path}.id`),
-    code: safeU32(field(source, "code", path), `${path}.code`),
+    code: parseCode(field(source, "code", path), `${path}.code`),
     side: enumValue(field(source, "side", path), ["Buy", "Sell"], `${path}.side`),
     price: parseMoney(field(source, "price", path), `${path}.price`),
-    remainingQty: safeU32(field(source, "remainingQty", path), `${path}.remainingQty`),
+    remainingQty: safeInteger(field(source, "remainingQty", path), `${path}.remainingQty`),
     venue: enumValue(field(source, "venue", path), ["Auction", "Continuous"], `${path}.venue`),
     frozen: enumValue(field(source, "frozen", path), ["Cash", "Shares"], `${path}.frozen`),
   };
+  if (order.code === "") malformed(path, "活动委托代码、价格、余量或冻结资源不合法");
   if (BigInt(order.price) <= 0n || order.remainingQty === 0
     || order.frozen !== (order.side === "Buy" ? "Cash" : "Shares")) {
     malformed(path, "活动委托价格、余量或冻结资源不合法");
@@ -43,24 +46,12 @@ function wireWorkingOrder(value: unknown, path: string): WirePlayerWorkingOrder 
   return order;
 }
 
-/** 公共 DTO 活动委托：code 已由摄入层译为代码串（player-working-orders.ts 归一化后）。 */
+function wireWorkingOrder(value: unknown, path: string): WirePlayerWorkingOrder {
+  return parseWorkingOrder(value, path, safeU32);
+}
+
 function workingOrder(value: unknown, path: string): PlayerWorkingOrder {
-  const source = record(value, path);
-  exact(source, ["id", "code", "side", "price", "remainingQty", "venue", "frozen"], path);
-  const order = {
-    id: safeInteger(field(source, "id", path), `${path}.id`),
-    code: text(field(source, "code", path), `${path}.code`),
-    side: enumValue(field(source, "side", path), ["Buy", "Sell"], `${path}.side`),
-    price: parseMoney(field(source, "price", path), `${path}.price`),
-    remainingQty: safeU32(field(source, "remainingQty", path), `${path}.remainingQty`),
-    venue: enumValue(field(source, "venue", path), ["Auction", "Continuous"], `${path}.venue`),
-    frozen: enumValue(field(source, "frozen", path), ["Cash", "Shares"], `${path}.frozen`),
-  };
-  if (order.code.length === 0 || BigInt(order.price) <= 0n || order.remainingQty === 0
-    || order.frozen !== (order.side === "Buy" ? "Cash" : "Shares")) {
-    malformed(path, "活动委托代码、价格、余量或冻结资源不合法");
-  }
-  return order;
+  return parseWorkingOrder(value, path, text);
 }
 
 export function parseBaselineWorkingOrders(value: unknown, markets: CodedSnapshot["markets"]): Record<number, PlayerWorkingOrder> {

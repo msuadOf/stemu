@@ -2,10 +2,10 @@ import { createElement, useRef, type Dispatch, type MutableRefObject, type SetSt
 import { useMarketChartRuntime } from "./useMarketChartRuntime.ts";
 import { ProtocolCoordinator } from "../host/protocol-coordinator.ts";
 import type { HostUpdate } from "../host/host-update.ts";
-import type { KlinePoint, PricePoint } from "../components/PriceChart.tsx";
-import type { AuctionPoint } from "../mobile/market-model.ts";
+import type { KlinePoint, PricePoint } from "../market/chart-points.ts";
+import type { AuctionPoint } from "../market/market-model.ts";
 import type { EngineHost } from "../host/engine-host.ts";
-import type { TradingTiming } from "../components/trading-timeline.ts";
+import type { TradingTiming } from "../market/trading-timeline.ts";
 
 export type ChartRuntimeObservation = {
   readonly daily: readonly KlinePoint[];

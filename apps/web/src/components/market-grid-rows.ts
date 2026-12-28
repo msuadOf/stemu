@@ -1,7 +1,7 @@
 import { subtractMoney } from "../utils/money.ts";
 import type { Cents, MarketSnap } from "../types/engine.ts";
 import { STOCK_NAMES } from "../config/defaults.ts";
-import { priceChangePercent } from "../mobile/market-model.ts";
+import { priceChangePercent } from "../market/market-model.ts";
 
 export interface MarketGridRow {
   code: string;

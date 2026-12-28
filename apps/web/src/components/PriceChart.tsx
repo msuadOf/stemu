@@ -3,50 +3,26 @@
  * 显示选中股票的实时价格走势线 + 量能柱 + MACD/KDJ 可选指标 pane。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { UTCTimestamp } from "lightweight-charts";
+import type { KlinePoint, PricePoint } from "../market/chart-points.ts";
+export type { KlinePoint, PricePoint } from "../market/chart-points.ts";
 import { PriceChartRuntime, type PriceChartIndicator } from "./price-chart-runtime.ts";
-import type { IndicatorCalculator } from "./indicator-results.ts";
+import type { IndicatorCalculator } from "../market/indicator-results.ts";
 import { useIndicatorResults } from "./useIndicatorResults.ts";
 import { buildPriceChartIndicatorSource } from "./price-chart-indicators.ts";
 import { DesktopIntradayChart } from "./DesktopIntradayChart.tsx";
 import { frontendIntradayAverage, type IntradaySceneInput } from "./intraday-scene.ts";
-import type { MobileIntradayProjection } from "../mobile/market-model.ts";
+import type { MobileIntradayProjection } from "../market/market-model.ts";
 import { moneyToChartNumber } from "../utils/money.ts";
 import type { Cents } from "../types/engine.ts";
 import type { IndicatorCapabilities } from "../host/engine-host.ts";
 import type { IntradayAverageCurveInput, IntradayAverageResult } from "../host/engine-host.ts";
-import { intradayAverageYuan } from "../mobile/market-model.ts";
+import { intradayAverageYuan } from "../market/market-model.ts";
 import type { IndicatorDataSource } from "../store/store.ts";
 import { resolveIndicatorRoute, type IndicatorName } from "./indicator-source-policy.ts";
 import { computeFrontendIndicatorState } from "./frontend-indicators.ts";
 import { useMovingAverageSettings } from "./useMovingAverageSettings.ts";
 import { MovingAverageSettings } from "./MovingAverageSettings.tsx";
 import { exactMovingAverage, MOVING_AVERAGE_COLORS } from "./moving-average.ts";
-
-export interface PricePoint {
-  time: number;
-  value: number; // 元（yuan）
-  /** 宽基 ETF 实时参考净值（IOPV，元），由后端逐 tick 计算下发；非 ETF 为 undefined。 */
-  iopv?: number;
-  volume?: number;
-  buy?: boolean;
-  cumulativeTurnoverCents?: string;
-  cumulativeVolumeShares?: number;
-  cumulativeTradeCount?: number;
-}
-
-export interface KlinePoint {
-  time: UTCTimestamp;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  rawPrices?: Readonly<{ open: Cents; high: Cents; low: Cents; close: Cents }>;
-  /** 当日真实成交股数；手工构造的展示数据可省略。 */
-  volume?: number;
-  /** 仅真实逐笔可对账的交易日存在；预置合成历史不伪造该统计。 */
-  tradeStats?: { turnoverCents: string; tradeCount: number };
-}
 
 interface Props {
   data: readonly PricePoint[];

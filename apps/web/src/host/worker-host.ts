@@ -42,7 +42,7 @@ import { assertValidSpeedMultiplier, parseSpeedMetrics } from "./speed.ts";
 import { normalizePlayerWorkingOrders, type PlayerWorkingOrder } from "./player-working-orders.ts";
 import { parseHostFailure } from "./protocol-failure.ts";
 import { parseNpcDecisionTrace, type NpcDecisionTraceRecord } from "./npc-decision-trace.ts";
-import type { IndicatorInput, IndicatorResults } from "../components/indicator-results.ts";
+import type { IndicatorInput, IndicatorResults } from "../market/indicator-results.ts";
 import { normalizeIndicatorInput, normalizeIndicatorResults } from "./indicator-transport.ts";
 import { WorkerRequestScope } from "./worker-request.ts";
 import { createEngineControlClient, type EngineBusinessPort } from "./engine-control-client.ts";

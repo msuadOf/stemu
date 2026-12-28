@@ -4,7 +4,7 @@ import {
   MOBILE_KLINE_ZOOM_LEVELS,
   type KlineViewport,
   type KlineViewportAction,
-} from "./market-model.ts";
+} from "../market/market-model.ts";
 
 interface Props {
   total: number;

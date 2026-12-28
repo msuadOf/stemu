@@ -1,4 +1,4 @@
-import type { KlinePoint } from "../components/PriceChart.tsx";
+import type { KlinePoint } from "../market/chart-points.ts";
 
 export class StockHistoryRequestGate {
   private requestId = 0;

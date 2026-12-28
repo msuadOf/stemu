@@ -3,7 +3,7 @@ import { act, renderHook, cleanup } from "@testing-library/react";
 import assert from "node:assert/strict";
 import { afterEach, expect, test } from "vitest";
 import { useIndicatorResults } from "./useIndicatorResults.ts";
-import type { IndicatorCalculator, IndicatorInput, IndicatorResults } from "./indicator-results.ts";
+import type { IndicatorCalculator, IndicatorInput, IndicatorResults } from "../market/indicator-results.ts";
 
 function response(length: number): IndicatorResults {
   const series = Array.from({ length }, (_, index) => index);

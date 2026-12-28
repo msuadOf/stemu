@@ -56,3 +56,14 @@ test("每一种引擎拒单原因都有明确中文说明", () => {
   assert.equal(rejectionText("AuctionOrderEntryClosed"), "09:25–09:30 不接受新委托");
   assert.equal(rejectionText("OrderAlreadyFilled"), "委托已全部成交，无法撤单");
 });
+
+test("实际协议通知沿用统一拒单文案，NPC 不提示", async () => {
+  const { effectsFromFacts } = await import("../host/protocol/effects.ts");
+  const key = { phase_rank: 4, entity: { Account: "0" }, source: "Sealed" as const, local_event_index: 1 };
+  const event = { IntentRejected: { seq: 1, account: "0", code: "600101", reason: "AuctionOrderEntryClosed" as const } };
+  assert.deepEqual(effectsFromFacts([{ key, event }], {}, 1), [
+    { kind: "notice", message: "委托被拒：600101 - 09:25–09:30 不接受新委托" },
+  ]);
+  event.IntentRejected.account = "1";
+  assert.deepEqual(effectsFromFacts([{ key, event }], {}, 1), []);
+});

@@ -1,16 +1,16 @@
 import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { AutoOrderManager } from "../components/auto-order-manager.ts";
-import type { KlinePoint, PricePoint } from "../components/PriceChart.tsx";
+import type { KlinePoint, PricePoint } from "../market/chart-points.ts";
 import { MarketChartProjection } from "./market-chart-projection.ts";
 import type { NormalizedEngineUpdate, ProtocolEffect, ProtocolReduction, ProtocolState } from "../host/protocol/index.ts";
-import type { AuctionPoint } from "../mobile/market-model.ts";
+import type { AuctionPoint } from "../market/market-model.ts";
 import type { EngineHost } from "../host/engine-host.ts";
 import { toChartCandle } from "../mobile/kline-sync.ts";
 import { mergeStockHistoryCandles, StockHistoryRequestGate } from "./market-history-runtime.ts";
 import { appendTrades, applyProtocolFrame, setSnapshot, store } from "../store/store.ts";
 import type { Snapshot } from "../types/engine.ts";
 import { IntradayFeed } from "./intraday-feed.ts";
-import { TradingTimeline, DEFAULT_TRADING_TIMELINE, type TradingTiming } from "../components/trading-timeline.ts";
+import { TradingTimeline, DEFAULT_TRADING_TIMELINE, type TradingTiming } from "../market/trading-timeline.ts";
 
 interface Options {
   readonly autoOrderManagerRef: MutableRefObject<AutoOrderManager | null>;

@@ -16,7 +16,7 @@ import type { ChartRuntimeObservation } from "./market-chart-runtime.test-suppor
 import type { EngineHost } from "../host/engine-host.ts";
 import type { HistoricalStockData } from "../types/engine.ts";
 import { useMarketChartRuntime } from "./useMarketChartRuntime.ts";
-import type { TradingTiming } from "../components/trading-timeline.ts";
+import type { TradingTiming } from "../market/trading-timeline.ts";
 
 function baseline() {
   return createBaselineUpdate("1", parseProtocolSnapshot({

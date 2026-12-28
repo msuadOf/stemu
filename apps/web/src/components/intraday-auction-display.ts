@@ -1,4 +1,4 @@
-import { intradayChartX, type AuctionPoint } from "../mobile/market-model.ts";
+import { intradayChartX, type AuctionPoint } from "../market/market-model.ts";
 
 /** 无指示价时仅在显示层使用昨收参考值；原始行情不补价，更新点不代表竞价已成交。 */
 export function auctionDisplayPoints(points: readonly AuctionPoint[], lastClose: number) {

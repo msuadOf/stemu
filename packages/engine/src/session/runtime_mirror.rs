@@ -376,6 +376,7 @@ pub(crate) struct PreparedRuntimeMirror {
     session_authority_epoch: u64,
     is_handover: bool,
     installed_market_close: bool,
+    day_start_tick: u64,
     static_session_revision: Option<u64>,
     pub(super) projection: protocol::PreparedTickProjection,
     pub events: Vec<Event>,
@@ -618,6 +619,16 @@ impl GameSession {
                     if calendar.after_input().progress
                         == super::exchange_calendar_model::SharedDayProgress::TradingCompleted);
         let manual_day_end = day_end.as_ref().is_some_and(|data| !data.emit_boundary);
+        // 手动推进完整交易日也必须更新日内时钟原点。保留自动收盘独有的
+        // ETF、平准基金与重试标记，单独清簿或盘中同步不重置进度。
+        let manual_close = manual_day_end
+            && day_end.as_ref().is_some_and(|data| data.market_day > self.day())
+            && self.is_day_end_tick(tick);
+        let day_start_tick = if installed_market_close || manual_close {
+            tick
+        } else {
+            self.state.day_start_tick
+        };
         for (group, rows) in input.accounts.iter().enumerate() {
             let mut seen = BTreeSet::new();
             for (local, raw) in rows.iter() {
@@ -1276,11 +1287,7 @@ impl GameSession {
             etf_market: etf_market_view,
             stabilization_fund: stabilization_fund_view,
             day_timing: Some(crate::SnapshotDayTiming {
-                day_start_tick: if installed_market_close {
-                    tick
-                } else {
-                    self.state.day_start_tick
-                },
+                day_start_tick,
                 ticks_per_day: self.state.setup.ticks_per_day,
                 auction_ticks: self.state.setup.auction_ticks,
                 closing_auction_ticks: self.state.setup.closing_auction_ticks,
@@ -1424,6 +1431,7 @@ impl GameSession {
             session_authority_epoch: self.runtime_authority_epoch,
             is_handover: expected_authority_epoch != self.runtime_authority_epoch,
             installed_market_close,
+            day_start_tick,
             static_session_revision,
             projection,
             events,
@@ -1570,8 +1578,8 @@ impl GameSession {
         }
         self.state.tick = prepared.tick;
         self.state.seq = prepared.seq;
+        self.state.day_start_tick = prepared.day_start_tick;
         if prepared.installed_market_close {
-            self.state.day_start_tick = prepared.tick;
             self.on_etf_and_stabilization_day_end();
             self.runtime_installed_market_close = Some((
                 prepared.source.authority_epoch,

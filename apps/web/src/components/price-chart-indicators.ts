@@ -1,6 +1,6 @@
 import type { HistogramData, UTCTimestamp } from "lightweight-charts";
 import type { KlinePoint, PricePoint } from "./PriceChart.tsx";
-import { parseIndicatorResults, type IndicatorInput, type IndicatorResults } from "./indicator-results.ts";
+import { parseIndicatorResults, type IndicatorInput, type IndicatorResults } from "../market/indicator-results.ts";
 import { volumeHistogramData } from "./volume-histogram.ts";
 
 type ChartType = "分时" | "日K";

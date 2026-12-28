@@ -28,7 +28,11 @@ import type { SnapshotDayTiming } from "./types/generated/SnapshotDayTiming.ts";
 import { MarketMonitorPanel } from "./components/MarketMonitorPanel.tsx";
 import { formatTradingFeesSummary } from "./components/trading-fees.ts";
 import type { InitialAllocation } from "./host/initial-allocation.ts";
-import type { MarketMonitorSnapshot } from "./host/market-monitor.ts";
+import { useLatestQuery } from "./hooks/useLatestQuery.ts";
+import { PlayerOrdersPanel } from "./components/PlayerOrdersPanel.tsx";
+import { checkpointMirror } from "./save/checkpoint-mirror.ts";
+import { TICK_LABELS, TICK_DESCRIPTIONS, tickGranularityOf } from "./market/tick-granularity.ts";
+import { useCancelAll } from "./app/useCancelAll.ts";
 import { FatalHostError, SpeedMetricsAlert, StartupStatus } from "./app/HostStatusViews.tsx";
 import type { DesktopView } from "./app/DesktopTerminal.tsx";
 import { WorkspaceGrid } from "./app/WorkspaceGrid.tsx";
@@ -70,11 +74,11 @@ import type { createSaveFileCommands, DayEndFileTarget } from "./save/save-file"
 import type { KeyValueStorage } from "./config/watchlist-preferences.ts";
 import type { CredentialStore } from "./auth/credential-store.ts";
 import type { StrictSaveEnvelope } from "./save/schema/root.ts";
-import { validateDayEndArchive, validateDayEndCandidate, type DayEndSaveReference } from "./save/day-end-candidate.ts";
+import { validateDayEndArchive } from "./save/day-end-candidate.ts";
 import { readQuickArchive } from "./save/quick-archive-read.ts";
 import { parseSaveSlot } from "./save/save-schema.ts";
 import { SessionReplacementGate } from "./save/session-replacement.ts";
-import { PlayerOrderRefreshGate, playerOrderFactsRequireRefresh } from "./components/player-orders.ts";
+import { PlayerOrderRefreshGate } from "./components/player-orders.ts";
 import { MobileSpeedSelect } from "./mobile/MobileSpeedSelect";
 import { MobileRunToggle } from "./mobile/MobileRunToggle";
 import { MOBILE_PRIMARY_NAV, formatMeasuredSpeed, mobilePrimaryTitle } from "./mobile/mobile-ui-state";
@@ -182,32 +186,10 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
   const [reportFrequencyDraft, setReportFrequencyDraft] = useState<ReportFrequencyDraft>(() => reportFrequencyDraftOf(sessionSetup));
   const [companyDraft, setCompanyDraft] = useState<CompanyNewGameDraft>(() => companyDraftOf(sessionSetup));
   const [initialAllocation, setInitialAllocation] = useState<InitialAllocation | null>(null);
-  const [marketMonitor, setMarketMonitor] = useState<MarketMonitorSnapshot | null>(null);
-  const [marketMonitorLoading, setMarketMonitorLoading] = useState(false);
-  const [marketMonitorError, setMarketMonitorError] = useState<string | null>(null);
-  const refreshMarketMonitor = useCallback(() => {
-    const query = hostRef.current?.marketMonitor;
-    if (query === undefined) {
-      setMarketMonitorError("当前宿主不支持市场监控查询");
-      return;
-    }
-    setMarketMonitorLoading(true);
-    setMarketMonitorError(null);
-    void query()
-      .then((snapshot) => {
-        setMarketMonitor(snapshot);
-      })
-      .catch((monitorFailure: unknown) => {
-        setMarketMonitorError(monitorFailure instanceof Error ? monitorFailure.message : String(monitorFailure));
-      })
-      .finally(() => {
-        setMarketMonitorLoading(false);
-      });
-  }, [hostRef]);
-  useEffect(() => {
-    if (!hostBaselineReady) return;
-    refreshMarketMonitor();
-  }, [hostBaselineReady, snapshotGeneration, currentTradingDay, refreshMarketMonitor]);
+  const monitorQuery = hostBaselineReady ? hostRef.current?.marketMonitor : undefined;
+  const [marketMonitor, queryError, marketMonitorLoading, refreshMarketMonitor] =
+    useLatestQuery(monitorQuery, [snapshotGeneration, currentTradingDay]);
+  const marketMonitorError = hostBaselineReady && !monitorQuery ? "当前宿主不支持市场监控查询" : queryError;
   const [, setStartDateError] = useState<string | null>(null);
   const [speedMetrics, setSpeedMetrics] = useState<SpeedMetrics | null>(null);
   const [speedMetricsError, setSpeedMetricsError] = useState<string | null>(null);
@@ -327,31 +309,9 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
   const { tradeCode, priceText, autoType, autoTrigger, autoQty } = tradingCommands.form;
   const { autoFieldErrors } = tradingCommands;
   const { setTradeCode, setPriceText, setAutoType, setAutoTrigger, setAutoQty,
-    playerOrders, cancelingOrderIds, clearPlayerOrders, clearCancelingOrderIds, cancelPlayerOrder, addAuto, refreshPlayerOrders } = tradingCommands;
+    playerOrders, cancelingOrderIds, clearPlayerOrders, applyOrderFrames, cancelPlayerOrder, addAuto, refreshPlayerOrders } = tradingCommands;
 
-  const [cancelAllPending, setCancelAllPending] = useState(false);
-  const cancelAllSweepRef = useRef<{ armed: boolean; generation: number }>({ armed: false, generation: 0 });
-  async function cancelAllOrders() {
-    if (cancelAllPending) return;
-    setCancelAllPending(true);
-    try {
-      const host = hostRef.current;
-      if (!host) throw new Error("游戏引擎尚未就绪");
-      const generation = saveSelectionGenerationRef.current;
-      const hadQueued = quickTrading.pendingReservations().count > 0;
-      const orders = await host.playerWorkingOrders();
-      if (host !== hostRef.current || generation !== saveSelectionGenerationRef.current) throw new Error("游戏会话已发生变化，请重新核对挂单后撤单");
-      await quickTrading.cancelAll(orders);
-      quickTrading.clearPendingReservations();
-      if (hadQueued) {
-        // 同拍已入队、尚未进入订单簿的委托会在下一拍落地为新挂单；武装一次性自动补撤，防止关自动+撤单后多出残留挂单。
-        cancelAllSweepRef.current = { armed: true, generation };
-      }
-      const sweepHint = hadQueued ? "；已同步追踪同拍在途委托并在受理时自动补撤" : "";
-      setNotice((orders.length ? `已提交全部 ${orders.length} 笔挂单的撤单请求；自动保持开启` : "暂无活动挂单；自动保持开启") + sweepHint);
-    } catch (error) { setNotice(`取消所有失败：${error instanceof Error ? error.message : String(error)}`); }
-    finally { setCancelAllPending(false); }
-  }
+  const { cancelAllOrders, cancelAllPending } = useCancelAll(quickTrading, playerOrders, saveSelectionGenerationRef, setNotice);
 
   // 仅本地会话允许读取浏览器快速槽；共享市场的日终档由 Server 管理。
   const getQuickArchive = () => ({
@@ -370,59 +330,26 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
   const dayTimingUnsubRef = useRef<(() => void) | null>(null);
   function connectProtocol(host: EngineHost) {
     dayTimingUnsubRef.current?.();
-    dayTimingUnsubRef.current = host.onDayTimingChanged?.((timing) => {
-      setPendingNextDayGranularity(
-        timing.pending_next_day
-          ? (timing.pending_next_day.ticks_per_day <= 300 ? "1m" : timing.pending_next_day.ticks_per_day <= 2000 ? "10s" : "1s")
-          : null,
-      );
-      if (
-        timing.ticks_per_day !== activeSetupRef.current.ticks_per_day
-        || timing.auction_ticks !== activeSetupRef.current.auction_ticks
-        || timing.closing_auction_ticks !== activeSetupRef.current.closing_auction_ticks
-      ) {
-        const updatedSetup: SessionSetup = {
-          ...activeSetupRef.current,
-          ticks_per_day: timing.ticks_per_day,
-          auction_ticks: timing.auction_ticks,
-          closing_auction_ticks: timing.closing_auction_ticks,
-        };
-        activeSetupRef.current = updatedSetup;
-        setActiveSetup(updatedSetup);
-        const label = timing.ticks_per_day <= 300 ? "1分/t" : timing.ticks_per_day <= 2000 ? "10秒/t" : "1秒/t";
-        setNotice(`已热切换为 ${label}（当日分时图已连续保留）`);
+    function syncDayTiming(timing: SnapshotDayTiming | undefined, mode: "baseline" | "hot" | "day-end") {
+      if (!timing) return;
+      const { ticks_per_day, auction_ticks, closing_auction_ticks, day_start_tick, pending_next_day } = timing;
+      setPendingNextDayGranularity(pending_next_day ? tickGranularityOf(pending_next_day.ticks_per_day) : null);
+      const setup = activeSetupRef.current;
+      if (ticks_per_day !== setup.ticks_per_day || auction_ticks !== setup.auction_ticks
+        || closing_auction_ticks !== setup.closing_auction_ticks) {
+        const updated = { ...setup, ticks_per_day, auction_ticks, closing_auction_ticks };
+        activeSetupRef.current = updated;
+        setActiveSetup(updated);
+        const granularity = tickGranularityOf(ticks_per_day);
+        if (mode === "hot") setNotice(`已热切换为 ${TICK_LABELS[granularity]}（当日分时图已连续保留）`);
+        if (mode === "day-end") setNotice(`新交易日已切换为 ${TICK_DESCRIPTIONS[granularity]}`);
       }
-      hotSwitchMarketTiming({
-        ticks_per_day: timing.ticks_per_day,
-        auction_ticks: timing.auction_ticks,
-        closing_auction_ticks: timing.closing_auction_ticks,
-        day_start_tick: timing.day_start_tick,
-      });
-    }) ?? null;
-    let checkpointGeneration: string | null = null;
-    let lastWrittenCheckpoint = -1;
-    let pendingCheckpoints = new Set<number>();
-
-    function mirrorAuthorizedCheckpoint(generation: string, reference: DayEndSaveReference) {
-      const target = dayEndFileTargetRef.current;
-      const pending = pendingCheckpoints;
-      if (target === null || checkpointGeneration !== generation || reference.seq <= lastWrittenCheckpoint
-        || Array.from(pending).some(seq => seq >= reference.seq)) {
-        return;
-      }
-      pending.add(reference.seq);
-      const candidate = host.save(reference).then((slot) => validateDayEndCandidate(slot, reference));
-      void dayEndPersistenceRef.current.completed(
-        generation,
-        candidate,
-        (slot, isCurrent) => target.write(slot, () => isCurrent() && target === dayEndFileTargetRef.current),
-      ).then((saved) => {
-        if (saved && checkpointGeneration === generation) lastWrittenCheckpoint = Math.max(lastWrittenCheckpoint, reference.seq);
-        if (saved && host === hostRef.current) setNotice("已更新日终存档的授权文件副本");
-      }, (saveError: unknown) => {
-        if (host === hostRef.current) setNotice(`日终存档的授权文件副本更新失败：${saveError instanceof Error ? saveError.message : String(saveError)}`);
-      }).finally(() => { pending.delete(reference.seq); });
+      const applyTiming = mode === "hot" ? hotSwitchMarketTiming : configureMarketTiming;
+      applyTiming({ ticks_per_day, auction_ticks, closing_auction_ticks, day_start_tick });
     }
+    dayTimingUnsubRef.current = host.onDayTimingChanged?.(timing => syncDayTiming(timing, "hot")) ?? null;
+    const checkpoints = checkpointMirror(host, dayEndPersistenceRef.current,
+      () => dayEndFileTargetRef.current, () => hostRef.current, setNotice);
     companyCoordinatorRef.current = new CompanyQueryCoordinator(host, store.dispatch);
     protocolCoordinatorRef.current = new ProtocolCoordinator({
       prepareBaseline(protocolState, baseline, companyGeneration) {
@@ -431,54 +358,20 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
         return company.prepareBaseline({ civilDate: baseline.civilDate, revision: baseline.revision, seq: protocolState.snapshot.seq, catalogResolver: baseline.catalogResolver }, companyGeneration);
       },
       onBaseline(protocolState, baseline) {
-        const syncDayTiming = (timing: SnapshotDayTiming | undefined) => {
-          if (timing === undefined) return;
-          setPendingNextDayGranularity(
-            timing.pending_next_day
-              ? (timing.pending_next_day.ticks_per_day <= 300 ? "1m" : timing.pending_next_day.ticks_per_day <= 2000 ? "10s" : "1s")
-              : null,
-          );
-          if (
-            timing.ticks_per_day !== activeSetupRef.current.ticks_per_day
-            || timing.auction_ticks !== activeSetupRef.current.auction_ticks
-            || timing.closing_auction_ticks !== activeSetupRef.current.closing_auction_ticks
-          ) {
-            const updatedSetup: SessionSetup = {
-              ...activeSetupRef.current,
-              ticks_per_day: timing.ticks_per_day,
-              auction_ticks: timing.auction_ticks,
-              closing_auction_ticks: timing.closing_auction_ticks,
-            };
-            activeSetupRef.current = updatedSetup;
-            setActiveSetup(updatedSetup);
-          }
-          configureMarketTiming({
-            ticks_per_day: timing.ticks_per_day,
-            auction_ticks: timing.auction_ticks,
-            closing_auction_ticks: timing.closing_auction_ticks,
-            day_start_tick: timing.day_start_tick,
-          });
-        };
-        syncDayTiming(protocolState.snapshot.day_timing);
+        syncDayTiming(protocolState.snapshot.day_timing, "baseline");
         runtimeLog?.market(protocolState.snapshot, "baseline", activeSetupRef.current);
-        const resync = checkpointGeneration === baseline.generation && baseline.continuation !== true;
+        const resync = checkpoints.matches(baseline.generation) && baseline.continuation !== true;
         applyBaselineEffects(baseline.continuation === true, {
           replaceSession() {
             if (!resync) {
               if (quickTrading.jobs().some(job => job.enabled) || quickTrading.splitJobs().some(job => job.status === "running" || job.status === "paused")) setNotice("已切换游戏会话，定时自动下单与拆单任务已停止，请核对后重新开启");
               quickTrading.reset();
-              cancelAllSweepRef.current = { armed: false, generation: 0 };
             } else {
               // 同一局内日终/基线重同步不关闭自动下单开关，仅清理过期本地预占。
               quickTrading.clearPendingReservations();
             }
             saveSelectionGenerationRef.current += 1;
-            if (checkpointGeneration !== baseline.generation) {
-              checkpointGeneration = baseline.generation;
-              lastWrittenCheckpoint = -1;
-              pendingCheckpoints = new Set();
-              dayEndPersistenceRef.current.install(baseline.generation);
-            }
+            checkpoints.install(baseline.generation);
             clearPlayerOrders();
           },
           installView() { installBaselineRef.current(protocolState); setHostBaselineReady(true); },
@@ -486,7 +379,7 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
         });
         // 观察流补基线时可能跨过日界；如有授权文件，只从权威候选补文件副本，不负责快槽写入。
         if (resync && baseline.latestCheckpoint !== undefined) {
-          mirrorAuthorizedCheckpoint(baseline.generation, baseline.latestCheckpoint);
+          checkpoints.mirror(baseline.generation, baseline.latestCheckpoint);
         }
       },
       onApplied(reduction, metadata) {
@@ -501,52 +394,23 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
           companyCoordinator?.acceptCivil(reduction.update, metadata);
           clearPlayerOrders();
           void refreshPlayerOrders();
-          mirrorAuthorizedCheckpoint(reduction.state.cursor.generation, {
+          checkpoints.mirror(reduction.state.cursor.generation, {
             seq: reduction.update.update.seq_to,
             settledDate: reduction.update.update.boundary.settled_date,
           });
           const { generation: civilGeneration, seq: settledSeq } = reduction.state.cursor;
           const settledDate = reduction.update.update.boundary.settled_date;
           const completedDays = reduction.state.snapshot.day;
-          const nextTiming = reduction.state.snapshot.day_timing;
-          if (nextTiming !== undefined) {
-            setPendingNextDayGranularity(
-              nextTiming.pending_next_day
-                ? (nextTiming.pending_next_day.ticks_per_day <= 300 ? "1m" : nextTiming.pending_next_day.ticks_per_day <= 2000 ? "10s" : "1s")
-                : null,
-            );
-            if (
-              nextTiming.ticks_per_day !== activeSetupRef.current.ticks_per_day
-              || nextTiming.auction_ticks !== activeSetupRef.current.auction_ticks
-              || nextTiming.closing_auction_ticks !== activeSetupRef.current.closing_auction_ticks
-            ) {
-              const updatedSetup: SessionSetup = {
-                ...activeSetupRef.current,
-                ticks_per_day: nextTiming.ticks_per_day,
-                auction_ticks: nextTiming.auction_ticks,
-                closing_auction_ticks: nextTiming.closing_auction_ticks,
-              };
-              activeSetupRef.current = updatedSetup;
-              setActiveSetup(updatedSetup);
-              const label = nextTiming.ticks_per_day <= 300 ? "1分钟/tick" : nextTiming.ticks_per_day <= 2000 ? "10秒/tick" : "1秒/tick";
-              setNotice(`新交易日已切换为 ${label}`);
-            }
-            configureMarketTiming({
-              ticks_per_day: nextTiming.ticks_per_day,
-              auction_ticks: nextTiming.auction_ticks,
-              closing_auction_ticks: nextTiming.closing_auction_ticks,
-              day_start_tick: nextTiming.day_start_tick,
-            });
-          }
+          syncDayTiming(reduction.state.snapshot.day_timing, "day-end");
           const waitCheckpointIdle = host.waitCheckpointIdle?.bind(host);
           if (dayEndFileTargetRef.current === null && waitCheckpointIdle !== undefined) {
             void waitCheckpointIdle().then(() => {
-              if (host === hostRef.current && checkpointGeneration === civilGeneration) {
+              if (host === hostRef.current && checkpoints.matches(civilGeneration)) {
                 runtimeLog?.record(`快速槽写入完成 · ${settledDate} · 已完成 ${completedDays} 个交易日 · seq ${settledSeq}`);
                 setNotice(`日终存档已更新（浏览器快速槽） · ${settledDate}`);
               }
             }, (saveError: unknown) => {
-              if (host === hostRef.current && checkpointGeneration === civilGeneration) {
+              if (host === hostRef.current && checkpoints.matches(civilGeneration)) {
                 const message = `${settledDate} 日终存档未确认写入：${saveError instanceof Error ? saveError.message : String(saveError)}`;
                 runtimeLog?.failure(message);
                 setNotice(message);
@@ -560,41 +424,8 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
           playerWorkingOrders: reduction.state.playerWorkingOrders,
           playerOrdersReady: reduction.state.playerOrdersReady,
         }));
-        const newlyAcceptedOrders: { code: string; id: number }[] = [];
         if (reduction.update.kind === "tick-batch") {
-          for (const frame of reduction.update.frames) {
-            for (const { event } of frame.facts) {
-              if ("OrderAccepted" in event && event.OrderAccepted.account === "0") {
-                newlyAcceptedOrders.push({ code: event.OrderAccepted.code, id: event.OrderAccepted.id });
-              }
-            }
-          }
-        }
-        if (cancelAllSweepRef.current.armed) {
-          const armedGen = cancelAllSweepRef.current.generation;
-          cancelAllSweepRef.current = { armed: false, generation: 0 };
-          if (armedGen === saveSelectionGenerationRef.current && newlyAcceptedOrders.length > 0 && hostRef.current) {
-            void quickTrading.cancelAll(newlyAcceptedOrders).catch((err: unknown) => {
-              setNotice(`补撤同拍在途挂单失败：${err instanceof Error ? err.message : String(err)}`);
-            });
-          }
-        }
-        const playerOrderChanged = reduction.update.kind === "tick-batch" && reduction.update.frames.some((frame) =>
-          frame.facts.some(({ event }) =>
-            ("OrderAccepted" in event && event.OrderAccepted.account === "0")
-            || ("OrderCanceled" in event && event.OrderCanceled.account === "0")
-            || ("IntentRejected" in event && event.IntentRejected.account === "0")
-            || ("Trade" in event && (event.Trade.maker === "0" || event.Trade.taker === "0")),
-          ),
-        );
-        if (playerOrderChanged) {
-          clearCancelingOrderIds();
-        }
-        if (reduction.update.kind === "tick-batch") {
-          const frames = reduction.update.frames;
-          if (frames.some((frame) => playerOrderFactsRequireRefresh(frame.facts))) {
-            void refreshPlayerOrders();
-          }
+          applyOrderFrames(reduction.update.frames, reduction.state.playerWorkingOrders, reduction.state.playerOrdersReady);
         }
         const matchedBarrier = reduction.effects.find((effect) => effect.kind === "civil-barrier" && (
           (effect.barrier === "AfterClose" && pausePreferencesRef.current.pauseAfterClose)
@@ -836,9 +667,8 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
             </output>
             {hostRef.current?.setNextDayTickTiming !== undefined && (() => {
               const currentGranularity: SimulationTickGranularity =
-                activeSetup.ticks_per_day <= 300 ? "1m" : activeSetup.ticks_per_day <= 2000 ? "10s" : "1s";
+                tickGranularityOf(activeSetup.ticks_per_day);
               const selectedGranularity = pendingNextDayGranularity ?? currentGranularity;
-              const labelMap: Record<SimulationTickGranularity, string> = { "1s": "1秒/t", "10s": "10秒/t", "1m": "1分/t" };
               return (
                 <>
                   <span className="label" title="热切换每 tick 代表的游戏时间：对齐时间颗粒度后于本 tick 之后自动生效，并直接写入存档">步长</span>
@@ -855,14 +685,14 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
                       void scheduler(TICK_GRANULARITY_SPECS[next]).then((result) => {
                         const pending = result.pending_next_day;
                         const nextPending = pending
-                          ? (pending.ticks_per_day <= 300 ? "1m" : pending.ticks_per_day <= 2000 ? "10s" : "1s")
+                          ? tickGranularityOf(pending.ticks_per_day)
                           : null;
                         setPendingNextDayGranularity(nextPending);
                         const savedSuffix = result.persisted_to_save ? "，配置已写入存档" : "";
                         setNotice(
                           nextPending
-                            ? `已预约热切换为 ${labelMap[nextPending]}（本 tick 对齐时间颗粒度后自动生效${savedSuffix}）`
-                            : `已恢复保持 ${labelMap[currentGranularity]}${savedSuffix}`,
+                            ? `已预约热切换为 ${TICK_LABELS[nextPending]}（本 tick 对齐时间颗粒度后自动生效${savedSuffix}）`
+                            : `已恢复保持 ${TICK_LABELS[currentGranularity]}${savedSuffix}`,
                         );
                       }, (err: unknown) => {
                         setNotice(`切换步长失败：${err instanceof Error ? err.message : String(err)}`);
@@ -878,7 +708,7 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
                   />
                   {pendingNextDayGranularity !== null && (
                     <span className="label" style={{ color: "var(--accent, #2563eb)", fontWeight: 600 }} title="将在下一交易日开盘生效">
-                      次日→{labelMap[pendingNextDayGranularity]}
+                      次日→{TICK_LABELS[pendingNextDayGranularity]}
                     </span>
                   )}
                 </>
@@ -926,25 +756,8 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
           <h3 className="panel-title">委托下单</h3>
           <QuickTradingPanel trading={quickTrading} code={tradeCode} setup={activeSetup} side={desktopTradeSide} onSideChange={setDesktopTradeSide} onSelect={(code) => { setTradeCode(code); selectChart(code); }} notice={setNotice} />
 
-          <section className="player-orders" aria-labelledby="player-orders-title">
-            <h4 id="player-orders-title" className="auto-title">当前活动委托 <Button small disabled={cancelAllPending} loading={cancelAllPending} onClick={() => void cancelAllOrders()}>取消所有</Button></h4><p className="trade-timing-note">撤销本人全部股票的买卖挂单；自动保持开启。撤单结果以引擎受理为准。</p>
-            {playerOrders.length === 0 ? (
-              <p className="player-orders-empty">暂无活动委托；限价单未成交时会显示在这里。</p>
-            ) : (
-              <ul className="player-order-list">
-                {playerOrders.map((order) => (
-                  <li key={`${order.code}-${order.id}`} className="player-order-item" data-order-venue={order.venue}>
-                    <span className="player-order-id">#{order.id}</span>
-                    <span className={order.side === "Buy" ? "up" : "down"}>{order.side === "Buy" ? "买" : "卖"}</span>
-                    <span className="mono">{order.code}</span>
-                    <span className="num">{yuan(order.price)} 元 · {order.remainingQty} 股</span>
-                    <span className="player-order-freeze">{order.frozen === "Cash" ? "资金已冻结" : "股份已冻结"}</span>
-                    <Button small minimal intent="warning" loading={cancelingOrderIds.has(order.id)} disabled={cancelingOrderIds.has(order.id)} onClick={() => void cancelPlayerOrder(order)}>撤单</Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+          <PlayerOrdersPanel playerOrders={playerOrders} cancelingOrderIds={cancelingOrderIds}
+            cancelAllPending={cancelAllPending} cancelAllOrders={cancelAllOrders} cancelPlayerOrder={cancelPlayerOrder} />
 
           {/* 条件单 */}
           <div className="auto-order-section">
@@ -1010,7 +823,7 @@ function AppShell({ preSimulationDays = 0, startupTarget, initialSaveSourceRef, 
             currentGame={<section className="new-game-panel" aria-label={startupTarget.kind === "remote" ? "共享市场管理" : "当前局开局配置"}>
               <p>模拟起始日期：{activeSetup.start_date} · 财报频率：{activeSetup.report_frequency === undefined || activeSetup.report_frequency === "Quarterly" ? "季度财报" : "月度财报"} · 公司系统：{activeSetup.company_system === undefined ? "关闭" : "已启用"}</p>
               <p>
-                市场机制：宽基 ETF（{activeSetup.etf_market !== undefined ? `${activeSetup.etf_market.etf_code} 已启用` : "关闭"}）· 平准基金（{activeSetup.stabilization_fund !== undefined ? "已启用" : "关闭"}）· 仿真步长（{activeSetup.ticks_per_day <= 300 ? "1分钟/tick" : activeSetup.ticks_per_day <= 2000 ? "10秒/tick" : "1秒/tick"}）
+                市场机制：宽基 ETF（{activeSetup.etf_market !== undefined ? `${activeSetup.etf_market.etf_code} 已启用` : "关闭"}）· 平准基金（{activeSetup.stabilization_fund !== undefined ? "已启用" : "关闭"}）· 仿真步长（{TICK_DESCRIPTIONS[tickGranularityOf(activeSetup.ticks_per_day)]}）
               </p>
               <p>交易税费：{formatTradingFeesSummary(activeSetup.config)}</p>
               <InitialAllocationSummary allocation={initialAllocation} />

@@ -1,5 +1,5 @@
-import type { PricePoint } from "../components/PriceChart.tsx";
-import type { AuctionPoint } from "../mobile/market-model.ts";
+import type { PricePoint } from "../market/chart-points.ts";
+import type { AuctionPoint } from "../market/market-model.ts";
 
 /** 当前选中证券的日内分时序列快照；数组不可变，序列有变化时整体替换。 */
 export interface IntradayFrame {

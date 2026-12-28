@@ -12,6 +12,8 @@ use engine::{Event, GameSession};
 fn batch4_day_advances_after_crossing() {
     let (session, _) = runtime_events(245, 301);
     assert_eq!(session.day(), 1, "跨一交易日（240 tick + 日结）");
+    assert_eq!(session.snapshot_day_timing().day_start_tick, 240);
+    assert_eq!(session.day_tick(), 5);
 }
 
 // 2. 旧管线同对照。
@@ -80,12 +82,12 @@ fn batch4_t1_unfreeze_clears_frozen_after_day_end() {
         driver.install_market_views(&mut session).expect("行情安装");
         driver.install_candles(&mut session).expect("K 安装");
     }
-    let frozen_before: u32 = driver
+    let frozen_before: u64 = driver
         .world_accounts_snapshot()
         .expect("日结前账户快照")
         .into_iter()
         .flat_map(|(_, accounts)| accounts)
-        .map(|a| a.frozen_today.iter().sum::<u32>())
+        .map(|a| a.frozen_today.iter().sum::<u64>())
         .sum();
     assert!(
         frozen_before > 0,
@@ -94,12 +96,12 @@ fn batch4_t1_unfreeze_clears_frozen_after_day_end() {
     driver
         .day_end_with_runtime_market_day(&mut session)
         .expect("日结");
-    let frozen_after: u32 = driver
+    let frozen_after: u64 = driver
         .world_accounts_snapshot()
         .expect("日结后账户快照")
         .into_iter()
         .flat_map(|(_, accounts)| accounts)
-        .map(|a| a.frozen_today.iter().sum::<u32>())
+        .map(|a| a.frozen_today.iter().sum::<u64>())
         .sum();
     assert_eq!(frozen_after, 0, "日结解冻：frozen_today 全零");
     for i in 0..session.account_count() as u64 {
@@ -233,15 +235,7 @@ fn batch4_second_day_auction_window() {
 //     save、civil、step 与重复手动日结均返回首错，不重放已提交事件。
 #[test]
 fn batch4_civil_failure_preserves_installed_market_close_and_first_error() {
-    let mut session = GameSession::new(setup_1stock(), 310).expect("会话");
-    let mut driver =
-        engine::runtime::drive::RuntimeDriver::from_session(&mut session).expect("驱动器");
-    driver.adopt_session_seq(&session);
-    for _ in 1..=240 {
-        driver.step_frame_equivalent(&mut session).expect("步进");
-        driver.install_market_views(&mut session).expect("行情安装");
-        driver.install_candles(&mut session).expect("K 安装");
-    }
+    let (mut session, mut driver) = common::flip_helpers::before_first_day_end(310);
     assert_eq!(
         (session.tick(), session.day()),
         (240, 0),

@@ -5,13 +5,12 @@ import type { HostTransitionOutcome, SessionHostAdapter } from "../host/session-
 import type { DeliveryMode, EngineHost } from "../host/engine-host.ts";
 import type { HostFailure, HostUpdate } from "../host/host-update.ts";
 import { createProtocolUpdate } from "../host/host-update.ts";
-import type { WorkerE2EHost } from "../host/worker-host.ts";
 import type { StartupTarget } from "../host/startup-policy.ts";
 import { DEFAULT_SEED } from "../config/defaults.ts";
 import { createNewSessionSeed } from "../config/session-seed.ts";
 import type { SessionSetup } from "../types/engine.ts";
 import { AutoOrderManager } from "../components/auto-order-manager.ts";
-import type { IndicatorCalculator } from "../components/indicator-results.ts";
+import type { IndicatorCalculator } from "../market/indicator-results.ts";
 import type { PlayerOrderRefreshGate } from "../components/player-orders.ts";
 import type { InitialArchive } from "../save/quick-start.ts";
 import type { StrictSaveEnvelope } from "../save/schema/root.ts";
@@ -19,7 +18,7 @@ import { validateDayEndArchive } from "../save/day-end-candidate.ts";
 import type { InitialSaveSource, SessionReplacementGate } from "../save/session-replacement.ts";
 import type { DayEndPersistence } from "../save/day-end-persistence.ts";
 import type { InitialAllocation } from "../host/initial-allocation.ts";
-import { stepOnceAcrossCivilBoundaryForE2E } from "./e2e-tick-stepping.ts";
+import { stepOnceAcrossCivilBoundaryForE2E, type E2ETickStepper } from "./e2e-tick-stepping.ts";
 
 export interface SessionHostLifecyclePorts {
   hostRef: MutableRefObject<EngineHost | null>;
@@ -309,7 +308,7 @@ export function createSessionHostLifecycle(ports: SessionHostLifecyclePorts) {
       }
       if (cancelled) return;
       if (TRADING_E2E_MODE) {
-        const controlledHost = host as EngineHost & Partial<WorkerE2EHost>;
+        const controlledHost = host as EngineHost & Partial<E2ETickStepper>;
         const waitCheckpointIdle = controlledHost.waitCheckpointIdle?.bind(controlledHost);
         if (!waitCheckpointIdle || typeof controlledHost.stepOnceForE2E !== "function" || typeof controlledHost.endCivilForE2E !== "function") {
           throw new Error("交易 E2E 模式需要本地 Worker 单步、归档等待与显式日界能力");

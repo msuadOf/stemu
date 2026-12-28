@@ -1,8 +1,8 @@
 import { auctionContinuousJoin, auctionDisplayPoints } from "./intraday-auction-display.ts";
 import { centsToYuanText, moneyToChartNumber } from "../utils/money.ts";
 import type { Cents } from "../types/engine.ts";
-import { intradayAverageYuan, intradayChartX, symmetricIntradayScale, type MobileIntradayProjection } from "../mobile/market-model.ts";
-import { parseIndicatorResults, type IndicatorResultState } from "./indicator-results.ts";
+import { intradayAverageYuan, intradayChartX, symmetricIntradayScale, type MobileIntradayProjection } from "../market/market-model.ts";
+import { parseIndicatorResults, type IndicatorResultState } from "../market/indicator-results.ts";
 import type { PriceChartIndicator } from "./price-chart-runtime.ts";
 
 /** 归一化坐标点：x、y 均在 0–100 的绘图空间内，与原 SVG viewBox 完全一致。 */

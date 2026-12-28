@@ -8,8 +8,8 @@ import type {
   StockSpec,
 } from "../types/engine.ts";
 
-/** 仿真时间步长预设：每 tick 对应的交易时间粒度。 */
-export type SimulationTickGranularity = "1s" | "10s" | "1m";
+import { tickGranularityOf, type SimulationTickGranularity } from "../market/tick-granularity.ts";
+export type { SimulationTickGranularity } from "../market/tick-granularity.ts";
 
 export const DEFAULT_BROAD_ETF_CODE = "510300";
 export const DEFAULT_BROAD_ETF_NAME = "全市场宽基ETF";
@@ -210,7 +210,7 @@ export function applyEtfStabilizationDraft(
 /** 从现有 SessionSetup 反推出草稿状态。 */
 export function etfStabilizationDraftOf(setup: SessionSetup): EtfStabilizationDraft {
   const tickGranularity: SimulationTickGranularity =
-    setup.ticks_per_day <= 300 ? "1m" : setup.ticks_per_day <= 2000 ? "10s" : "1s";
+    tickGranularityOf(setup.ticks_per_day);
   const etfEnabled = setup.etf_market !== undefined;
   const hedgingEnabled = setup.etf_market?.hedging_enabled ?? true;
   const stabilizationEnabled = etfEnabled && setup.stabilization_fund !== undefined;

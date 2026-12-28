@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import type { EngineEvent } from "../types/engine";
-import type { KlinePoint, PricePoint } from "../components/PriceChart";
+import type { KlinePoint, PricePoint } from "./chart-points.ts";
 import {
   MinutePointCollector,
   MOBILE_KLINE_DEFAULT_CAPACITY,
@@ -499,4 +499,12 @@ test("日 K 影线在实体边界截断，不贯穿空心红柱", () => {
     upper: { start: 13, end: 12 },
     lower: { start: 10, end: 9 },
   });
+});
+
+test("档位索引独立于显示顺序与中文标签", () => {
+  const { sells, buys } = buildFiveLevelBook([], []);
+  assert.deepEqual(sells.map(slot => slot.levelIndex), [4, 3, 2, 1, 0]);
+  assert.deepEqual(buys.map(slot => slot.levelIndex), [0, 1, 2, 3, 4]);
+  assert.ok(sells.every(slot => slot.tradeSide === "Buy"));
+  assert.ok(buys.every(slot => slot.tradeSide === "Sell"));
 });

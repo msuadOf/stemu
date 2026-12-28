@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { MobileIntradayProjection, intradayChartX } from "./market-model.ts";
+import { MobileIntradayProjection, intradayChartX } from "../market/market-model.ts";
 import { buildMobileIntradayScene } from "./mobile-intraday-scene.ts";
 
 // 自 mobile-component-render.test.ts 迁移的 SVG 几何断言：同一投影、同一坐标，改由场景数据验证。

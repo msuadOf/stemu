@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import { parseSnapshotRaw } from "./parse.ts";
 import { tradingSecond } from "../../app/quick-trading.ts";
-import { TradingTimeline } from "../../components/trading-timeline.ts";
+import { TradingTimeline } from "../../market/trading-timeline.ts";
 import { DEFAULT_SETUP } from "../../config/defaults.ts";
 
 test("Snapshot 协议解析支持 day_timing 与次日预约 pending_next_day", { timeout: 10000 }, () => {

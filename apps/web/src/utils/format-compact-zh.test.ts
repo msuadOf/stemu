@@ -25,3 +25,19 @@ test("ADR-0049 前端共享中文量级格式化与 Rust CompactZhQuantity 逐�
 
   assert.throws(() => formatCompactZhInteger(Number.NaN), /有限整数/);
 });
+
+test("拒绝已丢精度的 number，允许等值 bigint", () => {
+  assert.throws(() => formatCompactZhInteger(2 ** 53), /安全整数/);
+  assert.equal(formatCompactZhInteger(2n ** 53n), "9007.20万亿");
+});
+
+test("Rust 与 Web 共用金额及买入预占样本", async () => {
+  const { default: samples } = await import("../../../../packages/engine/tests/fixtures/web-quantities.json");
+  const { buyReservation } = await import("../app/buy-estimate.ts");
+  for (const [cents, expected] of samples.amounts) {
+    assert.equal(formatCompactZhCents(BigInt(cents)), expected);
+  }
+  for (const [gross, expected] of samples.reservations) {
+    assert.equal(buyReservation(BigInt(gross), { commission_rate: 0.00025, commission_min: "500" }), BigInt(expected));
+  }
+});

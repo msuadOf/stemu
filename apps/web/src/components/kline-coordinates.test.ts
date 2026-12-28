@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { coordinateTicks, formatCoordinateValue, klineTimeTicks, klineTradingDayLabel, klineVolumeTicks } from "./kline-coordinates.ts";
-import { MobileKlineProjection } from "../mobile/market-model.ts";
+import { MobileKlineProjection } from "../market/market-model.ts";
 import type { KlinePoint } from "./PriceChart.tsx";
 
 test("坐标保留微小幅度与零点，不用重复的两位小数掩盖不同位置", { timeout: 10000 }, () => {

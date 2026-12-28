@@ -59,3 +59,11 @@ describe("etf-stabilization-draft", () => {
     ).toThrow(/必须同时启用宽基 ETF/);
   });
 });
+
+it("自定义交易日沿用步长展示边界，不改变实际 tick 数", () => {
+  for (const [ticks, expected] of [[300, "1m"], [301, "10s"], [2000, "10s"], [2001, "1s"]] as const) {
+    const setup = { ...DEFAULT_SETUP, ticks_per_day: ticks };
+    expect(etfStabilizationDraftOf(setup).tickGranularity).toBe(expected);
+    expect(setup.ticks_per_day).toBe(ticks);
+  }
+});

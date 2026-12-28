@@ -3,7 +3,7 @@ import * as component from "./DesktopIntradayChart.tsx";
 import { test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MobileIntradayProjection } from "../mobile/market-model.ts";
+import { MobileIntradayProjection } from "../market/market-model.ts";
 
 // 折线、竞价点、量柱与指标的几何断言已迁移到 intraday-scene.test.ts（同一 0–100 坐标）与
 // intraday-canvas-renderer.test.ts（Canvas 绘制）；此处只验证静态 DOM / SVG 层与可访问描述。

@@ -3,7 +3,7 @@ import { test } from "vitest";
 import type { createChart } from "lightweight-charts";
 import { PriceChartRuntime, type PriceChartRuntimePorts } from "./price-chart-runtime.ts";
 import { buildPriceChartIndicatorSource } from "./price-chart-indicators.ts";
-import type { IndicatorResults } from "./indicator-results.ts";
+import type { IndicatorResults } from "../market/indicator-results.ts";
 import { KLINE_MOVING_AVERAGES, klineMovingAverage } from "./kline-moving-averages.ts";
 
 function fixture(indicator = true) {

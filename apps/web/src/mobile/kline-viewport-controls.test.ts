@@ -5,7 +5,7 @@ import { KlineViewportControls } from "./KlineViewportControls.tsx";
 import { afterEach, test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MOBILE_KLINE_DEFAULT_CAPACITY, reduceKlineViewport, type KlineViewportAction } from "./market-model.ts";
+import { MOBILE_KLINE_DEFAULT_CAPACITY, reduceKlineViewport, type KlineViewportAction } from "../market/market-model.ts";
 
 afterEach(cleanup);
 

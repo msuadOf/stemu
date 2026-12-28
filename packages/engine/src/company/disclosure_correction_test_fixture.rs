@@ -16,6 +16,19 @@ pub(crate) fn simple_model_with_cycle(
     prehistory_periods: u16,
     settlement_cycle: crate::company::simple::period::SettlementCycle,
 ) -> crate::company::CompanySystem {
+    disclosure_model(
+        prehistory_periods,
+        settlement_cycle,
+        Some(crate::account::StockCode("600000".into())),
+    )
+}
+
+/// 信息源用例保留未上市公司，披露与更正用例保留上市证券。
+pub(crate) fn disclosure_model(
+    prehistory_periods: u16,
+    settlement_cycle: crate::company::simple::period::SettlementCycle,
+    listed_stock: Option<crate::account::StockCode>,
+) -> crate::company::CompanySystem {
     use crate::accounting::{
         AccountingAmount, IncomeTaxPolicy, JournalLine, LedgerAccountId, PostingSide, TaxPolicy,
         VatPolicy,
@@ -44,7 +57,7 @@ pub(crate) fn simple_model_with_cycle(
             name: "空历史简单公司".into(),
             industry: IndustryId("虚拟行业".into()),
             kind: CompanyKind::Bank,
-            listed_stock: Some(crate::account::StockCode("600000".into())),
+            listed_stock,
             issued_shares: 1000,
             group_parent: None,
         }],

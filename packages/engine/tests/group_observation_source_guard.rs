@@ -4,38 +4,58 @@ const LEGACY_EXPRESSIONS: [&str; 5] = [
     "minute_closes.clone()",
     "daily_bars.clone()",
     "observation_overrides.clone()",
-    "snapshot.stocks.clone()",
+    "stocks.clone()",
     "stock.clone()",
 ];
 
-fn handle_start_body(source: &str) -> &str {
-    let start = source
-        .find("    fn handle_start(")
-        .unwrap_or_else(|| panic!("handle_start 不存在"));
-    let body = start + source[start..].find('{').expect("handle_start 函数体起始");
-    let mut depth = 0usize;
-    for (offset, ch) in source[body..].char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return &source[body..=body + offset];
+fn handle_start_body(source: &str) -> syn::Block {
+    let file = syn::parse_file(source).expect("解析 GroupState 源码");
+    for item in file.items {
+        match item {
+            syn::Item::Impl(implementation) => {
+                for member in implementation.items {
+                    if let syn::ImplItem::Fn(method) = member {
+                        if method.sig.ident == "handle_start" {
+                            return method.block;
+                        }
+                    }
                 }
+            }
+            syn::Item::Fn(function) if function.sig.ident == "handle_start" => {
+                return *function.block;
             }
             _ => {}
         }
     }
-    panic!("handle_start 函数体未闭合");
+    panic!("handle_start 不存在");
 }
 
-fn assert_no_owned_clones(body: &str) {
-    for legacy in LEGACY_EXPRESSIONS {
-        assert!(
-            !body.contains(legacy),
-            "handle_start 不得含旧表达式 {legacy}"
-        );
+fn assert_no_owned_clones(body: syn::Block) {
+    use syn::visit::Visit;
+    struct Guard;
+    impl<'ast> Visit<'ast> for Guard {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if call.method == "clone" {
+                let receiver = match call.receiver.as_ref() {
+                    syn::Expr::Field(field) => match &field.member {
+                        syn::Member::Named(name) => Some(name),
+                        _ => None,
+                    },
+                    syn::Expr::Path(path) => path.path.get_ident(),
+                    _ => None,
+                };
+                if let Some(name) = receiver {
+                    let expression = format!("{name}.clone()");
+                    assert!(
+                        !LEGACY_EXPRESSIONS.contains(&expression.as_str()),
+                        "handle_start 不得含旧表达式 {expression}"
+                    );
+                }
+            }
+            syn::visit::visit_expr_method_call(self, call);
+        }
     }
+    Guard.visit_block(&body);
 }
 
 fn source_path() -> Option<PathBuf> {
@@ -68,6 +88,9 @@ fn handle_start_uses_borrowed_observation_inputs() {
         "Arc::clone(&snapshot.stocks)",
         "snapshot.stocks.iter().cloned()",
     ] {
+        assert_no_owned_clones(handle_start_body(&format!(
+            "fn handle_start() {{ {allowed}; }}"
+        )));
         assert!(
             !LEGACY_EXPRESSIONS
                 .iter()
@@ -84,5 +107,23 @@ fn legacy_owned_clone_negative_control_is_rejected() {
         .iter()
         .any(|legacy| body.contains(legacy));
     assert!(rejected, "legacy 负控必须命中守卫");
-    assert_no_owned_clones("let minutes = Arc::clone(overrides.get(&0).unwrap());");
+    assert_no_owned_clones(handle_start_body(
+        "fn handle_start() { let minutes = Arc::clone(overrides.get(&0).unwrap()); }",
+    ));
+    assert!(std::panic::catch_unwind(|| assert_no_owned_clones(handle_start_body(body))).is_err());
+}
+
+#[test]
+fn comments_do_not_end_the_method_or_count_as_clones() {
+    let source = "impl GroupState {    fn handle_start() { /* stock.clone() } */ let _ = 1; } }";
+    assert_no_owned_clones(handle_start_body(source));
+}
+
+#[test]
+#[should_panic(expected = "旧表达式")]
+fn multiline_owned_clone_is_rejected() {
+    assert_no_owned_clones(handle_start_body(
+        "impl GroupState {    fn handle_start() { stock
+        .clone(); } }",
+    ));
 }

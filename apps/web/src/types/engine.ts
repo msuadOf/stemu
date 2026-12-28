@@ -116,7 +116,7 @@ export interface WasmApi {
   player_working_orders(handle: number): readonly import("../host/player-working-orders").PlayerWorkingOrder[];
   query_stock_history(handle: number, code: import("./generated/StockCode").StockCode): HistoricalStockData;
   host_capabilities(): { readonly npcDecisionDiagnostics: boolean };
-  calculate_indicators(prices: number[], candles: readonly { high: number; low: number; close: number }[]): import("../components/indicator-results").IndicatorResults;
+  calculate_indicators(prices: number[], candles: readonly { high: number; low: number; close: number }[]): import("../market/indicator-results").IndicatorResults;
   npc_decision_trace?(
     handle: number,
     account: bigint,
