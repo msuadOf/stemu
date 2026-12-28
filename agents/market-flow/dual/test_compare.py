@@ -25,7 +25,7 @@ class Archive(unittest.TestCase):
     def test_intraday(self):
         out = io.StringIO()
         data = list(results(HERE))
-        self.assertEqual(len(data), 4)
+        self.assertEqual(len(data), 5)
         for r in data:
             self.assertEqual(r['paired_qty'], r['positive_qty'] + r['flat_qty'] + r['negative_qty'])
             self.assertLessEqual(r['paired_qty'], min(r['buy_qty'], r['sell_qty']))
@@ -33,3 +33,21 @@ class Archive(unittest.TestCase):
             self.assertLessEqual(r['first_gap'], r['ordinary5'])
         write(out, data)
         self.assertEqual(out.getvalue(), (HERE / 'intraday.csv').read_text())
+
+    def test_paired_legs(self):
+        for version in (*VERSIONS, 'check', 'dlevel-check'):
+            with (HERE / (version + '-pairs.csv')).open() as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 35)
+            if version.endswith('check'):
+                self.assertEqual({int(r['seed']) for r in rows}, set(range(1001, 1008)))
+            for r in rows:
+                self.assertEqual(int(r['paired_fee_cents']),
+                                 int(r['paired_buy_fee_cents']) + int(r['paired_sell_fee_cents']))
+                self.assertEqual(int(r['spread_cents']) - int(r['paired_fee_cents']),
+                                 int(r['paired_after_fee_cents']))
+                self.assertEqual(int(r['self_qty']), sum(int(r['self_' + k + '_qty']) for k in
+                    ['intraday_plan', 'plan_intraday', 'intraday_intraday', 'other']))
+                self.assertLessEqual(int(r['four_both_filled']), int(r['four_orders']))
+                if not version.startswith(('dlevel', 'dmerge')):
+                    self.assertEqual(int(r['four_orders']), 0)
