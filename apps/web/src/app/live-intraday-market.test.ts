@@ -3,7 +3,7 @@ import { test } from "vitest";
 import { readLiveIntraday } from "./live-intraday-market.ts";
 import { IntradayFeed } from "./intraday-feed.ts";
 import { setSnapshot, store } from "../store/store.ts";
-import { DEFAULT_TRADING_TIMELINE } from "../components/trading-timeline.ts";
+import { DEFAULT_TRADING_TIMELINE } from "../market/trading-timeline.ts";
 import type { CodedSnapshot } from "../host/protocol/stock-identity.ts";
 
 const snapshot = { tick: 960, seq: 1, day: 0, phase: "Continuous", markets: { "600101": { last_price: "1010", last_close: "1000", best_bid: null, best_ask: null, bids: [], asks: [] } }, accounts: {}, daily_candles: {}, active_daily_candles: {} } as unknown as CodedSnapshot;

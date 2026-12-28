@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
-import { TradingTimeline } from "../components/trading-timeline.ts";
+import { TradingTimeline } from "../market/trading-timeline.ts";
 import { MarketChartProjection } from "./market-chart-projection.ts";
 import { baseState } from "../host/protocol-test-fixtures.ts";
 import type { NormalizedTickFrame } from "../host/protocol/index.ts";

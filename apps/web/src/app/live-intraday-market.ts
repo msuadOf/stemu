@@ -1,10 +1,10 @@
 import { useMemo, useRef } from "react";
-import type { KlinePoint, PricePoint } from "../components/PriceChart.tsx";
+import type { KlinePoint, PricePoint } from "../market/chart-points.ts";
 import { MobileIntradayProjection, type AuctionPoint } from "../market/market-model.ts";
 import { useStore } from "react-redux";
 import type { RootState } from "../store/store.ts";
 import { TRADING_MINUTES_PER_DAY } from "../config/defaults.ts";
-import type { TradingTimeline } from "../components/trading-timeline.ts";
+import type { TradingTimeline } from "../market/trading-timeline.ts";
 import type { IntradayFeed } from "./intraday-feed.ts";
 
 export interface LiveIntradayBase {

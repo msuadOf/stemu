@@ -12,7 +12,7 @@ import type { DayTickTiming } from "../types/generated/DayTickTiming.ts";
 import type { SnapshotDayTiming } from "../types/generated/SnapshotDayTiming.ts";
 import type { PausePreferences } from "../types/generated/PausePreferences.ts";
 import type { PlayerWorkingOrder } from "./player-working-orders.ts";
-import type { IndicatorInput, IndicatorResults } from "../components/indicator-results.ts";
+import type { IndicatorInput, IndicatorResults } from "../market/indicator-results.ts";
 import type { InitialAllocation } from "./initial-allocation.ts";
 import type { MarketMonitorSnapshot } from "./market-monitor.ts";
 import type { MarketHistoryRequest, MarketHistoryPage } from "./market-history.ts";

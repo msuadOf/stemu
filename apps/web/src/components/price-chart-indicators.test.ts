@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import type { UTCTimestamp } from "lightweight-charts";
-import type { IndicatorResults } from "./indicator-results.ts";
+import type { IndicatorResults } from "../market/indicator-results.ts";
 import { buildPriceChartIndicatorSource, priceChartIndicatorData, priceChartVolumeData } from "./price-chart-indicators.ts";
 
 const intraday = [{ time: 1, value: 9, volume: 100, buy: true }, { time: 2, value: 8, volume: 200, buy: false }];

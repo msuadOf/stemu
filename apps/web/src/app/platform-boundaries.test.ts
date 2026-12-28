@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import ts from "typescript";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "vitest";
 
 test("公共生命周期与存档命令不依赖平台实现", () => {
@@ -56,5 +56,20 @@ test("应用入口通过中间模块重新导出平台实现也会被拒绝", ()
   );
   for (const name of ["useSessionHostLifecycle.ts", "useSaveCommands.ts"]) {
     checkRuntimeImports(new URL(name, import.meta.url), (file) => readFileSync(file, "utf8"));
+  }
+});
+
+test("共享行情模型不从组件、移动视图或应用入口反向导入类型与实现", () => {
+  const directory = new URL("../market/", import.meta.url);
+  for (const name of readdirSync(directory)) {
+    if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue;
+    const file = ts.createSourceFile(name, readFileSync(new URL(name, directory), "utf8"), ts.ScriptTarget.Latest);
+    for (const node of file.statements) {
+      if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
+      const specifier = node.moduleSpecifier;
+      if (specifier && ts.isStringLiteral(specifier)) {
+        assert.doesNotMatch(specifier.text, /^\.\.\/(components|mobile|app)\//, name);
+      }
+    }
   }
 });

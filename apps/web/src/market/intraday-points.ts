@@ -1,4 +1,4 @@
-import type { PricePoint } from "../components/PriceChart.tsx";
+import type { PricePoint } from "./chart-points.ts";
 import type { EngineEvent } from "../types/engine.ts";
 import { moneyToChartNumber } from "../utils/money.ts";
 import { AUCTION_VOLUME_LINES_PER_MINUTE, CALL_AUCTION_TICKS, TOTAL_TICKS_PER_DAY } from "../config/defaults.ts";

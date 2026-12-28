@@ -7,7 +7,7 @@ import { CanvasLayer, type CanvasPaint } from "../components/CanvasLayer.tsx";
 import { drawMobileVolumeLayer, drawPriceLayer, type PriceLayerWidths } from "../components/intraday-canvas-renderer.ts";
 import { FrameSceneCache, frontendIntradayAverage } from "../components/intraday-scene.ts";
 import { buildMobileIntradayScene, type MobileIntradayScene } from "./mobile-intraday-scene.ts";
-import type { IndicatorCalculator } from "../components/indicator-results.ts";
+import type { IndicatorCalculator } from "../market/indicator-results.ts";
 import { MarketKlinePanel } from "../components/MarketKlinePanel.tsx";
 import { ChartPeriodTabs } from "../components/ChartPeriodTabs.tsx";
 import { FiveLevelBook } from "../components/FiveLevelBook.tsx";

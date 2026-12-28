@@ -1,5 +1,5 @@
-import type { IndicatorInput, IndicatorResults, OhlcIndicatorInput } from "../components/indicator-results.ts";
-import { parseIndicatorResults } from "../components/indicator-results.ts";
+import type { IndicatorInput, IndicatorResults, OhlcIndicatorInput } from "../market/indicator-results.ts";
+import { parseIndicatorResults } from "../market/indicator-results.ts";
 
 export function normalizeIndicatorInput(value: IndicatorInput): { readonly prices: number[]; readonly candles: OhlcIndicatorInput[] } {
   if (!Array.isArray(value.prices) || !value.prices.every(Number.isFinite)) throw new TypeError("指标 prices 必须是有限数值数组");

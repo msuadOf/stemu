@@ -23,7 +23,7 @@ import { normalizePublicReportById, normalizePublicReportPage } from "./serde-no
 import { assertValidSpeedMultiplier, parseSpeedMetrics } from "./speed.ts";
 import { normalizePlayerWorkingOrders, type PlayerWorkingOrder } from "./player-working-orders.ts";
 import { parseNpcDecisionDiagnostics, type NpcDecisionTraceRecord } from "./npc-decision-trace.ts";
-import type { IndicatorInput, IndicatorResults } from "../components/indicator-results.ts";
+import type { IndicatorInput, IndicatorResults } from "../market/indicator-results.ts";
 import { normalizeIndicatorInput, normalizeIndicatorResults } from "./indicator-transport.ts";
 import { parseHistoricalStockData } from "./stock-history.ts";
 import { parseInitialAllocation } from "./initial-allocation.ts";

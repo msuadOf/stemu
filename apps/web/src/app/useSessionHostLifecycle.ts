@@ -10,7 +10,7 @@ import { DEFAULT_SEED } from "../config/defaults.ts";
 import { createNewSessionSeed } from "../config/session-seed.ts";
 import type { SessionSetup } from "../types/engine.ts";
 import { AutoOrderManager } from "../components/auto-order-manager.ts";
-import type { IndicatorCalculator } from "../components/indicator-results.ts";
+import type { IndicatorCalculator } from "../market/indicator-results.ts";
 import type { PlayerOrderRefreshGate } from "../components/player-orders.ts";
 import type { InitialArchive } from "../save/quick-start.ts";
 import type { StrictSaveEnvelope } from "../save/schema/root.ts";

@@ -1,6 +1,6 @@
 import { moneyToChartNumber } from "../utils/money.ts";
-import type { KlinePoint, PricePoint } from "../components/PriceChart.tsx";
-import { TradingTimeline, type TradingTiming } from "../components/trading-timeline.ts";
+import type { KlinePoint, PricePoint } from "../market/chart-points.ts";
+import { TradingTimeline, type TradingTiming } from "../market/trading-timeline.ts";
 import type { NormalizedTickFrame, ProtocolState } from "../host/protocol/index.ts";
 import { candlesFromSnapshot, toChartCandle } from "../mobile/kline-sync.ts";
 import { mergeMinutePoints, type AuctionPoint } from "../market/market-model.ts";

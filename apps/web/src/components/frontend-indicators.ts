@@ -6,7 +6,7 @@ import {
   type IndicatorResults,
   type IndicatorResultState,
   type OhlcIndicatorInput,
-} from "./indicator-results.ts";
+} from "../market/indicator-results.ts";
 
 /** 与 packages/engine/src/indicators.rs 的 EmaSmoother 完全一致：首值直接作为种子。 */
 class EmaSmoother {

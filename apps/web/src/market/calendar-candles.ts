@@ -1,4 +1,4 @@
-import type { KlinePoint } from "../components/PriceChart.tsx";
+import type { KlinePoint } from "./chart-points.ts";
 import { candleDate } from "../utils/candle-date.ts";
 import { parseTurnoverCents } from "../utils/turnover.ts";
 

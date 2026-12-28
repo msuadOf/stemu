@@ -9,7 +9,7 @@ import type { AppDispatch, RootState } from "../store/store.ts";
 import { changeChartViewport, selectChartViewport, setChartIndicator } from "../store/chart-settings-slice.ts";
 import { useMemo, useState, type CSSProperties } from "react";
 import type { KlinePoint } from "./PriceChart.tsx";
-import type { IndicatorCalculator } from "./indicator-results.ts";
+import type { IndicatorCalculator } from "../market/indicator-results.ts";
 import { useIndicatorResults } from "./useIndicatorResults.ts";
 import { KLINE_MOVING_AVERAGES, klineMovingAverage } from "./kline-moving-averages.ts";
 import { KlineViewportControls } from "../mobile/KlineViewportControls.tsx";
@@ -439,7 +439,7 @@ export function MarketKlinePanel({
 /** MACD 图形与刻度共用可见窗口和纵轴，保留全零居中的原有规则。 */
 function macdWindow(
   projection: MobileKlineProjection,
-  macd: import("./indicator-results.ts").IndicatorResults["macd"],
+  macd: import("../market/indicator-results.ts").IndicatorResults["macd"],
 ) {
   const { start, end } = projection.visibleWindow;
   const dif = macd.dif.slice(start, end),

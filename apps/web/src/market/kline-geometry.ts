@@ -1,4 +1,4 @@
-import type { KlinePoint } from "../components/PriceChart.tsx";
+import type { KlinePoint } from "./chart-points.ts";
 
 export const MOBILE_KLINE_DEFAULT_CAPACITY = 72;
 export const MOBILE_KLINE_ZOOM_LEVELS = [120, 96, 72, 48, 30] as const;

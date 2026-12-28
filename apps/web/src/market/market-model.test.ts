@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import type { EngineEvent } from "../types/engine";
-import type { KlinePoint, PricePoint } from "../components/PriceChart";
+import type { KlinePoint, PricePoint } from "./chart-points.ts";
 import {
   MinutePointCollector,
   MOBILE_KLINE_DEFAULT_CAPACITY,

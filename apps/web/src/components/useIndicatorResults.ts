@@ -6,9 +6,9 @@ import {
   type IndicatorInput,
   type IndicatorResultRecord,
   type IndicatorResultState,
-} from "./indicator-results.ts";
+} from "../market/indicator-results.ts";
 
-export type { IndicatorResultState } from "./indicator-results.ts";
+export type { IndicatorResultState } from "../market/indicator-results.ts";
 
 export function useIndicatorResults(
   calculator: IndicatorCalculator | null,

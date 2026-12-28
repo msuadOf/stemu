@@ -2,7 +2,7 @@ import type { Cents } from "../types/engine.ts";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MobileIntradayProjection } from "../market/market-model.ts";
 import { formatSharesAsLots } from "../utils/format.ts";
-import type { IndicatorResultState } from "./indicator-results.ts";
+import type { IndicatorResultState } from "../market/indicator-results.ts";
 import type { PriceChartIndicator } from "./price-chart-runtime.ts";
 import { buildIntradayScene, FrameSceneCache, intradayLabelKey, nearestVolumeMark, type IntradayScene, type IntradaySceneInput, type SceneVolumeMark } from "./intraday-scene.ts";
 import { drawPriceLayer, drawSecondaryLayer } from "./intraday-canvas-renderer.ts";
