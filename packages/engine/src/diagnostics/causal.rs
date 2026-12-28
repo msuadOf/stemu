@@ -248,6 +248,17 @@ impl CausalCollector {
         self.facts.len()
     }
 
+    pub(crate) fn facts_since(&self, start: usize) -> Result<Vec<CausalFact>, CausalError> {
+        let len = self.fact_count();
+        let count = len
+            .checked_sub(start)
+            .ok_or(CausalError::CursorOutOfBounds { start, len })?;
+        // 从尾部按需访问，避免 iter() 为历史前缀构造完整 chunk 索引。
+        let mut delta: Vec<_> = self.facts.iter_rev().take(count).cloned().collect();
+        delta.reverse();
+        Ok(delta)
+    }
+
     pub(crate) fn facts(&self) -> &[CausalFact] {
         self.flat_facts
             .get_or_init(|| self.facts.iter().cloned().collect())

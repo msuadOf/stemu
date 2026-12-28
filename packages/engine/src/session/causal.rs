@@ -756,6 +756,17 @@ impl GameSession {
         }
     }
 
+    /// 已发布的 causal 事实条数，可作同一观察期的增量读取游标。
+    pub fn causal_fact_count(&self) -> usize {
+        self.state.causal.fact_count()
+    }
+
+    /// 按 sequence 升序复制从 start（已读条数）开始的事实，耗时与新增条数成正比。
+    /// 读取不清空历史。更换 session 或恢复存档后，调用方须将游标重置为 0。
+    pub fn causal_facts_since(&self, start: usize) -> Result<Vec<CausalFact>, CausalError> {
+        self.state.causal.facts_since(start)
+    }
+
     pub fn causal_facts(&self) -> &[CausalFact] {
         self.state.causal.facts()
     }
@@ -1012,6 +1023,45 @@ fn checked_runtime_sequence(count: usize, delta: usize) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn causal_cursor_reads_only_the_new_suffix_in_sequence_order() {
+        let setup = crate::session::npc_working_quote_tests::quote_setup(0);
+        let mut game = GameSession::new(setup, 42).unwrap();
+        assert_eq!(game.causal_fact_count(), 0);
+        assert!(game.causal_facts_since(0).unwrap().is_empty());
+        let time = game.causal_static_time().unwrap();
+        for _ in 0..103 {
+            game.state
+                .causal
+                .record(time, CausalFactKind::ObservationRestart);
+        }
+        let cursor = game.causal_fact_count();
+        assert_eq!(cursor, 103);
+        for _ in 0..40 {
+            game.state
+                .causal
+                .record(time, CausalFactKind::ObservationRestart);
+        }
+        let (delta, visited) = crate::shared_history::yield_probe::measure(|| {
+            game.causal_facts_since(cursor).unwrap()
+        });
+        assert_eq!(visited, 40, "跨 chunk 读取不得扫描已消费的前缀");
+        assert_eq!(
+            delta.iter().map(|fact| fact.sequence).collect::<Vec<_>>(),
+            (103..143).collect::<Vec<_>>()
+        );
+        assert_eq!(game.causal_facts_since(cursor).unwrap().len(), 40);
+        assert!(game.causal_facts_since(143).unwrap().is_empty());
+        assert_eq!(
+            game.causal_facts_since(144).unwrap_err(),
+            CausalError::CursorOutOfBounds {
+                start: 144,
+                len: 143
+            }
+        );
+        assert_eq!(game.causal_facts().len(), 143);
+    }
 
     #[test]
     fn submitted_origin_resolves_company_from_the_stock_catalog() {
