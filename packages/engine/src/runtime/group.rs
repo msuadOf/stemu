@@ -4919,6 +4919,32 @@ impl GroupState {
             }
             match decision.action {
                 crate::plans::QuoteAction::Submit { price, qty } => {
+                    // 保护价生效后仍可按真实买一卖出，才按该档容量重新拆分普通子单。
+                    // 被动挂单、风险减仓和首档与买一不符的快照都沿用原数量。
+                    let qty = match view.depth_bids.first() {
+                        Some(&(bid, depth))
+                            if is_continuous
+                                && plan.direction() == Side::Sell
+                                && plan.urgency() == crate::plans::Urgency::Normal
+                                && view.best_bid == Some(bid)
+                                && price.cents() == bid
+                                && depth < effective_order_size =>
+                        {
+                            let lot = self.config.lot_size;
+                            let Some(reduced) = crate::session::next_routable_sell_qty_for_urgency(
+                                remaining,
+                                group_account.sellable(stock_idx as StockIdx),
+                                depth.max(u64::from(lot)),
+                                plan.urgency(),
+                                lot,
+                                max_order_qty,
+                            ) else {
+                                continue;
+                            };
+                            reduced
+                        }
+                        _ => qty,
+                    };
                     if qty == 0 {
                         continue;
                     }
@@ -10408,6 +10434,66 @@ mod sol_recheck1_tests {
                 Some(crate::Money::from_cents(expected_cost))
             );
             assert!(experience.feedback.stocks.contains_key(&crate::StockId(0)));
+        }
+    }
+
+    #[test]
+    fn normal_sale_sizes_against_executable_bid_not_deeper_levels() {
+        use crate::plans::Urgency::{Normal, Patient, Urgent};
+        let account = crate::AccountId(9);
+        for (urgency, first, best, floor, quote, expected) in [
+            (Normal, 999, 400, 900, 999, 200),
+            (Normal, 999, 50, 900, 999, 100),
+            (Normal, 999, 8_000, 900, 999, 2_000),
+            (Urgent, 999, 400, 900, 900, 4_000),
+            (Patient, 999, 400, 900, 1001, 1_000),
+            // 保护价高于买一时是被动卖单，买一以下的深度也不能冒充买一。
+            (Normal, 999, 400, 1000, 1000, 2_000),
+            (Normal, 998, 400, 900, 999, 2_000),
+        ] {
+            let (mut state, mut snapshot) = intraday_fixture(1000);
+            let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+            stock.min_sell_price = floor;
+            stock.depth_bids = vec![(first, best), (first - 1, 20_000)];
+            let projection = state.root_projection.as_mut().unwrap();
+            Arc::get_mut(projection).unwrap().chain_params[0]
+                .as_mut()
+                .unwrap()
+                .0
+                .order_size = 4_000;
+            let projection = Arc::clone(projection);
+            state.plan_book = crate::plans::PlanBook::default();
+            let id = state
+                .plan_book
+                .create(crate::plans::PlanOpen {
+                    account,
+                    code: crate::StockId(0),
+                    direction: Side::Sell,
+                    target: crate::plans::PlanTarget::ShareCount(10_000),
+                    opinion: crate::plans::PlanOpinion {
+                        signal_score_bp: -5_000,
+                        source: crate::plans::OpinionSource::Blended,
+                    },
+                    confidence_bp: 8_000,
+                    urgency,
+                    horizon_trading_days: 1,
+                    created_trading_day: 0,
+                })
+                .unwrap();
+            let (ops, _) = state
+                .chain_quote_children(
+                    0,
+                    account,
+                    &projection,
+                    &personal(account),
+                    &snapshot,
+                    &super::super::decision::build_market_view(&snapshot),
+                    &[id],
+                )
+                .unwrap();
+            assert_eq!(ops.len(), 1);
+            assert_eq!(ops[0].1.routed, RoutedPrice::Fixed(quote));
+            assert_eq!(ops[0].1.qty, expected, "{urgency:?} 首档 {first} 保护价 {floor}");
         }
     }
 
