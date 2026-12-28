@@ -9,7 +9,7 @@ def order(oid, side='Buy', owner=1, qty=100):
 
 
 def trade(buy, sell, price, qty=100, buyer=1, seller=2):
-    return dict(type='trade', buyer=buyer, seller=seller, buy_order=buy, sell_order=sell,
+    return dict(type='trade', side='Buy', buyer=buyer, seller=seller, buy_order=buy, sell_order=sell,
                 price_cents=price, qty=qty)
 
 
@@ -24,6 +24,8 @@ def tape(events):
         for event in events.get(tick, []):
             yield dict(space, **event)
         yield dict(space, type='tick')
+    for tick in range(253, 256):
+        yield dict(type='tick', seed=7, code='A', date='2030-01-02', tick=tick, phase='ClosingAuction')
     yield dict(type='end', seed=7)
 
 
@@ -60,3 +62,43 @@ class TestPairs(unittest.TestCase):
                      tape({16: [order(1), trade(1, 3, 100, 200)]})]:
             with self.assertRaises(ValueError):
                 analyze(rows)
+
+    def test_self_motives(self):
+        def other(oid, kind):
+            row = order(oid, 'Sell')
+            row['fact']['kind']['Submitted']['motive'] = kind
+            return row
+        plan = {'InstitutionPlan': {}}
+        rows = [order(1), other(2, plan), trade(1, 2, 101, 100, 1, 1),
+                order(3), other(4, plan), dict(trade(3, 4, 101, 100, 1, 1), side='Sell'),
+                order(5), other(6, 'Other'), trade(5, 6, 101, 100, 1, 1),
+                order(7), order(8, 'Sell'), trade(7, 8, 101, 100, 1, 1)]
+        result = analyze(tape({16: rows}))['A']
+        for role in ('intraday_plan', 'plan_intraday', 'intraday_intraday', 'other'):
+            self.assertEqual(result['self_' + role + '_qty'], 100)
+        self.assertEqual(result['self_qty'], 400)
+        self.assertEqual(result['paired_fee_cents'], 0)
+
+    def test_order_fee_allocation_through_close(self):
+        # 买单累计 100000 分，配对 50000 分。卖单全配 51000 分，印花税 25.5 分取 26。
+        rows = list(tape({16: [order(1, qty=200), order(2, 'Sell'), trade(1, 3, 500),
+                              trade(4, 2, 510, 100, 2, 1)]}))
+        rows.insert(-2, dict(trade(1, 5, 500), tick=255, phase='ClosingAuction', seed=7,
+                             date='2030-01-02', code='A', side=None))
+        result = analyze(rows)['A']
+        self.assertEqual(result['paired_buy_fee_cents'], 250)
+        self.assertEqual(result['paired_sell_fee_cents'], 527)
+        self.assertEqual(result['paired_fee_cents'], 777)
+        self.assertEqual(result['paired_after_fee_cents'], 223)
+        self.assertEqual(result['buy_qty'], 100)
+
+    def test_cumulative_fees_and_cap(self):
+        from pairs import Fees
+        ledger = Fees('Sell')
+        ledger.execute(100)
+        ledger.execute(100000)
+        self.assertEqual(ledger.paid, 151)
+        ledger = Fees('Buy')
+        ledger.execute(1100000)
+        ledger.execute(1100000)
+        self.assertEqual(ledger.paid, 572)
