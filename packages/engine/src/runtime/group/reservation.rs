@@ -1,4 +1,30 @@
 //! 机构用本人可接受的等待价复核远离参考价的同侧盘口。
+
+/// 游戏假设：日内被动单希望保留个人不利变动阈值的十分之一作为价格余量。
+/// 买入取日内参考和观察价中较低者，卖出取较高者，再分别向外取整到分。
+/// 只改善处于价差内的报价，原抽样偏移和申报边界仍由调用方处理。
+pub(crate) fn reference(
+    bid: Option<i64>,
+    ask: Option<i64>,
+    observation: i64,
+    anchor: i64,
+    adverse_bp: u32,
+) -> (Option<i64>, Option<i64>) {
+    let (Some(b), Some(a)) = (bid, ask) else {
+        return (bid, ask);
+    };
+    let margin =
+        |price: i64| ((i128::from(price) * i128::from(adverse_bp) + 99_999) / 100_000) as i64;
+    let low = observation.min(anchor);
+    let high = observation.max(anchor);
+    let buy = low.saturating_sub(margin(low));
+    let sell = high.saturating_add(margin(high));
+    (
+        Some(if b < buy && buy < a { buy } else { b }),
+        Some(if b < sell && sell < a { sell } else { a }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::reference;
@@ -33,9 +59,6 @@ mod tests {
             reference(Some(930), Some(1090), 1001, 1030, 300),
             (Some(997), Some(1034))
         );
-        assert_eq!(
-            reference(Some(1), Some(3), 2, 2, 1),
-            (Some(1), Some(3))
-        );
+        assert_eq!(reference(Some(1), Some(3), 2, 2, 1), (Some(1), Some(3)));
     }
 }

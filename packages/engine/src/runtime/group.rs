@@ -12,6 +12,7 @@ mod coordination;
 mod opportunity;
 mod overnight;
 mod rebound;
+mod reservation;
 mod sale_impact;
 
 use super::decision::{decide_account_with_queue_access, NpcProfile, PendingOp};
@@ -3835,11 +3836,20 @@ impl GroupState {
             // 同拍双边申报也不能互穿。没有合法空间时仅放弃该方向。
             let sell_floor = view.min_sell_price.max(1);
             let buy_floor = view.daily_lower_limit.max(1);
+            let (waiting_bid, waiting_ask) = reservation::reference(
+                view.best_bid,
+                view.best_ask,
+                observation_price,
+                anchor,
+                belief
+                    .institution_policy()
+                    .expect("已校验机构行为策略")
+                    .adverse_move_threshold_bp(),
+            );
             // 本方缺档时，以个人观察价和对手价外一分中更保守的一侧为起点。
             // 仍按个人偏移等待，不能因昨收已越过对手价就放弃所有合法挂单。
             let passive_ask = |offset| {
-                let price = view
-                    .best_ask
+                let price = waiting_ask
                     .unwrap_or_else(|| {
                         view.best_bid.map_or(observation_price, |bid| {
                             observation_price.max(bid.saturating_add(1))
@@ -3851,8 +3861,7 @@ impl GroupState {
                     .then_some(price)
             };
             let passive_bid = |offset| {
-                let price = view
-                    .best_bid
+                let price = waiting_bid
                     .unwrap_or_else(|| {
                         view.best_ask.map_or(observation_price, |ask| {
                             observation_price.min(ask.saturating_sub(1))
