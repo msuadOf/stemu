@@ -283,6 +283,8 @@ impl Strategy for ZiNoiseStrategy {
 /// 用于生成覆盖涨跌停全区间的多层次挂单、打破一分钱价差僵持，并限制大卖单不超过盘口承接深度。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RetailQuoteContext {
+    /// 首笔成交前，个人分析沿用本人当日的估价分歧。
+    pub pre_trade_reference: Option<Money>,
     pub dispersion_seed: u64,
     pub bid_depth_shares: u64,
     pub continuous: bool,
@@ -373,6 +375,10 @@ fn retail_price_choice(
         // - 贪婪区（sentiment > 0）：买方 FOMO 追价意愿上升，卖方逢高主动砸买一兑现意愿亦上升，
         //   双方在同一拉升价位自然碰撞放量；
         // - 恐慌区（sentiment < 0）：卖方恐慌主动砸买一逃离，买方更为谨慎仅温和低吸。
+        let reference = || match (decision.reason, ctx.pre_trade_reference) {
+            (DecisionReason::PersonalAnalysis, Some(price)) => price.cents(),
+            _ => personal_reference(strategy, stock),
+        };
         let mut qrng = crate::session::SplitMix64::new(ctx.dispersion_seed);
         let tier = qrng.next_f64();
         let spread_u = qrng.next_f64();
@@ -422,9 +428,7 @@ fn retail_price_choice(
                     (Some(bid), Some(ask))
                         if ctx.continuous
                             && ask <= stock.max_buy_price
-                            && (!patient
-                                || ask.cents()
-                                    <= personal_reference(strategy, stock).saturating_add(1)) =>
+                            && (!patient || ask.cents() <= reference().saturating_add(1)) =>
                     {
                         wait_cost::buy_probability(
                             base,
@@ -500,7 +504,7 @@ fn retail_price_choice(
         // 连续竞价的耐心调仓即使选中主动成交，也只愿在个人参考价上让一分。
         // 在此收紧限价不会把被动单改成主动单。无合法交集时保留筹码或现金。
         if patient && ctx.continuous {
-            let reference = personal_reference(strategy, stock);
+            let reference = reference();
             if decision.desired_delta_shares > 0 {
                 let ceiling = Money::from_cents(reference.saturating_add(1));
                 if ceiling < stock.effective_lower_limit() {
@@ -1265,6 +1269,7 @@ fn retail_layered_quotes_fill_sell5_and_cover_full_limit_range() {
 
     for seed in 1_u64..=300 {
         let ctx = RetailQuoteContext {
+            pre_trade_reference: None,
             continuous: true,
             dispersion_seed: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
             bid_depth_shares: 100_000,
@@ -1409,6 +1414,7 @@ fn retail_large_sell_is_capped_by_orderbook_bid_depth() {
         executable_delta_shares: -10_000,
     };
     let ctx = RetailQuoteContext {
+        pre_trade_reference: None,
         continuous: true,
         dispersion_seed: 42,
         bid_depth_shares: 1_000,
@@ -1456,6 +1462,20 @@ mod passive_quote_tests {
         last: i64,
         seal: f64,
         seed: u64,
+        adjust: impl FnOnce(&mut StrategyData, &mut StockView, &mut PositionDecision),
+    ) -> Option<i64> {
+        quote_with_reference(side, bid, ask, last, seal, seed, None, adjust)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn quote_with_reference(
+        side: Side,
+        bid: Option<i64>,
+        ask: Option<i64>,
+        last: i64,
+        seal: f64,
+        seed: u64,
+        reference: Option<i64>,
         adjust: impl FnOnce(&mut StrategyData, &mut StockView, &mut PositionDecision),
     ) -> Option<i64> {
         let code = StockId(0);
@@ -1513,6 +1533,7 @@ mod passive_quote_tests {
             &GameConfig::proposed_defaults(),
             None,
             Some(RetailQuoteContext {
+                pre_trade_reference: reference.map(Money::from_cents),
                 continuous: true,
                 dispersion_seed: seed,
                 bid_depth_shares: if bid.is_some() { 100_000 } else { 0 },
@@ -1528,6 +1549,47 @@ mod passive_quote_tests {
             }] if *actual == side => Some(price.cents()),
             _ => panic!("预期不申报或仅有一手同向限价单，实际为 {intents:?}"),
         }
+    }
+
+    #[test]
+    fn before_first_fill_analysis_retains_personal_disagreement_without_forcing_a_trade() {
+        let quote = |side, reference, seed, reason| {
+            quote_with_reference(
+                side,
+                Some(996),
+                Some(1004),
+                1000,
+                0.,
+                seed,
+                reference,
+                |_, _, decision| decision.reason = reason,
+            )
+        };
+        use DecisionReason::PersonalAnalysis;
+        assert_eq!(
+            quote(Side::Buy, Some(1003), 48, PersonalAnalysis),
+            Some(1004)
+        );
+        assert_eq!(
+            quote(Side::Sell, Some(997), 48, PersonalAnalysis),
+            Some(996)
+        );
+        assert_eq!(quote(Side::Buy, Some(998), 48, PersonalAnalysis), Some(999));
+        assert_eq!(
+            quote(Side::Sell, Some(1002), 48, PersonalAnalysis),
+            Some(1001)
+        );
+        assert_eq!(quote(Side::Buy, None, 48, PersonalAnalysis), Some(1001));
+        assert_eq!(quote(Side::Sell, None, 48, PersonalAnalysis), Some(999));
+        assert_eq!(
+            quote(Side::Sell, Some(997), 48, DecisionReason::TakeProfit),
+            Some(1000)
+        );
+        assert_eq!(
+            quote(Side::Buy, Some(1003), 48, DecisionReason::Pullback),
+            Some(1001)
+        );
+        assert!(quote(Side::Buy, Some(1003), 53, PersonalAnalysis).is_some_and(|p| p < 1004));
     }
 
     #[test]
@@ -1648,6 +1710,7 @@ mod passive_quote_tests {
                 &config,
                 None,
                 Some(RetailQuoteContext {
+                    pre_trade_reference: None,
                     continuous: true,
                     dispersion_seed: seed,
                     bid_depth_shares: if bid.is_some() { 100_000 } else { 0 },
