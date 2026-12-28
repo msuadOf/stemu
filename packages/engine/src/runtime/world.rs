@@ -1132,6 +1132,7 @@ impl World {
         }
         // 读档与旧簿接管都直接装入 desk，不会再经过组侧 Place。逐张恢复
         // 工作单计数，不能从在途总金额或股数推断张数，也不能重复扣减资产。
+        let mut initial_quotes = vec![Vec::new(); n_groups];
         let mut working_orders = std::collections::BTreeMap::new();
         for (stock, orders) in initial_desk_orders.iter().enumerate() {
             for order in orders {
@@ -1141,6 +1142,7 @@ impl World {
                         detail: format!("初始挂单归属越界：group={group}, local={local}, stock={stock}"),
                     });
                 }
+                initial_quotes[group].push((stock as super::StockIdx, order));
                 let counts = working_orders
                     .entry((order.owner.0, local))
                     .or_insert_with(std::collections::BTreeMap::new);
@@ -1376,6 +1378,10 @@ impl World {
                 .copied()
                 .collect();
             state.install_plan_seed(prepared_plans.next().expect("全部组已预检"));
+            for &(stock, order) in &initial_quotes[g as usize] {
+                state.seed_own_quote(order.owner.1, stock,
+                    (u64::from(stock) << 32) | order.serial, order.side, order.price);
+            }
             state.install_repurchase_seeds(&initial_repurchase_projections);
             let rx = group_rxs.remove(0);
             #[cfg(all(test, libos_native))]
@@ -3202,7 +3208,7 @@ impl World {
                 // 每组每轮**至多一条**批消息；entries 保持 desk_lifecycle
                 // 原序，组侧逐条走原 ChildAccepted 消费路径——时序裁决
                 //（先于 Continue）与内容不变。
-                let mut batches: Vec<Vec<(super::StockIdx, super::Owner, u64)>> =
+                let mut batches: Vec<Vec<super::protocol::DeskLifecycleFact>> =
                     vec![Vec::new(); self.group_txs.len()];
                 for fact in &evidence.desk_lifecycle {
                     if !matches!(fact.kind, super::protocol::LifecycleKind::Accepted) {
@@ -3210,7 +3216,7 @@ impl World {
                     }
                     let bucket = fact.owner.0 as usize;
                     if let Some(slot) = batches.get_mut(bucket) {
-                        slot.push((fact.stock, fact.owner, fact.order_serial));
+                        slot.push(*fact);
                     }
                 }
                 for (tx, entries) in self.group_txs.iter().zip(batches) {

@@ -343,6 +343,7 @@ impl GroupState {
                         new_plan_stocks.push(op.stock);
                         pendings.push(Pending::InstitutionOp(plan, op));
                     }
+                    new_plan_stocks.extend(cancels.iter().map(|&(_, stock, _)| stock));
                     chain_cancels.extend(cancels);
                     // 所有持有底仓的机构在连续竞价期均可自然开展日内做 T 降成本（即使该股同时有长期方向性 Plan），
                     // 仅避开本拍刚发出尚未 adopt order_id 的计划子单窗口，避免成交归因错配。
@@ -353,6 +354,11 @@ impl GroupState {
                             &snapshot,
                             &new_plan_stocks,
                         )? {
+                            if let RoutedPrice::Fixed(limit) = op.routed {
+                                if self.crossing(local, op.stock, op.side, limit).next().is_some() {
+                                    continue;
+                                }
+                            }
                             #[cfg(feature = "simulation-diagnostics")]
                             {
                                 // 做 T 使用本次机构观察，但没有母单。其持仓股可能不在长期分析候选中。
