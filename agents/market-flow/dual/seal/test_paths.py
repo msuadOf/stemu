@@ -62,3 +62,31 @@ class TestPaths(TestCase):
     def test_quote_mismatch(self):
         with self.assertRaises(ValueError):
             run(tick(16, 110, [quote(109)]))
+
+    def test_stale_or_missing_order(self):
+        with self.assertRaises(ValueError):
+            run(tick(16, 109, [sell()]))
+
+    def test_direction_and_quantity(self):
+        b = run(tick(16, 110, [quote(110)]),
+                tick(17, 109, [order(2, 'Sell', 20), sell(), quote(109)]))
+        self.assertEqual((b.changes[1]['side'], b.changes[1]['trade_qty']), ('Sell', 200))
+
+    def test_daily_archive(self):
+        import csv
+        import gzip
+        from pathlib import Path
+        root = Path(__file__).resolve().parent
+        samples = {7, 13, 42, 89, 503, 607, 709, *range(1001, 1008)}
+        def key(r):
+            return r['seed'], r['date'], r['code']
+        with gzip.open(root / '../../relist/daily.csv.gz', 'rt') as f:
+            days = [r for r in csv.DictReader(f) if r['variant'] == 'fpositive'
+                    and r['group'] != 'multi' and int(r['seed']) in samples]
+        self.assertEqual(len(days), 1750)
+        with (root / 'paths.csv').open() as f:
+            paths = list(csv.DictReader(f))
+        self.assertEqual({key(r) for r in paths if r['action'] == 'seal'},
+                         {key(r) for r in days if int(r['sealed_ticks'])})
+        self.assertEqual({key(r) for r in paths if r['action'] == 'open'},
+                         {key(r) for r in days if int(r['reopened'])})
