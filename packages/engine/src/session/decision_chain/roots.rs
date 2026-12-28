@@ -100,20 +100,22 @@ impl RootReadContext {
     }
     fn assess_candidates(
         &self,
-        id: AccountId,
         belief: &BeliefBook,
+        info: &NpcObservationContext<'_, MarketView>,
+        now: crate::calendar::CivilInstant,
         candidates: &BTreeSet<StockId>,
-        market_view: &MarketView,
         price_paths: &BTreeMap<StockId, crate::observation::PricePathObservation>,
         technical: &BTreeMap<StockId, TechnicalObservation>,
     ) -> BTreeMap<StockId, CandidateAssessment> {
+        let id = info.npc();
+        let market_view = info.market();
         let weights = belief.analysis().weights();
         let mut out = BTreeMap::new();
         for code in candidates {
             let Some(view) = market_view.stocks.get(code) else {
                 continue;
             };
-            let signals = self
+            let mut signals = self
                 .build_candidate_signals(
                     id,
                     belief,
@@ -128,6 +130,17 @@ impl RootReadContext {
                 .unwrap_or_else(|error| {
                     panic!("candidate signals failed for {id:?} {code:?}: {error}")
                 });
+            if self.library.announcement_count() > 0 && weights.fundamental_bp() > 0 {
+                let company = self.issuer_of_stock(*code).expect("已验证的机构候选发行人");
+                signals.fundamental = income::personal_income(
+                    info,
+                    company,
+                    now,
+                    belief,
+                    view.last_price,
+                    signals.fundamental,
+                );
+            }
             // 当机构持仓浮盈已显著超出个人止盈目标（experience_cost 升至 -10000）时，
             // 提升个人止盈纪律在混合评分中的有效权重，避免低目标价机构被顺势信号淹没而无法兑现。
             let effective_weights = if signals
@@ -631,10 +644,10 @@ impl InstitutionDecisionRoot {
 
         // 4–5. 混合分析与方向迟滞 聚合 + 计划生命周期。
         let assessments = context.assess_candidates(
-            id,
             &personal.belief,
+            &ctx,
+            now,
             &candidates,
-            market_view,
             price_paths,
             technical,
         );

@@ -52,6 +52,7 @@ use crate::plans::{
 };
 use crate::session::plan_chain_candidates::PlanChainOperationBatch;
 use crate::strategy::{BeliefBook, BeliefCause, BeliefInputs, PerShareRange, ValuationOutcome};
+mod income;
 mod lifecycle;
 pub(in crate::session) mod personal_state;
 mod quote;

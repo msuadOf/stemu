@@ -427,7 +427,7 @@ impl GameSession {
         })?;
         let mut assessments = BTreeMap::new();
         for code in &candidates {
-            let signals = Self::retail_candidate_signals_core(
+            let mut signals = Self::retail_candidate_signals_core(
                 ctx,
                 account_experience,
                 RetailCandidateInput {
@@ -443,6 +443,20 @@ impl GameSession {
                 .record_public_history_read(code, minute, &mut personal.history_reads)
                 .map_err(|error| invariant(error.to_string()))?;
             let weights = personal.belief.analysis().weights();
+            if ctx.library.announcement_count() > 0 && weights.fundamental_bp() > 0 {
+                let company = ctx
+                    .company_facts
+                    .issuer_of_stock(*code)
+                    .map_err(|error| invariant(error.to_string()))?;
+                signals.fundamental = income::personal_income(
+                    &ctx_info,
+                    company,
+                    observation.now,
+                    &personal.belief,
+                    observation.market.stocks[code].last_price,
+                    signals.fundamental,
+                );
+            }
             let assessment = blend_candidate(&weights, &signals);
             if let (Some(drivers), CandidateAssessment::Scored { score, .. }) =
                 (drivers.as_deref_mut(), &assessment)
