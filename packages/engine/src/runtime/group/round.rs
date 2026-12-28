@@ -346,7 +346,7 @@ impl GroupState {
                     new_plan_stocks.extend(cancels.iter().map(|&(_, stock, _)| stock));
                     chain_cancels.extend(cancels);
                     // 所有持有底仓的机构在连续竞价期均可自然开展日内做 T 降成本（即使该股同时有长期方向性 Plan），
-                    // 仅避开本拍刚发出尚未 adopt order_id 的计划子单窗口，避免成交归因错配。
+                    // 本拍计划发单或申请撤单的证券先等待回报，避免归因错配或立即补回冲突单。
                     if snapshot.calendar.phase_before() == crate::TradingPhase::Continuous {
                         for op in self.emit_institution_intraday_t0_ops(
                             local,

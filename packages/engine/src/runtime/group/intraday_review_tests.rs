@@ -1121,8 +1121,17 @@ fn plan_withdraws_only_its_own_crossing_quotes_before_selling() {
     intraday_plan(&mut state, Side::Sell, 8000, crate::plans::Urgency::Normal);
     let projection = state.root_projection.clone().unwrap();
     let quote = |state: &mut GroupState| {
-        state.chain_quote_children(0, account, &projection, &personal(account), &snapshot,
-            &super::super::decision::build_market_view(&snapshot), &[]).unwrap()
+        state
+            .chain_quote_children(
+                0,
+                account,
+                &projection,
+                &personal(account),
+                &snapshot,
+                &super::super::decision::build_market_view(&snapshot),
+                &[],
+            )
+            .unwrap()
     };
     let before = state.state_hash();
     state.note_quote(0, 0, 11, Side::Buy, 999);
@@ -1161,12 +1170,22 @@ fn closing_auction_waits_for_crossing_seed_without_cancelling() {
     intraday_plan(&mut state, Side::Sell, 8000, crate::plans::Urgency::Normal);
     let input = Arc::make_mut(&mut snapshot);
     input.tick = 253;
-    input.calendar = super::super::calendar_test_support::open_tick(253, 255, 15, 3, 2, input.civil_date);
+    input.calendar =
+        super::super::calendar_test_support::open_tick(253, 255, 15, 3, 2, input.civil_date);
     state.snapshot = Some(snapshot.clone());
     state.seed_own_quote(0, 0, 17, Side::Buy, 1000);
     let projection = state.root_projection.clone().unwrap();
-    let (ops, cancels) = state.chain_quote_children(0, account, &projection, &personal(account),
-        &snapshot, &super::super::decision::build_market_view(&snapshot), &[]).unwrap();
+    let (ops, cancels) = state
+        .chain_quote_children(
+            0,
+            account,
+            &projection,
+            &personal(account),
+            &snapshot,
+            &super::super::decision::build_market_view(&snapshot),
+            &[],
+        )
+        .unwrap();
     assert!(ops.is_empty() && cancels.is_empty());
     assert_eq!(state.crossing(0, 0, Side::Sell, 999).next(), Some(17));
 }
