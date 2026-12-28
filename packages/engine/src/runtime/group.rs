@@ -3833,6 +3833,12 @@ impl GroupState {
             let sellable = acct.sellable(stock_idx as StockIdx);
             // 买卖分别取本方向的价格区间。被动报价不得跨越观察时的对手价，
             // 同拍双边申报也不能互穿。没有合法空间时仅放弃该方向。
+            // 先排除本人冲突，再试算本拍剩余预算，避免未发出的买单挤占后续证券。
+            let compatible = |side, price| {
+                self.crossing(local, stock_idx as StockIdx, side, price)
+                    .next()
+                    .is_none()
+            };
             let sell_floor = view.min_sell_price.max(1);
             let buy_floor = view.daily_lower_limit.max(1);
             // 本方缺档时，以个人观察价和对手价外一分中更保守的一侧为起点。
@@ -3995,6 +4001,9 @@ impl GroupState {
                         };
                         price
                     };
+                    if !compatible(Side::Sell, price) {
+                        continue;
+                    }
                     ops.push(PendingOp {
                         local,
                         stock: stock_idx as StockIdx,
@@ -4038,6 +4047,9 @@ impl GroupState {
                     };
                     price
                 };
+                if !compatible(Side::Buy, price) {
+                    continue;
+                }
                 let cash_budget = remaining_cash / 25;
                 let unit_cost = i128::from(price) * 1005 / 1000 + 1;
                 let max_affordable =
@@ -4068,7 +4080,7 @@ impl GroupState {
                 } else {
                     None
                 };
-                if let Some(ask_p) = own_ask {
+                if let Some(ask_p) = own_ask.filter(|&p| compatible(Side::Sell, p)) {
                     ops.push(PendingOp {
                         local,
                         stock: stock_idx as StockIdx,
@@ -4085,6 +4097,9 @@ impl GroupState {
                     else {
                         continue;
                     };
+                    if !compatible(Side::Buy, bid_p) {
+                        continue;
+                    }
                     let unit_cost = i128::from(bid_p) * 1005 / 1000 + 1;
                     let max_aff =
                         ((i128::from(remaining_cash / 40) / unit_cost).min(10_000) as u64 / lot)

@@ -354,11 +354,6 @@ impl GroupState {
                             &snapshot,
                             &new_plan_stocks,
                         )? {
-                            if let RoutedPrice::Fixed(limit) = op.routed {
-                                if self.crossing(local, op.stock, op.side, limit).next().is_some() {
-                                    continue;
-                                }
-                            }
                             #[cfg(feature = "simulation-diagnostics")]
                             {
                                 // 做 T 使用本次机构观察，但没有母单。其持仓股可能不在长期分析候选中。
