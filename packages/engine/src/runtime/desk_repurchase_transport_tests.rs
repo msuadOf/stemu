@@ -686,31 +686,37 @@ fn repurchase_x_transport_08_invalid_source_and_serial_exhaustion_publish_no_com
 #[test]
 fn momentum_review_only_cancels_own_lower_bids_and_keeps_queue_priority() {
     let mut desk = state();
-    let bid = |owner, price| DeskIn::Place {
+    let bid = |owner, price, qty| DeskIn::Place {
         player_order: false,
         motive: None,
         owner,
         side: Side::Buy,
         price: RoutedPrice::Fixed(price),
-        qty: 100,
-        purse: buy_purse_limit(&desk.config, Money::from_cents(price), 100, Money::ZERO)
+        qty,
+        purse: buy_purse_limit(&desk.config, Money::from_cents(price), qty, Money::ZERO)
             .unwrap()
             .cents(),
         #[cfg(feature = "simulation-diagnostics")]
         source: super::super::diagnostics::OperationSource::NonPlayerUnresolved,
     };
+    let mut counterparty = ordinary_sell(990, 100);
+    if let DeskIn::Place { owner, .. } = &mut counterparty {
+        *owner = (1, 0);
+    }
     let orders = vec![
-        bid(SELLER, 990),
-        bid(SELLER, 1000),
-        bid((1, 0), 990),
+        bid(SELLER, 990, 200),
+        counterparty,
+        bid(SELLER, 1000, 100),
+        bid((1, 0), 990, 100),
         ordinary_sell(1010, 100),
     ];
     desk.apply_ops(1, orders).unwrap();
-    let old_purse = desk.bids[&990]
+    let old = desk.bids[&990]
         .iter()
         .find(|o| o.owner == SELLER)
         .unwrap()
-        .purse;
+        .clone();
+    assert_eq!((old.filled_qty, old.qty), (100, 100));
     let before = desk
         .bids
         .values()
@@ -741,5 +747,19 @@ fn momentum_review_only_cancels_own_lower_bids_and_keeps_queue_priority() {
             _ => None,
         })
         .collect();
-    assert_eq!(refunds, vec![old_purse], "仅回流本人低价旧单剩余资金");
+    assert_eq!(refunds, vec![old.purse], "仅回流本人低价旧单剩余资金");
+    let closed: Vec<_> = desk.out[0]
+        .iter()
+        .filter_map(|entity| match entity {
+            Entity::Closed {
+                local: 0,
+                order_serial,
+            } => Some(*order_serial),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        closed,
+        vec![(u64::from(old.order_ref.0) << 32) | old.order_ref.1]
+    );
 }
