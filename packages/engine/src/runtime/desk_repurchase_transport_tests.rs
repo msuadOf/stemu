@@ -682,3 +682,29 @@ fn repurchase_x_transport_08_invalid_source_and_serial_exhaustion_publish_no_com
         assert!(state.out.iter().all(Vec::is_empty));
     }
 }
+
+#[test]
+fn momentum_review_only_cancels_own_lower_bids_and_keeps_queue_priority() {
+    let mut desk = state();
+    let bid = |owner, price| DeskIn::Place {
+        player_order: false,
+        motive: None,
+        owner,
+        side: Side::Buy,
+        price: RoutedPrice::Fixed(price),
+        qty: 100,
+        purse: buy_purse_limit(&desk.config, Money::from_cents(price), 100, Money::ZERO)
+            .unwrap().cents(),
+        #[cfg(feature = "simulation-diagnostics")]
+        source: super::super::diagnostics::OperationSource::NonPlayerUnresolved,
+    };
+    let orders = vec![bid(SELLER, 990), bid(SELLER, 1000), bid((1, 0), 990), ordinary_sell(1010, 100)];
+    desk.apply_ops(1, orders).unwrap();
+    let before = desk.bids.values().flatten().find(|o| o.price == 1000).unwrap().clone();
+    desk.apply_ops(1, vec![DeskIn::CancelBidsBelow {owner: SELLER, price: 1000}]).unwrap();
+    let visible = desk.build_public(1).unwrap();
+    assert_eq!(visible.depth_bids, vec![(1000, 100), (990, 100)]);
+    assert_eq!(visible.depth_asks, vec![(1010, 100)]);
+    assert_eq!(desk.bids.values().flatten().find(|o| o.price == 1000), Some(&before));
+    assert_eq!(desk.cancelled_orders, 1);
+}
