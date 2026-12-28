@@ -63,3 +63,7 @@ ts-rs = { workspace = true, features = ["format"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "2", features = ["full", "visit"] }
 toml = "0.9"
+
+[[example]]
+name = "intraday_trace"
+required-features = ["simulation-diagnostics"]
