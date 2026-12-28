@@ -1,6 +1,6 @@
 import { useMemo, useRef } from "react";
 import type { KlinePoint, PricePoint } from "../components/PriceChart.tsx";
-import { MobileIntradayProjection, type AuctionPoint } from "../mobile/market-model.ts";
+import { MobileIntradayProjection, type AuctionPoint } from "../market/market-model.ts";
 import { useStore } from "react-redux";
 import type { RootState } from "../store/store.ts";
 import { TRADING_MINUTES_PER_DAY } from "../config/defaults.ts";

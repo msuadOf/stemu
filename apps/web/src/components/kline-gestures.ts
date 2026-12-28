@@ -1,4 +1,4 @@
-import type { KlineViewportAction } from "../mobile/market-model.ts";
+import type { KlineViewportAction } from "../market/market-model.ts";
 
 /** 小幅触控板事件累计后再切档，双指距离每变化约 18% 缩放一档。 */
 export class KlineGestures {

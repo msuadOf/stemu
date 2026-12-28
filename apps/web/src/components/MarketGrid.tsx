@@ -14,7 +14,7 @@ import type { KlinePoint, PricePoint } from "./PriceChart";
 import { DEFAULT_SETUP, STOCK_LIST } from "../config/defaults";
 import { formatDecimalCentsAsYuan, formatShareCount } from "../utils/format.ts";
 import { formatTurnoverRate } from "./stock-metrics.ts";
-import { marketCodesForView, sparklineGeometry } from "../mobile/market-model";
+import { marketCodesForView, sparklineGeometry } from "../market/market-model";
 import { MarketGridRowSynchronizer } from "./market-grid-row-synchronizer.ts";
 import { buildMarketRows, type MarketGridRow as RowData } from "./market-grid-rows.ts";
 import { SecurityListControls } from "./SecurityListControls.tsx";

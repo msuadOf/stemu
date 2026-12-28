@@ -3,7 +3,7 @@ import type { AutoOrderManager } from "../components/auto-order-manager.ts";
 import type { KlinePoint, PricePoint } from "../components/PriceChart.tsx";
 import { MarketChartProjection } from "./market-chart-projection.ts";
 import type { NormalizedEngineUpdate, ProtocolEffect, ProtocolReduction, ProtocolState } from "../host/protocol/index.ts";
-import type { AuctionPoint } from "../mobile/market-model.ts";
+import type { AuctionPoint } from "../market/market-model.ts";
 import type { EngineHost } from "../host/engine-host.ts";
 import { toChartCandle } from "../mobile/kline-sync.ts";
 import { mergeStockHistoryCandles, StockHistoryRequestGate } from "./market-history-runtime.ts";

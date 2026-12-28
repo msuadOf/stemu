@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { aggregateCandles } from "./market-model.ts";
+import { aggregateCandles } from "../market/market-model.ts";
 import type { KlinePoint } from "../components/PriceChart.tsx";
 
 function candle(date: string, index: number): KlinePoint {

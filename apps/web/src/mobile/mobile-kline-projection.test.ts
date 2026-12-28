@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import * as model from "./market-model.ts";
+import * as model from "../market/market-model.ts";
 import type { KlinePoint } from "../components/PriceChart.tsx";
 import type { IndicatorResultState } from "../components/useIndicatorResults.ts";
 const candle = (i: number): KlinePoint => ({ time: (1893456000 + i * 86400) as KlinePoint["time"], open: i + 10, close: i + 11, high: i + 12, low: i + 9, volume: i * 100 });

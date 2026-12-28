@@ -7,7 +7,7 @@ import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import { chartSettingsReducer, setChartAverageSettings } from "../store/chart-settings-slice.ts";
 import { renderToStaticMarkup } from "react-dom/server";
-import { aggregateCandles, MobileKlineProjection } from "../mobile/market-model.ts";
+import { aggregateCandles, MobileKlineProjection } from "../market/market-model.ts";
 const START_DATE = Date.parse("2030-01-01T00:00:00Z") / 1000;
 
 test("共用 K 线包含五条可选均线、手机版蜡烛与量柱及缩放控件", { timeout: 10000 }, () => {

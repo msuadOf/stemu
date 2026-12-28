@@ -16,7 +16,7 @@ import type { MarketHistoryRequest, MarketHistoryPage } from "../host/market-his
 import type { CurrentMinuteHistoryRequest, CurrentMinuteHistoryResponse } from "../host/current-minute-history.ts";
 import { store, selectPlayerAccountId } from "../store/store.ts";
 import type { KlinePoint, PricePoint } from "../components/PriceChart.tsx";
-import type { AuctionPoint } from "../mobile/market-model.ts";
+import type { AuctionPoint } from "../market/market-model.ts";
 import type { IndicatorCalculator } from "../components/indicator-results.ts";
 import { useMarketChartRuntime } from "./useMarketChartRuntime.ts";
 import type { IntradayFeed } from "./intraday-feed.ts";

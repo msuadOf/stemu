@@ -22,10 +22,10 @@ import type { MarketSnap, TradeEvent } from "../types/engine";
 import { MobileSpeedSelect } from "./MobileSpeedSelect";
 import { MobileGameClock } from "./MobileGameClock";
 import { MobileRunToggle } from "./MobileRunToggle";
-import { formatTradeLots, MobileIntradayProjection, priceChangePercent, type AuctionPoint } from "./market-model";
+import { formatTradeLots, MobileIntradayProjection, priceChangePercent, type AuctionPoint } from "../market/market-model";
 import { MOBILE_INFO_TABS, type MobileChartPeriod, type MobileInfoTab } from "./mobile-ui-state";
 import { calendarCandlePeriod, minuteKlinePeriod } from "../components/kline-periods.ts";
-import { intradayAverageYuan } from "./market-model";
+import { intradayAverageYuan } from "../market/market-model";
 import { formatDecimalCentsAsYuan, yuan } from "../utils/format";
 import "./MobileStockDetail.css";
 

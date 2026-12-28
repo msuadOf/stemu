@@ -4,7 +4,7 @@ import { afterEach, beforeEach, test, vi } from "vitest";
 import { createElement, Profiler } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { DesktopIntradayChart, type LiveIntradaySource } from "./DesktopIntradayChart.tsx";
-import { MobileIntradayProjection } from "../mobile/market-model.ts";
+import { MobileIntradayProjection } from "../market/market-model.ts";
 import { IntradayFeed } from "../app/intraday-feed.ts";
 import type { PricePoint } from "./PriceChart.tsx";
 

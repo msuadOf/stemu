@@ -2,7 +2,7 @@ import { auctionContinuousJoin, auctionDisplayPoints } from "../components/intra
 import type { PriceLayerScene, MobileVolumeBar } from "../components/intraday-canvas-renderer.ts";
 import { moneyToChartNumber } from "../utils/money.ts";
 import type { Cents } from "../types/engine.ts";
-import { intradayChartX, type MobileIntradayProjection } from "./market-model.ts";
+import { intradayChartX, type MobileIntradayProjection } from "../market/market-model.ts";
 
 /** 移动分时单帧场景：主图沿用投影的 8%–92% 价域，量柱为 0–100 百分比。 */
 export interface MobileIntradayScene {

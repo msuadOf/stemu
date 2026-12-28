@@ -1,7 +1,7 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { CHART_INDICATORS, type ChartIndicator } from "../components/chart-display-options.ts";
 import { KLINE_MOVING_AVERAGES } from "../components/kline-moving-averages.ts";
-import { klineWindow, MOBILE_KLINE_DEFAULT_CAPACITY, reduceKlineViewport, type KlineViewport, type KlineViewportAction } from "../mobile/market-model.ts";
+import { klineWindow, MOBILE_KLINE_DEFAULT_CAPACITY, reduceKlineViewport, type KlineViewport, type KlineViewportAction } from "../market/market-model.ts";
 import { parseMovingAverageSettings, type MovingAverageSetting } from "../config/moving-average-settings.ts";
 
 interface ChartSettingsState {

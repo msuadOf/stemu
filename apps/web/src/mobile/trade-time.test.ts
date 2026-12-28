@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { formatTradeTime, formatGameClock } from "./market-model.ts";
+import { formatTradeTime, formatGameClock } from "../market/market-model.ts";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 
 test("短交易日时钟与逐笔按相同阶段换算，收盘成交保留15点而当前时钟进入下一日", { timeout: 10000 }, () => {

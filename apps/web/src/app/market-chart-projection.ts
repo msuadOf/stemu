@@ -3,7 +3,7 @@ import type { KlinePoint, PricePoint } from "../components/PriceChart.tsx";
 import { TradingTimeline, type TradingTiming } from "../components/trading-timeline.ts";
 import type { NormalizedTickFrame, ProtocolState } from "../host/protocol/index.ts";
 import { candlesFromSnapshot, toChartCandle } from "../mobile/kline-sync.ts";
-import { mergeMinutePoints, type AuctionPoint } from "../mobile/market-model.ts";
+import { mergeMinutePoints, type AuctionPoint } from "../market/market-model.ts";
 import type { Snapshot } from "../types/engine.ts";
 
 const EMPTY_HISTORY: readonly never[] = Object.freeze([]);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import * as model from "./market-model.ts";
+import * as model from "../market/market-model.ts";
 import type { TradeEvent } from "../types/engine.ts";
 
 function inputs() {

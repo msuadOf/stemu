@@ -1,6 +1,6 @@
 import type { Cents } from "../types/engine.ts";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MobileIntradayProjection } from "../mobile/market-model.ts";
+import type { MobileIntradayProjection } from "../market/market-model.ts";
 import { formatSharesAsLots } from "../utils/format.ts";
 import type { IndicatorResultState } from "./indicator-results.ts";
 import type { PriceChartIndicator } from "./price-chart-runtime.ts";

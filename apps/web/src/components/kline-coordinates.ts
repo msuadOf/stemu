@@ -1,4 +1,4 @@
-import type { MobileKlineProjection } from "../mobile/market-model.ts";
+import type { MobileKlineProjection } from "../market/market-model.ts";
 import { candleDate } from "../utils/candle-date.ts";
 
 export interface CoordinateTick { readonly value: number; readonly y: number; }

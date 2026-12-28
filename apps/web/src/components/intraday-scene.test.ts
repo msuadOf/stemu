@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { MobileIntradayProjection, intradayChartX } from "../mobile/market-model.ts";
+import { MobileIntradayProjection, intradayChartX } from "../market/market-model.ts";
 import { buildIntradayScene, nearestVolumeMark, type IntradaySceneInput } from "./intraday-scene.ts";
 
 const base = { market: { last_close: "1000" }, minutePoints: [], auctionPoints: [], trades: [], elapsedMinutes: 0, totalMinutes: 240, gameDay: 0, gameTick: 0 };

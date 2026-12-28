@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { CurrentMinuteHistoryResponse } from "../host/current-minute-history.ts";
 import { activeMinuteKlineBucketMinute, aggregateMinuteBars, minuteVolumeBarHeight, type MinuteKline, type MinuteKlinePeriod } from "./minute-kline.ts";
 import { formatDecimalCentsAsYuan, yuan } from "../utils/format.ts";
-import { candleBodyPrices, candleWickPrices } from "../mobile/market-model.ts";
+import { candleBodyPrices, candleWickPrices } from "../market/market-model.ts";
 import { KlineCoordinatePlot } from "./KlineCoordinatePlot.tsx";
 import { coordinateTicks, formatCoordinateValue, type KlineTimeTick } from "./kline-coordinates.ts";
 import "./MinuteKlinePanel.css";

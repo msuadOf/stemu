@@ -25,7 +25,7 @@ import { PriceChart } from "../components/PriceChart.tsx";
 import { STOCK_LIST, STOCK_NAMES, TRADING_MINUTES_PER_DAY } from "../config/defaults.ts";
 import { MobileGameClock } from "../mobile/MobileGameClock.tsx";
 import { MobileStockDetail } from "../mobile/MobileStockDetail.tsx";
-import { marketCodesForView, priceChangePercent, MobileIntradayProjection } from "../mobile/market-model.ts";
+import { marketCodesForView, priceChangePercent, MobileIntradayProjection } from "../market/market-model.ts";
 import type { MobileChartPeriod, MobileInfoTab } from "../mobile/mobile-ui-state.ts";
 import { store, setIndicatorDataSource, selectPlayerAccountId, type RootState } from "../store/store.ts";
 import { selectCompany, updateCompanyReading, type CompanyReading } from "../store/company-slice.ts";

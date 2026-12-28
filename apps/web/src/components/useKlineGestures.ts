@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { KlineViewportAction } from "../mobile/market-model.ts";
+import type { KlineViewportAction } from "../market/market-model.ts";
 import { KlineGestures } from "./kline-gestures.ts";
 
 /** 只接管图形区的滚轮和双指；未选中时单指拖动保留页面滚动，选中后拖动更新详情。 */
