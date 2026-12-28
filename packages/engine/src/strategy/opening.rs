@@ -108,6 +108,30 @@ mod tests {
     use crate::session::SplitMix64;
 
     #[test]
+    fn pre_trade_belief_updates_only_from_credible_two_sided_quotes() {
+        // 个人估价 1,000 分，历史平均日内振幅 20 分。盘口更紧时，中间价更可信。
+        let view = OpeningEstimate { revision: 0.0, half_range: 0.01 };
+        let price = |bid, ask, chase| {
+            view.before_trade(Money::from_cents(1_000), bid, ask, chase).cents()
+        };
+        let tight = price(Some(1_007), Some(1_009), 1.0);
+        assert_eq!(tight, 1_008);
+        assert_eq!(price(Some(991), Some(993), 1.0), 992);
+        assert_eq!(price(Some(1_007), Some(1_009), 0.5), 1_004);
+        assert_eq!(price(Some(1_007), Some(1_009), 0.0), 1_000);
+        assert_eq!(price(Some(1_007), None, 1.0), 1_000);
+        assert_eq!(price(None, Some(993), 1.0), 1_000);
+        assert_eq!(price(Some(1_009), Some(1_007), 1.0), 1_000);
+        assert_eq!(price(Some(1_009), Some(1_009), 1.0), 1_000);
+        assert_eq!(price(Some(999), Some(1_009), 1.0), 1_000);
+        assert_eq!(price(Some(1_001), Some(1_100), 1.0), 1_001);
+        assert!(price(Some(1_095), Some(1_097), 1.0) <= 1_020);
+        // 分歧为零时，没有正的历史振幅可以支持修订。
+        let flat = OpeningEstimate { revision: 0.0, half_range: 0.0 };
+        assert_eq!(flat.before_trade(Money::from_cents(1_000), Some(1_007), Some(1_009), 1.0).cents(), 1_000);
+    }
+
+    #[test]
     fn opening_views_differ_by_style_and_ignore_inactive_days() {
         let estimate = |bars: &[_], style| {
             OpeningEstimate::observe(bars, style, None, &mut SplitMix64::new(7))
