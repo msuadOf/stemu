@@ -55,6 +55,8 @@ pub(super) fn decide_hot(
                 .positions
                 .get(code)
                 .map_or(0, |p| p.qty - p.sellable_qty);
+            let confirmations = queue::tranches(p[start..].iter().map(|price| price.cents()));
+            let earlier = order_size.saturating_mul(confirmations.saturating_sub(1));
             if queueing {
                 let price = sv.daily_upper_limit;
                 if price > buy_limit {
@@ -68,7 +70,8 @@ pub(super) fn decide_hot(
                     sv.relative_volume,
                     strategy.volume_confirmation,
                 );
-                let remaining = queue::remaining(desired, locked);
+                let remaining =
+                    queue::remaining(earlier.saturating_add(desired), locked).min(desired);
                 if remaining < lot || !can_buy(*code, true, price) {
                     continue;
                 }
@@ -102,7 +105,8 @@ pub(super) fn decide_hot(
                 (base_ask, order_size)
             };
             // 主单与垫单属于同一批。已有在途单时保留本人排队，已成交的部分不再追买。
-            let remaining = queue::remaining(desired_primary, locked);
+            let remaining = queue::remaining(earlier.saturating_add(desired_primary), locked)
+                .min(desired_primary);
             if remaining < lot || !can_buy(*code, false, pulse_price) {
                 continue;
             }
@@ -710,7 +714,9 @@ mod tests {
             )]
             .into(),
         };
-        let rescue = decide_hot(&strategy, &market, &trapped_own, &config, |_, queue, _| !queue);
+        let rescue = decide_hot(&strategy, &market, &trapped_own, &config, |_, queue, _| {
+            !queue
+        });
         assert!(
             matches!(
                 rescue.as_slice(),

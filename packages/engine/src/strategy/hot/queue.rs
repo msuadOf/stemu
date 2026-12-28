@@ -57,3 +57,17 @@ fn only_new_highs_in_the_window_justify_another_tranche() {
     assert_eq!(tranches([100, 105, 104, 106, 110]), 3);
     assert_eq!(tranches([100, 98, 101]), 1);
 }
+
+// 每次刷新本人窗口高点才能多承担一份风险，同一高点反复观察不追加。
+pub(crate) fn tranches(prices: impl IntoIterator<Item = i64>) -> u64 {
+    let mut iter = prices.into_iter();
+    let mut high = iter.next().expect("动量判断已有至少两根分钟线");
+    let mut count = 0;
+    for price in iter {
+        if price > high {
+            count += 1;
+            high = price;
+        }
+    }
+    count
+}
