@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from archive import collect, micro
+from compare import parse
 
 
 class TestArchive(unittest.TestCase):
@@ -14,6 +15,10 @@ class TestArchive(unittest.TestCase):
             (folder / "42.err").write_text("执行失败")
             with self.assertRaisesRegex(ValueError, "42.err"):
                 collect([folder])
+
+    def test_numeric_zero_survives_a_second_parse(self):
+        row = parse(dict(upper_qty="0", after_low=""))
+        self.assertEqual(parse(row), dict(upper_qty=0, after_low=None))
 
     def test_empty_or_short_daily_output(self):
         with self.assertRaises(ValueError):

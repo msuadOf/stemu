@@ -76,7 +76,7 @@ def paired(left, right):
 
 
 def parse(row):
-    return {k: v if k in ("code", "date") else int(v) if v else None
+    return {k: v if k in ("code", "date") else int(v) if v is not None and v != "" else None
             for k, v in row.items()}
 
 
