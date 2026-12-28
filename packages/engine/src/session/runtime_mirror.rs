@@ -1345,7 +1345,19 @@ impl GameSession {
         let mut personal_history = self.state.history_reads.clone();
         let mut retail = self.state.retail_experience.clone();
         for (id, (_, value)) in &personals {
-            npc_attention.insert_arc(*id, Arc::clone(&value.attention));
+            // 成交或记忆裁剪可独立发布个人态。调度由组内 NpcProfile 持有，
+            // 未收到新调度时保留上次已安装值，随后再叠加本窗口的真实调度回报。
+            let scheduled = self.state.npc_attention.get(id)
+                .ok_or_else(|| format!("个人镜像缺已提交调度：{id:?}"))?;
+            let mut merged = Arc::clone(&value.attention);
+            if merged.next_attention_candidate_tick != scheduled.next_attention_candidate_tick
+                || merged.rng_state != scheduled.rng_state
+            {
+                let row = Arc::make_mut(&mut merged);
+                row.next_attention_candidate_tick = scheduled.next_attention_candidate_tick;
+                row.rng_state = scheduled.rng_state;
+            }
+            npc_attention.insert_arc(*id, merged);
             beliefs.insert_arc(*id, Arc::clone(&value.participant));
             personal_history.insert_arc(*id, Arc::clone(&value.history_reads));
             if let Some(row) = &value.retail_experience {
@@ -1936,6 +1948,40 @@ mod runtime_book_cache_guard_tests {
 #[cfg(test)]
 mod source_tests {
     use super::*;
+
+    #[test]
+    fn personal_only_update_preserves_scheduled_tick_and_rng() {
+        let mut setup = super::super::npc_working_quote_tests::retail_quote_setup();
+        setup.start_date = crate::calendar::CivilDate::from_ymd(2026, 1, 5).unwrap();
+        setup.ticks_per_day = 8;
+        setup.auction_ticks = 0;
+        setup.closing_auction_ticks = 0;
+        let mut game = GameSession::new(setup, 42).unwrap();
+        let id = AccountId(1);
+        game.state.npc_attention.get_mut(&id).unwrap().next_attention_candidate_tick = 7;
+        let mut driver = RuntimeDriver::from_session(&mut game).unwrap();
+        driver.adopt_session_seq(&game);
+        let input = driver.prepare_driver_step(&game).unwrap();
+        let first = game.prepare_runtime_mirror(&mut driver, input, 1).unwrap();
+        let ack = game.validate_runtime_mirror_source(&driver, &first).unwrap();
+        game.install_runtime_mirror(&mut driver, first);
+        driver.ack_prepared_mirror(ack);
+        let mut input = driver.prepare_driver_step(&game).unwrap();
+        assert!(!driver.sync_attention_for_projection().unwrap().iter().any(|row| row.0 == id));
+        driver.materialize_sync_mirror_inputs(&mut input).unwrap();
+        input.sync_source = None;
+        let index = driver.id_map.iter().position(|owner| *owner == id).unwrap();
+        let mut personal = driver.cached_personal_at(index).unwrap().clone();
+        let expected = &game.state.npc_attention[&id];
+        // 成交或裁剪可以单独更新个人态，调度器本拍没有重排这个账户。
+        let raw = Arc::make_mut(&mut personal.attention);
+        raw.next_attention_candidate_tick = 0;
+        raw.rng_state = expected.rng_state ^ 1;
+        input.personals.retain(|(_, owner, _)| *owner != id);
+        input.personals.push((index, id, personal));
+        let second = game.prepare_runtime_mirror(&mut driver, input, 2).unwrap();
+        assert_eq!(second.npc_attention[&id], *expected);
+    }
 
     #[test]
     fn shared_retail_merge_keeps_group_authority_and_independent_candidates() {
