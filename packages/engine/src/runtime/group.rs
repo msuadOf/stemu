@@ -1063,8 +1063,9 @@ pub struct GroupState {
     /// 本 tick 已见成交事实（计划续行的结果输入；Start 落账后清空）。
     plan_fills: Vec<FillFact>,
     /// 本拍真实成交按订单汇总；Seal 或日结时一次投影经历。
-    retail_orders: std::collections::BTreeMap<(LocalIdx, StockIdx, u8, OrderRef), (u64, i64)>,
-    retail_before: std::collections::BTreeMap<(LocalIdx, StockIdx), (u64, Option<Money>)>,
+    fill_orders: std::collections::BTreeMap<(LocalIdx, StockIdx, u8, OrderRef), (u64, i64, i64)>,
+    /// 拍前持仓、单位成本、累计收回减累计投入。最后一项保留原始分，不能由单位成本反推。
+    fill_before: std::collections::BTreeMap<(LocalIdx, StockIdx), (u64, Option<Money>, i128)>,
     /// 消息观察日志。
     pub observed: Vec<Observed>,
     /// 外部注入计划缓冲（玩家意图路由；run_round 消费一次即清）。
@@ -1433,8 +1434,8 @@ impl GroupState {
             snapshot: None,
             plans,
             plan_fills: Vec::new(),
-            retail_orders: Default::default(),
-            retail_before: Default::default(),
+            fill_orders: Default::default(),
+            fill_before: Default::default(),
             observed: Vec::new(),
             external_pending: Vec::new(),
             round_rejections: Vec::new(),
@@ -1798,8 +1799,8 @@ impl GroupState {
             }
         }
         self.staging_deferred.clear();
-        self.retail_orders.clear();
-        self.retail_before.clear();
+        self.fill_orders.clear();
+        self.fill_before.clear();
         self.account_dirty_set.clear();
         self.plan_fills.clear();
         self.plan_undo_saved = false;
@@ -1910,12 +1911,15 @@ impl GroupState {
                 });
             }
             let local = fill.owner.1;
-            let is_retail = self
+            let tracks_fills = self
                 .belief_states
                 .get(local as usize)
                 .and_then(Option::as_ref)
-                .is_some_and(|snapshot| snapshot.retail_experience.is_some());
-            if is_retail {
+                .is_some_and(|snapshot| {
+                    snapshot.retail_experience.is_some()
+                        || snapshot.belief.institution_policy().is_some()
+                });
+            if tracks_fills {
                 let acct = self.accounts.get(local as usize).ok_or_else(|| {
                     RuntimeError::ProtocolInvariant {
                         detail: format!("组 {} 成交账户越界：local={local}", self.group),
@@ -1935,17 +1939,29 @@ impl GroupState {
                 )
                 .cost_price()
                 .filter(|price| *price > Money::ZERO);
-                self.retail_before
+                self.fill_before
                     .entry((local, stock))
-                    .or_insert((before, cost));
+                    .or_insert((
+                        before,
+                        cost,
+                        i128::from(acct.recovered_cents[stock_idx])
+                            - i128::from(acct.invested_cents[stock_idx]),
+                    ));
                 let rank = match fill.side {
                     Side::Buy => 0,
                     Side::Sell => 1,
                 };
                 let order = self
-                    .retail_orders
+                    .fill_orders
                     .entry((local, stock, rank, fill.order))
-                    .or_insert((0, 0));
+                    .or_insert((0, 0, 0));
+                order.2 = order.2
+                    .checked_add(fill.commission)
+                    .and_then(|fees| fees.checked_add(fill.transfer_fee))
+                    .and_then(|fees| fees.checked_add(fill.stamp_tax))
+                    .ok_or_else(|| RuntimeError::ProtocolInvariant {
+                        detail: format!("组 {} 订单成交费用汇总溢出", self.group),
+                    })?;
                 order.0 = order.0.checked_add(fill.qty).ok_or_else(|| {
                     RuntimeError::ProtocolInvariant {
                         detail: format!("组 {} 订单成交数量溢出", self.group),
@@ -2116,7 +2132,7 @@ impl GroupState {
     }
 
     /// 连续竞价成交使用结算前的权威共享时钟。
-    fn retail_tick_moment(&self) -> Result<crate::experience::ExperienceMoment, RuntimeError> {
+    fn fill_tick_moment(&self) -> Result<crate::experience::ExperienceMoment, RuntimeError> {
         let snapshot = self
             .snapshot
             .as_ref()
@@ -2135,14 +2151,14 @@ impl GroupState {
     }
 
     /// 与 retail_projection 一样按账户、股票、方向和订单汇总，以整分均价写入。
-    fn flush_retail_fills(
+    fn flush_personal_fills(
         &mut self,
         moment: crate::experience::ExperienceMoment,
     ) -> Result<(), RuntimeError> {
-        let orders = std::mem::take(&mut self.retail_orders);
-        let mut before = std::mem::take(&mut self.retail_before);
-        for ((local, stock, rank, order), (qty, gross)) in orders {
-            let (running, cost) =
+        let orders = std::mem::take(&mut self.fill_orders);
+        let mut before = std::mem::take(&mut self.fill_before);
+        for ((local, stock, rank, order), (qty, gross, fees)) in orders {
+            let (running, cost, cash_flow) =
                 before
                     .get_mut(&(local, stock))
                     .ok_or_else(|| RuntimeError::ProtocolInvariant {
@@ -2176,29 +2192,43 @@ impl GroupState {
                 .ok_or_else(|| RuntimeError::ProtocolInvariant {
                     detail: format!("组 {group} 成交缺个人态：local={local}"),
                 })?;
-            let prev = snapshot.clone();
-            let experience = snapshot.retail_experience.as_mut().ok_or_else(|| {
-                RuntimeError::ProtocolInvariant {
-                    detail: format!("组 {group} 成交缺散户经历：local={local}"),
-                }
-            })?;
-            let mut next = experience.clone();
-            next.record_fill_dated(
-                &crate::StockId(u32::from(stock)),
-                side,
-                Money::from_cents(price),
-                *running,
-                after,
-                *cost,
-                Some(order_id_of(&order).0),
-                moment,
-            )
-            .map_err(|error| RuntimeError::ProtocolInvariant {
+            let code = crate::StockId(u32::from(stock));
+            let order_id = order_id_of(&order).0;
+            let price = Money::from_cents(price);
+            let mut next = snapshot.clone();
+            let result = if let Some(experience) = next.retail_experience.as_mut() {
+                experience.record_fill_dated(
+                    &code, side, price, *running, after, *cost, Some(order_id), moment,
+                )
+            } else {
+                // 对齐 session 的 InstitutionalFacts。按订单累计费用，只在清仓时
+                // 核对本轮持仓的真实净收益，不使用按分截断的均价反算盈亏。
+                let experience = next.belief.experience_mut();
+                *cash_flow += match side {
+                    Side::Buy => -i128::from(gross),
+                    Side::Sell => i128::from(gross),
+                };
+                let profit = if after == 0 {
+                    let paid = experience.feedback.stocks.get(&code)
+                        .and_then(|epoch| epoch.institutional_fees_paid)
+                        .ok_or_else(|| RuntimeError::ProtocolInvariant {
+                            detail: format!("组 {group} 机构清仓缺费用史：local={local}, stock={stock}"),
+                        })?;
+                    *cash_flow > i128::from(paid.cents()) + i128::from(fees)
+                } else {
+                    false
+                };
+                experience.record_institutional_fill_dated(
+                    &code, side, price, *running, after, Money::from_cents(fees),
+                    profit, order_id, moment,
+                )
+            };
+            result.map_err(|error| RuntimeError::ProtocolInvariant {
                 detail: format!(
                     "组 {group} 成交经历转移失败：local={local}, stock={stock}：{error:?}"
                 ),
             })?;
-            *experience = next;
+            let prev = std::mem::replace(snapshot, next);
             self.push_undo(GroupUndo::Personal {
                 local,
                 prev: Box::new(prev),
@@ -3072,8 +3102,8 @@ impl GroupState {
         // ① Drain 回流落账（清空在途——即时相已在到达时应用，此处
         // 补延迟相 F4/F5/F6 重放；与原 apply_staging 全族落账等价）。
         self.apply_deferred()?;
-        if !self.retail_orders.is_empty() {
-            self.flush_retail_fills(crate::experience::ExperienceMoment {
+        if !self.fill_orders.is_empty() {
+            self.flush_personal_fills(crate::experience::ExperienceMoment {
                 civil_date: directive.civil_date,
                 market_minute: projection.completed_shared_minute_count(),
                 trading_day: u64::from(directive.day),
@@ -5755,10 +5785,10 @@ pub(crate) fn group_main(
                     result = Err(e);
                     break;
                 }
-                if !state.retail_orders.is_empty() {
+                if !state.fill_orders.is_empty() {
                     let outcome = state
-                        .retail_tick_moment()
-                        .and_then(|moment| state.flush_retail_fills(moment));
+                        .fill_tick_moment()
+                        .and_then(|moment| state.flush_personal_fills(moment));
                     if let Err(error) = outcome {
                         abort.store(true, Ordering::SeqCst);
                         let _ = up_tx.send(UpMsg::Failed {
@@ -5898,10 +5928,10 @@ pub(crate) fn group_main(
                     result = Err(e);
                     break;
                 }
-                if !state.retail_orders.is_empty() {
+                if !state.fill_orders.is_empty() {
                     if let Err(error) = state
-                        .retail_tick_moment()
-                        .and_then(|moment| state.flush_retail_fills(moment))
+                        .fill_tick_moment()
+                        .and_then(|moment| state.flush_personal_fills(moment))
                     {
                         abort.store(true, Ordering::SeqCst);
                         let _ = up_tx.send(UpMsg::Failed {
