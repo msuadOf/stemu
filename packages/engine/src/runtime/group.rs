@@ -10438,6 +10438,44 @@ mod sol_recheck1_tests {
     }
 
     #[test]
+    fn normal_sale_weighs_the_cost_of_crossing_a_distant_bid() {
+        use crate::plans::Urgency::{Normal, Patient, Urgent};
+        let account = crate::AccountId(9);
+        // 观察价 1000，普通计划只愿将复核幅度中与本人减仓信心对应的部分让给对手。
+        for (urgency, confidence, bid, ask, floor, expected) in [
+            (Normal, 8000, 930, 1001, 900, 984),
+            (Normal, 5000, 930, 1001, 900, 990),
+            (Normal, 8000, 930, 1001, 995, 995),
+            (Normal, 8000, 930, 931, 900, 930),
+            (Normal, 8000, 990, 1001, 900, 990),
+            (Patient, 8000, 930, 1001, 900, 1001),
+            (Urgent, 8000, 930, 1001, 900, 900),
+        ] {
+            let (mut state, mut snapshot) = intraday_fixture(1000);
+            let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+            stock.best_bid = Some(bid);
+            stock.best_ask = Some(ask);
+            stock.min_sell_price = floor;
+            stock.depth_bids = vec![(bid, 400)];
+            intraday_plan(&mut state, Side::Sell, confidence, urgency);
+            let projection = state.root_projection.clone().unwrap();
+            let (ops, _) = state
+                .chain_quote_children(
+                    0,
+                    account,
+                    &projection,
+                    &personal(account),
+                    &snapshot,
+                    &super::super::decision::build_market_view(&snapshot),
+                    &[],
+                )
+                .unwrap();
+            assert_eq!(ops.len(), 1);
+            assert_eq!(ops[0].1.routed, RoutedPrice::Fixed(expected));
+        }
+    }
+
+    #[test]
     fn normal_sale_sizes_against_executable_bid_not_deeper_levels() {
         use crate::plans::Urgency::{Normal, Patient, Urgent};
         let account = crate::AccountId(9);
