@@ -104,7 +104,7 @@ fn annual_support<M>(
     now: CivilInstant,
 ) -> Vec<(i128, Option<i128>)> {
     use crate::accounting::{consolidation::ScopeId, reports::ReportKind};
-    use crate::strategy::{extract_annual_facts, own_known_report_priority};
+    use crate::strategy::own_known_report_priority;
     let year = now.date().year();
     let mut reports = std::collections::BTreeMap::new();
     for entry in ctx.acquired_reports() {
@@ -127,15 +127,18 @@ fn annual_support<M>(
         .into_values()
         .rev()
         .filter(|report| {
-            years.insert(report.reports.period.year())
-                && report.reports.scope == latest.reports.scope
+            report.reports.scope == latest.reports.scope
+                && years.insert(report.reports.period.year())
         })
-        .map(|report| {
-            let facts = extract_annual_facts(report, &company, now)
-                .expect("已核验本人年报归属、种类及获知时点，年度事实应当可读");
-            let cash =
-                matches!(facts.scope, ScopeId::Standalone(_)).then_some(facts.operating_cf.cents());
-            (facts.net_income_to_parent.cents(), cash)
+        .filter_map(|report| {
+            // 只读所需字段，不触发与派现无关的借款附注汇总和估值运算。
+            let income = &report.reports.income;
+            support::attributable(
+                matches!(report.reports.scope, ScopeId::Standalone(_)),
+                income.net_income_to_parent.map(|value| value.cents()),
+                income.cumulative.net_income.cents(),
+                report.reports.cash_flow.operating.cents(),
+            )
         })
         .collect()
 }

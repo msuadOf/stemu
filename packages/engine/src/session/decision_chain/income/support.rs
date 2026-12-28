@@ -1,3 +1,18 @@
+// 单体累计净利可作本人归属收益，合并口径缺归母拆分时该年不可用。
+// 合并经营现金流没有可靠归母拆分，不得把集团净额借给母公司。
+pub(super) fn attributable(
+    standalone: bool,
+    parent: Option<i128>,
+    cumulative: i128,
+    operating: i128,
+) -> Option<(i128, Option<i128>)> {
+    if standalone {
+        Some((parent.unwrap_or(cumulative), Some(operating)))
+    } else {
+        parent.map(|income| (income, None))
+    }
+}
+
 // 未来每股份额不超过最新方案或本人已知同单位方案的均值。
 // 用历年归母利润与可归属经营现金净额覆盖最新方案总额，逐年截在 0 到 100%，
 // 防止单年异常盈利抵消其他年份的亏损。缺报告不按亏损算，缺归母现金流不借集团总量。
@@ -49,4 +64,11 @@ mod tests {
         assert_eq!(estimate(&[], &[(i128::MAX, Some(i128::MAX))]), 80);
         assert_eq!(estimate(&[20], &[(300, None)]), 30);
     }
+}
+
+#[test]
+fn consolidated_cash_and_group_earnings_cannot_replace_parent_income() {
+    assert_eq!(attributable(false, None, 50, 200), None);
+    assert_eq!(attributable(false, Some(20), 50, 200), Some((20, None)));
+    assert_eq!(attributable(true, None, 50, 200), Some((50, Some(200))));
 }
