@@ -16,3 +16,18 @@ class TestPath(unittest.TestCase):
         s.trade(100, 200, True, True)
         s.trade(95, 200, False, False)
         self.assertEqual((s.gaps, s.pairs, s.self_qty, s.qty), (1, 1, 200, 500))
+
+    def test_each_traded_day_must_close_once(self):
+        from path_stats import analyze
+        import json
+
+        start = dict(type="start", seed=1, ticks_per_minute=1, days=1, codes=["600101"])
+        trade = dict(type="trade", seed=1, date="D", code="600101", buyer=1, seller=2,
+                     price_cents=100, qty=100, phase="Continuous")
+        close = dict(type="tick", seed=1, date="D", code="600101", day_end=True,
+                     bar=dict(volume=100))
+        end = dict(type="end", seed=1)
+        daily = [dict(seed=1, date="D", code="600101", qty=100, close=100, low=100, prev=101)]
+        for ticks in ([], [close, close]):
+            with self.assertRaises(ValueError):
+                list(analyze(map(json.dumps, [start, trade, *ticks, end]), daily))

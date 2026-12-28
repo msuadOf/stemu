@@ -35,6 +35,7 @@ def analyze(stream, daily):
         raise ValueError("应使用分钟档")
     seed = start["seed"]
     days = {}
+    closed = set()
     for line in stream:
         r = json.loads(line)
         if r["seed"] != seed:
@@ -44,18 +45,21 @@ def analyze(stream, daily):
                 raise ValueError("流未正确结束")
             break
         key = r["date"], r["code"]
+        if key in closed or key[1] not in start["codes"]:
+            raise ValueError(f"{key} 已日结或证券未知")
         if r["type"] == "trade":
             s = days.setdefault(key, PathStats())
             s.trade(r["price_cents"], r["qty"], r["buyer"] == r["seller"], r["phase"] == "Continuous")
         elif r["type"] == "tick" and r["day_end"]:
             s = days.setdefault(key, PathStats())
+            closed.add(key)
             if s.qty != r["bar"]["volume"]:
                 raise ValueError(f"{key} 未与日终量对齐")
         elif r["type"] not in ("tick", "order", "quote", "cancel"):
             raise ValueError("未知记录")
     else:
         raise ValueError("缺少 end")
-    if len(days) != len(daily) or len(days) != start["days"] * len(start["codes"]):
+    if closed != days.keys() or len(days) != len(daily) or len(days) != start["days"] * len(start["codes"]):
         raise ValueError("日数错误")
     for row in daily:
         key = row["date"], row["code"]
