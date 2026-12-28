@@ -511,6 +511,24 @@ pub(crate) fn decide_plan_quote(
         Side::Buy => per_share.map_or(legal_bound, |range| range.optimistic.min(legal_bound)),
         Side::Sell => per_share.map_or(legal_bound, |range| range.pessimistic.max(legal_bound)),
     };
+    // 游戏假设：普通减仓不愿仅因买一远离卖一就支付过大的价差。
+    // 以观察价和卖一较低者估计等待价值，按计划信心让出复核幅度的一部分。
+    // 双边整体下移时跟随卖一，保留至少一个报价单位的让价空间。
+    let protection_limit = match (phase, urgency, plan.direction(), best_bid, best_ask) {
+        (TradingPhase::Continuous, Urgency::Normal, Side::Sell, Some(bid), Some(ask))
+            if bid < ask && tick_size > Money::ZERO =>
+        {
+            let anchor = i128::from(price.min(ask).cents());
+            let tick = i128::from(tick_size.cents());
+            let ticks = anchor * i128::from(plan.review().min_price_change_bp)
+                * i128::from(plan.confidence_bp())
+                / 100_000_000
+                / tick;
+            let floor = ((anchor + tick - 1) / tick - ticks.max(1)).max(0) * tick;
+            protection_limit.max(Money::from_cents(floor as i64))
+        }
+        _ => protection_limit,
+    };
     // 跨日计划仅因临期而着急时，按本次真实可见的对手一档报价。对手缺席时，
     // 只肯在本人观察价及保护范围内等待，不能把上面补出的内部参考档当作真实深度。
     // 仍按 Urgent 决定子单数量。报价到达市场之前，原有对手可能已成交或撤单。
