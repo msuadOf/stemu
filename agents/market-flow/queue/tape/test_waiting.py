@@ -71,3 +71,17 @@ class TestWaiting(unittest.TestCase):
                        tape({16: [order(1), fill(1, 2, 4, 2)]})]:
             with self.assertRaises(ValueError):
                 analyze(source)
+
+    def test_distinct_owners_and_no_inference_after_trade(self):
+        rows = analyze(tape({16: [quote(100, 110), order(1), quote(100, 110),
+                                  order(2, 2, plan=False), quote(101, 110),
+                                  order(3, 2, plan=False), quote(102, 110),
+                                  order(4, 3, plan=False), fill(4, 5, 3, 4), quote(103, 110)],
+                             18: [cancel(1)]}))
+        self.assertEqual(rows['Buy', 0, 1, False]['cancel'], 1)
+        self.assertEqual(rows['Buy', 1, 1, False]['cancel'], 1)
+
+    def test_wrong_event_tick_and_reused_identifier(self):
+        rows = list(tape({16: [order(1), cancel(1), order(1)]}))
+        with self.assertRaises(ValueError):
+            analyze(rows)
