@@ -40,6 +40,14 @@ class Opening(unittest.TestCase):
         self.assertEqual(sell['ordinary5'], 2)
         self.assertEqual(sell['first_kind'], 'InstitutionIntraday')
 
+    def test_incoming_sale_consumes_bid_without_leaving_ask(self):
+        events = {1: [order(1, 'Buy'), order(3, 'Buy')],
+                  16: [order(5, 'Sell'), dict(type='trade', qty=100, side='Sell', buyer=1, seller=2)]}
+        _, sale = analyze(tape(events, lambda t: (BIDS, [])))
+        self.assertEqual(sale['first_submitted_qty'], 100)
+        self.assertEqual(sale['first_matched_qty'], 100)
+        self.assertEqual(sale['first_active_external_qty'], 100)
+
     def test_limit_and_late_censoring(self):
         buy, sell = analyze(tape({1: [order(1, 'Buy')]}, lambda t: ([[1100, 100]], [])))
         self.assertEqual(sell['cause'], 'absent')
