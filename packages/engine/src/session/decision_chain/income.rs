@@ -146,6 +146,14 @@ mod tests {
         };
         let published_at = CivilInstant::from_hms(announced_on, 18, 0, 0).unwrap();
         let mut library = PublicLibrary::new();
+        let mut prior = plan.clone();
+        prior.plan_id = "prior".into();
+        prior.approved_on = CivilDate::from_iso("2029-04-01").unwrap();
+        prior.announced_on = CivilDate::from_iso("2029-04-20").unwrap();
+        prior.registered_on = prior.announced_on.next().unwrap();
+        prior.ex_dividend_on = CivilDate::from_iso("2029-04-22").unwrap();
+        prior.payable_on = CivilDate::from_iso("2029-04-23").unwrap();
+        prior.gross_per_share = Money::from_cents(20);
         let id = library
             .publish_announcement(AnnouncementRequest {
                 company: CompanyId(0),
@@ -157,6 +165,14 @@ mod tests {
                 }),
             })
             .unwrap();
+        let prior_id = library.publish_announcement(AnnouncementRequest {
+            company: CompanyId(0),
+            occurred_on: prior.announced_on,
+            published_at: CivilInstant::from_hms(prior.announced_on, 18, 0, 0).unwrap(),
+            content: AnnouncementContent::CashDividend(CashDividendAnnouncement {
+                plan: prior, total_gross: Money::from_cents(200),
+            }),
+        }).unwrap();
         let owner = AccountId(1);
         let mut state = NpcInformationState::new(owner);
         let observed = CivilInstant::from_hms(announced_on.next().unwrap(), 9, 0, 0).unwrap();
@@ -174,6 +190,10 @@ mod tests {
             read(&state, observed, CompanyId(0)),
             Some(Money::from_cents(80))
         );
+        let mut informed = state.clone();
+        informed.record_acquisition(owner, &library, prior_id, observed).unwrap();
+        assert!(informed.compact_acquired_announcements(&library.all_company_announcement_ids()));
+        assert_eq!(read(&informed, observed, CompanyId(0)), Some(Money::from_cents(50)));
         assert!(state.compact_acquired_announcements(&library.all_company_announcement_ids()));
         assert_eq!(
             read(&state, observed, CompanyId(0)),
@@ -225,6 +245,31 @@ mod tests {
         let stale =
             CivilInstant::from_hms(CivilDate::from_iso("2031-04-21").unwrap(), 9, 0, 0).unwrap();
         assert_eq!(read(&state, stale, CompanyId(0)), None);
+    }
+
+    #[test]
+    fn annual_evidence_is_visible_only_after_personal_acquisition() {
+        let mut setup = crate::session::npc_working_quote_tests::quote_setup(0);
+        setup.start_date = CivilDate::from_iso("2030-09-02").unwrap();
+        let session = crate::session::GameSession::new(setup, 42).unwrap();
+        let now = session.chain_observation_instant();
+        let library = &session.state.library;
+        let company = CompanyId(0);
+        let report = library.reports_for_company(&company, now).into_iter()
+            .find(|r| r.reports.kind == crate::accounting::reports::ReportKind::Annual).unwrap();
+        let owner = AccountId(1);
+        let mut state = NpcInformationState::new(owner);
+        let read = |state: &NpcInformationState, at| {
+            let ctx = NpcObservationContext::new(owner, state, library, &()).unwrap();
+            annual_support(&ctx, company, at)
+        };
+        assert!(read(&state, now).is_empty());
+        state.record_acquisition(owner, library, report.id, now).unwrap();
+        assert!(read(&state, report.published_at).is_empty());
+        let facts = crate::strategy::extract_annual_facts(report, &company, now).unwrap();
+        let cash = matches!(facts.scope, crate::accounting::consolidation::ScopeId::Standalone(_))
+            .then_some(facts.operating_cf.cents());
+        assert_eq!(read(&state, now), vec![(facts.net_income_to_parent.cents(),cash)]);
     }
 
     #[test]
