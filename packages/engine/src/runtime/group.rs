@@ -10091,6 +10091,53 @@ mod sol_recheck1_tests {
     }
 
     #[test]
+    fn intraday_rebound_only_reprices_an_available_slice_at_a_nearby_bid() {
+        let active = |bid: i64, depth: u64, frozen: u64, bought: i64| {
+            let (mut state, mut snapshot) = intraday_fixture(1008);
+            state.plan_book = crate::plans::PlanBook::default();
+            let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+            stock.best_bid = Some(bid);
+            stock.depth_bids = vec![(bid, depth)];
+            state.snapshot = Some(Arc::clone(&snapshot));
+            Arc::make_mut(&mut state.accounts[0]).frozen_today[0] = frozen;
+            state.belief_states[0]
+                .as_mut()
+                .unwrap()
+                .belief
+                .experience_mut()
+                .stocks
+                .insert(
+                    crate::StockId(0),
+                    crate::experience::RetailStockExperience {
+                        entry_reference_price: Some(Money::from_cents(1000)),
+                        last_buy_price: Some(Money::from_cents(bought)),
+                        last_buy_order_id: Some(42),
+                        ..Default::default()
+                    },
+                );
+            (12..76)
+                .filter(|&tick| {
+                    state
+                        .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                        .unwrap()
+                        .iter()
+                        .any(|op| {
+                            op.stock == 0
+                                && op.side == Side::Sell
+                                && matches!(op.routed, RoutedPrice::Fixed(p) if p == bid)
+                                && op.qty < 100_000
+                        })
+                })
+                .count()
+        };
+        assert!((1..64).contains(&active(1007, 100_000, 5_000, 950)));
+        assert_eq!(active(1007, 100_000, 100_000, 950), 0);
+        assert_eq!(active(1007, 100_000, 5_000, 1000), 0);
+        assert_eq!(active(1007, 100, 5_000, 950), 0);
+        assert_eq!(active(990, 100_000, 5_000, 950), 0);
+    }
+
+    #[test]
     fn intraday_sale_waits_more_often_when_visible_best_bid_is_thin() {
         let (mut state, snapshot) = intraday_fixture(1020);
         state.plan_book = crate::plans::PlanBook::default();
