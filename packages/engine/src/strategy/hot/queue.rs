@@ -58,7 +58,7 @@ fn only_new_highs_in_the_window_justify_another_tranche() {
     assert_eq!(tranches([100, 98, 101]), 1);
 }
 
-// 每次刷新本人窗口高点才能多承担一份风险，同一高点反复观察不追加。
+// 用当前滚动窗口内的创新高次数估算累计目标。同一窗口可分批补足，窗口滚动后重新估算。
 pub(crate) fn tranches(prices: impl IntoIterator<Item = i64>) -> u64 {
     let mut iter = prices.into_iter();
     let mut high = iter.next().expect("动量判断已有至少两根分钟线");
@@ -70,4 +70,17 @@ pub(crate) fn tranches(prices: impl IntoIterator<Item = i64>) -> u64 {
         }
     }
     count
+}
+
+#[test]
+fn repeated_observations_can_fill_but_not_exceed_the_same_primary_target() {
+    let size = 2000;
+    let parts = tranches([1000, 1040, 1080]);
+    let next = |locked| remaining(size * parts, locked).min(size);
+    assert_eq!(
+        (next(0), next(2000), next(3500), next(4000)),
+        (2000, 2000, 500, 0)
+    );
+    assert_eq!(tranches([1100, 1000, 1040, 1080]), 0);
+    assert_eq!(tranches([1000, 1040, 1080, 1080]), 2);
 }
