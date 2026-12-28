@@ -34,3 +34,52 @@
 rqboth 的两万散户短测与基线各 45 股票日，均无全天零成交，均有 34 日收跌。秒档各 15 股票日，成交间隔 P95 均为 65 秒，最长间隔从 657 增至 890 秒。这里的宽价差改善不代表秒档流动性全面改善。
 
 使用[上一轮的构建、探针和同种子复算方法](../coord/README.md)，每版 35 个日线和 7 个逐笔进程，另组逐笔每版 7 进程。秒档及两万散户各 3 进程。长验收批次互斥，外部硬超时 295 秒，Cargo 12 路，Rust 前端 8 线程，普通测试每条命令限时 9 秒。D 为原始数据父目录。以下命令在本目录运行。基线既有分表直接取自 ../coord/coord，新增的撤单分表在 flow/coord。每版的第一组逐笔分表由原脚本生成，同时增加 width 和 flow 两项复算。
+
+## 恢复真实成交经历后的第二轮
+
+组线程曾只向散户写入成交经历。机构的开局持仓有初始参照，却缺少实际买单编号和费用更新。现在按实际回报聚合同拍、同账户、同股、同方向、同订单的成交，更新买价和累计费用。清仓时按累计收回、累计投入及费用计算是否盈利；下次观察不会让已清仓的零股位置重新进入持仓周期。详见[交易规则](../../../docs/trading-rules.md)及[存档验证](restore/README.md)。
+
+| 版本 | 宽价差分钟 | 零成交日 | 五连跌后收涨 | 全程收跌路径 | 开板 / 封涨 |
+|---|---:|---:|---:|---:|---:|
+| rfill2 a8125335，仅恢复成交经历 | 3117 | 10 | 38/854 | 18 | 8/32 |
+| rqadapt 4f50af17，恢复经历后加上 rlearn 的库存压力偏移 | 1003 | 7 | 34/870 | 20 | 9/36 |
+| rqfull 5061c60f，恢复经历后加上 rqboth 的预算和报价 | 603 | 4 | 41/833 | 19 | 5/20 |
+
+采用 rqfull 的决策与成交回报路径，另修复个人经历更新覆盖调度时间和 RNG 的问题。两组宽价差分钟合计从 4079 降至 1368，第一组最长持续时间从 232 降至 56 分钟，第二组从 231 降至 176 分钟。第一组做 T 撤单后，同向再申报的中位等待由 8 增至 9 分钟，第二组由 9 降至 8 分钟。两组均无涉及做 T 的同户成交。第二组种子 1007 出现 54000 股双方均为其他动机的同户成交，不能推断有意对倒。
+
+库存偏移在恢复成交经历后确实改变了行情，但全跌路径与开板仍多，不启用。rqfull 优先保证真实成交写回和报价竞争。35 种子零成交持平，普通单侧缺档第一组 652 增至 772 分钟，全跌路径和开板率均上升，开板后有板下成交的均幅为 8.42%（4 日）。尚未解决下跌阶段的买方承接和开板后的大幅波动。不能凭少量开板认定稳定改善。后续应拆分经历作用于不利选择暂停和高抛退出两个渠道，统计有真实底仓和现金的机构分别因何放弃买入。
+
+### 复算入口
+
+在本目录用 Bash 运行。每版的第一组逐笔先按[此前的命令](../coord/README.md)运行，其中 conflicts.py 和 memory/ledger.py 改从 ../coord/ 下读取。第二组输入目录为版本名加 -rqverify，七个文件对应 1001 至 1007。
+
+```bash
+for v in coord rqcash rqcross rlearn rqanchor rqboth rfill2 rqfull rqadapt; do
+  files=("$D/$v-trace/"*.jsonl)
+  timeout -k 2 295 python3 -B width.py "${files[@]}" >"$v/width.csv"
+  output="$v/flow"
+  if [[ "$v" == coord ]]; then output=flow/coord; fi
+  timeout -k 2 295 python3 -B flow/flow.py "$output" "${files[@]}"
+done
+for v in coord rqanchor rqfull; do
+  files=("$D/$v-rqverify/"*.jsonl)
+  timeout -k 2 295 python3 -B flow/flow.py "$v/verify" "${files[@]}"
+  timeout -k 2 295 python3 -B width.py "${files[@]}" >"$v/verify/width.csv"
+  timeout -k 2 295 python3 -B ../coord/conflicts.py "${files[@]}" >"$v/verify/conflicts.csv"
+done
+timeout 9 python3 -B report.py >intraday.csv
+timeout 9 python3 -B cohorts.py >cohorts.csv
+timeout 9 python3 -B -m unittest test_width test_cohorts test_results
+(cd flow && timeout 9 python3 -B -m unittest test_flow)
+```
+
+### 最终合入复核
+
+rqrestore（c48f3f1e）在 rqfull 上修复个人状态单独回写时的调度覆盖。35 种子日线及第一组七份逐笔原始日志与 rqfull 逐字节一致，故复用 rqfull 的分钟统计。两万散户三日短测在 comparison.csv 以 rqrestore 登记，45 个股票日中零成交 0 日，收跌 34 日。最终秒档见 [rqfull/sec.csv](rqfull/sec.csv)，15 股票日成交间隔 P95 为 65 秒，最长 890 秒。两万散户与秒档的主要指标和 rqboth 相同，不能用短测推断长期收益。
+
+```bash
+timeout 9 python3 -B ../research/windows.py "$D" {coord,rqcash,rqcross,rlearn,rqanchor,rqboth,rfill2,rqfull,rqadapt}:{original,hold} {coord,rqboth,rqrestore}:multi
+timeout -k 2 295 python3 -B ../seconds/seconds.py "$D"/rqrestore-seconds/*.jsonl >rqfull/sec.csv
+```
+
+合入树的 Rust 定向回归分片共 584 项，574 项通过。10 项失败均在基线或上轮已有复现，涉及 7 项 group_roster_consumer_tests、开盘竞价清算、失败线程清理和游资报价。失败线程清理有间歇性。原来人工赠送仓位却没有持仓经历的测试补充了初始化，保留原断言并新增清仓经历核对。一次合并测试命令达到限时，随后拆分为 231 和 11 项两批均通过。Python 逐笔与档案测试合计 18 项通过。未运行全仓回归。独立复核及自查未发现撮合优先级、T+1、交易费用扣收和存档结构变化。旧档漏记的历史费用不可还原。

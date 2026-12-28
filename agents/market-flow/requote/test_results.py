@@ -10,7 +10,10 @@ class Archive(unittest.TestCase):
     def test_days(self):
         with gzip.open(HERE / 'daily.csv.gz', 'rt') as f:
             rows = list(csv.DictReader(f))
-        self.assertEqual(set(VERSIONS), {r['variant'] for r in rows})
+        self.assertEqual({r['group'] for r in rows}, {'original', 'hold', 'multi'})
+        for group in ('original', 'hold', 'multi'):
+            expected = {'coord', 'rqboth', 'rqrestore'} if group == 'multi' else set(VERSIONS)
+            self.assertEqual(expected, {r['variant'] for r in rows if r['group'] == group})
         for key, func in (('combined', combined), ('comparison', summary)):
             out = io.StringIO()
             write(out, list(func(rows)))
@@ -34,7 +37,7 @@ class Archive(unittest.TestCase):
                 self.assertEqual(row, {k:str(v) for k,v in flow.summarize(sample).items()})
 
     def test_second_group(self):
-        for version in ('coord', 'rqanchor'):
+        for version in ('coord', 'rqanchor', 'rqfull'):
             folder = HERE / version / 'verify'
             with (folder / 'width.csv').open() as f:
                 days = list(csv.DictReader(f))
@@ -50,7 +53,12 @@ class Archive(unittest.TestCase):
             with (folder / 'conflicts.csv').open() as f:
                 rows = list(csv.DictReader(f))
             self.assertEqual({int(r['seed']) for r in rows}, set(range(1001,1008)))
-            self.assertTrue(all(int(r['qty']) == 0 for r in rows))
+            if version == 'rqfull':
+                self.assertEqual(sum(int(r['qty']) for r in rows if r['phase'] == 'all'), 54000)
+                self.assertEqual(sum(int(r['qty']) for r in rows if r['roles'] == 'other'), 54000)
+                self.assertFalse(any('t' in r['roles'].split('_') for r in rows))
+            else:
+                self.assertTrue(all(int(r['qty']) == 0 for r in rows))
 
     def test_cohorts(self):
         from cohorts import all_rows

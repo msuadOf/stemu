@@ -10,7 +10,7 @@ from windows import summary, combined, write
 from compare_coord import results as replay, SEEDS
 import flow
 
-VERSIONS = ('coord', 'rqcash', 'rqcross', 'rlearn', 'rqanchor', 'rqboth')
+VERSIONS = ('coord', 'rqcash', 'rqcross', 'rlearn', 'rqanchor', 'rqboth', 'rfill2', 'rqfull', 'rqadapt')
 
 
 def results(versions=VERSIONS):
