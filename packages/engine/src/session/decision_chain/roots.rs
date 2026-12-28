@@ -1,5 +1,7 @@
 //! 封存的 root 输入与单账户个人状态观察；不持有路由或可写 GameSession。
 
+mod contrarian;
+
 use super::*;
 
 /// 同批 root 共享的只读事实；不包含市场簿、历史、个人状态 map 或委托游标。
@@ -172,7 +174,6 @@ impl RootReadContext {
     ) -> Result<CandidateSignals, CandidateError> {
         use crate::plans::{
             fundamental_signal, normalized_score, price_volume_signal, technical_signal,
-            trend_signal,
         };
         let CandidateObservations {
             stock: view,
@@ -204,7 +205,15 @@ impl RootReadContext {
         let path = path.unwrap_or(&empty_path);
         let thirty_bp = ratio_to_bp(path.thirty_minute.return_ratio);
         let five_day_bp = ratio_to_bp(path.five_day.return_ratio);
-        let trend = trend_signal(thirty_bp, five_day_bp)?;
+        let trend = contrarian::personal_trend(
+            belief.profile(),
+            belief
+                .institution_policy()
+                .expect("机构分析须有本人冻结的经历策略")
+                .loss_response(),
+            thirty_bp,
+            five_day_bp,
+        )?;
         let relative_volume_bp = view
             .relative_volume
             .is_finite()
