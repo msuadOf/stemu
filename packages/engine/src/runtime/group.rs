@@ -4784,11 +4784,13 @@ impl GroupState {
                 let paused = matches!(plan.status(), crate::plans::PlanStatus::Paused { .. });
                 if paused || withdraw {
                     match plan.active_child_order_id() {
-                        Some(order_id) if is_continuous => {
+                        // 不可撤时沿用复审的等待决定，保留子单身份以接收后续成交。
+                        Some(_) if !is_continuous => continue,
+                        Some(order_id) => {
                             let serial = desk_order_serial(order_id.0);
                             cancels.push((local, code.0 as StockIdx, serial));
                         }
-                        _ => {}
+                        None => {}
                     }
                     if withdraw {
                         // 撤买终止（session 的 Terminate 动作组内等价）——
@@ -9658,6 +9660,95 @@ mod sol_recheck1_tests {
         })];
         state.snapshot = Some(Arc::clone(&snapshot));
         (state, snapshot)
+    }
+
+    #[test]
+    fn paused_buy_withdrawal_keeps_child_until_cancellation_is_possible() {
+        use crate::plans::{PauseReason, PlanEvent, PlanRevision, PlanStatus, RevisionReason};
+        let account = crate::AccountId(9);
+        let code = crate::StockId(0);
+        let child = crate::OrderId(42);
+        let owner = personal(account);
+        let (mut state, continuous) = intraday_fixture(1000);
+        intraday_plan(&mut state, Side::Buy, 3000, crate::plans::Urgency::Normal);
+        let id = state
+            .plan_book
+            .active_investor_plan(account, &code)
+            .unwrap()
+            .plan_id();
+        let projection = state.root_projection.clone().unwrap();
+        let quote = |state: &mut GroupState, snapshot: &Arc<TickSnapshot>| {
+            state.snapshot = Some(Arc::clone(snapshot));
+            state
+                .chain_quote_children(
+                    0,
+                    account,
+                    &projection,
+                    &owner,
+                    snapshot,
+                    &super::super::decision::build_market_view(snapshot),
+                    &[id],
+                )
+                .unwrap()
+        };
+        let auction = snapshot_arc();
+        assert_eq!(quote(&mut state, &auction).0.len(), 1);
+        assert!(state
+            .plan_book
+            .record_child_submitted(account, &code, Side::Buy, child, 100, 0)
+            .unwrap());
+        state
+            .child_in_flight
+            .get_mut(&(account, code))
+            .unwrap()
+            .order_id = Some(child);
+        state
+            .plan_book
+            .apply(
+                id,
+                PlanEvent::Paused {
+                    reason: PauseReason::RiskPressure,
+                    trading_day: 0,
+                },
+            )
+            .unwrap();
+        // 弱负信号触发同向修订。复审保留不可撤子单，接下来的报价必须同样等待。
+        state
+            .plan_book
+            .apply(
+                id,
+                PlanEvent::Revised {
+                    revision: PlanRevision {
+                        reason: RevisionReason::SignalShift,
+                        trading_day: 0,
+                        direction: Side::Buy,
+                        target: crate::plans::PlanTarget::ShareCount(100),
+                        opinion: crate::plans::PlanOpinion {
+                            signal_score_bp: -1,
+                            source: crate::plans::OpinionSource::Blended,
+                        },
+                        confidence_bp: 3000,
+                        urgency: crate::plans::Urgency::Normal,
+                        below_filled_rationale: None,
+                    },
+                },
+            )
+            .unwrap();
+        let (ops, cancels) = quote(&mut state, &auction);
+        assert!(ops.is_empty() && cancels.is_empty());
+        let plan = state.plan_book.plan(id).unwrap();
+        assert_eq!(plan.active_child_order_id(), Some(child));
+        assert!(matches!(plan.status(), PlanStatus::Paused { .. }));
+        assert!(state
+            .plan_book
+            .record_child_fill(account, &code, Side::Buy, child, 40, 0)
+            .unwrap());
+        let (ops, cancels) = quote(&mut state, &continuous);
+        assert!(ops.is_empty());
+        assert_eq!(cancels, vec![(0, 0, 42)]);
+        let plan = state.plan_book.plan(id).unwrap();
+        assert_eq!(plan.filled_qty(), 40);
+        assert!(matches!(plan.status(), PlanStatus::Terminated { .. }));
     }
 
     #[test]
