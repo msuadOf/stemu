@@ -54,6 +54,17 @@ fn price_improvement_world() -> World {
     spec.ticks_per_day = 240;
     spec.initial_shares = vec![vec![vec![1_000], vec![400]]];
     spec.initial_invested = vec![vec![vec![1_000_000], vec![400_000]]];
+    // 手工替换了机构信念簿，按原有 400 股开局持仓补齐经历，不能伪造买单。
+    personal.belief.experience_mut().initialize_institutional_holding_dated(
+        &StockId(0),
+        Some(Money::from_cents(1_000)),
+        Money::from_cents(1_000),
+        crate::experience::ExperienceMoment {
+            civil_date: spec.civil_start_date,
+            trading_day: 0,
+            market_minute: 0,
+        },
+    ).unwrap();
     spec.initial_cash_override = Some(vec![vec![1_000_000, 1_600_000]]);
     spec.belief_seeds = vec![
         None,
@@ -134,6 +145,12 @@ fn price_improvement_refund_is_counted_once_in_root_equity_across_real_ticks() {
         Vec::new(),
     );
     world.run_ticks(1).expect("机构买入后部分成交");
+    let groups = world.collect_group_belief().expect("真实成交随个人态发布");
+    let (_, participant) = groups[0].1.iter().find(|(local, _)| *local == 1).unwrap();
+    let memory = participant.belief.experience();
+    assert_eq!(memory.stocks[&StockId(0)].last_buy_price, Some(Money::from_cents(1_020)));
+    assert!(memory.stocks[&StockId(0)].last_buy_order_id.is_some());
+    assert_eq!(memory.feedback.stocks[&StockId(0)].institutional_fees_paid, Some(Money::from_cents(501)));
     let (resting, _) = world.collect_desk_resting().expect("实际交易部占用");
     let order = resting[0]
         .iter()

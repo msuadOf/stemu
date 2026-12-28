@@ -4643,3 +4643,81 @@ fn continuous_one_sided_empty_book_still_quotes_resting_liquidity() {
         "买盘单边为空时耐心买方机构应挂出承接买单，实际={decision:?}"
     );
 }
+
+#[test]
+fn institutional_zero_position_observation_permits_a_fresh_buy() {
+    let mut session = probe_session();
+    let account = AccountId(1);
+    let code = StockId(0);
+    let price = session.state.markets[&code].last_price();
+    let moment = crate::experience::ExperienceMoment {
+        civil_date: session.civil_date(),
+        market_minute: session.current_market_minute(),
+        trading_day: u64::from(session.state.day),
+    };
+    let memory = session
+        .state
+        .belief_participants
+        .get_mut(&account)
+        .unwrap()
+        .belief_mut()
+        .experience_mut();
+    memory.clear_stale_institutional_holding(&code);
+    memory
+        .record_institutional_fill_dated(
+            &code,
+            Side::Buy,
+            price,
+            0,
+            100,
+            Money::from_cents(5),
+            false,
+            1,
+            moment,
+        )
+        .unwrap();
+    memory
+        .record_institutional_fill_dated(
+            &code,
+            Side::Sell,
+            price,
+            100,
+            0,
+            Money::from_cents(7),
+            false,
+            2,
+            moment,
+        )
+        .unwrap();
+    session
+        .fixture_account_mut(&account)
+        .unwrap()
+        .fixture_insert_position(code, crate::Position::from_restored_parts(0, 0, 0, 0));
+    observe_account_root_for_latch(&mut session, account);
+    let memory = session
+        .state
+        .belief_participants
+        .get_mut(&account)
+        .unwrap()
+        .belief_mut()
+        .experience_mut();
+    assert!(!memory.feedback.stocks.contains_key(&code));
+    memory
+        .record_institutional_fill_dated(
+            &code,
+            Side::Buy,
+            price,
+            0,
+            100,
+            Money::from_cents(4),
+            false,
+            3,
+            moment,
+        )
+        .unwrap();
+    assert_eq!(
+        memory.feedback.stocks[&code].institutional_fees_paid,
+        Some(Money::from_cents(4))
+    );
+    assert_eq!(memory.feedback.exit_records.len(), 1);
+}

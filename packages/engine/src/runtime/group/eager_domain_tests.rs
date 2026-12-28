@@ -67,10 +67,10 @@ fn exit_basis_tracks_each_preceding_fill() {
     };
     state.apply_batch_immediate(batch, 1, 0).expect("成交落账");
     assert_eq!(
-        state.retail_before[&(0, 0)],
-        (700, Some(Money::from_cents(1000)))
+        state.fill_before[&(0, 0)],
+        (700, Some(Money::from_cents(1000)), -700_000)
     );
-    assert_eq!(state.retail_orders[&(0, 0, 1, (0, 7))], (200, 200_000));
+    assert_eq!(state.fill_orders[&(0, 0, 1, (0, 7))], (200, 200_000, 14));
     state.rollback();
     assert_eq!(state.state_hash(), before, "Abort 恢复成本基和持仓");
 }
@@ -115,7 +115,7 @@ fn retail_fills_update_experience_and_abort_restores_it() {
         )
         .unwrap();
     state.apply_deferred().unwrap();
-    state.flush_retail_fills(test_moment()).unwrap();
+    state.flush_personal_fills(test_moment()).unwrap();
     let experience = state.belief_states[0]
         .as_ref()
         .unwrap()
@@ -182,7 +182,7 @@ fn retail_partial_fills_and_exit_count_one_sell_order() {
         )
         .unwrap();
     state.apply_deferred().unwrap();
-    state.flush_retail_fills(test_moment()).unwrap();
+    state.flush_personal_fills(test_moment()).unwrap();
     let experience = state.belief_states[0]
         .as_ref()
         .unwrap()
@@ -257,7 +257,7 @@ fn retail_same_order_multiround_uses_average_and_dated_feedback() {
             .unwrap();
         state.apply_deferred().unwrap();
     }
-    let moment = state.retail_tick_moment().unwrap();
+    let moment = state.fill_tick_moment().unwrap();
     assert_eq!(
         moment.market_minute, 0,
         "连续竞价成交使用本拍开始时的市场分钟"
@@ -275,7 +275,7 @@ fn retail_same_order_multiround_uses_average_and_dated_feedback() {
             moment,
         )
         .unwrap();
-    state.flush_retail_fills(moment).unwrap();
+    state.flush_personal_fills(moment).unwrap();
     let experience = state.belief_states[0]
         .as_ref()
         .unwrap()
@@ -318,7 +318,7 @@ fn retail_first_buy_creates_dated_epoch_and_abort_removes_it() {
         )
         .unwrap();
     state.apply_deferred().unwrap();
-    state.flush_retail_fills(test_moment()).unwrap();
+    state.flush_personal_fills(test_moment()).unwrap();
     let experience = state.belief_states[0]
         .as_ref()
         .unwrap()
@@ -611,5 +611,110 @@ fn delta_undo_shuffled_replay_equivalence() {
             &[0, 0, 0],
             "{label} recovered 冲回"
         );
+    }
+}
+
+#[test]
+fn institutional_partial_buy_records_average_fees_and_rollback() {
+    let mut state = domain_harness();
+    let acct = Arc::make_mut(&mut state.accounts[0]);
+    acct.shares[0] = 0;
+    acct.pending_sell_qty[0] = 0;
+    acct.buy_purse_held_cents = 200_212;
+    let personal = crate::runtime::information_fixture::personal(crate::AccountId(1));
+    state.belief_states = vec![Some(personal.clone()), None];
+    state.belief_dirty = vec![false; 2];
+    let mut buy = sell_fill(100);
+    buy.side = Side::Buy;
+    buy.stamp_tax = 0;
+    for (round, price) in [(0, 1000), (1, 1002)] {
+        buy.price = price;
+        state
+            .apply_batch_immediate(
+                DeskBatch {
+                    repurchase: Vec::new(),
+                    stock: 0,
+                    tick: 1,
+                    round,
+                    entities: vec![Entity::BoughtShares { local: 0, qty: 100 }],
+                    fills: vec![buy.clone()],
+                    receipts: Vec::new(),
+                },
+                1,
+                round,
+            )
+            .unwrap();
+    }
+    state.apply_deferred().unwrap();
+    state.flush_personal_fills(test_moment()).unwrap();
+    let code = crate::StockId(0);
+    let memory = state.belief_states[0].as_ref().unwrap().belief.experience();
+    assert_eq!(
+        memory.stocks[&code].last_buy_price,
+        Some(Money::from_cents(1001))
+    );
+    assert_eq!(
+        memory.stocks[&code].last_buy_order_id,
+        Some(order_id_of(&buy.order).0)
+    );
+    assert_eq!(
+        memory.feedback.stocks[&code].institutional_fees_paid,
+        Some(Money::from_cents(12))
+    );
+    assert!(state.belief_dirty[0]);
+    state.rollback();
+    assert_eq!(state.belief_states[0], Some(personal));
+    assert_eq!(state.accounts[0].frozen_today[0], 0);
+}
+
+#[test]
+fn institutional_exit_uses_unrounded_cost_and_all_fees() {
+    for (invested, profit) in [(199_980, true), (199_981, false)] {
+        let mut state = domain_harness();
+        let acct = Arc::make_mut(&mut state.accounts[0]);
+        acct.shares[0] = 0;
+        acct.invested_cents[0] = invested;
+        let code = crate::StockId(0);
+        let mut personal = crate::runtime::information_fixture::personal(crate::AccountId(1));
+        personal
+            .belief
+            .experience_mut()
+            .record_institutional_fill_dated(
+                &code,
+                Side::Buy,
+                Money::from_cents(999),
+                0,
+                200,
+                Money::from_cents(5),
+                false,
+                4,
+                test_moment(),
+            )
+            .unwrap();
+        state.belief_states = vec![Some(personal), None];
+        state.belief_dirty = vec![false; 2];
+        let mut second = sell_fill(100);
+        second.order = (0, 8);
+        state
+            .apply_batch_immediate(
+                DeskBatch {
+                    repurchase: Vec::new(),
+                    stock: 0,
+                    tick: 1,
+                    round: 0,
+                    entities: Vec::new(),
+                    fills: vec![sell_fill(100), second],
+                    receipts: Vec::new(),
+                },
+                1,
+                0,
+            )
+            .unwrap();
+        state.apply_deferred().unwrap();
+        state.flush_personal_fills(test_moment()).unwrap();
+        let memory = state.belief_states[0].as_ref().unwrap().belief.experience();
+        assert!(!memory.feedback.stocks.contains_key(&code));
+        assert_eq!(memory.feedback.exit_records.len(), 1);
+        assert_eq!(memory.feedback.exit_records[0].realized_profit, profit);
     }
 }

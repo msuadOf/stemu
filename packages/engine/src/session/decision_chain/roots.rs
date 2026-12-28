@@ -357,6 +357,11 @@ impl InstitutionDecisionRoot {
                 });
             }
             for code in &held {
+                // GroupState 为曾持有的证券保留零股观察位。它仍可参与选股，
+                // 但已经清仓，不能在下次真实买入前重开持仓经历。
+                if context.accounts[&id].positions()[code].qty() == 0 {
+                    continue;
+                }
                 let price = market_view.stocks[code].last_price;
                 if !experience.feedback.stocks.contains_key(code) {
                     // 开局分配的仓位只建立观察参照，不伪造买入订单或历史成交。
