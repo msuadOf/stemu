@@ -184,101 +184,11 @@ fn simple_model_with_cycle(
     prehistory_periods: u16,
     settlement_cycle: crate::company::simple::period::SettlementCycle,
 ) -> crate::company::CompanySystem {
-    use crate::accounting::{
-        AccountingAmount, IncomeTaxPolicy, JournalLine, LedgerAccountId, PostingSide, TaxPolicy,
-        VatPolicy,
-    };
-    use crate::company::config::CompanySystemConfig;
-    use crate::company::simple::finance::{
-        SimpleBookDisplayConfig, SimpleFinanceConfig, SimpleSummaryRule,
-    };
-    use crate::company::simple::period::{
-        AnnualTrendConfig, PeriodGenerationParameters, PeriodNoiseConfig, PeriodVariableExpenseRule,
-    };
-    use crate::company::simple::{SimpleCompanyConfig, SimpleConfig, SimpleEnvironmentConfig};
-    use crate::company::{CompanyKind, CompanySpec, CompanySystem, IndustryId};
-    let noise = PeriodNoiseConfig {
-        monthly_bp: 0,
-        quarterly_bp: 0,
-        half_year_bp: 0,
-        annual_bp: 0,
-    };
-    // spec code "empty-simple" 在单公司集合内分配数值 id 0。
-    let company = CompanyId(0);
-    let start = CivilDate::from_iso("2030-01-01").unwrap();
-    CompanySystem::create(
-        vec![CompanySpec {
-            code: "empty-simple".into(),
-            name: "空历史简单公司".into(),
-            industry: IndustryId("虚拟行业".into()),
-            kind: CompanyKind::Bank,
-            listed_stock: None,
-            issued_shares: 1000,
-            group_parent: None,
-        }],
-        CompanySystemConfig::Simple(SimpleConfig {
-            environment: SimpleEnvironmentConfig {
-                initial_change_bp: 0,
-                persistence_bp: 0,
-                noise: noise.clone(),
-            },
-            prehistory_periods,
-            settlement_cycle,
-            companies: vec![SimpleCompanyConfig {
-                company,
-                kind: CompanyKind::Bank,
-                generation: PeriodGenerationParameters {
-                    initial_revenue: AccountingAmount::from_cents(1000),
-                    initial_fixed_expense: AccountingAmount::from_cents(500),
-                    revenue_trend: AnnualTrendConfig::Fixed {
-                        annual_growth_bp: 0,
-                    },
-                    demand_sensitivity_bp: 0,
-                    revenue_noise: noise.clone(),
-                    fixed_expense_trend: AnnualTrendConfig::Fixed {
-                        annual_growth_bp: 0,
-                    },
-                    fixed_expense_noise: noise.clone(),
-                    variable_expense: PeriodVariableExpenseRule::RevenueRatio {
-                        ratio_bp: 0,
-                        noise,
-                    },
-                },
-                finance: SimpleFinanceConfig {
-                    opening_lines: vec![
-                        JournalLine {
-                            account: LedgerAccountId("1003".into()),
-                            side: PostingSide::Debit,
-                            amount: AccountingAmount::from_cents(100000),
-                        },
-                        JournalLine {
-                            account: LedgerAccountId("4001".into()),
-                            side: PostingSide::Credit,
-                            amount: AccountingAmount::from_cents(100000),
-                        },
-                    ],
-                    tax_policy: TaxPolicy {
-                        version: 1,
-                        vat: VatPolicy {
-                            output_rate_bp: 0,
-                            input_rate_bp: 0,
-                            deductible_share_bp: 10000,
-                        },
-                        income_tax: IncomeTaxPolicy {
-                            rate_bp: 2500,
-                            loss_carryforward_years: 5,
-                        },
-                    },
-                    summary_rule: SimpleSummaryRule::ReceivableRevenuePayableExpenses,
-                    book_display: SimpleBookDisplayConfig::DEFAULT,
-                },
-                preferences: crate::company::simple::SimpleCompanyPreferences::none(),
-            }],
-        }),
-        start,
-        17,
+    crate::company::disclosure_correction_test_fixture::disclosure_model(
+        prehistory_periods,
+        settlement_cycle,
+        None,
     )
-    .unwrap()
 }
 
 fn monthly_availability_query() -> crate::company::PublicReportAvailabilityQuery {
