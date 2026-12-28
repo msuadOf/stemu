@@ -39,13 +39,16 @@ class Day:
         self.tick = 1
         self.phase = None
         self.trades = []
+        self.terminations = 0
+        self.upper_bid_qty = None
         self.s = Counter()
         self.previous = None
         self.depth = {}
         self.losses = {"bid": [], "ask": []}
         self.changes = []
         self.responses = {w: Counter(hit=0, miss=0, censored=0) for w in (1, 5, 30)}
-        self.events = dict(first_seal_tick=None, first_queue_loss_tick=None, first_below_tick=None)
+        self.events = dict(first_seal_tick=None, first_queue_loss_tick=None, first_below_tick=None,
+                           prior_upper_bid_qty=None, loss_upper_sell_qty=None, loss_terminations=None)
 
     def alert(self, event):
         if self.alerts is not None:
@@ -136,7 +139,12 @@ class Day:
         if bid == upper and ask is None:
             self.mark("first_seal_tick")
             s["sealed_ticks"] += 1
-        elif self.events["first_seal_tick"]:
+            self.upper_bid_qty = bids[0][1]
+        elif self.events["first_seal_tick"] and self.events["first_queue_loss_tick"] is None:
+            self.events.update(prior_upper_bid_qty=self.upper_bid_qty,
+                               loss_upper_sell_qty=sum(t["qty"] for t in self.trades
+                                                       if t["side"] == "Sell" and t["price_cents"] == upper),
+                               loss_terminations=self.terminations)
             self.mark("first_queue_loss_tick")
         if self.previous is not None and self.previous != (bid, ask):
             s["best_changed_ticks"] += 1
@@ -152,6 +160,15 @@ class Day:
                 and self.phase in (None, phase), "同拍阶段不一致或未知")
         self.phase = phase
         if kind in ("order", "cancel", "quote"):
+            if kind == "order":
+                origin = row["fact"]["kind"]["Submitted"]
+                side = origin["side"]
+                require(side in ("Buy", "Sell"), "未知委托方向")
+                qty = origin["qty"]
+                require(isinstance(qty, str) and qty.isascii() and qty.isdecimal(), "委托股数格式错误")
+                self.s[side.lower() + "_submitted"] += 1
+                self.s[side.lower() + "_submitted_qty"] += number(int(qty))
+            self.terminations += kind == "cancel"
             self.s[kind + "_facts"] += 1
             return
         if kind == "trade":
@@ -178,6 +195,7 @@ class Day:
             self.continuous(levels(row["bids"], -1), levels(row["asks"], 1), upper)
         self.phase = None
         self.trades.clear()
+        self.terminations = 0
         require(row["day_end"] is (self.tick == 255 * self.rate), "day_end 与每日拍数不符")
         self.tick += 1
         if row["day_end"]:
@@ -190,6 +208,7 @@ class Day:
         s = self.s
         fields = ("continuous_ticks both_empty_ticks bid_only_ticks ask_only_ticks two_sided_ticks "
                   "no_trade_ticks max_no_trade_ticks best_changed_ticks best_changed_without_trade_ticks "
+                  "buy_submitted sell_submitted buy_submitted_qty sell_submitted_qty "
                   "order_facts cancel_facts quote_facts buy_trades sell_trades auction_trades "
                   "buy_orders_filled sell_orders_filled sweep_orders max_sweep_levels "
                   "buy_qty sell_qty auction_qty volume sealed_ticks post_seal_upper_qty "

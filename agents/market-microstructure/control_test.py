@@ -26,6 +26,22 @@ def reference():
 
 
 class Control(unittest.TestCase):
+    def test_receipt_identity_and_order(self):
+        rows = list(stream())
+        receipts = []
+        for row in rows:
+            if row["type"] == "trade":
+                row.update(seller=7, buyer=8, event_seq=row["tick"])
+                receipts.append([str(row[k]) for k in
+                                 "date tick code price_cents qty seller buyer event_seq".split()])
+        self.assertEqual(compare(rows, [reference()], iter(receipts)), (1, 255, 3, 300))
+        for bad in [receipts[:-1], receipts[::-1], receipts * 2]:
+            with self.assertRaises(ValueError):
+                compare(rows, [reference()], iter(bad))
+        rows[16]["buyer"] = 9
+        with self.assertRaises(ValueError):
+            compare(rows, [reference()], iter(receipts))
+
     def test_filtered_code(self):
         other = dict(reference(), code="600101")
         self.assertEqual(compare(stream(), [reference(), other]), (1, 255, 3, 300))

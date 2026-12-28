@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from contextlib import ExitStack
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,7 +80,7 @@ class Day:
             raise ValueError(f"逐笔 {self.qty} 股，日 K 为 {bar['volume']} 股")
 
 
-def compare(rows, reference):
+def compare(rows, reference, receipts=None):
     rows = iter(rows)
     start = next(rows, None)
     if not start or start["type"] != "start" or start["ticks_per_minute"] != 1:
@@ -109,11 +110,19 @@ def compare(rows, reference):
         if key not in states:
             raise ValueError(f"第 {n} 行不在选定样本内 {key}")
         try:
+            if receipts is not None and row["type"] == "trade":
+                actual = [str(row[k]) for k in
+                          "date tick code price_cents qty seller buyer event_seq".split()]
+                expected = next(receipts, None)
+                if expected != actual:
+                    raise ValueError(f"Trade 回执不同，预期 {expected}，实际 {actual}")
             states[key].update(row, refs[key])
         except (ValueError, KeyError, TypeError) as exc:
             raise ValueError(f"第 {n} 行 seed={seed} {key} 对照失败，{exc}") from exc
     else:
         raise ValueError("缺少 end，记录不完整")
+    if receipts is not None and next(receipts, None) is not None:
+        raise ValueError("对照还存在未匹配的 Trade 回执")
     for key, state in states.items():
         if state.ticks != 255:
             raise ValueError(f"{key} 仅记录 {state.ticks} 拍")
@@ -125,14 +134,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--reference", type=Path, help="未开启诊断的 probe.rs horizon 输出 CSV")
+    parser.add_argument("--receipts", type=Path, help="同范围的未开诊断逐笔 Trade CSV，无表头")
     args = parser.parse_args()
     source = args.reference if args.reference is not None else ARCHIVE
     try:
-        with args.trace.open(encoding="utf-8") as trace, source.open(encoding="utf-8") as csv_file:
+        with ExitStack() as files:
+            trace = files.enter_context(args.trace.open(encoding="utf-8"))
+            csv_file = files.enter_context(source.open(encoding="utf-8"))
+            receipts = None
+            if args.receipts is not None:
+                receipts = csv.reader(files.enter_context(args.receipts.open(encoding="utf-8")))
             refs = csv.DictReader(csv_file)
             if args.reference is None:
                 refs = (r for r in refs if r["variant"] == "top" and r["mode"] in ("horizon", "holdout"))
-            days, ticks, trades, qty = compare(map(json.loads, trace), refs)
+            days, ticks, trades, qty = compare(map(json.loads, trace), refs, receipts)
     except (OSError, KeyError, ValueError, TypeError) as exc:
         parser.error(f"{args.trace} 与 {source} 核对失败，{exc}")
     print(f"一致，{days} 股票日，{ticks} 股票拍，成交 {trades} 笔，{qty} 股")

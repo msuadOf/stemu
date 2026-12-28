@@ -58,6 +58,13 @@ class StreamTest(unittest.TestCase):
         self.assertEqual(r["best_changed_ticks"], 2)
         self.assertEqual(r["active_after"]["1m"], dict(hit=0, miss=1, censored=1))
 
+    def test_one_sided_submissions_without_trades(self):
+        row = tick(1, asks=[[102, 100]], volume=0)
+        order = row | dict(type="order", fact={"kind": {"Submitted": {"side": "Sell", "qty": "100"}}})
+        r = run(order, row)
+        self.assertEqual((r["buy_submitted"], r["sell_submitted"], r["sell_submitted_qty"],
+                          r["sell_trades"]), (0, 1, 100, 0))
+
     def test_empty_and_waiting(self):
         r = run(tick(1), tick(2, [[90, 300]]), tick(3, [[90, 300]], volume=0))
         self.assertEqual((r["no_trade_ticks"], r["max_no_trade_ticks"]), (3, 3))
@@ -79,6 +86,17 @@ class StreamTest(unittest.TestCase):
         r = run(sealed, broken, trade(end, "Sell"), end)
         self.assertEqual((r["first_seal_tick"], r["first_queue_loss_tick"],
                           r["first_below_tick"]), (1, 2, 3))
+
+    def test_first_queue_loss_compares_last_depth_with_active_sales(self):
+        sealed = tick(1, [[110, 250], [109, 500]])
+        broken = tick(2, [[109, 500]], [[110, 100]], volume=250)
+        sell = trade(broken, "Sell", 250) | dict(price_cents=110)
+        r = run(sealed, sell, broken)
+        self.assertEqual((r["prior_upper_bid_qty"], r["loss_upper_sell_qty"],
+                          r["loss_terminations"]), (250, 250, 0))
+        cancel = broken | dict(type="cancel")
+        r = run(sealed, cancel, broken | dict(bar=dict(volume=0)))
+        self.assertEqual((r["loss_upper_sell_qty"], r["loss_terminations"]), (0, 1))
 
     def test_multi_level_active_order(self):
         row = tick(1, [[98, 300]], [[104, 100]], volume=300)

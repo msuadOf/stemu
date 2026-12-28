@@ -28,3 +28,15 @@ python3 agents/market-microstructure/control.py TRACE.jsonl --reference 42.csv
 工具按股票日检查每拍编号及日终完整性、涨跌停价，从逐笔复算有成交日的最高、最低、收盘与成交量，零成交日保留引擎日 K 标记价并与对照核验。按 [metrics.rs](../market-emergence/metrics.rs) 口径复算涨跌停价成交量、连续竞价拍末封涨拍数、是否开板以及首封后涨停价成交量。开板含封单消失或封后低价成交。首封后统计包括再封和后续集合竞价，不据此判断买卖主动性。
 
 该对照可以检出上述量价、封单或完整性偏差。未启用诊断的旧探针只输出股票日级数据，不能由其证明每个委托、成交顺序或拍内盘口变化均相同。
+
+## 追加逐笔核对
+
+本轮另外为关闭 feature 的 [probe.rs](../market-emergence/probe.rs) 增加可选的第三个参数。它只新建文件，逐笔写出无表头 CSV，依次为日期、日内拍号、证券代码、价格（分）、股数、卖方账户、买方账户、事件序号。默认不写。对照时要求两份日志覆盖相同日期与股票，以下以全市场 25 日为例。先单独按 [run.sh](../market-emergence/run.sh) 编译普通版 probe，使用与诊断版隔离的目录。
+
+```bash
+"$probe" 42 horizon "$out/42.off" > "$out/42.csv"
+python3 agents/market-microstructure/control.py "$out/42.jsonl" \
+    --reference "$out/42.csv" --receipts "$out/42.off"
+```
+
+同时指定 --receipts 时按原顺序逐条匹配以上八项，额外或缺失的成交均会失败。只校验成交回报和前述日级指标，不涵盖未成交委托顺序、账户终值和全部内部状态。
