@@ -1682,7 +1682,7 @@ impl GameSession {
             .collect()
     }
 
-    /// 单账户单股的 混合分析与方向迟滞 评估（诊断/测试）。
+    /// 单个机构的混合分析与方向迟滞评估（诊断/测试）。
     pub fn assessment_debug(
         &self,
         account: AccountId,
@@ -1701,6 +1701,13 @@ impl GameSession {
             .get(&account)
             .map(|participant| participant.belief())
             .ok_or_else(|| format!("no belief book for {account:?}"))?;
+        if !matches!(belief.profile(), crate::strategy::StrategyProfile::Institution(_))
+            || belief.institution_policy().is_none()
+        {
+            return Err(format!(
+                "assessment_debug 仅支持已配置机构经历策略的机构账户，收到 {account:?}"
+            ));
+        }
         let weights = belief.analysis().weights();
         let Some(view) = market_view.stocks.get(code) else {
             return Ok(None);
@@ -2011,6 +2018,23 @@ pub(crate) fn next_routable_sell_qty(
 
 #[cfg(test)]
 mod chain_restructure_tests {
+    #[test]
+    fn assessment_debug_rejects_retail_and_accepts_institutions() {
+        let mut setup = crate::session::npc_working_quote_tests::retail_quote_setup();
+        setup.npcs.inst_count = 1;
+        let session = GameSession::new(setup, 42).unwrap();
+        let stock = StockId(0);
+        assert!(session
+            .assessment_debug(AccountId(2), &stock)
+            .unwrap()
+            .is_some());
+        let error = session.assessment_debug(AccountId(1), &stock).unwrap_err();
+        assert!(
+            error.contains("机构") && error.contains("AccountId(1)"),
+            "{error}"
+        );
+    }
+
     include!("decision_chain/company_source_tests.rs");
     #[cfg(all(test, feature = "simulation-diagnostics", libos_native))]
     include!("decision_chain/runtime_trace_tests.rs");
