@@ -579,6 +579,32 @@ mod tests {
     }
 
     #[test]
+    fn hot_reversal_tapers_profit_taking_when_the_latest_minute_is_flat() {
+        let strategy = StrategyData::hot(20, 0.02, 30_000);
+        let own = SelfView {
+            cash: Money::ZERO,
+            positions: [(
+                StockId(0),
+                PositionView {
+                    qty: 15_000,
+                    sellable_qty: 15_000,
+                    cost_price: Some(Money::from_cents(1000)),
+                },
+            )]
+            .into(),
+        };
+        let config = GameConfig::proposed_defaults();
+        for (last, qty) in [(1050, 500), (1051, 10_000), (1049, 10_000)] {
+            let market = market_with_stock(&[1000, 1050, last], Some(1048), Some(1052), 1.2, 0.1);
+            let intents = decide_hot_reversal(&strategy, &market, &own, &config);
+            assert!(matches!(
+                intents.as_slice(),
+                [Intent::PlaceLimit { side: Side::Sell, qty: actual, .. }] if *actual == qty
+            ));
+        }
+    }
+
+    #[test]
     fn trapped_hot_money_attempts_liquidity_self_rescue_on_lower_limit_seal() {
         let mut strategy = StrategyData::hot(3, 0.02, 400);
         strategy.volume_confirmation = 0.60;
