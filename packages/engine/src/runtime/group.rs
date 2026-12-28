@@ -10218,6 +10218,41 @@ mod sol_recheck1_tests {
     }
 
     #[test]
+    fn intraday_first_trade_opportunity_does_not_replace_personal_risk_or_working_orders() {
+        for (bid, ask, side, price) in [(1006, 1008, Side::Sell, 1006), (992, 994, Side::Buy, 994)] {
+            let (mut state, mut snapshot) = intraday_fixture(1000);
+            state.plan_book = crate::plans::PlanBook::default();
+            let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+            stock.daily_active_trade_count = 0;
+            stock.best_bid = Some(bid);
+            stock.best_ask = Some(ask);
+            stock.recent_prices.clear();
+            state.snapshot = Some(Arc::clone(&snapshot));
+            let count = |state: &GroupState| {
+                (12..140)
+                    .flat_map(|tick| {
+                        state
+                            .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                            .unwrap()
+                    })
+                    .filter(|op| {
+                        op.stock == 0 && op.side == side && op.routed == RoutedPrice::Fixed(price)
+                    })
+                    .count()
+            };
+            let active = count(&state);
+            assert!((1..128).contains(&active), "主动意愿仍由个人抽样决定");
+            Arc::make_mut(&mut state.accounts[0]).foreign_active[0] = 1;
+            assert_eq!(count(&state), 0, "无法排除本人挂单时不据此主动成交");
+            Arc::make_mut(&mut state.accounts[0]).foreign_active[0] = 0;
+            let opposite = if side == Side::Buy { Side::Sell } else { Side::Buy };
+            intraday_plan(&mut state, opposite, 3000, crate::plans::Urgency::Urgent);
+            assert_eq!(count(&state), 0, "不能冲抵紧迫母单");
+            assert_eq!(snapshot.stocks[0].observation_price(), 1000);
+        }
+    }
+
+    #[test]
     fn intraday_one_sided_waiting_price_respects_the_opposite_quote_and_own_limit() {
         for (side, opposite, range) in [
             (Side::Buy, 984, 980..=983),
