@@ -1179,8 +1179,6 @@ pub struct GroupState {
     decision: Option<(Vec<NpcProfile>, u32)>,
     /// 每交易日 tick 数（T+1 日界解冻判定）。
     ticks_per_day: u64,
-    /// 当前交易日首个 tick 起点（支持跨日变粒度，避免 `tick % ticks_per_day` 整除假设）。
-    day_start_tick: u64,
     /// 开盘集合竞价 tick 数（组端相位门禁——Sol 复审修复 3；与
     /// DeskSetup::phase_at 的 entry 同式消费）。
     auction_ticks: u64,
@@ -1447,10 +1445,6 @@ impl GroupState {
         Ok(())
     }
 
-    pub(crate) fn set_day_start_tick(&mut self, day_start_tick: u64) {
-        self.day_start_tick = day_start_tick;
-    }
-
     pub(crate) fn bind_calendar(
         &mut self,
         source: Arc<crate::session::market_calendar_context::MarketCalendarSource>,
@@ -1555,7 +1549,6 @@ impl GroupState {
             lot,
             config,
             ticks_per_day,
-            day_start_tick: initial_tick,
             auction_ticks,
             closing_auction_ticks,
             decision,
@@ -4161,13 +4154,8 @@ impl GroupState {
                         .reverse_revision_threshold_bp,
                     chain_params: &params,
                     style,
-                    phase_continuous: phase_is_continuous(
-                        snapshot.tick,
-                        self.day_start_tick,
-                        self.ticks_per_day,
-                        projection.auction_ticks,
-                        projection.closing_auction_ticks,
-                    ),
+                    phase_continuous: snapshot.calendar.phase_before()
+                        == crate::TradingPhase::Continuous,
                     // Sol 终审四审 A2：开仓复审 trading_day 同 (tick−1)/tpd 基准。
                     trading_day,
                     lot: self.config.lot_size,
@@ -4583,6 +4571,7 @@ impl GroupState {
         let mut cancels: Vec<(LocalIdx, StockIdx, u64)> = Vec::new();
         // D3b 件 3：撤买终止目标（循环外 apply——借用隔离）。
         let mut withdrawals: Vec<crate::plans::PlanId> = Vec::new();
+        let is_continuous = snapshot.calendar.phase_before() == crate::TradingPhase::Continuous;
         let plan_ids = self.plan_book.active_investor_plan_ids_for_account(account);
         if plan_ids.is_empty() {
             return Ok((ops, cancels));
@@ -4786,13 +4775,6 @@ impl GroupState {
             // session 头段同序）。
             let code = plan.code();
             {
-                let cancellable_now = phase_is_continuous(
-                    snapshot.tick,
-                    self.day_start_tick,
-                    self.ticks_per_day,
-                    projection.auction_ticks,
-                    projection.closing_auction_ticks,
-                );
                 let reversing_to_sell = plan.direction() == Side::Buy
                     && plan.opinion().signal_score_bp
                         <= -(plan_book_policy_reverse_threshold(self));
@@ -4802,7 +4784,7 @@ impl GroupState {
                 let paused = matches!(plan.status(), crate::plans::PlanStatus::Paused { .. });
                 if paused || withdraw {
                     match plan.active_child_order_id() {
-                        Some(order_id) if cancellable_now => {
+                        Some(order_id) if is_continuous => {
                             let serial = desk_order_serial(order_id.0);
                             cancels.push((local, code.0 as StockIdx, serial));
                         }
@@ -4843,13 +4825,6 @@ impl GroupState {
                 .get(code)
                 .copied()
                 .unwrap_or(0);
-            let is_continuous = phase_is_continuous(
-                snapshot.tick,
-                self.day_start_tick,
-                self.ticks_per_day,
-                projection.auction_ticks,
-                projection.closing_auction_ticks,
-            );
             // 机构大资金出货时严格受盘口买方深度约束：单笔卖单不超过买方前五档总挂单量的 25%
             // （买盘为空时收缩为 1/8 小单温和挂卖），避免单笔大单砸穿盘口产生脉冲。
             let effective_order_size = if plan.direction() == Side::Sell && is_continuous {
@@ -4915,13 +4890,7 @@ impl GroupState {
                 max_order_qty,
                 sellable: group_account.sellable(stock_idx as StockIdx),
                 active_child: None,
-                cancellable_now: phase_is_continuous(
-                    snapshot.tick,
-                    self.day_start_tick,
-                    self.ticks_per_day,
-                    projection.auction_ticks,
-                    projection.closing_auction_ticks,
-                ),
+                cancellable_now: is_continuous,
                 tick_size: crate::money::Money::from_cents(
                     projection.tick_size_cents.get(code).copied().unwrap_or(1),
                 ),
@@ -6099,15 +6068,14 @@ impl<'a> crate::session::PlanReviewHost for GroupReviewHost<'a> {
         }
     }
     fn child_cancellable_now(&self) -> bool {
-        let projection = self.state.root_projection.as_ref().expect("复审位投影在");
-        let tick = self.state.cur_tick;
-        phase_is_continuous(
-            tick,
-            self.state.day_start_tick,
-            self.state.ticks_per_day,
-            projection.auction_ticks,
-            projection.closing_auction_ticks,
-        )
+        // Start 的 tick 是本拍结束序号。盘前最后一拍不能提前释放仍在簿中的子单。
+        self.state
+            .snapshot
+            .as_ref()
+            .expect("机构复审须有当前拍的 Calendar")
+            .calendar
+            .phase_before()
+            == crate::TradingPhase::Continuous
     }
     fn initial_urgency(
         &self,
@@ -6785,20 +6753,6 @@ impl GroupState {
     }
 }
 
-/// 相位判定（与 session `phase()` 同式：申报窗=竞价窗前 2/3、盘前=竞价窗
-/// 余量、收盘窗=尾部——Continuous ⟺ 连续段内）。
-fn phase_is_continuous(
-    tick: u64,
-    day_start_tick: u64,
-    ticks_per_day: u64,
-    auction_ticks: u64,
-    closing_ticks: u64,
-) -> bool {
-    let day_tick = tick.saturating_sub(day_start_tick) % ticks_per_day;
-    let closing_start = ticks_per_day.saturating_sub(closing_ticks);
-    day_tick >= auction_ticks && day_tick < closing_start
-}
-
 /// 组内初始紧迫度（与 session `initial_plan_urgency` 同一 `assess_urgency`
 /// 输入面——风格/策略为构造期投影）。
 fn initial_group_urgency(
@@ -7225,16 +7179,6 @@ pub(crate) fn group_main(
                     });
                     result = Err(error);
                     break;
-                }
-                if let crate::session::exchange_calendar_model::SharedDayProgress::Trading {
-                    completed_ticks,
-                } = snapshot.calendar.before_input().progress
-                {
-                    state.day_start_tick = snapshot
-                        .calendar
-                        .before_input()
-                        .tick
-                        .saturating_sub(completed_ticks);
                 }
                 state.snapshot = Some(snapshot);
                 let start_prior_tick = state.cur_tick;
@@ -9714,6 +9658,47 @@ mod sol_recheck1_tests {
         })];
         state.snapshot = Some(Arc::clone(&snapshot));
         (state, snapshot)
+    }
+
+    #[test]
+    fn institution_review_cancellation_uses_the_matching_phase_at_both_edges() {
+        use crate::session::PlanReviewHost;
+        let (mut state, template) = intraday_fixture(1000);
+        state.ticks_per_day = 255;
+        let projection = Arc::get_mut(state.root_projection.as_mut().unwrap()).unwrap();
+        projection.auction_ticks = 15;
+        projection.closing_auction_ticks = 3;
+        for (daily_tick, expected) in [(15, false), (16, true), (252, true), (253, false)] {
+            let mut snapshot = (*template).clone();
+            state.cur_tick = 255 + daily_tick;
+            snapshot.tick = state.cur_tick;
+            snapshot.calendar = super::super::calendar_test_support::open_tick(
+                state.cur_tick,
+                255,
+                15,
+                3,
+                2,
+                snapshot.civil_date,
+            );
+            state.snapshot = Some(Arc::new(snapshot.clone()));
+            let account = crate::AccountId(9);
+            let person = personal(account);
+            let host = GroupReviewHost {
+                state: &state,
+                local: 0,
+                _account: account,
+                market: super::super::decision::build_market_view(&snapshot),
+                belief: &person.belief,
+                information: &person.information,
+                minutes_by_code: Default::default(),
+                moment: crate::experience::ExperienceMoment {
+                    civil_date: snapshot.civil_date,
+                    trading_day: 1,
+                    market_minute: 240,
+                },
+            };
+            assert_eq!(host.child_cancellable_now(), expected, "第 {daily_tick} 拍");
+        }
     }
 
     #[test]

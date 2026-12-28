@@ -1367,9 +1367,6 @@ impl World {
                 group_root,
                 script_for(g),
             );
-            if let Some(day_start_tick) = initial_day_start_tick {
-                state.set_day_start_tick(day_start_tick);
-            }
             // 翻转批组参数化：本组全局名 roster 偏移。
             state.bind_calendar(Arc::clone(&calendar_source), calendar_bindings.clone());
             state.roster_offset = g as usize * accounts_per_group;
