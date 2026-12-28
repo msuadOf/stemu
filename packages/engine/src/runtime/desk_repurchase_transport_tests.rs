@@ -706,6 +706,11 @@ fn momentum_review_only_cancels_own_lower_bids_and_keeps_queue_priority() {
         ordinary_sell(1010, 100),
     ];
     desk.apply_ops(1, orders).unwrap();
+    let old_purse = desk.bids[&990]
+        .iter()
+        .find(|o| o.owner == SELLER)
+        .unwrap()
+        .purse;
     let before = desk
         .bids
         .values()
@@ -729,4 +734,12 @@ fn momentum_review_only_cancels_own_lower_bids_and_keeps_queue_priority() {
         Some(&before)
     );
     assert_eq!(desk.cancelled_orders, 1);
+    let refunds: Vec<_> = desk.out[0]
+        .iter()
+        .filter_map(|entity| match entity {
+            Entity::CashRefund { local: 0, amount } => Some(*amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refunds, vec![old_purse], "仅回流本人低价旧单剩余资金");
 }

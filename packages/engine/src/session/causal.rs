@@ -1471,6 +1471,21 @@ mod tests {
                     assert!(translate(wrong_side, std::slice::from_ref(&root)).is_err());
                 } else {
                     assert!(cancel_result.is_err(), "游资观察不能充作散户撤单动机");
+                    let mut review = cancel;
+                    review.kind = DeskCausalKind::Cancelled {
+                        order: (0, 1),
+                        owner,
+                        qty: 100,
+                        source: OperationSource::ObservedNpc { kind, observed_tick: tick },
+                    };
+                    assert!(translate(review, &[]).is_err(), "没有本拍真实观察");
+                    assert!(translate(review, std::slice::from_ref(&root)).is_err(), "反转观察不得代替动量复核");
+                    let mut momentum = root.clone();
+                    momentum.choice = ObservedChoice::Hot(crate::strategy::HotStyle::Momentum);
+                    assert!(matches!(
+                        translate(review, &[momentum]).unwrap()[1],
+                        CausalFactKind::Terminated { reason: Termination::Voluntary, .. }
+                    ));
                 }
                 let other_kind = if kind == AccountKind::Retail {
                     AccountKind::Hot
