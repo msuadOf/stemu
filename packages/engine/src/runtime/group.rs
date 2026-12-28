@@ -10422,16 +10422,20 @@ mod sol_recheck1_tests {
     fn normal_sale_sizes_against_executable_bid_not_deeper_levels() {
         use crate::plans::Urgency::{Normal, Patient, Urgent};
         let account = crate::AccountId(9);
-        for (urgency, best, expected) in [
-            (Normal, 400, 200),
-            (Normal, 50, 100),
-            (Normal, 8_000, 2_000),
-            (Urgent, 400, 4_000),
-            (Patient, 400, 1_000),
+        for (urgency, first, best, floor, quote, expected) in [
+            (Normal, 999, 400, 900, 999, 200),
+            (Normal, 999, 50, 900, 999, 100),
+            (Normal, 999, 8_000, 900, 999, 2_000),
+            (Urgent, 999, 400, 900, 900, 4_000),
+            (Patient, 999, 400, 900, 1001, 1_000),
+            // 保护价高于买一时是被动卖单，买一以下的深度也不能冒充买一。
+            (Normal, 999, 400, 1000, 1000, 2_000),
+            (Normal, 998, 400, 900, 999, 2_000),
         ] {
             let (mut state, mut snapshot) = intraday_fixture(1000);
             let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
-            stock.depth_bids = vec![(999, best), (998, 20_000)];
+            stock.min_sell_price = floor;
+            stock.depth_bids = vec![(first, best), (first - 1, 20_000)];
             let projection = state.root_projection.as_mut().unwrap();
             Arc::get_mut(projection).unwrap().chain_params[0]
                 .as_mut()
@@ -10469,7 +10473,8 @@ mod sol_recheck1_tests {
                 )
                 .unwrap();
             assert_eq!(ops.len(), 1);
-            assert_eq!(ops[0].1.qty, expected, "{urgency:?} 买一 {best} 股");
+            assert_eq!(ops[0].1.routed, RoutedPrice::Fixed(quote));
+            assert_eq!(ops[0].1.qty, expected, "{urgency:?} 首档 {first} 保护价 {floor}");
         }
     }
 
