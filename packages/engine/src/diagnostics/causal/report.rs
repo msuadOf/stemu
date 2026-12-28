@@ -2,6 +2,8 @@ use super::*;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CausalError {
+    #[error("causal 读取游标 {start} 超出已发布事实数量 {len}")]
+    CursorOutOfBounds { start: usize, len: usize },
     #[error("duplicate or out-of-order fact sequence {0}")]
     Sequence(u64),
     #[error("duplicate submission {0:?}")]
