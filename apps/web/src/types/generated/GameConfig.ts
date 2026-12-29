@@ -53,4 +53,8 @@ export type GameConfig = {
    * NPC 决策模式。省略时沿用 Real，保持既有配置与存档的字节表示。
    */
   strategy_mode?: StrategyMode;
+  /**
+   * Simple 是否停用机构主动执行计划。被动阶梯与散户交易仍启用。
+   */
+  simple_passive_only?: boolean;
 };

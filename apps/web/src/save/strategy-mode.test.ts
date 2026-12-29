@@ -9,7 +9,7 @@ test("旧存档不补写交易模式，显式策略模式按原值保留", () =>
     const setup = {
       ...DEFAULT_SETUP,
       config: { ...DEFAULT_SETUP.config, strategy_mode },
-      npcs: { ...DEFAULT_SETUP.npcs, hot_count: 0 },
+      npcs: { ...DEFAULT_SETUP.npcs, retail_count: DEFAULT_SETUP.stocks.length, inst_count: DEFAULT_SETUP.stocks.length, hot_count: 0 },
       float_allocation: {
         between_kinds: { Percentage: { retail: 0.45, inst: 0.55, hot: 0 } },
         within_kind: "Random",
