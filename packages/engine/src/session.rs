@@ -1761,6 +1761,30 @@ impl SessionSetup {
                 vec![0, 0],
             )));
         }
+        if self.config.strategy_mode == crate::StrategyMode::Simple {
+            // 只允许个股的两类 NPC，不能在构造或读档时悄悄改名册、重分配库存。
+            if self.npcs.hot_count != 0 {
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1071)));
+            }
+            if matches!(
+                self.float_allocation.between_kinds,
+                BetweenKindDistribution::Percentage { hot, .. } if hot != 0.0
+            ) {
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1072)));
+            }
+            if self.etf_market.is_some()
+                || self.stabilization_fund.is_some()
+                || self.stocks.iter().any(|stock| stock.category.is_etf())
+            {
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1073)));
+            }
+            if self.company_system.is_some()
+                || self.company_operations.is_some()
+                || !self.groups.is_empty()
+            {
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1074)));
+            }
+        }
         // ── 公司字段族三态校验链（B4b 恢复，基 18725d07；缺省=旧局跳过）──
         self.validate_company_fields()?;
         // 冻结日历与双时钟 开局日期门：运行区间 2000-01-01..2099-12-31；1998–1999 仅供前史。
@@ -6875,6 +6899,9 @@ mod retained_snapshot_tests;
 
 #[cfg(test)]
 mod npc_working_quote_tests;
+
+#[cfg(test)]
+mod strategy_mode_tests;
 
 mod committable_state;
 

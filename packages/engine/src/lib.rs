@@ -89,13 +89,14 @@ pub mod verification_evidence;
 pub mod session;
 pub use session::{
     decode_save_slot, AccountSnap, AuctionOrderSnap, BetweenKindDistribution, DailyCandle,
-    DailyTradeStats, DayTickTiming, Event, FloatAllocation, GameSession, IngressReceiptCursors,
-    MarketSnap, NpcAttentionState, NpcSetup, PositionSnap, ReceiptBearingIntent, RejectionReason,
+    DailyTradeStats, Event, FloatAllocation, GameSession, IngressReceiptCursors, MarketSnap,
+    NpcAttentionState, NpcSetup, PositionSnap, ReceiptBearingIntent, RejectionReason,
     SaveDecodeLimits, SaveSlot, SavedEnvelopeKey, SavedFeeComponents, SavedJournalRank,
     SavedLiveEnvelope, SavedReceiptLocalKey, SavedReceiptSource, SavedReceiptTransition,
-    SavedRetailReceiptIdentity, SavedRuntimeState, SecurityCategory, SessionError, SessionSetup,
-    SharedSessionIngress, Snapshot, SnapshotDayTiming, SplitMix64, StockExchange, StockSpec,
-    TradingPhase, WithinKindDistribution, MAX_SAVE_DECODE_BYTES, SIMULATION_POLICY_ID,
+    DayTickTiming, SavedRetailReceiptIdentity, SavedRuntimeState, SecurityCategory, SessionError,
+    SessionSetup, SnapshotDayTiming,
+    SharedSessionIngress, Snapshot, SplitMix64, StockExchange, StockSpec, TradingPhase,
+    WithinKindDistribution, MAX_SAVE_DECODE_BYTES, SIMULATION_POLICY_ID,
 };
 
 pub mod diagnostics;
