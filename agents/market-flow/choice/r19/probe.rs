@@ -20,6 +20,13 @@ use std::{
 fn setup(mode: &str) -> SessionSetup {
     let mut config = fixture::setup(false, 1);
     config.npcs.hot_count = 0;
+    #[cfg(r19_passive)]
+    let mode = if mode == "passive" {
+        config.config.simple_passive_only = true;
+        "dual"
+    } else {
+        mode
+    };
     let dual = mode == "dual";
     config.config.strategy_mode = match mode {
         "simple" | "dual" => engine::StrategyMode::Simple,
@@ -98,11 +105,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(args.next().ok_or("缺目录")?);
     assert!(days > 0 && args.next().is_none());
     let file = |ext: &str| File::create_new(out.join(format!("{seed}.{ext}"))).map(BufWriter::new);
-    let dual = mode == "dual";
-    if cfg!(old_simple) {
+    let dual = matches!(mode.as_str(), "dual" | "passive");
+    if cfg!(r19_passive) {
+        assert_eq!(mode, "passive", "关闭机构主动的对照必须独立命名");
+    } else if cfg!(old_simple) {
         assert_eq!(mode, "simple", "旧库只允许 R17 Simple 对照");
     } else {
-        assert!(dual || mode == "real", "新版库禁止冒充历史 Simple");
+        assert!(mode == "dual" || mode == "real", "新版库禁止冒充其他实验组");
     }
     let setup = setup(&mode);
     let mut game = GameSession::new(setup.clone(), seed)?;
@@ -406,4 +415,12 @@ mod dual_tests {
             (500, 25, 0)
         );
     }
+}
+
+#[cfg(all(test, r19_passive))]
+#[test]
+fn passive_differs_only_by_switch() {
+    let mut expected = serde_json::to_value(setup("dual")).unwrap();
+    expected["config"]["simple_passive_only"] = serde_json::Value::Bool(true);
+    assert_eq!(expected, serde_json::to_value(setup("passive")).unwrap());
 }
