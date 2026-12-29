@@ -96,3 +96,17 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(snapshots(rows)[194]["plan"], 8)
         with self.assertRaises(ValueError):
             snapshots([rows[0], rows[1], rows[1]])
+
+    def test_first_orders_before_the_control_window_and_cancellation_remain_visible(
+        self,
+    ):
+        rows = [
+            "day,tick,stock,owner,style,plan,version,side,target,filled,remaining,status,held",
+            "1,186,4,510,ActiveTrader,8,1,Buy,41999700,24900,41974800,Active,211153",
+            "1,187,4,510,ActiveTrader,8,2,Buy,41999700,49800,41949900,Active,236053",
+            "1,191,4,510,ActiveTrader,8,4,Buy,41999700,74700,41925000,Cancelled,260953",
+        ]
+        plans = snapshots(rows)
+        self.assertEqual(plans[186]["remaining"] - plans[187]["remaining"], 24900)
+        self.assertEqual(plans[194]["status"], "Cancelled")
+        self.assertEqual(pulse(["O,1,187,4,N,P,B,24900,510"])[187], [24900, 0])

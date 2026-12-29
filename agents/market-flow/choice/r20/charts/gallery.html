@@ -39,7 +39,7 @@ footer{font-size:13px;color:var(--muted);margin:10px 0}
 <select id="sample" aria-label="选择样本"></select>
 <button id="next" aria-label="下一样本">→</button>
 <span id="info"></span>
-<select id="range" aria-label="时间区间"><option value="day">全日</option><option value="pulse">13:52–14:12</option><option value="peak">修复前五分钟峰量附近</option><option value="after">修复后五分钟峰量附近</option></select>
+<select id="range" aria-label="时间区间"><option value="day">全日</option><option value="pulse">13:49–14:12</option><option value="peak">修复前五分钟峰量附近</option><option value="after">修复后五分钟峰量附近</option></select>
 <select id="axis" aria-label="价格轴"><option value="bp">共用昨收 bp 轴</option><option value="zoom">各图局部放大</option></select>
 <select id="size" aria-label="成交量轴"><option value="common">共用量轴</option><option value="local">各图放大量轴</option></select>
 </nav>
@@ -74,7 +74,7 @@ $("title").textContent="Real 计划复审　·　"+title;
 document.title=$("title").textContent;
 samples.forEach((s,i)=>$("sample").add(new Option(pad(i+1)+"　"+s.code+"　"+s.labels,i)));
 function span(){
-  if ($("range").value==="pulse") return [188,208,194,202];
+  if ($("range").value==="pulse") return [185,208,194,202];
   if ($("range").value!=="day"&&peak!==null) {
     const lo=peak<=135?16:136,hi=peak<=135?135:252,start=Math.max(lo,Math.min(hi-20,peak-12));
     return [start,start+20,peak-4,peak];
@@ -143,14 +143,16 @@ function track(index){
 function showOrders(){
   if(!chart.charts[0].review)return "";
   const reviews=chart.charts.map(c=>c.review);
-  const table=reviews[0].slice(1,10).map(([t],i)=>{
+  const table=reviews[0].slice(1,-1).map(([t],i)=>{
     const cells=reviews.map(rows=>{
       const [at,received,active,now]=rows[i+1], prev=rows[i][3];
       if(at!==t)throw Error("计划时钟错位");
       const same=prev&&now&&prev.plan===now.plan&&prev.side===now.side;
       const delta=same?prev.remaining-now.remaining:null;
       const filled=same?now.filled-prev.filled:null;
-      const label=now?now.plan+" / "+now.version+(now.side==="Buy"?" 买":" 卖"):"—";
+      const status={Active:"",Paused:" 暂停",Completed:" 完成",Cancelled:" 撤回",HorizonExpired:" 到期",FilledBeyondTarget:" 超目标",FundsUnavailable:" 资金不足"};
+      if(now&&!Object.hasOwn(status,now.status))throw Error("未知计划状态 "+now.status);
+      const label=now?now.plan+" / "+now.version+(now.side==="Buy"?" 买":" 卖")+status[now.status]:"—";
       const details=now?"持股 "+num(now.held)+" 股 · "+now.status:"无可见计划";
       return [label, num(received)+" / "+num(active), ...["target","filled","remaining"].map(k=>now?num(now[k]):"—"),
         filled===null?"—":num(filled)+" / "+num(delta)].map((v,j)=>'<td title="'+details+'" data-tick="'+t+'" class="'+(j===0?"group":"")+'">'+v+'</td>').join("");

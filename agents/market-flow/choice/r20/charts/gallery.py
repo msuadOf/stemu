@@ -61,7 +61,7 @@ def pack(rows, bar):
 
 def pulse(lines):
     """仅统计首日 510 在 600610 的计划买单，异户主动成交按受理拍归属。"""
-    result = {t: [0, 0] for t in range(193, 204)}
+    result = {t: [0, 0] for t in range(185, 204)}
     for line in lines:
         if not line.startswith("O,1,"):
             continue
@@ -117,7 +117,7 @@ def snapshots(lines):
     for t in range(204):
         if t in changes and (current is None or changes[t]["plan"] >= current["plan"]):
             current = changes[t]
-        if t >= 193:
+        if t >= 185:
             out[t] = current
     return out
 
