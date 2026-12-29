@@ -336,3 +336,14 @@ impl Rng for SeqRng {
 pub(crate) fn assumptions_rng(deviation_draw: f64) -> SeqRng {
     SeqRng::new(vec![deviation_draw, 0.5, 0.0, 0.25, 0.0, 0.5])
 }
+
+#[test]
+fn fixture_targets_the_hand_calculated_inputs() {
+    for (draw, bp) in [(0.0, -1000), (0.5, 0), (1.0, 1000)] {
+        let mut rng = assumptions_rng(draw);
+        let mut expected = gold::neutral_assumptions();
+        expected.growth_deviation_bp = bp;
+        assert_eq!(engine::strategy::draw_personal_assumptions(&gold::momentum_profile(), &mut rng), expected);
+        assert_eq!(rng.draws(), 6);
+    }
+}
