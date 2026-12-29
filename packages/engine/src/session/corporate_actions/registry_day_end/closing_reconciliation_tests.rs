@@ -45,7 +45,7 @@ fn fixture() -> (GameSession, SessionCorporateActions) {
         Account::new(sentinel, AccountKind::Player, Money::ZERO),
     );
     session.state.setup.npcs.retail_count = 1;
-    session.populate_npcs(AccountKind::Retail).unwrap();
+    session.populate_npcs(AccountKind::Retail, None).unwrap();
     session.state.accounts = session
         .state
         .accounts
