@@ -1,4 +1,4 @@
-//! R17 个股市场复验。在旧引擎与双模式引擎上运行同一观察器。
+//! R19 保持 R17 的六种输出，另行记录开盘、逐单、主动方向和逐户库存。
 mod dual;
 #[path = "../r17/facts.rs"]
 mod facts;
@@ -19,20 +19,21 @@ use std::{
 
 fn setup(mode: &str) -> SessionSetup {
     let mut config = fixture::setup(false, 1);
-    if !matches!(mode, "hot-base" | "hot-real") {
-        config.npcs.hot_count = 0;
+    config.npcs.hot_count = 0;
+    let dual = mode == "dual";
+    config.config.strategy_mode = match mode {
+        "simple" | "dual" => engine::StrategyMode::Simple,
+        "real" => engine::StrategyMode::Real,
+        _ => panic!("非法策略组 {mode}"),
+    };
+    if dual {
+        config.npcs.retail_count = 5;
+        config.npcs.inst_count = 5;
+        config.float_allocation =
+            FloatAllocation::class_percentages(0.4, 0.6, 0.0, WithinKindDistribution::Random);
+    } else {
         config.float_allocation =
             FloatAllocation::class_percentages(0.47, 0.53, 0.0, WithinKindDistribution::Random);
-    }
-    #[cfg(r17_base)]
-    assert!(matches!(mode, "base" | "hot-base"), "旧引擎仅可运行基线");
-    #[cfg(not(r17_base))]
-    {
-        config.config.strategy_mode = match mode {
-            "real" | "hot-real" => engine::StrategyMode::Real,
-            "simple" => engine::StrategyMode::Simple,
-            _ => panic!("非法策略组 {mode}"),
-        };
     }
     assert!(
         config.etf_market.is_none()
@@ -72,7 +73,15 @@ fn reconcile(game: &GameSession, setup: &SessionSetup, first: u64, volume: u64) 
             }
         }
     }
-    assert_eq!(kinds, [1, 500, 25, setup.npcs.hot_count as u64]);
+    assert_eq!(
+        kinds,
+        [
+            1,
+            setup.npcs.retail_count as u64,
+            setup.npcs.inst_count as u64,
+            0
+        ]
+    );
     for stock in &setup.stocks {
         let code = game.stock_id(&stock.code.0).expect("已挂牌");
         assert_eq!(positions[code.0 as usize], stock.float_shares);
@@ -89,9 +98,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(args.next().ok_or("缺目录")?);
     assert!(days > 0 && args.next().is_none());
     let file = |ext: &str| File::create_new(out.join(format!("{seed}.{ext}"))).map(BufWriter::new);
+    let dual = mode == "dual";
+    if cfg!(old_simple) {
+        assert_eq!(mode, "simple", "旧库只允许 R17 Simple 对照");
+    } else {
+        assert!(dual || mode == "real", "新版库禁止冒充历史 Simple");
+    }
     let setup = setup(&mode);
     let mut game = GameSession::new(setup.clone(), seed)?;
     let (mut prior, _) = reconcile(&game, &setup, 0, 0);
+    let mut opening = file("open")?;
+    writeln!(opening, "day,date,code,open")?;
+    let mut details = if dual {
+        let (mut active, mut accounts, mut orders) =
+            (file("active")?, file("accounts")?, file("orders")?);
+        writeln!(
+            active,
+            "day,date,code,tick,inst_buy,inst_sell,retail_buy,retail_sell"
+        )?;
+        writeln!(
+            accounts,
+            "day,date,code,owner,kind,cash0,cash1,qty0,qty1,buy,sell,fees"
+        )?;
+        writeln!(
+            orders,
+            "day,date,code,tick,order,owner,kind,side,accepted,active,other,levels"
+        )?;
+        Some((active, accounts, orders))
+    } else {
+        None
+    };
     let mut daily = file("csv")?;
     let mut tape = file("minute")?;
     let mut book = file("depth")?;
@@ -130,6 +166,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
             );
         }
+        let mut audit = dual.then(|| {
+            dual::Day::new(
+                &game,
+                &stocks
+                    .iter()
+                    .map(|(id, (s, ..))| (*id, s.code.0.clone()))
+                    .collect(),
+                day == 1,
+            )
+        });
         let mut totals = [[0u64; 3]; 5];
         let mut own = 0;
         for tick in 1..=setup.ticks_per_day {
@@ -159,15 +205,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         totals[i][2] += qty
                     }
                     if maker == taker {
-                        assert_ne!(
-                            mode, "simple",
-                            "简化组同户成交 {seed} {date} {tick} {code:?}"
-                        );
+                        assert_eq!(mode, "real", "简化组同户成交 {seed} {date} {tick} {code:?}");
                         own += qty;
                     }
                 }
             }
             let facts = game.causal_facts_since(watermark)?;
+            let by_role = audit.as_mut().map(|a| a.record(tick, continuous, &facts));
             let mut owners = BTreeMap::new();
             for f in &facts {
                 match &f.kind {
@@ -241,6 +285,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     (None, None, ",".repeat(22))
                 };
                 let c = &s.code.0;
+                if let (Some(v), Some((active, _, _))) = (&by_role, &mut details) {
+                    let [ib, is, rb, rs] = v[i];
+                    assert_eq!((ib + rb, is + rs), (m.buy, m.sell));
+                    writeln!(active, "{day},{date},{c},{tick},{ib},{is},{rb},{rs}")?;
+                }
                 writeln!(book, "{day},{date},{c},{tick},{prev},{levels}")?;
                 writeln!(
                     flow,
@@ -260,6 +309,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for (id, (s, prev, upper, lower)) in stocks {
             let bar = end.daily_candles[&id].last().ok_or("缺日线")?;
             let [q, up, down] = totals[id.0 as usize];
+            writeln!(opening, "{day},{date},{},{}", s.code.0, bar.open.cents())?;
             assert_eq!(bar.volume, q);
             qty += q;
             writeln!(
@@ -272,17 +322,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 bar.close.cents()
             )?;
         }
+        if let (Some(audit), Some((_, accounts, orders))) = (audit, &mut details) {
+            audit.close(&game, first, day, &date.to_string(), accounts, orders)?;
+        }
         let (cash, fees) = reconcile(&game, &setup, first, qty);
         assert_eq!(cash + fees, prior, "交易日 {date} 资金不守恒");
         writeln!(ledger, "{day},{date},{prior},{cash},{fees},{qty},{own}")?;
         prior = cash;
         game.end_civil_day()?;
     }
-    for f in [&mut daily, &mut tape, &mut flow, &mut book, &mut ledger] {
+    if let Some((mut active, mut accounts, mut orders)) = details {
+        active.flush()?;
+        accounts.flush()?;
+        orders.flush()?;
+    }
+    for f in [
+        &mut opening,
+        &mut daily,
+        &mut tape,
+        &mut flow,
+        &mut book,
+        &mut ledger,
+    ] {
         f.flush()?
     }
     let mut saved = file("save")?;
     let slot = game.save()?;
+    if dual {
+        let bytes = serde_json::to_vec(&slot)?;
+        let restored = GameSession::restore(&serde_json::from_slice(&bytes)?)?;
+        assert!(
+            serde_json::to_vec(&restored.save()?)? == bytes,
+            "日终存档重读字节不一致"
+        );
+    }
     serde_json::to_writer(&mut saved, &slot)?;
     saved.flush()?;
     Ok(())
@@ -293,13 +366,9 @@ mod tests {
     use super::*;
     #[test]
     fn real_controls_are_explicit() {
-        let (two, three) = if cfg!(r17_base) {
-            ("base", "hot-base")
-        } else {
-            ("real", "hot-real")
-        };
-        assert_eq!(setup(two).npcs.hot_count, 0);
-        assert_eq!(setup(three).npcs.hot_count, 6);
+        for mode in ["simple", "real", "dual"] {
+            assert_eq!(setup(mode).npcs.hot_count, 0);
+        }
     }
 
     #[test]
@@ -317,10 +386,24 @@ mod dual_tests {
     fn dual_uses_two_real_accounts_per_stock_and_keeps_real_untouched() {
         let dual = setup("dual");
         assert_eq!(dual.config.strategy_mode, engine::StrategyMode::Simple);
-        assert_eq!((dual.npcs.retail_count, dual.npcs.inst_count, dual.npcs.hot_count), (5, 5, 0));
+        assert_eq!(
+            (
+                dual.npcs.retail_count,
+                dual.npcs.inst_count,
+                dual.npcs.hot_count
+            ),
+            (5, 5, 0)
+        );
         assert_eq!(dual.stocks.len(), 5);
         assert!(dual.stocks.iter().all(|s| s.tick.cents() == 1));
         let real = setup("real");
-        assert_eq!((real.npcs.retail_count, real.npcs.inst_count, real.npcs.hot_count), (500, 25, 0));
+        assert_eq!(
+            (
+                real.npcs.retail_count,
+                real.npcs.inst_count,
+                real.npcs.hot_count
+            ),
+            (500, 25, 0)
+        );
     }
 }
