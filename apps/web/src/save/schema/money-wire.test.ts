@@ -56,8 +56,8 @@ test("NPC 经历金额严格使用 Money 而不误改失败计数", { timeout: 1
   assert.throws(() => parseRetailExperienceState({ ...experience, reference_equity: 1 }, "experience"), /reference_equity/);
 });
 
-test("计划历史资源按整数金额而非字符串字典序校验占用", { timeout: 10000 }, () => {
-  const plan = {
+function investorFacts() {
+  return {
     plan_id: { owner: "1", sequence: "1" }, account: "1", code: 0, direction: "Buy", target: { ShareCount: 100 }, filled_qty: 0,
     opinion: { signal_score_bp: 1, source: "Fundamental" }, confidence_bp: 1, urgency: "Normal", status: "Active",
     version: 1, last_revision: null, last_resume: null, created_trading_day: 0, horizon_trading_days: 1,
@@ -68,7 +68,28 @@ test("计划历史资源按整数金额而非字符串字典序校验占用", { 
       last_review_resources: { cash: "10", frozen_cash: "9", held_qty: 0, t1_locked: 0 },
     },
   };
+}
+
+test("计划历史资源按整数金额而非字符串字典序校验占用", { timeout: 10000 }, () => {
+  const plan = investorFacts();
   assert.equal(parseTradingPlan(plan, "plan").review.last_review_resources!.cash, "10");
   assert.throws(() => parseTradingPlan({ ...plan, review: { ...plan.review, last_review_resources: { cash: "9", frozen_cash: "10", held_qty: 0, t1_locked: 0 } } }, "plan"), /资源事实不一致/);
   assert.throws(() => parseTradingPlan({ ...plan, review: { ...plan.review, last_review_resources: { cash: "9", frozen_cash: "-1", held_qty: 0, t1_locked: 0 } } }, "plan"), /资源事实不一致/);
+});
+
+test("投资者计划可从订单重建缺失余量，但不得遗漏原始事实或接受非法股数", { timeout: 10000 }, () => {
+  const execution = { child_qty: Number.MAX_SAFE_INTEGER, limit_price: "1200", expires_market_minute: 240 };
+  const plan = { ...investorFacts(), active_child_order_id: 4, execution };
+  assert.deepEqual(parseTradingPlan(plan, "plan").execution, { ...execution, active_child_remaining_qty: null });
+  for (const v of [null, 1, 2 ** 32, Number.MAX_SAFE_INTEGER]) {
+    const leg = { ...execution, active_child_remaining_qty: v };
+    assert.deepEqual(parseTradingPlan({ ...plan, execution: leg }, "plan").execution, leg);
+  }
+  for (const v of [-1, 1.5, "1", Number.MAX_SAFE_INTEGER + 1, undefined]) {
+    assert.throws(() => parseTradingPlan({ ...plan, execution: { ...execution, active_child_remaining_qty: v } }, "plan"));
+  }
+  for (const key of Object.keys(execution)) {
+    const leg = Object.fromEntries(Object.entries(execution).filter(([k]) => k !== key));
+    assert.throws(() => parseTradingPlan({ ...plan, execution: leg }, "plan"));
+  }
 });
