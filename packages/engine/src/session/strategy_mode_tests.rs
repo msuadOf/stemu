@@ -46,3 +46,27 @@ fn strategy_mode_restore_rejects_an_incompatible_roster() {
         matches!(GameSession::restore(&save), Err(SessionError::InvalidSetup(f)) if f.code == 1071)
     );
 }
+
+#[test]
+fn strategy_mode_rejects_company_and_market_extensions() {
+    let mut setup = simple();
+    setup.company_system = Some(crate::company::config::CompanySystemConfig::Simulation);
+    rejects(setup, 1074);
+
+    let mut setup = simple();
+    setup.etf_market = Some(crate::etf::EtfMarketConfig {
+        etf_code: StockCode("510300".to_owned()),
+        constituents: Vec::new(),
+        hedging_enabled: false,
+    });
+    rejects(setup, 1073);
+
+    let mut setup = simple();
+    setup.stabilization_fund = Some(crate::etf::StabilizationFundConfig::from_preset(
+        StockCode("510300".to_owned()),
+        crate::etf::StabilizationPreset::Standard,
+        Money::ZERO,
+        0,
+    ));
+    rejects(setup, 1073);
+}
