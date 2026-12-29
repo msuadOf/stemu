@@ -19,8 +19,8 @@ fn setup() -> SessionSetup {
     s.config.price_cage_enabled = false;
     s.stocks[0].total_shares = 42_000_000;
     s.stocks[0].float_shares = 21_000_000;
-    s.npcs.retail_count = 60;
-    s.npcs.inst_count = 25;
+    s.npcs.retail_count = 1;
+    s.npcs.inst_count = 1;
     s.npcs.retail_cash_median = Money::from_cents(200_000_000);
     s.float_allocation = FloatAllocation::class_percentages(
         0.47,
@@ -101,6 +101,13 @@ fn simple_depth_is_backed_by_live_escrow_of_real_accounts() {
     }
     assert!(bids.len() >= 5 && asks.len() >= 5);
     let snapshot = game.runtime_snapshot();
+    assert!(reserved
+        .iter()
+        .any(
+            |(id, (cash, shares))| game.account(*id).unwrap().kind() == AccountKind::Inst
+                && *cash > 0
+                && *shares > 0
+        ));
     let market = &snapshot.markets[&STOCK];
     assert_eq!(
         market.bids[..5],
@@ -216,24 +223,61 @@ fn simple_closing_auction_and_restored_next_open_are_replayable() {
         restored.runtime_snapshot().markets
     );
     assert_eq!(cash_and_shares(&game), cash_and_shares(&restored));
+    for _ in 16..DAY {
+        assert_eq!(game.step().unwrap(), restored.step().unwrap());
+    }
+    game.end_civil_day().unwrap();
+    restored.end_civil_day().unwrap();
+    let continued = serde_json::to_vec(&game.save().unwrap()).unwrap();
+    let replayed = serde_json::to_vec(&restored.save().unwrap()).unwrap();
+    assert!(
+        continued == replayed,
+        "读档续跑至次日收盘后的存档字节不一致"
+    );
 }
 
-fn single_dealer() -> SessionSetup {
-    let mut s = setup();
-    s.npcs.inst_count = 1;
-    s.npcs.retail_count = 0;
-    s.float_allocation =
-        FloatAllocation::class_percentages(0.0, 1.0, 0.0, WithinKindDistribution::EqualPercentage);
-    s
+/// 保留两个真实账户，用允许编辑的日界存档构造散户清仓、现金耗尽的边界局。
+fn only_dealer_has_assets(s: SessionSetup, seed: u64) -> GameSession {
+    let game = GameSession::new(s, seed).unwrap();
+    let mut save = game.save().unwrap();
+    let owner = |kind| {
+        game.account_roster()
+            .into_iter()
+            .find(|id| game.account(*id).unwrap().kind() == kind)
+            .unwrap()
+    };
+    let retail = save
+        .snapshot
+        .accounts
+        .get_mut(&owner(AccountKind::Retail))
+        .unwrap();
+    retail.cash = Money::ZERO;
+    let experience = save
+        .retail_experience
+        .get_mut(&owner(AccountKind::Retail))
+        .unwrap();
+    experience.stocks.remove(&STOCK).unwrap();
+    experience.feedback.stocks.remove(&STOCK);
+    let shares = retail.positions.remove(&STOCK).unwrap();
+    let dealer = save
+        .snapshot
+        .accounts
+        .get_mut(&owner(AccountKind::Inst))
+        .unwrap();
+    let position = dealer.positions.get_mut(&STOCK).unwrap();
+    position.qty += shares.qty;
+    position.invested_cents += shares.invested_cents;
+    assert_eq!(position.qty, save.setup.stocks[0].float_shares);
+    GameSession::restore(&save).unwrap()
 }
 
 #[test]
 fn empty_cash_and_only_one_odd_lot_cannot_produce_synthetic_depth() {
-    let mut s = single_dealer();
+    let mut s = setup();
     s.npcs.retail_cash_median = Money::ZERO;
     s.stocks[0].float_shares = 73;
     s.config.price_cage_enabled = true;
-    let mut game = GameSession::new(s, 19).unwrap();
+    let mut game = only_dealer_has_assets(s, 19);
     for _ in 0..17 {
         game.step().unwrap();
     }
@@ -247,7 +291,7 @@ fn empty_cash_and_only_one_odd_lot_cannot_produce_synthetic_depth() {
 
 #[test]
 fn player_fill_moves_the_ladder_without_churning_overlapping_orders() {
-    let mut game = GameSession::new(single_dealer(), 31).unwrap();
+    let mut game = only_dealer_has_assets(setup(), 31);
     for _ in 0..16 {
         game.step().unwrap();
     }
@@ -279,7 +323,7 @@ fn player_fill_moves_the_ladder_without_churning_overlapping_orders() {
 
 #[test]
 fn simple_restore_rejects_a_reactivated_real_attention_clock() {
-    let game = GameSession::new(single_dealer(), 31).unwrap();
+    let game = GameSession::new(setup(), 31).unwrap();
     let mut slot = game.save().unwrap();
     let state = slot.npc_attention.get_mut(&AccountId(1)).unwrap();
     assert_eq!(state.next_attention_candidate_tick, u64::MAX);
@@ -287,4 +331,122 @@ fn simple_restore_rejects_a_reactivated_real_attention_clock() {
     assert!(
         matches!(GameSession::restore(&slot), Err(engine::SessionError::InvalidSave(f)) if f.code == 2188)
     );
+}
+
+#[test]
+fn simple_two_stocks_have_disjoint_pairs_and_reconcile_each_leg() {
+    let mut s = setup();
+    let mut other = s.stocks[0].clone();
+    // 故意逆序，必须按 StockId 分工，而非读入顺序。
+    other.code = engine::StockCode("600100".to_owned());
+    other.float_shares = 17_000_000;
+    s.stocks.push(other);
+    s.npcs.inst_count = 2;
+    s.npcs.retail_count = 2;
+    let mut game = GameSession::new(s, 89).unwrap();
+    let mut owners = BTreeMap::new();
+    let mut opening = BTreeMap::new();
+    for kind in [AccountKind::Retail, AccountKind::Inst] {
+        let group: Vec<_> = game
+            .account_roster()
+            .into_iter()
+            .filter(|id| game.account(*id).unwrap().kind() == kind)
+            .collect();
+        assert_eq!(group.len(), 2);
+        for (i, id) in group.into_iter().enumerate() {
+            let code = StockId(i as u32);
+            let a = game.account(id).unwrap();
+            assert!(a.cash() > Money::ZERO);
+            assert!(a.sellable_qty(&code) >= 100);
+            assert!(a.position(&StockId(1 - code.0)).is_none());
+            assert!(owners.insert(id, code).is_none());
+            opening.insert(id, (a.cash().cents(), a.sellable_qty(&code)));
+        }
+    }
+    assert_eq!(game.account_roster().len(), owners.len() + 1);
+    let mut traded = [0u64; 2];
+    for _ in 1..DAY {
+        for event in game.step().unwrap() {
+            match event {
+                Event::Trade {
+                    code,
+                    maker,
+                    taker,
+                    qty,
+                    ..
+                } => {
+                    assert_ne!(maker, taker);
+                    assert_eq!(owners[&maker], code);
+                    assert_eq!(owners[&taker], code);
+                    traded[code.0 as usize] += qty;
+                }
+                Event::OrderAccepted { account, code, .. } => assert_eq!(owners[&account], code),
+                Event::SettlementError { reason, .. } => panic!("结算失败 {reason}"),
+                _ => {}
+            }
+        }
+        for entry in game.runtime_derive_envelopes().unwrap() {
+            let key = entry.key();
+            assert_eq!(owners[&key.account], key.stock);
+        }
+    }
+    assert!(traded.iter().all(|n| *n > 0));
+    let mut confirmed = [[0u64; 2]; 2];
+    for (&id, &code) in &owners {
+        let a = game.account(id).unwrap();
+        let (mut cash, mut sellable) = opening[&id];
+        let mut locked = 0;
+        for row in game.personal_trade_confirmations(id).unwrap() {
+            assert_eq!(row.stock, code);
+            let fee = row.actual_fees.total().unwrap().cents();
+            match row.side {
+                Side::Buy => {
+                    cash -= row.gross_cents + fee;
+                    locked += row.quantity_shares;
+                }
+                Side::Sell => {
+                    cash += row.gross_cents - fee;
+                    sellable -= row.quantity_shares;
+                }
+            }
+            confirmed[code.0 as usize][usize::from(row.side == Side::Sell)] += row.quantity_shares;
+        }
+        assert_eq!(a.cash().cents(), cash);
+        assert_eq!(a.sellable_qty(&code), sellable);
+        assert_eq!(a.position(&code).unwrap().t1_locked(), locked);
+        assert_eq!(a.position(&code).unwrap().qty(), sellable + locked);
+    }
+    for (i, code) in ["600100", "600200"].iter().enumerate() {
+        let stock = game.stock_id(code).unwrap();
+        let qty: u64 = owners
+            .keys()
+            .map(|id| {
+                game.account(*id)
+                    .unwrap()
+                    .position(&stock)
+                    .map_or(0, |p| p.qty())
+            })
+            .sum();
+        assert_eq!(qty, [17_000_000, 21_000_000][i]);
+        assert_eq!(confirmed[i], [traded[i]; 2]);
+    }
+}
+
+#[test]
+fn old_real_setup_and_explicit_mode_produce_identical_events_and_save_bytes() {
+    let original = common::flip_helpers::setup_1stock();
+    let ticks = original.ticks_per_day;
+    let mut wire = serde_json::to_value(&original).unwrap();
+    assert!(wire["config"].get("strategy_mode").is_none());
+    wire["config"]["strategy_mode"] = "real".into();
+    let mut old = GameSession::new(original, 503).unwrap();
+    let mut explicit = GameSession::new(serde_json::from_value(wire).unwrap(), 503).unwrap();
+    for _ in 0..ticks {
+        assert_eq!(old.step().unwrap(), explicit.step().unwrap());
+    }
+    old.end_civil_day().unwrap();
+    explicit.end_civil_day().unwrap();
+    let before = serde_json::to_vec(&old.save().unwrap()).unwrap();
+    let after = serde_json::to_vec(&explicit.save().unwrap()).unwrap();
+    assert!(before == after, "Real 缺省配置与显式指定的存档应逐字节一致");
 }
