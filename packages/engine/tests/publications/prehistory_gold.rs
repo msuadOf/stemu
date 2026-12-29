@@ -146,10 +146,16 @@ fn earliest_start_prehistory_is_legal_and_restorable() {
             // 1997 年末开账能证明期末余额，不能提供任何完整的 1997 年流量窗口。
             if year == 1998 {
                 use engine::accounting::reports::{Comparative, UnavailableReason};
-                assert!(matches!(published.reports.balance_sheet.prior_year_end, Comparative::Available(_)));
-                assert_eq!(published.reports.income.prior_year, Comparative::Unavailable {
-                    reason: UnavailableReason::NoPriorYearHistory,
-                });
+                assert!(matches!(
+                    published.reports.balance_sheet.prior_year_end,
+                    Comparative::Available(_)
+                ));
+                assert_eq!(
+                    published.reports.income.prior_year,
+                    Comparative::Unavailable {
+                        reason: UnavailableReason::NoPriorYearHistory,
+                    }
+                );
             }
         }
     }

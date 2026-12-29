@@ -625,13 +625,27 @@ mod tests {
                 intercompany_balances: vec![],
                 intercompany_sales: vec![],
             };
-            let year = |y| (
-                AccountingPeriod::from_ymd(y, 1).unwrap(),
-                AccountingPeriod::from_ymd(y, 12).unwrap(),
-            );
-            let windows = consolidated(request, year(2030), year(2029)).unwrap();
+            let year = |y| {
+                (
+                    AccountingPeriod::from_ymd(y, 1).unwrap(),
+                    AccountingPeriod::from_ymd(y, 12).unwrap(),
+                )
+            };
+            // 独立检查成员窗口交集。对外合并入口还要求成员实际期间集合完全一致。
+            let mut builder = WindowConsolidationBuilder::new(year(2030), year(2029)).unwrap();
+            builder
+                .scan_members(&request.root, &request.members, &BTreeMap::new())
+                .unwrap();
+            let windows = builder.acc.finish(builder.defs, None);
             assert_eq!(windows.prior_year.is_some(), complete);
             assert!(windows.prior_year_end.is_some());
+            let group = consolidated(request, year(2030), year(2029));
+            if complete {
+                assert!(group.unwrap().prior_year.is_some());
+            } else {
+                assert!(matches!(group, Err(ReportError::Consolidation(e))
+                    if matches!(*e, crate::accounting::consolidation::ConsolidationError::PeriodCoverageMismatch { .. })));
+            }
         }
     }
 
