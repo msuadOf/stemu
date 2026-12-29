@@ -13,13 +13,16 @@ pub(crate) use fundamental::{own_known_report_priority, preferred_own_report};
 mod hot;
 mod institution;
 mod institution_experience_policy;
+mod mode;
 mod momentum;
 mod opening;
 pub(crate) use opening::OpeningEstimate;
 mod params;
 mod profile;
+mod real;
 mod retail;
 mod sampling;
+pub(crate) mod simple;
 mod sizing;
 mod state;
 mod technical;
@@ -35,8 +38,6 @@ pub use analysis_profile::{
     PersistedAnalysisProfile,
 };
 pub use beliefs::{BeliefBook, BeliefEntry, BeliefError, BeliefInputs};
-pub(crate) use data::decide_data_with_queue_access;
-pub use data::{decide_data, StrategyData};
 pub use factory::StrategyFactory;
 pub use factory_profiles::{
     default_analysis_weights, derive_analysis_profile, largest_remainder_normalize,
@@ -53,9 +54,12 @@ pub use institution_experience_policy::{
     InstitutionExperiencePolicy, InstitutionExperiencePolicyError, InstitutionLossResponse,
     PersistedInstitutionExperiencePolicy,
 };
+pub use mode::StrategyMode;
 pub use momentum::MomentumStrategy;
 pub use params::{HotParams, InstParams, RetailParams, StrategyParams};
 pub use profile::{HotStyle, InstitutionStyle, RetailStyle, StrategyFamily, StrategyProfile};
+pub(crate) use real::decide_data_with_queue_access;
+pub use real::{decide_data, StrategyData};
 pub(crate) use sizing::{a_share_sell_qty, affordable_buy_qty};
 pub use state::{ProductionStrategy, StrategyState, StrategyStateError};
 pub use technical::{
