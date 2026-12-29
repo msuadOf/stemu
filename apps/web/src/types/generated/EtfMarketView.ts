@@ -28,7 +28,7 @@ export type EtfMarketView = {
    */
   hedging_enabled: boolean;
   /**
-   * 当前已发行并由托管专户 100% 足额抵押的 ETF 总份数（u64，解除 42.94 亿份硬顶）。
+   * 当前已发行的 ETF 总份数，托管专户可能仍有待补的成份股。
    */
   issued_shares?: number;
   /**
@@ -44,7 +44,7 @@ export type EtfMarketView = {
    */
   total_redeemed_baskets?: number;
   /**
-   * 托管专户实时锁仓的各成份股股数明细。
+   * 申购赎回清单（PCF），列出每个标准篮子所需的各成份股股数。
    */
   pcf?: Array<PcfComponent>;
 };
