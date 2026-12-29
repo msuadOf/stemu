@@ -210,66 +210,10 @@ fn d3_hot_legal_negative_minute_fixture() -> (GameSession, AccountId) {
     (restored, account)
 }
 
-#[test]
-fn d3_hot_real_auto_submit_and_noquote_observation_keep_current_decision() {
-    use crate::diagnostics::causal::CausalFactKind;
-    let (mut session, account) = d3_hot_legal_negative_minute_fixture();
-    let stock = StockId(0);
-    let mut driver = crate::runtime::drive::RuntimeDriver::from_session(&mut session).unwrap();
-    // 构造期公开视图不携 seed 的分钟历史；先走一次真实 report 发布，禁止改 live snapshot。
-    driver.defer_due_for_test_at(&[account], 1_000);
-    session.runtime_step_with_install(&mut driver).expect("恢复后无 observe 同步拍必须真实发布 seed 分钟");
-    assert_eq!(session.tick(), 3);
-    assert_eq!(driver.world_public_views()[0].minute_closes, vec![(0, 1_000), (1, 900), (2, 900)]);
-    assert_eq!(driver.world_public_views()[0].last_price, 900);
-    assert_eq!(session.account(account).unwrap().sellable_qty(&stock), 100);
-    let buy = crate::session::ReceiptBearingIntent {
-        owner: AccountId(0), account_ordinal: 0, stock_ordinal: 0,
-        intent: Intent::PlaceLimit { code: stock, side: Side::Buy, price: crate::LimitPrice::Fixed(Money::from_cents(900)), qty: 100 },
-    };
-    let upper = driver.world_public_views()[0].daily_upper_limit;
-    driver.inject_player_intents(&[buy], &[upper]).unwrap();
-    driver.force_due_for_test_at(&[account], 4);
-    let prior = session.causal_facts().len();
-    let result = session.runtime_step_with_install(&mut driver);
-    if result.is_err() { d3_other_npc_error_requires_real_submit(&driver, account, AccountKind::Hot, &session); }
-    result.expect("真实 Hot 自动 Submitted 的 typed 来源必须接通");
-    let facts = &session.causal_facts()[prior..];
-    let decision = d3_other_npc_decision(facts, account);
-    let origins: Vec<_> = facts.iter().filter_map(|fact| match &fact.kind {
-        CausalFactKind::Submitted(origin) if origin.account == account => Some((fact.sequence, origin)), _ => None,
-    }).collect();
-    assert!(!origins.is_empty(), "Hot 真实负趋势必须触发非空自动卖单");
-    for (sequence, origin) in origins {
-        assert_eq!((origin.side, origin.qty), (Side::Sell, 100));
-        assert_eq!(origin.plan, None, "Hot 意图没有机构 PlanId，不能补造");
-        assert_eq!(origin.decision, Some(decision));
-        assert!(decision < sequence);
-    }
-    assert_eq!(session.account(account).unwrap().sellable_qty(&stock), 0, "真实售出唯一整手后才进入 noquote 正控");
-    assert!(!facts.iter().any(|fact| matches!(fact.kind, CausalFactKind::Acquisition { .. } | CausalFactKind::Budget { .. })));
-    driver.force_due_for_test_at(&[account], 5);
-    let prior = session.causal_facts().len();
-    session.runtime_step_with_install(&mut driver).unwrap();
-    let facts = &session.causal_facts()[prior..];
-    assert!(!facts.iter().any(|fact| matches!(&fact.kind, CausalFactKind::Submitted(origin) if origin.account == account)), "Hot 无可卖股份，真实第二次 observe 不得补单");
-    d3_other_npc_decision(facts, account);
-    assert!(!facts.iter().any(|fact| matches!(fact.kind, CausalFactKind::Acquisition { .. } | CausalFactKind::Budget { .. })),
-        "Hot 第二次无报价观察同样没有信息或 AllocationResult，不能补造 Acquisition/Budget");
-    driver.defer_due_for_test_at(&[account], 1_000);
-    let prior = session.causal_facts().len();
-    session.runtime_step_with_install(&mut driver).unwrap();
-    assert!(!session.causal_facts()[prior..].iter().any(|fact| matches!(fact.kind,
-        CausalFactKind::Decision { .. } | CausalFactKind::Acquisition { .. } | CausalFactKind::Budget { .. })), "Hot defer 不沿旧 Decision 补根");
-    session.save().expect("Hot 两次真实 observe 与 defer 后存档合法");
-}
-
-#[test]
-fn hot_motive_uses_observed_strategy_before_real_execution() {
-    use crate::diagnostics::causal::{CausalFactKind, OrderMotive};
+fn hot_with_visible_bid() -> (GameSession, AccountId, crate::runtime::drive::RuntimeDriver) {
     let (restored, account) = d3_hot_legal_negative_minute_fixture();
     let stock = StockId(0);
-    // 本例检验可执行的卖出。无成交时观察价沿用昨收，首分钟高于昨收建立下行趋势。
+    // 当日首笔成交前空分钟取昨收。让首分钟高于昨收，保证同步拍后仍存在负趋势。
     let mut saved = restored.save().unwrap();
     let high = Money::from_cents(1_080);
     let close = Money::from_cents(1_000);
@@ -293,6 +237,63 @@ fn hot_motive_uses_observed_strategy_before_real_execution() {
     let upper = driver.world_public_views()[0].daily_upper_limit;
     driver.inject_player_intents(&[buy], &[upper]).unwrap();
     session.runtime_step_with_install(&mut driver).unwrap();
+    (session, account, driver)
+}
+
+#[test]
+fn d3_hot_real_auto_submit_and_noquote_observation_keep_current_decision() {
+    use crate::diagnostics::causal::CausalFactKind;
+    let (mut session, account, mut driver) = hot_with_visible_bid();
+    let stock = StockId(0);
+    assert_eq!(session.tick(), 3);
+    let view = &driver.world_public_views()[0];
+    assert_eq!(view.minute_closes, vec![(0, 1_080), (1, 1_000), (2, 1_000)]);
+    assert_eq!(view.last_price, 1_000);
+    assert_eq!(view.daily_active_trade_count, 0);
+    assert_eq!(view.best_bid, Some(1_000));
+    assert_eq!(session.account(account).unwrap().sellable_qty(&stock), 100);
+    driver.force_due_for_test_at(&[account], 4);
+    let prior = session.causal_facts().len();
+    let result = session.runtime_step_with_install(&mut driver);
+    if result.is_err() { d3_other_npc_error_requires_real_submit(&driver, account, AccountKind::Hot, &session); }
+    result.expect("真实 Hot 自动 Submitted 的 typed 来源必须接通");
+    let facts = &session.causal_facts()[prior..];
+    let decision = d3_other_npc_decision(facts, account);
+    let origins: Vec<_> = facts.iter().filter_map(|fact| match &fact.kind {
+        CausalFactKind::Submitted(origin) if origin.account == account => Some((fact.sequence, origin)), _ => None,
+    }).collect();
+    assert!(!origins.is_empty(), "Hot 真实负趋势必须触发非空自动卖单");
+    for (sequence, origin) in origins {
+        assert_eq!((origin.side, origin.qty), (Side::Sell, 100));
+        assert_eq!(origin.plan, None, "Hot 意图没有机构 PlanId，不能补造");
+        assert_eq!(origin.decision, Some(decision));
+        assert!(decision < sequence);
+        assert!(facts.iter().any(|fact| matches!(fact.kind, CausalFactKind::Execution {
+            maker, qty: 100, side: Some(Side::Sell), ..
+        } if maker == origin.order)), "必须真实成交，单纯挂卖冻结不能充当已售");
+    }
+    assert_eq!(session.account(account).unwrap().sellable_qty(&stock), 0, "真实售出唯一整手后才进入 noquote 正控");
+    assert!(!facts.iter().any(|fact| matches!(fact.kind, CausalFactKind::Acquisition { .. } | CausalFactKind::Budget { .. })));
+    driver.force_due_for_test_at(&[account], 5);
+    let prior = session.causal_facts().len();
+    session.runtime_step_with_install(&mut driver).unwrap();
+    let facts = &session.causal_facts()[prior..];
+    assert!(!facts.iter().any(|fact| matches!(&fact.kind, CausalFactKind::Submitted(origin) if origin.account == account)), "Hot 无可卖股份，真实第二次 observe 不得补单");
+    d3_other_npc_decision(facts, account);
+    assert!(!facts.iter().any(|fact| matches!(fact.kind, CausalFactKind::Acquisition { .. } | CausalFactKind::Budget { .. })),
+        "Hot 第二次无报价观察同样没有信息或 AllocationResult，不能补造 Acquisition/Budget");
+    driver.defer_due_for_test_at(&[account], 1_000);
+    let prior = session.causal_facts().len();
+    session.runtime_step_with_install(&mut driver).unwrap();
+    assert!(!session.causal_facts()[prior..].iter().any(|fact| matches!(fact.kind,
+        CausalFactKind::Decision { .. } | CausalFactKind::Acquisition { .. } | CausalFactKind::Budget { .. })), "Hot defer 不沿旧 Decision 补根");
+    session.save().expect("Hot 两次真实 observe 与 defer 后存档合法");
+}
+
+#[test]
+fn hot_motive_uses_observed_strategy_before_real_execution() {
+    use crate::diagnostics::causal::{CausalFactKind, OrderMotive};
+    let (mut session, account, mut driver) = hot_with_visible_bid();
     driver.force_due_for_test_at(&[account], 4);
     session.runtime_step_with_install(&mut driver).unwrap();
     let facts = session.causal_facts();
