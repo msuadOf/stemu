@@ -70,7 +70,20 @@ impl GroupState {
                     .filter(|&i| i < self.accounts.len())
             };
             let sellable = |owner| local_index(owner).map(|i| self.accounts[i].sellable(stock));
-            for (owner, q) in roster.targets(market, root.session_seed, tick, stock, sellable) {
+            let can_buy = |owner, price| {
+                local_index(owner).is_some_and(|i| {
+                    crate::strategy::affordable_buy_qty(
+                        u64::from(self.config.lot_size),
+                        Money::from_cents(price),
+                        Money::from_cents(self.accounts[i].cash),
+                        &self.config,
+                    )
+                    .is_some()
+                })
+            };
+            for (owner, q) in
+                roster.targets(market, root.session_seed, tick, stock, sellable, can_buy)
+            {
                 if let Some(local) = local_index(owner) {
                     orders
                         .entry((local as LocalIdx, stock))

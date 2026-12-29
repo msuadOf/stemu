@@ -100,6 +100,7 @@ impl Roster {
         tick: u64,
         stock: u16,
         local_sellable: impl Fn(usize) -> Option<u64>,
+        can_buy: impl Fn(usize, i64) -> bool,
     ) -> Vec<(usize, Quote)> {
         if m.phase == TradingPhase::PreOpen {
             return Vec::new();
@@ -108,8 +109,12 @@ impl Roster {
         let key = seed ^ u64::from(stock).wrapping_mul(0x94D0_49BB_1331_11EB);
         let i = usize::from(stock);
         if let Some(&owner) = self.institutions.get(i) {
-            if local_sellable(owner).is_some() {
-                let quotes = institution(m, key, tick, self.passive_only);
+            if let Some(available) = local_sellable(owner) {
+                let quotes =
+                    institution(m, key, tick, self.passive_only, |side, price| match side {
+                        Side::Buy => can_buy(owner, price),
+                        Side::Sell => available > 0,
+                    });
                 result.extend(quotes.into_iter().map(|q| (owner, q)));
             }
         }
@@ -164,14 +169,27 @@ fn limit(m: Market, side: Side, reach: i64) -> i64 {
     }
 }
 
-fn institution(m: Market, key: u64, tick: u64, passive: bool) -> Vec<Quote> {
+fn institution(
+    m: Market,
+    key: u64,
+    tick: u64,
+    passive: bool,
+    funded: impl Fn(Side, i64) -> bool,
+) -> Vec<Quote> {
     let mut quotes = ladder(m, key);
     if passive || m.phase != TradingPhase::Continuous {
         return quotes;
     }
     // 先为计划腾出有冲突的价位。旧委托撤销未确认时仍由 diff 拦截。
-    let now = execution(key, tick);
-    let next = execution(key, tick.wrapping_add(1));
+    // 只有当前可支配资源足够时才为主动计划撤单，不预支仍在冻结中的资产。
+    let feasible = |at| {
+        execution(key, at).filter(|&(side, _, reach)| {
+            let price = limit(m, side, reach);
+            m.legal(side, price) && funded(side, price)
+        })
+    };
+    let now = feasible(tick);
+    let next = feasible(tick.wrapping_add(1));
     for (side, _, reach) in now.into_iter().chain(next) {
         let price = limit(m, side, reach);
         quotes.retain(|q| !crosses(side, price, q.side, q.price));

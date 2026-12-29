@@ -47,7 +47,7 @@ fn dense_near_sparse_far_and_clipped_at_both_limits() {
 #[test]
 fn projection_excludes_player_and_keeps_live_quotes_by_identity() {
     let roster = Roster::new([AccountKind::Player, AccountKind::Inst, AccountKind::Retail]);
-    let orders = roster.targets(market(), 7, 1, 0, |_| Some(100));
+    let orders = roster.targets(market(), 7, 1, 0, |_| Some(100), |_, _| true);
     assert!(orders.iter().all(|(id, _)| *id != 0));
     let bids: Vec<_> = orders
         .iter()
@@ -98,7 +98,8 @@ fn retain_overlap_across_moves_and_obey_phase_windows() {
             7,
             1,
             0,
-            |_| Some(100)
+            |_| Some(100),
+            |_, _| true
         )
         .is_empty());
 }
@@ -156,7 +157,7 @@ fn queued_entry_needs_only_a_legal_bid_even_when_offer_is_missing_or_outside_cag
         },
     ] {
         let orders: Vec<_> = (1..=64)
-            .flat_map(|tick| roster.targets(m, 7, tick, 0, |_| Some(0)))
+            .flat_map(|tick| roster.targets(m, 7, tick, 0, |_| Some(0), |_, _| true))
             .map(|(_, q)| q)
             .collect();
         assert!(!orders.is_empty());
@@ -171,12 +172,17 @@ fn owners_are_dedicated_to_stock_even_when_each_desk_sees_only_its_owner() {
     for stock in 0..2 {
         let mut both = std::collections::BTreeSet::new();
         for tick in 1..=160 {
-            let all = roster.targets(market(), 73, tick, stock, |_| Some(300000));
+            let all = roster.targets(market(), 73, tick, stock, |_| Some(300000), |_, _| true);
             let mut reconstructed = Vec::new();
             for index in [3 + stock as usize, 1 + stock as usize] {
-                reconstructed.extend(roster.targets(market(), 73, tick, stock, |i| {
-                    (i == index).then_some(300000)
-                }));
+                reconstructed.extend(roster.targets(
+                    market(),
+                    73,
+                    tick,
+                    stock,
+                    |i| (i == index).then_some(300000),
+                    |_, _| true,
+                ));
             }
             assert_eq!(all, reconstructed);
             both.extend(all.iter().map(|(i, _)| *i));
@@ -196,7 +202,7 @@ fn seed_varies_the_mean_centered_ladder_without_repricing_live_queue() {
         ..market()
     };
     let bids = |seed| {
-        r.targets(opening, seed, 1, 0, |_| Some(200000))
+        r.targets(opening, seed, 1, 0, |_| Some(200000), |_, _| true)
             .into_iter()
             .filter(|(i, q)| *i == 0 && q.side == Side::Buy && q.price == 999)
             .map(|(_, q)| q.qty)
@@ -218,7 +224,7 @@ fn two_sided_book_never_crosses_self_and_can_trade_both_ways_at_two_speeds() {
     let mut active = [[0; 2]; 3];
     let mut passive = [0; 2];
     for tick in 1..=8192 {
-        let out = r.targets(market(), 9, tick, 0, |_| Some(200000));
+        let out = r.targets(market(), 9, tick, 0, |_| Some(200000), |_, _| true);
         for (id, q) in &out {
             let s = usize::from(q.side == Side::Sell);
             assert!(market().legal(q.side, q.price) && q.qty > 0 && q.qty % 100 == 0);
@@ -273,12 +279,21 @@ fn passive_only_keeps_the_full_ladder_and_the_same_retail_noise() {
     let full = Roster::new([AccountKind::Inst, AccountKind::Retail]);
     let passive = Roster::new([AccountKind::Inst, AccountKind::Retail]).passive_only(true);
     for tick in 1..256 {
-        let a = full.targets(market(), 9, tick, 0, |_| Some(200000));
-        let b = passive.targets(market(), 9, tick, 0, |_| Some(200000));
+        let a = full.targets(market(), 9, tick, 0, |_| Some(200000), |_, _| true);
+        let b = passive.targets(market(), 9, tick, 0, |_| Some(200000), |_, _| true);
         assert_eq!(b.iter().filter(|(i, _)| *i == 0).count(), 22);
         assert!(a
             .iter()
             .filter(|(i, _)| *i == 1)
             .eq(b.iter().filter(|(i, _)| *i == 1)));
+    }
+}
+
+#[test]
+fn unfunded_plans_do_not_cancel_the_opposite_ladder() {
+    let r = Roster::new([AccountKind::Inst]);
+    for tick in 1..500 {
+        let quotes = r.targets(market(), 19, tick, 0, |_| Some(0), |_, _| false);
+        assert_eq!(quotes.len(), 22);
     }
 }
