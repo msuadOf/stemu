@@ -1,3 +1,6 @@
+#[cfg(all(test, libos_native))]
+mod simple_source_tests;
+
 #[cfg(test)]
 mod stock_clock_calendar_tests;
 
@@ -67,6 +70,18 @@ impl GameSession {
         let fail = |description: String| StepFatal::InvariantViolation {
             location: "runtime::diagnostics::prepare".to_owned(),
             description,
+        };
+        let check_simple = |account: AccountId, kind: AccountKind, observed_tick: u64| {
+            if self.state.setup.config.strategy_mode != crate::StrategyMode::Simple
+                || observed_tick != tick
+                || !matches!(kind, AccountKind::Retail | AccountKind::Inst)
+                || self.account(account).map(|a| a.kind()) != Some(kind)
+            {
+                return Err(fail(format!(
+                    "Simple 委托的模式、角色或观察拍不符：{account:?} {kind:?} {observed_tick}，当前拍 {tick}"
+                )));
+            }
+            Ok(())
         };
         let mut kinds = Vec::new();
         let mut decisions = std::collections::BTreeMap::new();
@@ -201,6 +216,13 @@ impl GameSession {
                     }
                     let (order, account) = identity(order, owner)?;
                     let (plan, decision, motive) = match source {
+                        OperationSource::SimpleNpc {
+                            kind,
+                            observed_tick,
+                        } => {
+                            check_simple(account, kind, observed_tick)?;
+                            (None, None, OrderMotive::SimpleNpc { kind })
+                        }
                         OperationSource::PlayerExternal => {
                             (None, None, OrderMotive::PlayerExternal)
                         }
@@ -400,6 +422,13 @@ impl GameSession {
                     }
                     let (order, account) = identity(order, owner)?;
                     let reason = match source {
+                        OperationSource::SimpleNpc {
+                            kind,
+                            observed_tick,
+                        } => {
+                            check_simple(account, kind, observed_tick)?;
+                            Termination::Voluntary
+                        }
                         OperationSource::RetailCancelAll => {
                             let (decision, trace) = decisions.get(&account).ok_or_else(|| {
                                 fail(format!("该股全撤缺当拍真实散户观察：{account:?}"))

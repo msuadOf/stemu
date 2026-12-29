@@ -63,6 +63,10 @@ pub enum OrderMotive {
         opinion: crate::plans::PlanOpinion,
     },
     InstitutionIntraday,
+    /// Simple 按账户角色直接报价，不借用机构母单或散户仓位动机。
+    SimpleNpc {
+        kind: crate::AccountKind,
+    },
     IssuerRepurchase,
     PlayerExternal,
 }
