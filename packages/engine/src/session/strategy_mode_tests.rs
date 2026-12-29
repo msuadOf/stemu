@@ -4,6 +4,8 @@ use crate::StrategyMode;
 
 fn simple() -> SessionSetup {
     let mut setup = quote_setup(0);
+    setup.npcs.retail_count = 1;
+    setup.stocks[0].float_shares = 100_000;
     setup.config.strategy_mode = StrategyMode::Simple;
     setup
 }
