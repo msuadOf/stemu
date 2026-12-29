@@ -167,6 +167,28 @@ fn setup_validation_rejects_invalid_etf_and_stabilization_configs() {
 }
 
 #[test]
+fn etf_hedging_view_tracks_setup_across_snapshots_and_restore() {
+    for enabled in [false, true] {
+        let mut setup = build_etf_setup(255, 15, 3);
+        setup.stabilization_fund = None;
+        setup.etf_market.as_mut().unwrap().hedging_enabled = enabled;
+        let mut game = GameSession::new(setup, 42).unwrap();
+
+        assert_eq!(game.snapshot().etf_market.unwrap().hedging_enabled, enabled);
+        game.step().unwrap();
+        let runtime = game.runtime_snapshot().etf_market.unwrap();
+        assert_eq!(runtime.hedging_enabled, enabled);
+        let saved = game.save().unwrap();
+        assert_eq!(
+            saved.setup.etf_market.as_ref().unwrap().hedging_enabled,
+            enabled
+        );
+        let restored = GameSession::restore(&saved).unwrap();
+        assert_eq!(restored.snapshot().etf_market.unwrap(), runtime);
+    }
+}
+
+#[test]
 fn etf_float_allocation_is_conserved_across_special_accounts_and_npcs() {
     let setup = build_etf_setup(255, 15, 3);
     let session = GameSession::new(setup.clone(), 42).expect("合法 ETF + 平准基金配置必须建局成功");

@@ -222,7 +222,7 @@ impl GameSession {
                 iopv,
                 premium_bp,
                 market_maker_inventory: mm_inventory,
-                hedging_enabled: true,
+                hedging_enabled: etf_cfg.hedging_enabled,
                 issued_shares: vault.map(|v| v.issued_shares),
                 basket_unit_shares: vault.map(|v| v.basket_unit_shares),
                 total_created_baskets: vault.map(|v| v.total_created_baskets),

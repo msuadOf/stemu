@@ -216,7 +216,7 @@ fn stabilization_fund_resets_daily_counters_at_runtime_market_close() {
         session.step_frame().expect("第 1 日推进失败");
     }
     // 生产 runtime 路径收盘安装后，on_etf_and_stabilization_day_end 必须已执行：
-    // daily_buy_amount / daily_sell_amount 归零，mode 回归 Idle
+    // mode 回归 Idle；快照按成交日期展示当日成交额，跨日后显示零。
     let snap_after_close = session.snapshot();
     let stab = snap_after_close
         .stabilization_fund
@@ -224,12 +224,12 @@ fn stabilization_fund_resets_daily_counters_at_runtime_market_close() {
     assert_eq!(
         stab.daily_buy_amount,
         Money::ZERO,
-        "runtime 收盘安装后平准基金当日买入计数必须重置为 0，否则次日起永久失效"
+        "这组无成交夹具的平准基金当日买入成交额应为 0"
     );
     assert_eq!(
         stab.daily_sell_amount,
         Money::ZERO,
-        "runtime 收盘安装后平准基金当日卖出计数必须重置为 0"
+        "这组无成交夹具的平准基金当日卖出成交额应为 0"
     );
     assert_eq!(stab.mode, engine::etf::StabilizationMode::Idle);
 }

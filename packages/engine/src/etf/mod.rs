@@ -218,7 +218,7 @@ pub struct EtfMarketView {
     #[serde(with = "crate::orderbook::js_safe_u64")]
     #[ts(type = "number")]
     pub market_maker_inventory: u64,
-    /// 是否开启成份股联动对冲（向后兼容保留字段；实物申赎架构下恒为 true）。
+    /// 开局配置是否开启成份股联动对冲。
     pub hedging_enabled: bool,
     /// 当前已发行并由托管专户 100% 足额抵押的 ETF 总份数（u64，解除 42.94 亿份硬顶）。
     #[serde(default, with = "crate::orderbook::js_safe_opt_u64")]
