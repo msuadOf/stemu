@@ -37,3 +37,12 @@ timeout -k1 9 bash verify-probe.sh base-repeat real
 - `.save` 为最后一日结算完成并推进自然日后的完整 SaveSlot JSON，含账户、交易确认和运行时状态。字节对照覆盖本夹具、本时长和列出的可见结果，不代表所有配置的未观测内部状态都已验证。
 
 本轮没有修改交易制度。交易时钟与存档范围沿用 [ADR-0011](../../../../docs/decisions/0011-market-time-observations-and-position-risk.md)、[ADR-0025](../../../../docs/decisions/0025-day-end-only-persistence.md) 和[交易规则](../../../../docs/trading-rules.md)的既有约束。
+
+## 含游资的 Real 旁路
+
+额外检查五股夹具默认的 500 散户、25 机构和 6 游资，流通股分配比例分别为 45%、53%、2%。只对比旧引擎与新 Real，不纳入双角色图廊、成交或五档统计。种子 7、13、42 各运行两个交易日。输出位于独立的 hot-base 与 hot-real 目录。后一条命令完成后自动逐字节检查六种文件共 18 份，包括完整 JSON 存档。
+
+```bash
+timeout -k1 9 bash hot-probe.sh "$D/probe-base" hot-base
+timeout -k1 9 bash hot-probe.sh "$D/probe-modes" hot-real
+```
