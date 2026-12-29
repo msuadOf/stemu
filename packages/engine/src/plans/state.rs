@@ -500,6 +500,18 @@ impl<'de> serde::Deserialize<'de> for TradingPlan {
     ) -> Result<Self, Decoder::Error> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
+        struct InvestorLeg {
+            #[serde(with = "crate::orderbook::js_safe_u64")]
+            child_qty: u64,
+            limit_price: crate::Money,
+            #[serde(with = "crate::orderbook::js_safe_u64")]
+            expires_market_minute: u64,
+            // 只有投资者子单的派生余量可缺。恢复时按真实订单重建，保留显式值供冲突检查。
+            #[serde(default, with = "crate::orderbook::js_safe_opt_u64")]
+            active_child_remaining_qty: Option<u64>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Raw {
             plan_id: PlanId,
             account: AccountId,
@@ -519,7 +531,7 @@ impl<'de> serde::Deserialize<'de> for TradingPlan {
             horizon_trading_days: u32,
             review: ReviewConditions,
             active_child_order_id: Option<OrderId>,
-            execution: Option<PlanExecutionLeg>,
+            execution: Option<InvestorLeg>,
             last_event_trading_day: u64,
         }
         let raw = Raw::deserialize(decoder)?;
@@ -549,7 +561,12 @@ impl<'de> serde::Deserialize<'de> for TradingPlan {
             horizon_trading_days: raw.horizon_trading_days,
             review: raw.review,
             active_child_order_id: raw.active_child_order_id,
-            execution: raw.execution,
+            execution: raw.execution.map(|leg| PlanExecutionLeg {
+                child_qty: leg.child_qty,
+                limit_price: leg.limit_price,
+                expires_market_minute: leg.expires_market_minute,
+                active_child_remaining_qty: leg.active_child_remaining_qty,
+            }),
             last_event_trading_day: raw.last_event_trading_day,
         })
     }
