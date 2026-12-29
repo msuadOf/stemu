@@ -8,7 +8,7 @@ echo "$(date -Is) 组别 $*，每组 ${#seeds[@]} 路，每种子 5 日"
 pids=()
 for name in "$@"; do
     mode=${name%%-*}
-    case "$mode" in dual|real|simple) ;; *) echo "组名无效 $name" >&2; exit 1 ;; esac
+    case "$mode" in dual|real|simple|passive) ;; *) echo "组名无效 $name" >&2; exit 1 ;; esac
     mkdir "$D/$name"
     for s in "${seeds[@]}"; do
         "$bin" "$mode" "$s" 5 "$D/$name" > "$D/$name/$s.log" 2>&1 &
