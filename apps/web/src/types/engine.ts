@@ -27,6 +27,7 @@ export type { StabilizationMode } from "./generated/StabilizationMode";
 export type { StabilizationPreset } from "./generated/StabilizationPreset";
 export type { StabilizationState } from "./generated/StabilizationState";
 export type { GameConfig } from "./generated/GameConfig";
+export type { StrategyMode } from "./generated/StrategyMode";
 export type { CodedIntent as Intent } from "../host/protocol/stock-identity.ts";
 export type { LimitPrice } from "./generated/LimitPrice";
 export type { EngineUpdate } from "./generated/EngineUpdate";
