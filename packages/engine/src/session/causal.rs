@@ -1,3 +1,6 @@
+#[cfg(all(test, libos_native))]
+mod simple_source_tests;
+
 #[cfg(test)]
 mod stock_clock_calendar_tests;
 
