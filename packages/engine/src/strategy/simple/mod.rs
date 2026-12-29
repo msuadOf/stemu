@@ -212,10 +212,16 @@ fn institution(
     quotes
 }
 
-/// 散户独立抽取小单。被动方向短时保持，主动需求可优先于有冲突的挂单。
+/// 散户每两拍独立抽取一次方向，把同一短期需求分给主动小单和被动小单。
 fn noise(m: Market, key: u64, tick: u64, sellable: u64) -> Vec<Quote> {
     let mut rng = SplitMix64::new(key ^ tick.wrapping_mul(0xD1B5_4A32_D192_ED03));
-    let side = direction(&mut rng);
+    let side = if m.phase == TradingPhase::Continuous {
+        direction(&mut SplitMix64::new(
+            key ^ 0x9C21_0551 ^ (tick / 2).rotate_left(23),
+        ))
+    } else {
+        direction(&mut rng)
+    };
     let qty = 100 * (1 + rng.next_u64() % 8);
     let mut out = Vec::new();
     if m.phase != TradingPhase::Continuous || rng.next_u64() % 4 != 0 {
@@ -228,18 +234,14 @@ fn noise(m: Market, key: u64, tick: u64, sellable: u64) -> Vec<Quote> {
     }
     if m.phase == TradingPhase::Continuous && sellable > 0 {
         let mut rest = SplitMix64::new(key ^ 0xE50D_B728 ^ (tick / 7).rotate_left(27));
-        let passive = direction(&mut rest);
+        let passive = side;
         let sign = if passive == Side::Buy { -1 } else { 1 };
         // 在现价附近真实排队，形成可供其他账户吃到的小额流动性。
         for d in 1..=7 {
             let Some(price) = m.price.checked_add(d * sign) else {
                 continue;
             };
-            if m.legal(passive, price)
-                && !out
-                    .iter()
-                    .any(|q| q.price == price || crosses(passive, price, q.side, q.price))
-            {
+            if m.legal(passive, price) && !out.iter().any(|q| q.price == price) {
                 out.push(Quote {
                     side: passive,
                     price,

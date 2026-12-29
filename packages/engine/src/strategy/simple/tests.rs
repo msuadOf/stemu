@@ -297,3 +297,17 @@ fn unfunded_plans_do_not_cancel_the_opposite_ladder() {
         assert_eq!(quotes.len(), 22);
     }
 }
+#[test]
+fn noise_splits_a_short_demand_across_taker_and_passive_prices() {
+    let m = market();
+    let mut directions = [0; 2];
+    for tick in (2..500).step_by(2) {
+        let first = noise(m, 71, tick, 500000);
+        let second = noise(m, 71, tick + 1, 500000);
+        let side = first[0].side;
+        directions[usize::from(side == Side::Sell)] += 1;
+        assert!(first.iter().chain(&second).all(|q| q.side == side));
+        assert!(first.iter().any(|q| q.price.abs_diff(m.price) > 1));
+    }
+    assert!(directions.iter().all(|&n| n > 0));
+}
