@@ -95,13 +95,13 @@ function parseRepurchasePlan(value: unknown, path: string): RepurchaseExecutionP
 
 export function parseTradingPlan(value: unknown, path: string): TradingPlan {
   const parsed = record(value, path)
-  // execution 是可选键：缺省合法（尚未执行或腿已结束）；出现就必须是完整执行腿。
+  // execution 是可选键：缺省合法（尚未执行或腿已结束）；出现时只允许省略可重建的子单余量。
   const withExecution = "execution" in parsed ? [...TRADING_PLAN_KEYS, "execution"] : TRADING_PLAN_KEYS
   exact(parsed, withExecution, path)
   const plan_id = parsePlanId(parsed.plan_id, `${path}.plan_id`)
   const account = parsePlanU64(parsed.account, `${path}.account`)
   if (plan_id.owner !== account) throw new SaveSchemaError(`${path}.plan_id.owner`, "必须与 plan.account 一致")
-  return { plan_id, account, code: parseStock(parsed.code, `${path}.code`), direction: oneOf(parsed.direction, `${path}.direction`, SIDE), target: parseTarget(parsed.target, `${path}.target`), filled_qty: integer(parsed.filled_qty, `${path}.filled_qty`, 0), opinion: parseOpinion(parsed.opinion, `${path}.opinion`), confidence_bp: integer(parsed.confidence_bp, `${path}.confidence_bp`, 0), urgency: oneOf(parsed.urgency, `${path}.urgency`, URGENCY), status: parseStatus(parsed.status, `${path}.status`), version: integer(parsed.version, `${path}.version`, 1), last_revision: nullable(parsed.last_revision, `${path}.last_revision`, parseRevision), last_resume: nullable(parsed.last_resume, `${path}.last_resume`, (nested, nestedPath) => oneOf(nested, nestedPath, RESUME)), created_trading_day: integer(parsed.created_trading_day, `${path}.created_trading_day`, 0), horizon_trading_days: integer(parsed.horizon_trading_days, `${path}.horizon_trading_days`, 1), review: parseReview(parsed.review, `${path}.review`), active_child_order_id: nullable(parsed.active_child_order_id, `${path}.active_child_order_id`, orderId), ...("execution" in parsed ? { execution: parseExecutionLeg(parsed.execution, `${path}.execution`) } : {}), last_event_trading_day: integer(parsed.last_event_trading_day, `${path}.last_event_trading_day`, 0) }
+  return { plan_id, account, code: parseStock(parsed.code, `${path}.code`), direction: oneOf(parsed.direction, `${path}.direction`, SIDE), target: parseTarget(parsed.target, `${path}.target`), filled_qty: integer(parsed.filled_qty, `${path}.filled_qty`, 0), opinion: parseOpinion(parsed.opinion, `${path}.opinion`), confidence_bp: integer(parsed.confidence_bp, `${path}.confidence_bp`, 0), urgency: oneOf(parsed.urgency, `${path}.urgency`, URGENCY), status: parseStatus(parsed.status, `${path}.status`), version: integer(parsed.version, `${path}.version`, 1), last_revision: nullable(parsed.last_revision, `${path}.last_revision`, parseRevision), last_resume: nullable(parsed.last_resume, `${path}.last_resume`, (nested, nestedPath) => oneOf(nested, nestedPath, RESUME)), created_trading_day: integer(parsed.created_trading_day, `${path}.created_trading_day`, 0), horizon_trading_days: integer(parsed.horizon_trading_days, `${path}.horizon_trading_days`, 1), review: parseReview(parsed.review, `${path}.review`), active_child_order_id: nullable(parsed.active_child_order_id, `${path}.active_child_order_id`, orderId), ...("execution" in parsed ? { execution: parseInvestorLeg(parsed.execution, `${path}.execution`) } : {}), last_event_trading_day: integer(parsed.last_event_trading_day, `${path}.last_event_trading_day`, 0) }
 }
 
 function parseOwnerSequence(value: unknown, path: string): OwnerSequence {
@@ -111,6 +111,13 @@ function parseOwnerSequence(value: unknown, path: string): OwnerSequence {
 }
 
 const TRADING_PLAN_KEYS = ["plan_id", "account", "code", "direction", "target", "filled_qty", "opinion", "confidence_bp", "urgency", "status", "version", "last_revision", "last_resume", "created_trading_day", "horizon_trading_days", "review", "active_child_order_id", "last_event_trading_day"] as const
+
+// 仅投资者子单允许省略派生余量。null 表示等待引擎从真实订单簿重建，不能解释为零股。
+function parseInvestorLeg(value: unknown, path: string): PlanExecutionLeg {
+  const leg = record(value, path)
+  if (!Object.hasOwn(leg, "active_child_remaining_qty")) leg.active_child_remaining_qty = null
+  return parseExecutionLeg(leg, path)
+}
 
 /** 执行腿字段与 Rust `PlanExecutionLeg` wire 契约一致：分钟为数值 u64，价格为 Money 字符串。 */
 function parseExecutionLeg(value: unknown, path: string): PlanExecutionLeg {

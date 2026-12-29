@@ -15,6 +15,7 @@ function book() {
 }
 
 test("公司计划 tagged wire 保留独立来源并严格校验共同游标", () => {
+  assert.throws(() => parsePlanBook({ ...book(), plans: [{ IssuerRepurchase: { ...company, execution: { child_qty: 100, limit_price: "1200", expires_market_minute: 30 } } }] }));
   assert.deepEqual(parsePlanBook(book()), book());
   for (const plans of [[company], [{ Unknown: company }], [{ IssuerRepurchase: company, Investor: {} }], [{}]]) {
     assert.throws(() => parsePlanBook({ ...book(), plans }));
