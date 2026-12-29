@@ -41,11 +41,11 @@ use super::Rng;
 /// 被静默 clamp 或代换。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalAssumptions {
-    /// 个人增长偏差 [-1000,1000]bp（一次性）。
+    /// 个人增长偏差 [-1200,1200]bp（一次性）。
     pub growth_deviation_bp: i32,
-    /// 盈利质量系数 [8000,12000]bp（一次性）。
+    /// 盈利质量系数 [7500,12500]bp（一次性）。
     pub quality_coefficient_bp: i32,
-    /// 个人 PE 倍数（整数）：DeepValue 8..=16 / Defensive 6..=12 / 其他 10..=24。
+    /// 个人 PE 倍数（整数）：DeepValue 7..=17 / Defensive 5..=13 / 其他 9..=27。
     pub pe_multiple: i32,
     /// 权益资本成本 [800,1600]bp（一次性）。
     pub equity_cost_bp: i32,
