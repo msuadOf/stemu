@@ -563,6 +563,9 @@ mod prior_year_coverage_tests {
             report.balance_sheet.prior_year_end,
             Comparative::Available(_)
         ));
+        // 1 月中旬开账，仅能覆盖后续完整月份，不能覆盖整个年度。
+        assert!(matches!(report.income.prior_year, Comparative::Unavailable { .. }));
+        assert_eq!(prior_year_facts(&books, report.window.0), (false, true));
         let facts = prior_year_facts(&books, handle.period);
         assert_eq!(facts, (true, true));
     }

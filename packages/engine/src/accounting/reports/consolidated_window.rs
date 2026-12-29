@@ -605,6 +605,36 @@ mod tests {
     }
 
     #[test]
+    fn partial_member_blocks_group_flow_but_keeps_balances() {
+        let root = books(8, "2028-12-31");
+        for (opened, complete) in [("2028-12-31", true), ("2029-07-31", false)] {
+            let sub = books(10, opened);
+            let member = |id: u32, parent: Option<u32>, held, books| GroupMember {
+                spec: MemberSpec {
+                    id: MemberId(id),
+                    group_parent: parent.map(MemberId),
+                    issued_shares: 100,
+                    parent_held_shares: held,
+                },
+                books,
+            };
+            let request = ConsolidationRequest {
+                root: MemberId(0),
+                members: vec![member(0, None, 0, &root), member(1, Some(0), 60, &sub)],
+                intercompany_balances: vec![],
+                intercompany_sales: vec![],
+            };
+            let year = |y| (
+                AccountingPeriod::from_ymd(y, 1).unwrap(),
+                AccountingPeriod::from_ymd(y, 12).unwrap(),
+            );
+            let windows = consolidated(request, year(2030), year(2029)).unwrap();
+            assert_eq!(windows.prior_year.is_some(), complete);
+            assert!(windows.prior_year_end.is_some());
+        }
+    }
+
+    #[test]
     fn member_scan_keeps_multiple_minority_splits_and_no_history() {
         for date in ["2029-12-01", "2030-01-01"] {
             let root = books(8, date);

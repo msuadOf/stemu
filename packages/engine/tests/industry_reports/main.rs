@@ -18,3 +18,4 @@ mod fixture;
 mod industrial_gold;
 mod industry_spot_gold;
 mod lifecycle_gold;
+mod coverage;
