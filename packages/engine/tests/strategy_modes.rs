@@ -217,3 +217,62 @@ fn simple_closing_auction_and_restored_next_open_are_replayable() {
     );
     assert_eq!(cash_and_shares(&game), cash_and_shares(&restored));
 }
+
+fn single_dealer() -> SessionSetup {
+    let mut s = setup();
+    s.npcs.inst_count = 1;
+    s.npcs.retail_count = 0;
+    s.float_allocation =
+        FloatAllocation::class_percentages(0.0, 1.0, 0.0, WithinKindDistribution::EqualPercentage);
+    s
+}
+
+#[test]
+fn empty_cash_and_only_one_odd_lot_cannot_produce_synthetic_depth() {
+    let mut s = single_dealer();
+    s.npcs.retail_cash_median = Money::ZERO;
+    s.stocks[0].float_shares = 73;
+    s.config.price_cage_enabled = true;
+    let mut game = GameSession::new(s, 19).unwrap();
+    for _ in 0..17 {
+        game.step().unwrap();
+    }
+    let book = &game.runtime_snapshot().markets[&STOCK];
+    assert!(book.bids.is_empty());
+    assert_eq!(book.asks, vec![(Money::from_cents(1001), 73)]);
+    let live = game.runtime_derive_envelopes().unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].live().shares, 73);
+}
+
+#[test]
+fn player_fill_moves_the_ladder_without_churning_overlapping_orders() {
+    let mut game = GameSession::new(single_dealer(), 31).unwrap();
+    for _ in 0..16 {
+        game.step().unwrap();
+    }
+    let prices = |game: &GameSession| {
+        game.runtime_derive_envelopes()
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.audit().limit.cents(), e.key().clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = prices(&game);
+    assert_eq!(before.len(), 22);
+    player_limit(&mut game, Side::Buy, 1001);
+    let fill = game.step().unwrap();
+    assert!(fill
+        .iter()
+        .any(|e| matches!(e, Event::Trade { price, qty: 100, .. } if price.cents() == 1001)));
+    let events = game.step().unwrap();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::OrderCanceled { .. })));
+    let after = prices(&game);
+    assert_eq!(after.len(), 22);
+    assert_eq!(before[&999], after[&999]);
+    assert_eq!(before[&1002], after[&1002]);
+    assert!(!after.contains_key(&970) && !after.contains_key(&1001));
+    assert!(after.contains_key(&1000) && after.contains_key(&1031));
+}
