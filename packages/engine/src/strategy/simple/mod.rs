@@ -77,6 +77,7 @@ impl Roster {
         seed: u64,
         tick: u64,
         stock: u16,
+        local_sellable: impl Fn(usize) -> Option<u64>,
     ) -> Vec<(usize, Quote)> {
         if m.phase == TradingPhase::PreOpen {
             return Vec::new();
@@ -95,9 +96,11 @@ impl Roster {
         }
         // 从散户中抽取少量本拍有需求的人。随机流无可变游标，Abort 重试仍是同一决定。
         let mut rng = SplitMix64::new(key ^ tick.wrapping_mul(0xD1B5_4A32_D192_ED03));
+        // 所有组消耗相同的抽样流。仅户主所在组读取本人库存和检查最终报价。
+        let mut selected = Vec::with_capacity(3);
         for _ in 0..(rng.next_u64() % 4) {
             let index = self.retail[(rng.next_u64() % self.retail.len() as u64) as usize];
-            if result.iter().any(|(owner, _)| *owner == index) {
+            if selected.contains(&index) {
                 continue;
             }
             let side = if rng.next_u64() & 1 == 0 {
@@ -105,23 +108,10 @@ impl Roster {
             } else {
                 Side::Sell
             };
-            let price = match m.phase {
-                TradingPhase::Continuous => match side {
-                    Side::Buy => m.ask,
-                    Side::Sell => m.bid,
-                },
-                TradingPhase::CallAuction | TradingPhase::ClosingAuction => Some(m.price),
-                TradingPhase::PreOpen => None,
-            };
-            if let Some(price) = price.filter(|&p| m.legal(side, p)) {
-                result.push((
-                    index,
-                    Quote {
-                        side,
-                        price,
-                        qty: 100 * (1 + rng.next_u64() % 8),
-                    },
-                ));
+            selected.push(index);
+            let qty = 100 * (1 + rng.next_u64() % 8);
+            if let Some(q) = local_sellable(index).and_then(|n| retail_order(m, side, qty, n)) {
+                result.push((index, q));
             }
         }
         result
@@ -130,18 +120,22 @@ impl Roster {
 
 /// 没有可卖底仓的散户只愿排队试仓。持有底仓时可按原意向主动增减仓。
 /// 集合期没有连续盘口，以观察价低一档出价，触及下限时放弃。
-pub(crate) fn retail_order(m: Market, mut q: Quote, sellable: u64) -> Option<Quote> {
-    if sellable == 0 {
-        if q.side == Side::Sell {
-            return None;
-        }
-        q.price = match m.phase {
-            TradingPhase::Continuous => m.bid?,
-            TradingPhase::CallAuction | TradingPhase::ClosingAuction => m.price.checked_sub(1)?,
-            TradingPhase::PreOpen => return None,
-        };
+fn retail_order(m: Market, side: Side, qty: u64, sellable: u64) -> Option<Quote> {
+    if side == Side::Sell && sellable == 0 {
+        return None;
     }
-    m.legal(q.side, q.price).then_some(q)
+    let price = match m.phase {
+        TradingPhase::Continuous => match side {
+            Side::Buy if sellable > 0 => m.ask?,
+            Side::Buy | Side::Sell => m.bid?,
+        },
+        TradingPhase::CallAuction | TradingPhase::ClosingAuction if sellable == 0 => {
+            m.price.checked_sub(1)?
+        }
+        TradingPhase::CallAuction | TradingPhase::ClosingAuction => m.price,
+        TradingPhase::PreOpen => return None,
+    };
+    m.legal(side, price).then_some(Quote { side, price, qty })
 }
 
 /// 单户单股差集。已成交部分不补量，剩余委托继续排队。撤单尚未确认时不跨过本人挂单。

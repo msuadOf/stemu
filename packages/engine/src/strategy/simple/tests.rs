@@ -44,7 +44,7 @@ fn dense_near_sparse_far_and_clipped_at_both_limits() {
 #[test]
 fn projection_excludes_player_and_keeps_live_quotes_by_identity() {
     let roster = Roster::new([AccountKind::Player, AccountKind::Inst, AccountKind::Retail]);
-    let orders = roster.targets(market(), 7, 1, 0);
+    let orders = roster.targets(market(), 7, 1, 0, |_| Some(100));
     assert!(orders.iter().all(|(id, _)| *id != 0));
     let bids: Vec<_> = orders
         .iter()
@@ -94,7 +94,8 @@ fn retain_overlap_across_moves_and_obey_phase_windows() {
             },
             7,
             1,
-            0
+            0,
+            |_| Some(100)
         )
         .is_empty());
 }
@@ -112,24 +113,50 @@ fn first_entry_waits_for_a_discount_while_inventory_can_trade_both_ways() {
         price: 999,
         qty: 200,
     };
-    assert_eq!(retail_order(m, buy, 0).unwrap().price, 999);
-    assert_eq!(retail_order(m, buy, 100), Some(buy));
-    assert_eq!(retail_order(m, sell, 100), Some(sell));
-    assert!(retail_order(m, sell, 0).is_none());
-    assert!(retail_order(Market { bid: None, ..m }, buy, 0).is_none());
+    assert_eq!(retail_order(m, buy.side, buy.qty, 0).unwrap().price, 999);
+    assert_eq!(retail_order(m, buy.side, buy.qty, 100), Some(buy));
+    assert_eq!(retail_order(m, sell.side, sell.qty, 100), Some(sell));
+    assert!(retail_order(m, sell.side, sell.qty, 0).is_none());
+    assert!(retail_order(Market { bid: None, ..m }, buy.side, buy.qty, 0).is_none());
     let auction = Market {
         phase: TradingPhase::CallAuction,
         bid: None,
         ..m
     };
-    assert_eq!(retail_order(auction, buy, 0).unwrap().price, 999);
+    assert_eq!(
+        retail_order(auction, buy.side, buy.qty, 0).unwrap().price,
+        999
+    );
     assert!(retail_order(
         Market {
             price: m.lower,
             ..auction
         },
-        buy,
+        buy.side,
+        buy.qty,
         0
     )
     .is_none());
+}
+
+#[test]
+fn queued_entry_needs_only_a_legal_bid_even_when_offer_is_missing_or_outside_cage() {
+    let roster = Roster::new([AccountKind::Retail]);
+    for m in [
+        Market {
+            ask: None,
+            ..market()
+        },
+        Market {
+            max_buy: 999,
+            ..market()
+        },
+    ] {
+        let orders: Vec<_> = (1..=64)
+            .flat_map(|tick| roster.targets(m, 7, tick, 0, |_| Some(0)))
+            .map(|(_, q)| q)
+            .collect();
+        assert!(!orders.is_empty());
+        assert!(orders.iter().all(|q| q.side == Side::Buy && q.price == 999));
+    }
 }
