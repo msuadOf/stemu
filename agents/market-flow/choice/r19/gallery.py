@@ -46,7 +46,7 @@ def annotate(r, opening, sides, roles):
         at_upper=int(valid and r["high"] == r["upper"]),
         at_lower=int(valid and r["low"] == r["lower"]),
     )
-    dual = r["mode"] == "dual"
+    dual = r["mode"] in ("dual", "passive")
     if dual != (roles is not None):
         raise ValueError("仅双账户必须提供归因")
     r.update(
@@ -121,7 +121,7 @@ def read(job):
     minutes = extra(path.with_suffix(".minute"), prior.MINUTE, ticks)
     active = (
         extra(path.with_suffix(".active"), KEY + list(ROLES), ticks)
-        if mode == "dual"
+        if mode in ("dual", "passive")
         else None
     )
     for r in rows:
