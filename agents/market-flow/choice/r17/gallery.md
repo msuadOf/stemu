@@ -6,7 +6,7 @@
 
 ```bash
 timeout -k 1 9 python3 -B -m unittest test_gallery
-timeout -k 1 9 python3 -B gallery.py "$D"
+flock "$D/lock" timeout -k 1 294 python3 -B gallery.py "$D"
 ```
 
 [分析脚本](gallery.py)默认 24 个进程，核对 CSV 日期、证券、日 K、逐拍成交量和方向、盘口价位顺序和报价范围、买卖一、全盘口内圈计数边界。图廊与结果写入 D 下的 charts。研究用分钟与五档按[交易时钟](../../../../docs/decisions/0011-market-time-observations-and-position-risk.md)观测，不扩展[游戏历史归档](../../../../docs/decisions/0045-daily-candle-only-market-archive.md)。
