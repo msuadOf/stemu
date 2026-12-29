@@ -4413,6 +4413,12 @@ impl GameSession {
                     maximum_observation_probability(kind, base_probability),
                     &mut attention_rng,
                 ) - 1;
+                // Simple 每拍按名册挑选交易者，不消费 Real 的注意力候选。
+                // 会话与组投影均保留同一未调度值，保证跨日和存档时没有过期候选。
+                let first_candidate_tick = match self.state.setup.config.strategy_mode {
+                    crate::StrategyMode::Real => first_candidate_tick,
+                    crate::StrategyMode::Simple => u64::MAX,
+                };
                 self.state.npc_attention.insert(
                     id,
                     NpcAttentionState {

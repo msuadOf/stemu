@@ -1120,6 +1120,7 @@ pub struct GroupState {
     /// 先行成交并被 `apply_fill_to_plan` 误认为计划子单，导致计划余量下穿 panic。
     non_plan_orders: std::collections::HashSet<u64>,
     own_limits: coordination::OwnLimits,
+    pub(super) simple_roster: Option<Arc<crate::strategy::simple::Roster>>,
     /// 构造期冻结的实际专户身份，不从 INFO 公开事实猜账户角色。
     pub(crate) admin_treasury_bindings: Vec<super::protocol::AdminTreasuryBinding>,
     /// Sol 整改 1：簿快照已保存标志（本 tick 内首个簿变更前保存一次；
@@ -1457,6 +1458,7 @@ impl GroupState {
             child_in_flight: Default::default(),
             non_plan_orders: Default::default(),
             own_limits: Default::default(),
+            simple_roster: None,
             admin_treasury_bindings: Vec::new(),
             plan_undo_saved: false,
             pending_force_due: Vec::new(),

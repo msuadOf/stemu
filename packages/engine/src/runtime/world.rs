@@ -1244,6 +1244,12 @@ impl World {
             n_groups + n_stocks,
             join_constructed_worker,
         );
+        // 在按线程切分前分配报价者，同一价位只有一个负责账户。
+        let simple_roster = decision.as_ref()
+            .filter(|_| config.strategy_mode == crate::StrategyMode::Simple)
+            .map(|d| Arc::new(crate::strategy::simple::Roster::new(
+                d.profiles.iter().map(|p| p.strategy.kind),
+            )));
         for g in 0..n_groups as GroupIdx {
             let mut accounts = Vec::with_capacity(accounts_per_group);
             for l in 0..accounts_per_group {
@@ -1372,6 +1378,7 @@ impl World {
             // 翻转批组参数化：本组全局名 roster 偏移。
             state.bind_calendar(Arc::clone(&calendar_source), calendar_bindings.clone());
             state.roster_offset = g as usize * accounts_per_group;
+            state.simple_roster = simple_roster.clone();
             state.admin_treasury_bindings = admin_treasury_bindings
                 .iter()
                 .filter(|binding| binding.owner.0 == g)

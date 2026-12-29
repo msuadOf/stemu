@@ -612,7 +612,13 @@ impl RuntimeDriver {
         let recovered = split_rows(recovered_raw, n_groups, per_group, vec![0i64; n_stocks]);
         let frozen = split_rows(frozen_raw, n_groups, per_group, vec![0u64; n_stocks]);
         let ever_held = split_rows(ever_held_raw, n_groups, per_group, vec![false; n_stocks]);
-        let profiles = Self::profiles_from_session(session, &setup, &ids);
+        let mut profiles = Self::profiles_from_session(session, &setup, &ids);
+        if setup.config.strategy_mode == crate::StrategyMode::Simple {
+            // Real 的玩家占位档案沿用零售参数，Simple 必须按真实账户类型划分名册。
+            for (profile, id) in profiles.iter_mut().zip(&ids) {
+                profile.strategy.kind = session.account(*id).expect("已投影的账户").kind();
+            }
+        }
         let decision = DecisionSetup {
             profiles,
             attention_gap_ticks: 4,

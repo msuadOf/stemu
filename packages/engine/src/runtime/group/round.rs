@@ -1,5 +1,32 @@
 use super::*;
 
+// 两种策略、外部请求与测试脚本共用的待执行操作。
+enum Pending {
+    Op(PendingOp),
+    SimpleOp(PendingOp),
+    SimpleCancel {
+        local: LocalIdx,
+        stock: StockIdx,
+        serial: u64,
+    },
+    RetailOp(PendingOp, Option<OpeningMotive>),
+    InstitutionOp(crate::PlanId, PendingOp),
+    #[cfg(feature = "simulation-diagnostics")]
+    ObservedNpcOp {
+        kind: crate::AccountKind,
+        observed_tick: u64,
+        op: PendingOp,
+    },
+    ExternalOp(PendingOp),
+    CancelAll {
+        local: LocalIdx,
+        stock: StockIdx,
+        #[cfg(feature = "simulation-diagnostics")]
+        source: crate::runtime::diagnostics::OperationSource,
+    },
+}
+mod simple;
+
 impl GroupState {
     /// 执行一轮：脚本计划 → 实体扣除（记逆操作）→ 分段 flush → GroupReport。
     pub(super) fn run_round(
@@ -13,25 +40,6 @@ impl GroupState {
         self.round_decision_traces.clear();
         #[cfg(feature = "simulation-diagnostics")]
         let group = self.group;
-        // 决策来源：内联 decide_data（批 4）或测试脚本。
-        enum Pending {
-            Op(PendingOp),
-            RetailOp(PendingOp, Option<OpeningMotive>),
-            InstitutionOp(crate::PlanId, PendingOp),
-            #[cfg(feature = "simulation-diagnostics")]
-            ObservedNpcOp {
-                kind: crate::AccountKind,
-                observed_tick: u64,
-                op: PendingOp,
-            },
-            ExternalOp(PendingOp),
-            CancelAll {
-                local: LocalIdx,
-                stock: StockIdx,
-                #[cfg(feature = "simulation-diagnostics")]
-                source: crate::runtime::diagnostics::OperationSource,
-            },
-        }
         // D4 相位计时：决策段（decide_data 内联/测试脚本产计划）。
         crate::verification_evidence::enter_phase(
             crate::session::pipeline::TickPhase::DecisionAndContinuation,
@@ -51,7 +59,13 @@ impl GroupState {
         let mut chain_cancels: Vec<(LocalIdx, StockIdx, u64)> = Vec::new();
         #[cfg(test)]
         let mut lifecycle_actions_for_test = Vec::new();
-        if let Some((profiles, gap)) = &mut self.decision {
+        if self.decision.is_some() && self.config.strategy_mode == crate::StrategyMode::Simple {
+            if round == 0 {
+                let count = self.plan_simple(tick, &mut pendings)?;
+                due_npcs = count;
+                decide_calls = count;
+            }
+        } else if let Some((profiles, gap)) = &mut self.decision {
             // Continue 轮跳过普通 due 筛选（F §4.3）——只推进计划链；
             // 测试脚本路径不受限（脚本按轮定义行为，是续行注入面）。
             if round > 0 {
@@ -546,6 +560,20 @@ impl GroupState {
         );
         // 对齐撤单先于下单（同批次 FIFO；脚本顺序保证）。
         for pending in &pendings {
+            if let Pending::SimpleCancel { local, stock, serial } = *pending {
+                buffers[stock as usize].push(DeskIn::Cancel {
+                    owner: (group, local),
+                    order: (stock, serial),
+                    #[cfg(feature = "simulation-diagnostics")]
+                    source: self.simple_source(local, tick),
+                });
+                buffered += 1;
+                if buffered >= self.chunk {
+                    ops_sent += flush_buffers(&mut buffers, desk_txs, tick, round, group, false)?;
+                    buffered = 0;
+                }
+                continue;
+            }
             let Pending::CancelAll {
                 local,
                 stock,
@@ -574,7 +602,10 @@ impl GroupState {
         }
         for pending in &pendings {
             let p = match pending {
-                Pending::Op(op) | Pending::RetailOp(op, _) | Pending::InstitutionOp(_, op) => *op,
+                Pending::Op(op)
+                | Pending::SimpleOp(op)
+                | Pending::RetailOp(op, _)
+                | Pending::InstitutionOp(_, op) => *op,
                 Pending::ExternalOp(op) => *op,
                 #[cfg(feature = "simulation-diagnostics")]
                 Pending::ObservedNpcOp { op, .. } => *op,
@@ -582,6 +613,7 @@ impl GroupState {
             };
             #[cfg(feature = "simulation-diagnostics")]
             let source = match pending {
+                Pending::SimpleOp(op) => self.simple_source(op.local, tick),
                 Pending::RetailOp(..) => crate::runtime::diagnostics::OperationSource::ObservedNpc {
                     kind: crate::AccountKind::Retail,
                     observed_tick: tick,
