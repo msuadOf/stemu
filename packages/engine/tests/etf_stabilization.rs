@@ -277,3 +277,193 @@ fn minute_tick_trading_day_runs_market_maker_and_roundtrips_save_slot() {
         Err(SessionError::InvalidSave(_))
     ));
 }
+
+/// 先由平准基金挂出卖单，玩家只买一手。下一日反向成交，余单到期。
+#[test]
+fn fund_amounts_follow_partial_fills_and_survive_restore() {
+    // 固定一名静默持有人。锚只驱动基金按 400 分挂单，避免溢价触发通道申购。
+    let mut setup = build_etf_setup(255, 15, 3);
+    setup.npcs.retail_count = 1;
+    setup.npcs.inst_count = 0;
+    setup.npcs.hot_count = 0;
+    setup.strategy_params.retail.arrival_rate = 0.0;
+    setup
+        .stabilization_fund
+        .as_mut()
+        .unwrap()
+        .anchor_drop_trigger_bp = -250;
+    let mut game = GameSession::new(setup, 7).unwrap();
+    let code = game.stock_id("510300").unwrap();
+    let id = game
+        .account_roster()
+        .into_iter()
+        .find(|id| game.account(*id).unwrap().kind() == engine::AccountKind::StabilizationFund)
+        .unwrap();
+    let mut total = [0i64; 2];
+    for (anchor, side) in [(300, Side::Buy), (407, Side::Sell)] {
+        let mut save = game.save().unwrap();
+        save.stabilization_state.as_mut().unwrap().anchor_price = Money::from_cents(anchor);
+        game = GameSession::restore(&save).unwrap();
+        let mut day = [0i64; 2];
+        for tick in 1..=255 {
+            if tick == 19 {
+                game.enqueue_player_intent(
+                    AccountId(0),
+                    Intent::PlaceLimit {
+                        code,
+                        side,
+                        price: LimitPrice::Fixed(Money::from_cents(400)),
+                        qty: 100,
+                    },
+                )
+                .unwrap();
+            }
+            for event in game.step().unwrap() {
+                if let engine::Event::Trade {
+                    maker,
+                    taker,
+                    price,
+                    qty,
+                    ..
+                } = event
+                {
+                    for (k, owner) in [taker, maker].into_iter().enumerate() {
+                        if owner == id {
+                            let gross = price.cents() * qty as i64;
+                            day[k] += gross;
+                            total[k] += gross;
+                        }
+                    }
+                }
+            }
+            let v = game.runtime_snapshot().stabilization_fund.unwrap();
+            assert_eq!(
+                [v.daily_buy_amount.cents(), v.daily_sell_amount.cents()],
+                day,
+                "第 {tick} 拍当日成交"
+            );
+            assert_eq!(
+                [v.total_buy_amount.cents(), v.total_sell_amount.cents()],
+                total,
+                "第 {tick} 拍累计成交"
+            );
+        }
+        assert_eq!(
+            day,
+            if side == Side::Buy {
+                [0, 40000]
+            } else {
+                [40000, 0]
+            }
+        );
+        let saved = game.save().unwrap();
+        let restored = GameSession::restore(&saved).unwrap();
+        assert_eq!(
+            restored.snapshot().stabilization_fund,
+            game.snapshot().stabilization_fund
+        );
+        game.end_civil_day().unwrap();
+    }
+}
+
+#[test]
+fn legacy_estimates_never_become_turnover() {
+    let session = GameSession::new(build_etf_setup(255, 15, 3), 7).unwrap();
+    let mut save = session.save().unwrap();
+    let mut wire = serde_json::to_value(&save).unwrap();
+    // SaveSnapshot 不持久化派生视图，旧版估算只从运行态迁移。
+    assert!(wire["snapshot"].get("stabilization_fund").is_none());
+    let old = &mut wire["stabilization_state"];
+    for key in ["turnover_day", "partial_turnover", "daily_buy_amount"] {
+        old.as_object_mut().unwrap().remove(key);
+    }
+    for key in [
+        "total_buy_amount",
+        "total_sell_amount",
+        "daily_sell_amount",
+        "daily_buy_spent",
+    ] {
+        old[key] = "13724100".into();
+    }
+    save = serde_json::from_value(wire).unwrap();
+    let migrated = GameSession::restore(&save).unwrap();
+    let f = migrated.snapshot().stabilization_fund.unwrap();
+    assert_eq!(
+        [
+            f.daily_buy_amount,
+            f.daily_sell_amount,
+            f.total_buy_amount,
+            f.total_sell_amount
+        ],
+        [Money::ZERO; 4]
+    );
+    let next = migrated.save().unwrap();
+    assert_eq!(
+        next.stabilization_state
+            .as_ref()
+            .unwrap()
+            .daily_buy_spent
+            .cents(),
+        13724100
+    );
+    assert_eq!(serde_json::to_value(&f).unwrap()["partial_turnover"], true);
+    assert_eq!(
+        GameSession::restore(&next)
+            .unwrap()
+            .snapshot()
+            .stabilization_fund,
+        Some(f)
+    );
+}
+
+#[test]
+fn invalid_fund_turnover_is_rejected() {
+    let game = GameSession::new(build_etf_setup(255, 15, 3), 7).unwrap();
+    for (day, total) in [(1, 0), (-1, 0), (0, -1)] {
+        let mut save = game.save().unwrap();
+        let state = save.stabilization_state.as_mut().unwrap();
+        state.daily_buy_amount = Money::from_cents(day);
+        state.total_buy_amount = Money::from_cents(total);
+        assert!(matches!(
+            GameSession::restore(&save),
+            Err(SessionError::InvalidSave(_))
+        ));
+    }
+}
+
+/// 延迟镜像仍逐拍提交成交回单，日终整态刷新不能重算同一笔。
+#[test]
+fn deferred_mirrors_count_each_real_fund_fill_once() {
+    for policy in [
+        engine::RuntimeSyncPolicy::OnDemand,
+        engine::RuntimeSyncPolicy::DayEnd,
+    ] {
+        let mut setup = build_etf_setup(255, 15, 3);
+        setup.runtime_sync_policy = policy;
+        let mut saved = GameSession::new(setup, 7).unwrap().save().unwrap();
+        saved.stabilization_state.as_mut().unwrap().anchor_price = Money::from_cents(300);
+        let mut game = GameSession::restore(&saved).unwrap();
+        let id = game
+            .account_roster()
+            .into_iter()
+            .find(|id| game.account(*id).unwrap().kind() == engine::AccountKind::StabilizationFund)
+            .unwrap();
+        let mut gross = 0;
+        for _ in 1..=255 {
+            for event in game.step().unwrap() {
+                if let engine::Event::Trade {
+                    maker, price, qty, ..
+                } = event
+                {
+                    if maker == id {
+                        gross += price.cents() * qty as i64;
+                    }
+                }
+            }
+            let fund = game.runtime_snapshot().stabilization_fund.unwrap();
+            assert_eq!(fund.total_sell_amount.cents(), gross);
+            assert_eq!(fund.daily_sell_amount.cents(), gross);
+        }
+        assert!(gross > 0);
+    }
+}

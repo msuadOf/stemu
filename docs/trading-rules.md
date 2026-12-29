@@ -1092,5 +1092,6 @@ native 日终 restore 以公司 book／finance／binding／canonical Plan／curs
 - **平准基金 / 国家队（`AccountKind::StabilizationFund`）**：
   - 绑定已启用的宽基 ETF（未启用 ETF 时显式拒绝），独立现货多头专户（隔离普通 NPC 决策），所有买卖均走真实订单簿撮合、T+1 与资金/股份守恒。
   - **非对称滞回状态机（`Idle` / `Support` / `CoolDown` / `Rebalance`）与可选仓位策略**：大跌或深幅低于中期 20 日 EMA 锚时分批买入托底（`Support`），过热急涨且存在可卖库存（可选成本保护）时分批卖出降温（`CoolDown`），**可卖库存归零即自然停止卖出（绝不裸空）**。开局可选择仓位策略：默认 `CounterCyclicalHoldCash`（逆周期持现，高位横盘绝不回补，现金沉淀为储备）；或选择 `RebalanceToTarget`（市场企稳非急跌/非过热且持仓低于目标底仓时，进入 `Rebalance` 温和分批回补至目标底仓）。
+  - **成交额与预算**（2026-12-29）：当日、累计买入与卖出金额分别按平准基金专户已提交的 `PersonalTradeConfirmation.gross_cents` 加总，单位分，不含费用。部分成交只计实成份额，未成交、撤单和到期余量不计入。控制器的动作估算 `daily_buy_spent` 单独用于预算。收盘后保留当天成交额，跨自然日重新统计。旧档可能已清理非玩家历史回单，首次升级按零起计并标注“旧档升级后累计成交”，资金、持仓及委托不变。旧版宿主快照无 `partial_turnover` 时按动作估算标注。Web 仍随既有 Snapshot 刷新。
 - **仿真时间步长预设（游戏时间缩放简化）**：
   - 复用 `SessionSetup.ticks_per_day / auction_ticks / closing_auction_ticks`，开局提供三档预设：`1 秒/tick`（默认，15300/900/180）、`10 秒/tick`（1530/90/18）、`1 分钟/tick`（快节奏，255/15/3）。时间缩放与图表槽位口径沿用前文“图表周期的展示简化”。

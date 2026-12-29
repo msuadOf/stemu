@@ -310,6 +310,9 @@ impl GameSession {
             Self::public_runtime_from_prepared(&mut snapshot, self.player_working_orders())
                 .map_err(|error| error.to_string())?;
         let (receipts, receipt_watermark) = self.prepare_runtime_receipts(driver)?;
+        self.project_fund_fills(&mut snapshot.stabilization_fund, |id| {
+            receipts.get(&id).into_iter().flatten()
+        })?;
         let mut retail = super::retail_lifecycle::Candidate {
             events: Vec::new(),
             decisions: driver
@@ -429,6 +432,7 @@ impl GameSession {
                 self.state.tick = value.projection.snapshot.tick;
                 self.state.seq = value.projection.snapshot.seq;
                 self.runtime_publication_generation = value.source.generation;
+                self.install_fund_fills(value.projection.snapshot.stabilization_fund.as_ref());
                 for (account, delta) in value.receipts {
                     let history = self
                         .state

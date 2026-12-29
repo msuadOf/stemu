@@ -280,38 +280,13 @@ function parseEtfMarketView(value: unknown, path: string): EtfMarketView {
 function parseStabilizationFundView(value: unknown, path: string): StabilizationFundView {
   const source = record(value, path);
   const hasAvgCost = Object.hasOwn(source, "avg_cost");
-  exact(
-    source,
-    hasAvgCost
-      ? [
-          "target_code",
-          "mode",
-          "inventory_exhausted",
-          "anchor_price",
-          "cash",
-          "shares",
-          "sellable_shares",
-          "avg_cost",
-          "daily_buy_amount",
-          "daily_sell_amount",
-          "total_buy_amount",
-          "total_sell_amount",
-        ]
-      : [
-          "target_code",
-          "mode",
-          "inventory_exhausted",
-          "anchor_price",
-          "cash",
-          "shares",
-          "sellable_shares",
-          "daily_buy_amount",
-          "daily_sell_amount",
-          "total_buy_amount",
-          "total_sell_amount",
-        ],
-    path,
-  );
+  const hasScope = Object.hasOwn(source, "partial_turnover");
+  exact(source, [
+    "target_code", "mode", "inventory_exhausted", "anchor_price", "cash", "shares", "sellable_shares",
+    ...(hasAvgCost ? ["avg_cost"] : []),
+    ...(hasScope ? ["partial_turnover"] : []),
+    "daily_buy_amount", "daily_sell_amount", "total_buy_amount", "total_sell_amount",
+  ], path);
   const avgCostRaw = hasAvgCost ? source.avg_cost : undefined;
   return {
     target_code: text(field(source, "target_code", path), `${path}.target_code`),
@@ -324,6 +299,7 @@ function parseStabilizationFundView(value: unknown, path: string): Stabilization
     ...(avgCostRaw !== undefined && avgCostRaw !== null
       ? { avg_cost: parseMoney(avgCostRaw, `${path}.avg_cost`) }
       : {}),
+    ...(hasScope ? { partial_turnover: boolean(source.partial_turnover, `${path}.partial_turnover`) } : {}),
     daily_buy_amount: parseMoney(field(source, "daily_buy_amount", path), `${path}.daily_buy_amount`),
     daily_sell_amount: parseMoney(field(source, "daily_sell_amount", path), `${path}.daily_sell_amount`),
     total_buy_amount: parseMoney(field(source, "total_buy_amount", path), `${path}.total_buy_amount`),

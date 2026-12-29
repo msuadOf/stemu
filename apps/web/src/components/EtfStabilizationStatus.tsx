@@ -92,14 +92,16 @@ export function EtfStabilizationStatus({
             </dd>
           </div>
           <div>
-            <dt>当日买入 / 卖出</dt>
+            <dt>{stabilizationFund.partial_turnover === undefined ? "当日动作估算" : "当日成交"}（买入 / 卖出）</dt>
             <dd>
               {formatDecimalCentsAsYuan(stabilizationFund.daily_buy_amount)} /{" "}
               {formatDecimalCentsAsYuan(stabilizationFund.daily_sell_amount)}元
             </dd>
           </div>
           <div>
-            <dt>累计买入 / 卖出</dt>
+            <dt>{stabilizationFund.partial_turnover === undefined
+              ? "累计动作估算"
+              : stabilizationFund.partial_turnover ? "旧档升级后累计成交" : "累计成交"}（买入 / 卖出）</dt>
             <dd>
               {formatDecimalCentsAsYuan(stabilizationFund.total_buy_amount)} /{" "}
               {formatDecimalCentsAsYuan(stabilizationFund.total_sell_amount)}元

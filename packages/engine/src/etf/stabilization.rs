@@ -50,7 +50,16 @@ pub struct StabilizationState {
     pub day_start_sellable: u64,
     /// 当日已提交/消耗买入预算（分）。
     pub daily_buy_spent: Money,
-    /// 当日已提交卖出预估金额（分）。
+    /// 当日成交额所属自然日。旧档缺失此字段，恢复时隔离估算金额。
+    #[serde(default)]
+    pub turnover_day: Option<crate::calendar::CivilDate>,
+    /// 旧档缺乏完整回单，只能累计升级后的成交。
+    #[serde(default)]
+    pub partial_turnover: bool,
+    /// 当日实际买入成交额（分，不含费用）。
+    #[serde(default)]
+    pub daily_buy_amount: Money,
+    /// 当日实际卖出成交额（分，不含费用）。
     pub daily_sell_amount: Money,
     /// 累计已执行买入额（分，供视图展示）。
     pub total_buy_amount: Money,
@@ -73,6 +82,9 @@ impl StabilizationState {
             day_start_cash: initial_cash,
             day_start_sellable: initial_shares,
             daily_buy_spent: Money::ZERO,
+            turnover_day: None,
+            partial_turnover: false,
+            daily_buy_amount: Money::ZERO,
             daily_sell_amount: Money::ZERO,
             total_buy_amount: Money::ZERO,
             total_sell_amount: Money::ZERO,
@@ -93,7 +105,7 @@ impl StabilizationState {
         self.day_start_cash = next_day_cash;
         self.day_start_sellable = next_day_sellable;
         self.daily_buy_spent = Money::ZERO;
-        self.daily_sell_amount = Money::ZERO;
+
         self.cooldown_ticks_remaining = 0;
         self.wave_burst_remaining = 0;
         self.mode = StabilizationMode::Idle;
@@ -351,8 +363,6 @@ pub fn evaluate_stabilization_step(
                         .min(i128::from(i64::MAX)) as i64;
                     state.daily_buy_spent =
                         Money::from_cents(state.daily_buy_spent.cents().saturating_add(est_spend));
-                    state.total_buy_amount =
-                        Money::from_cents(state.total_buy_amount.cents().saturating_add(est_spend));
                     advance_wave(state, config.unlimited_cash, obs.cooldown_ticks);
                     Some(StabilizationAction {
                         side: Side::Buy,
@@ -397,12 +407,6 @@ pub fn evaluate_stabilization_step(
                     obs.lower_limit.cents().max(1),
                     obs.upper_limit.cents().max(1),
                 );
-                let est_proceeds =
-                    (i128::from(qty) * i128::from(price_cents)).min(i128::from(i64::MAX)) as i64;
-                state.daily_sell_amount =
-                    Money::from_cents(state.daily_sell_amount.cents().saturating_add(est_proceeds));
-                state.total_sell_amount =
-                    Money::from_cents(state.total_sell_amount.cents().saturating_add(est_proceeds));
                 advance_wave(state, config.unlimited_cash, obs.cooldown_ticks);
                 Some(StabilizationAction {
                     side: Side::Sell,
@@ -453,8 +457,6 @@ pub fn evaluate_stabilization_step(
                         .min(i128::from(i64::MAX)) as i64;
                     state.daily_buy_spent =
                         Money::from_cents(state.daily_buy_spent.cents().saturating_add(est_spend));
-                    state.total_buy_amount =
-                        Money::from_cents(state.total_buy_amount.cents().saturating_add(est_spend));
                     state.cooldown_ticks_remaining = obs.cooldown_ticks;
                     Some(StabilizationAction {
                         side: Side::Buy,
