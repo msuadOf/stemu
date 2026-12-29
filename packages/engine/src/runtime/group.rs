@@ -2659,21 +2659,15 @@ impl GroupState {
         Ok(())
     }
 
-    /// 清仓成本基清零（即时相批尾——F2 delta 族）：期末 touched 槽位的
-    /// 终态维护。成本基清零：shares==0 且**该股无在途挂单**——
-    /// invested/recovered 归零。foreign_active 守卫（复核发现 2 收口）：
-    /// 跨轮余量退款（轮 N 卖单全成 shares=0，轮 N+1 RefundedShares 回升）
-    /// 不得永久丢失成本基——在途未终结即不清零，退款落账（shares 回升）
-    /// 后自然跳过。登记残余边界：同 tick 卖光+同股新买单在途推迟清零，
-    /// 买单 Closed 时 shares>0（成交）则旧值残留（session 语义=删条目后
-    /// 新建零基）——罕见形态，D3a-3 注入路由统一时一并收口。
+    /// 清仓以真实持仓为准。未成交卖单仍有待交收或退回的股份，
+    /// 未成交买单只占用现金，不能让旧成本跨过清仓延续到下一次买入。
     /// 曾持有翻转（F4 序敏感）已移延迟相批尾重放（replay_deferred_batch）。
     fn clear_flat_cost_basis(&mut self, touched: &[(LocalIdx, StockIdx)]) {
         for &(local, stock) in touched {
             let s = stock as usize;
             let acct = std::sync::Arc::make_mut(&mut self.accounts[local as usize]);
             if acct.shares[s] == 0
-                && acct.foreign_active[s] == 0
+                && acct.pending_sell_qty[s] == 0
                 && (acct.invested_cents[s] != 0 || acct.recovered_cents[s] != 0)
             {
                 let (d_invested, d_recovered) = (acct.invested_cents[s], acct.recovered_cents[s]);
