@@ -71,7 +71,7 @@ impl PlanScenario {
     fn accept_and_fill(
         &mut self,
         order_id: OrderId,
-        qty: u32,
+        qty: u64,
         trading_day: u64,
         child_complete: bool,
     ) {
@@ -98,7 +98,7 @@ impl PlanScenario {
     }
 }
 
-fn forward_revision(target: u32, trading_day: u64) -> PlanRevision {
+fn forward_revision(target: u64, trading_day: u64) -> PlanRevision {
     PlanRevision {
         reason: RevisionReason::SignalShift,
         trading_day,
