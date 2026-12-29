@@ -8,6 +8,7 @@ fn simple_source_checks_owner_mode_and_clock_for_both_actions() {
     for mode in [crate::StrategyMode::Simple, crate::StrategyMode::Real] {
         let mut setup = crate::session::npc_working_quote_tests::quote_setup(0);
         setup.npcs.retail_count = 1;
+        setup.stocks[0].float_shares = 100_000;
         setup.config.strategy_mode = mode;
         let mut game = GameSession::new(setup, 42).unwrap();
         let driver = crate::runtime::drive::RuntimeDriver::from_session(&mut game).unwrap();
