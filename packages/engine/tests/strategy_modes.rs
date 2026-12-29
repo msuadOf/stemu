@@ -276,3 +276,15 @@ fn player_fill_moves_the_ladder_without_churning_overlapping_orders() {
     assert!(!after.contains_key(&970) && !after.contains_key(&1001));
     assert!(after.contains_key(&1000) && after.contains_key(&1031));
 }
+
+#[test]
+fn simple_restore_rejects_a_reactivated_real_attention_clock() {
+    let game = GameSession::new(single_dealer(), 31).unwrap();
+    let mut slot = game.save().unwrap();
+    let state = slot.npc_attention.get_mut(&AccountId(1)).unwrap();
+    assert_eq!(state.next_attention_candidate_tick, u64::MAX);
+    state.next_attention_candidate_tick = 10;
+    assert!(
+        matches!(GameSession::restore(&slot), Err(engine::SessionError::InvalidSave(f)) if f.code == 2188)
+    );
+}

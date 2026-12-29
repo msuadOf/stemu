@@ -653,6 +653,15 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
                 vec![id.0],
             )));
         }
+        if save.setup.config.strategy_mode == crate::StrategyMode::Simple
+            && state.next_attention_candidate_tick != u64::MAX
+        {
+            // fault2188：Simple 不消费 Real 的关注候选，恢复有限时钟会导致下次跨日失败。
+            return Err(SessionError::InvalidSave(ValidationFault::new(
+                2188,
+                vec![id.0, state.next_attention_candidate_tick],
+            )));
+        }
         if state.next_attention_candidate_tick < save.snapshot.tick {
             // fault2024：NPC 下次关注候选 tick 早于快照 tick；ctx[0]=AccountId，ctx[1]=候选 tick，ctx[2]=快照 tick。
             return Err(SessionError::InvalidSave(ValidationFault::new(
