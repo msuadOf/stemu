@@ -136,6 +136,10 @@ pub enum ConfigError {
     InvalidCommissionMinimum(Money),
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// 可配置的游戏参数集合。纯数据 + 边界校验，可序列化。
 ///
 /// 字段全部 `pub`，供在配置层（如启动期从设置文件构造）直接建立；
@@ -144,10 +148,6 @@ pub enum ConfigError {
 /// 比率字段（`commission_rate` / `stamp_tax_rate` / `default_limit` / `st_limit`）为 `f64`，
 /// 仅作为 [`Money::apply_rate`] 的比率入参使用，绝不参与存储为金额；
 /// 金额类字段（`commission_min` / `starting_cash`）为定点 [`Money`]，遵循 money 模块铁律。
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 pub struct GameConfig {
     /// 成交额佣金率（ref 提议: 0.00025）。
