@@ -630,6 +630,25 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
         .validate(save)
         .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(2020)))?;
 
+    if save.setup.config.strategy_mode == crate::StrategyMode::Simple {
+        let n = u64::from(save.setup.npcs.retail_count);
+        for i in 0..n {
+            for id in [AccountId(1 + i), AccountId(1 + n + i)] {
+                // fault2189：Simple 清仓后允许零持股，但不能持有另一对账户负责的股票。
+                if let Some(other) = save.snapshot.accounts[&id]
+                    .positions
+                    .keys()
+                    .find(|code| u64::from(code.0) != i)
+                {
+                    return Err(SessionError::InvalidSave(ValidationFault::new(
+                        2189,
+                        vec![id.0, i, u64::from(other.0)],
+                    )));
+                }
+            }
+        }
+    }
+
     let expected_attention_accounts: BTreeSet<AccountId> = (1..=npc_count).map(AccountId).collect();
     let actual_attention_accounts: BTreeSet<AccountId> =
         save.npc_attention.keys().copied().collect();
