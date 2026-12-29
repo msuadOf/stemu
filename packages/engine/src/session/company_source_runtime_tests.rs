@@ -968,6 +968,7 @@ fn q23_default_roster_cadence_scan_stays_bounded() {
                 next_information_check: crate::CivilInstant::new(next_day, 11 * 3600).unwrap(),
                 base_probability: 0.5,
                 next_attention_candidate_tick: 0,
+                discovery_rng_state: None,
                 rng_state: 0,
             },
         );

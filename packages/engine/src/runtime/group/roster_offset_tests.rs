@@ -490,6 +490,11 @@ fn root_read_context_projects_only_selected_local_account() {
         .expect("曾持有零仓仍保留");
     assert_eq!(ever_held.qty(), 0, "曾持有的零仓条目仍存在");
     assert_eq!(
+        context.held_codes(selected_id),
+        [crate::StockId(0)].into_iter().collect(),
+        "只有实际持仓参与优先抽样，包含在途卖单，不含清仓观察位"
+    );
+    assert_eq!(
         context.day,
         u32::try_from(
             snapshot

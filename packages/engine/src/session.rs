@@ -4395,6 +4395,7 @@ impl GameSession {
                         base_probability,
                         next_attention_candidate_tick: first_candidate_tick,
                         rng_state: attention_rng.state,
+                        discovery_rng_state: Some(attention_rng.state),
                     },
                 );
                 self.state
@@ -6171,6 +6172,7 @@ impl GameSession {
                     base_probability: effective_base_probability,
                     next_attention_candidate_tick: saved_state.next_attention_candidate_tick,
                     rng_state: saved_state.rng_state,
+                    discovery_rng_state: saved_state.discovery_rng_state,
                 },
             );
         }

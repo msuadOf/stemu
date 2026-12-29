@@ -718,3 +718,25 @@ fn institutional_exit_uses_unrounded_cost_and_all_fees() {
         assert_eq!(memory.feedback.exit_records[0].realized_profit, profit);
     }
 }
+
+#[test]
+fn flat_with_pending_bid_resets_basis_but_pending_sale_keeps_it() {
+    for pending in [0, 100] {
+        let mut state = domain_harness();
+        let a = Arc::make_mut(&mut state.accounts[0]);
+        a.shares[0] = 0;
+        a.pending_sell_qty[0] = pending;
+        a.foreign_active[0] = 1;
+        a.invested_cents[0] = 121_854_432;
+        a.recovered_cents[0] = 136_881_650;
+        let basis = |s: &GroupState| {
+            let acct = &s.accounts[0];
+            (acct.invested_cents[0], acct.recovered_cents[0])
+        };
+        let before = basis(&state);
+        state.clear_flat_cost_basis(&[(0, 0)]);
+        assert_eq!(basis(&state), if pending == 0 { (0, 0) } else { before });
+        state.rollback();
+        assert_eq!(basis(&state), before);
+    }
+}

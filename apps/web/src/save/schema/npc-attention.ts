@@ -27,13 +27,18 @@ export function parseInformationCadence(value: unknown, path: string): NpcInform
 
 export function parseNpcAttention(value: unknown, path: string): NpcAttentionState {
   const attention = record(value, path)
-  exact(attention, ["base_probability", "next_attention_candidate_tick", "rng_state", "information_cadence", "next_information_check"], path)
+  const hasDiscovery = Object.hasOwn(attention, "discovery_rng_state")
+  exact(attention, ["base_probability", "next_attention_candidate_tick", "rng_state", "information_cadence", "next_information_check", ...(hasDiscovery ? ["discovery_rng_state"] : [])], path)
+  if (hasDiscovery && typeof attention.discovery_rng_state === "string" && /^0[0-9]/.test(attention.discovery_rng_state)) {
+    throw new SaveSchemaError(`${path}.discovery_rng_state`, "随机流须为规范十进制字符串")
+  }
   const probability = finite(attention.base_probability, `${path}.base_probability`)
   if (probability <= 0 || probability > 1) throw new SaveSchemaError(`${path}.base_probability`, "必须为有限(0,1]概率")
   return {
     base_probability: probability,
     next_attention_candidate_tick: decimal(attention.next_attention_candidate_tick, `${path}.next_attention_candidate_tick`),
     rng_state: decimal(attention.rng_state, `${path}.rng_state`),
+    ...(hasDiscovery ? { discovery_rng_state: decimal(attention.discovery_rng_state, `${path}.discovery_rng_state`) } : {}),
     information_cadence: parseInformationCadence(attention.information_cadence, `${path}.information_cadence`),
     next_information_check: parseCivilInstant(attention.next_information_check, `${path}.next_information_check`),
   }

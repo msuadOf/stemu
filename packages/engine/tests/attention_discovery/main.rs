@@ -64,6 +64,7 @@ fn attention(seed: u64) -> NpcAttentionState {
         .unwrap(),
         base_probability: 0.10,
         next_attention_candidate_tick: 0,
+        discovery_rng_state: None,
         rng_state: seed,
     }
 }
@@ -450,4 +451,19 @@ fn watchlist_survives_serde_round_trip_and_keeps_pruned_clock() {
             .last_observed_market_minute,
         140
     );
+}
+
+#[test]
+fn discovery_cursor_requires_lossless_identity_if_present() {
+    let old = serde_json::to_value(attention(8)).unwrap();
+    assert!(old.get("discovery_rng_state").is_none());
+    let mut current = old.clone();
+    current["discovery_rng_state"] = u64::MAX.to_string().into();
+    let restored: NpcAttentionState = serde_json::from_value(current.clone()).unwrap();
+    assert_eq!(restored.discovery_rng_state, Some(u64::MAX));
+    assert_eq!(serde_json::to_value(restored).unwrap(), current);
+    for bad in [serde_json::Value::Null, "01".into(), "18446744073709551616".into(), 2.into()] {
+        current["discovery_rng_state"] = bad;
+        assert!(serde_json::from_value::<NpcAttentionState>(current.clone()).is_err());
+    }
 }

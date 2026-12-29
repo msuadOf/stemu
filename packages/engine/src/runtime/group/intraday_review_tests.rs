@@ -156,6 +156,7 @@ fn personal(account: crate::AccountId) -> crate::session::PlanPersonalState {
             .expect("午夜有效"),
             base_probability: 1.0,
             next_attention_candidate_tick: 0,
+            discovery_rng_state: None,
             rng_state: 1,
         },
         watchlist: crate::experience::PersonalWatchlist::new(),

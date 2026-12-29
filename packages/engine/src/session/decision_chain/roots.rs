@@ -23,6 +23,16 @@ pub(crate) struct RootReadContext {
 }
 
 impl RootReadContext {
+    /// 组内账本可保留零股观察位，存档只保留正持仓。选股、保护集和真实经历
+    /// 统一按含在途卖单的总股数判断，确保日终续跑时同一抽样落在同一股票。
+    pub(crate) fn held_codes(&self, id: AccountId) -> BTreeSet<StockId> {
+        self.accounts[&id]
+            .positions()
+            .iter()
+            .filter_map(|(&code, position)| (position.qty() > 0).then_some(code))
+            .collect()
+    }
+
     /// 按数值 id 查询同批已验证的发行人事实。
     pub(in crate::session) fn issuer_of_stock(
         &self,
@@ -326,7 +336,7 @@ impl InstitutionDecisionRoot {
             .belief
             .validate_information_anchors(|stock| context.information_anchors.get(&stock).copied())
             .unwrap_or_else(|error| panic!("root 个人信息时点验证失败：{error}"));
-        let held: BTreeSet<StockId> = context.accounts[&id].positions().keys().cloned().collect();
+        let held = context.held_codes(id);
         let moment = crate::experience::ExperienceMoment {
             civil_date: context.civil_date,
             market_minute: context.market_minute,
@@ -357,11 +367,6 @@ impl InstitutionDecisionRoot {
                 });
             }
             for code in &held {
-                // GroupState 为曾持有的证券保留零股观察位。它仍可参与选股，
-                // 但已经清仓，不能在下次真实买入前重开持仓经历。
-                if context.accounts[&id].positions()[code].qty() == 0 {
-                    continue;
-                }
                 let price = market_view.stocks[code].last_price;
                 if !experience.feedback.stocks.contains_key(code) {
                     // 开局分配的仓位只建立观察参照，不伪造买入订单或历史成交。

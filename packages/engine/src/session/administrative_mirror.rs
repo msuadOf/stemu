@@ -155,6 +155,7 @@ impl AdministrativeBaseline {
             .ok_or_else(|| invalid(format!("行政完整调度缺账户：{id:?}")))?;
         let mut attention = raw.clone();
         attention.next_attention_candidate_tick = due;
+        attention.discovery_rng_state.get_or_insert(attention.rng_state);
         attention.rng_state = seed;
         Ok(attention)
     }

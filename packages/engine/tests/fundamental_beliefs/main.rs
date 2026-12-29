@@ -334,5 +334,18 @@ impl Rng for SeqRng {
 /// ROE 偏差）。首抽 f ∈ {1.0, 0.0} ⇒ 偏差 ±1000bp；其余落 quality 10000 /
 /// pe 10（others 档）/ cost 1000 / terminal 0 / roe 0。
 pub(crate) fn assumptions_rng(deviation_draw: f64) -> SeqRng {
-    SeqRng::new(vec![deviation_draw, 0.5, 0.0, 0.25, 0.0, 0.5])
+    // 取当前含端点区间中对应整数的桶中心，保持手算金样的全部输入。
+    let growth = (200.5 + 2000.0 * deviation_draw) / 2401.0;
+    SeqRng::new(vec![growth, 0.5, 1.5 / 19.0, 0.25, 0.0, 0.5])
+}
+
+#[test]
+fn fixture_targets_the_hand_calculated_inputs() {
+    for (draw, bp) in [(0.0, -1000), (0.5, 0), (1.0, 1000)] {
+        let mut rng = assumptions_rng(draw);
+        let mut expected = gold::neutral_assumptions();
+        expected.growth_deviation_bp = bp;
+        assert_eq!(engine::strategy::draw_personal_assumptions(&gold::momentum_profile(), &mut rng), expected);
+        assert_eq!(rng.draws(), 6);
+    }
 }
