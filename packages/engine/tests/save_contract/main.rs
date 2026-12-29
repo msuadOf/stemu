@@ -35,7 +35,7 @@ fn stock(code: &str, price_cents: i64, category: SecurityCategory, total_shares:
         limit_pct: category.limit_pct(),
         tick: Money::from_cents(1),
         total_shares,
-        float_shares: (total_shares / 2) as u32,
+        float_shares: total_shares / 2,
     }
 }
 
