@@ -74,6 +74,7 @@ pub(crate) fn standalone(
         .map(|(id, def)| (id.clone(), def.clone()))
         .collect();
     let mut acc = Accumulator::new(window, prior_window)?;
+    acc.include_history(books);
     for entry in books.journal().entries() {
         let mapped = adjustments.contains_key(&entry.source);
         let effective = if mapped {
@@ -127,6 +128,8 @@ fn bump(
 pub(crate) struct Accumulator {
     window: Window,
     prior_window: Window,
+    complete_prior_flow: bool,
+    complete_prior_end: bool,
     quarter_start: AccountingPeriod,
     ytd_start: AccountingPeriod,
     prior_dec: AccountingPeriod,
@@ -156,6 +159,8 @@ impl Accumulator {
         Ok(Self {
             window,
             prior_window,
+            complete_prior_flow: true,
+            complete_prior_end: true,
             quarter_start: quarter_first(last),
             ytd_start,
             prior_dec,
@@ -174,6 +179,13 @@ impl Accumulator {
             restated_cash_correction: AccountingAmount::ZERO,
             owner_distributions: AccountingAmount::ZERO,
         })
+    }
+
+    /// 固定合并范围按成员取交集，避免母公司的长历史替子公司补足期间。
+    pub(crate) fn include_history(&mut self, books: &Books) {
+        let (flow, end) = super::validate::prior_year_facts(books, self.window.0);
+        self.complete_prior_flow &= flow;
+        self.complete_prior_end &= end;
     }
 
     pub(crate) fn prior_dec_bound(&self) -> AccountingPeriod {
@@ -306,7 +318,7 @@ impl Accumulator {
 
     /// 上年年末窗口是否有任何历史（决定比较项可用性）。
     pub(crate) fn has_prior_history(&self) -> bool {
-        !self.prior_year_end.is_empty()
+        self.complete_prior_end && !self.prior_year_end.is_empty()
     }
 
     pub(crate) fn finish(
@@ -320,16 +332,8 @@ impl Accumulator {
             movement: self.movement,
             quarter: self.quarter,
             ytd: self.ytd,
-            prior_year: if self.prior_year.is_empty() {
-                None
-            } else {
-                Some(self.prior_year)
-            },
-            prior_year_end: if self.prior_year_end.is_empty() {
-                None
-            } else {
-                Some(self.prior_year_end)
-            },
+            prior_year: self.complete_prior_flow.then_some(self.prior_year),
+            prior_year_end: self.complete_prior_end.then_some(self.prior_year_end),
             cash: self.cash,
             cash_closing_actual: self.cash_closing_actual,
             restated_cash_correction: self.restated_cash_correction,

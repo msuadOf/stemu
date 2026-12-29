@@ -604,7 +604,7 @@ impl ClosingEngine {
             adjustments,
         })?;
         set.validate()?;
-        let (has_flows, has_end) = prior_year_facts(target.books, target.period);
+        let (has_flows, has_end) = prior_year_facts(target.books, set.window.0);
         verify_comparative_honesty(&set, has_flows, has_end)?;
         Ok(set)
     }

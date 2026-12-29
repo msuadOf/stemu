@@ -206,6 +206,7 @@ impl WindowConsolidationBuilder {
             }
         }
         for member in members {
+            self.acc.include_history(member.books);
             let is_sub = self.sub_ids.contains(&member.spec.id);
             let is_root = &member.spec.id == root;
             let mut prior_equity = AccountingAmount::ZERO;
