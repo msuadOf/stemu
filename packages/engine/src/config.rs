@@ -134,6 +134,8 @@ pub enum ConfigError {
     InvalidCash(Money),
     #[error("invalid commission_min: {0:?} (must be >= 0)")]
     InvalidCommissionMinimum(Money),
+    #[error("simple_passive_only 仅在 strategy_mode 为 simple 时可启用")]
+    PassiveOnlyOutsideSimple,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -174,6 +176,10 @@ pub struct GameConfig {
     #[serde(default, skip_serializing_if = "StrategyMode::is_real")]
     #[ts(as = "Option<StrategyMode>", optional)]
     pub strategy_mode: StrategyMode,
+    /// Simple 是否停用机构主动执行计划。被动阶梯与散户交易仍启用。
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub simple_passive_only: bool,
     #[cfg(test)]
     #[serde(skip)]
     #[ts(skip)]
@@ -209,6 +215,7 @@ impl GameConfig {
             starting_cash,
             intraday_u_curve_enabled: false,
             strategy_mode: StrategyMode::Real,
+            simple_passive_only: false,
             #[cfg(test)]
             fee_probe: FeeHelperProbe::default(),
         };
@@ -219,6 +226,10 @@ impl GameConfig {
     /// 重新校验一个可能来自 serde 的配置。
     /// 反序列化不会经过 [`Self::new`]，所有外部边界必须调用本方法。
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.simple_passive_only && self.strategy_mode != StrategyMode::Simple {
+            return Err(ConfigError::PassiveOnlyOutsideSimple);
+        }
+
         // 比率字段：必须有限（拒绝 NaN / ±Inf）且非负。
         if !self.commission_rate.is_finite() || self.commission_rate < 0.0 {
             return Err(ConfigError::InvalidRate {
