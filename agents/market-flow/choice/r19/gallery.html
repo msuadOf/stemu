@@ -88,7 +88,7 @@ function plot(r,extent){
   const spread=n=>n+" 分 / "+bp(n,r.prev).toFixed(2)+" bp";
   svg+=text(16,499,"价差　"+(widths.length?"P50 "+spread(median)+"　峰值 "+spread(widest):"无双边盘口"),C.spread)+text(1180,499,"缺档 "+(237-widths.length)+" 分钟",C.grey,"end");
   svg+=line(80,465,1116,465)+line(80,565,1116,565);
-  
+
   for(const p of a){
     const xx=x(p.tick), g=gap(p);
     if(p.qty){
