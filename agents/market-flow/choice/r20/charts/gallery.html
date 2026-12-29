@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R20 · Real 计划复审对照</title>
+<style>
+:root{color-scheme:dark;--ground:#07131f;--card:#0e1e2e;--line:#283c50;--muted:#a2b9cc;--ink:#eaf2fb;--blue:#76d9ff;--gold:#ffdb75;--buy:#ff8588;--sell:#48d8ad}
+*{box-sizing:border-box}
+body{max-width:1880px;margin:auto;padding:18px 2vw;background:var(--ground);color:var(--ink);font:14px/1.5 "Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.row,.metrics,.snap,.rail,footer{display:flex;align-items:center;flex-wrap:wrap;gap:9px 14px}
+h1,h2,p,figure{margin:0}
+h1{font-size:22px}h2{font-size:18px}
+header>b{letter-spacing:1px;font:700 16px monospace;color:var(--blue);padding:3px 8px;border:1px solid #375878;border-radius:5px}
+header aside{margin-left:auto;color:var(--muted)}
+button,select{padding:6px 9px;border-radius:6px;border:1px solid #36516a;background:#102539;color:var(--ink);font:inherit;cursor:pointer;max-width:100%}button:hover,select:hover{border-color:var(--blue)}
+nav{padding:13px 0 10px;gap:8px}
+#sibling{color:var(--blue);text-decoration:none}.group{border-left:1px solid #375878} #sample{max-width:min(355px,100%)}
+.rail{margin:0 0 11px;color:var(--muted)}.rail b{color:var(--ink)}input{flex:1;min-width:120px;accent-color:var(--blue)}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+article{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.row{padding:8px 13px 3px;color:var(--muted)}.row h2{color:var(--ink)}.row strong{margin-left:auto;font-size:17px}
+.metrics,.snap{padding:4px 13px;color:var(--muted);font-size:13px;justify-content:space-between;gap:3px 10px}
+.metrics b,.snap b{color:#e2f0ff}
+.snap{background:#11273b;border-top:1px solid var(--line);padding:6px 13px}
+figure{position:relative;cursor:crosshair;touch-action:pan-y}
+figure i{pointer-events:none;position:absolute;top:4%;bottom:11%;border-left:1px dashed #e6f4ffb8}
+svg{width:100%;height:auto;display:block}
+table{border-collapse:collapse;width:100%;color:var(--muted);font-size:13px;white-space:nowrap}
+td,th{padding:4px 8px;text-align:right;border-bottom:1px solid var(--line)}
+th:first-child{text-align:left}td{color:var(--ink);font-family:monospace}
+th{font-weight:500}.focus{background:#143048}
+section{overflow:auto;margin:10px 0}
+footer{font-size:13px;color:var(--muted);margin:10px 0}
+@media(max-width:1050px){main{grid-template-columns:1fr} header aside{margin-left:0} h1{font-size:18px} .row strong{font-size:15px}}
+</style>
+<header><b>R20</b><h1 id="title"></h1><a id="sibling"></a><aside>模拟行情 · 同股同日同种子 · 股数与成交价均来自引擎</aside></header>
+<nav>
+<button id="before" aria-label="上一样本">←</button>
+<select id="sample" aria-label="选择样本"></select>
+<button id="next" aria-label="下一样本">→</button>
+<span id="info"></span>
+<select id="range" aria-label="时间区间"><option value="day">全日</option><option value="pulse">13:49–14:12</option><option value="peak">修复前五分钟峰量附近</option><option value="after">修复后五分钟峰量附近</option></select>
+<select id="axis" aria-label="价格轴"><option value="bp">共用昨收 bp 轴</option><option value="zoom">各图局部放大</option></select>
+<select id="size" aria-label="成交量轴"><option value="common">共用量轴</option><option value="local">各图放大量轴</option></select>
+</nav>
+<div class="rail"><span style="color:var(--blue)">━ 分钟末价</span><span style="color:var(--gold)">━ 累计 VWAP</span><span style="color:var(--buy)">▮ 主动买</span><span style="color:var(--sell)">▮ 主动卖</span><span>▮ 其余成交</span><input id="slider" type="range" min="0" aria-label="逐拍查看"><b id="clock"></b><button id="lock">锁定指针</button></div>
+<main id="panels"></main>
+<section id="orders"></section>
+<footer>灰底为零成交分钟。首笔前留白，之后沿用当日最近成交价，午休断开。浅蓝区为 13:58–14:06 或所选峰量五分钟。鼠标移动联动，单击锁定。各图局部放大时不可直接比较线高。</footer>
+<footer>双向指同一分钟内均有异户主动买卖，净主买为全日异户主动买股数减主动卖股数。最长同价按同半日计，含无量延续。VWAP 包含集合成交。样本按同种子、同股票、同交易日配对，后续市场路径可分化。</footer>
+
+<script id="data" type="application/json"><!--DATA--></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const {samples,names,title}=JSON.parse($("data").textContent);
+const high=title!=="原价";
+$("sibling").href=high?"../original/index.html":"../200/index.html";
+$("sibling").textContent=high?"查看原价 →":"查看 200 元 →";
+const params=new URLSearchParams(location.search);
+const num=v=>v.toLocaleString("en-US"), yuan=(p,n=2)=>p===null?"—":(p/100).toFixed(n);
+const pad=v=>String(v).padStart(2,"0");
+function time(t) {
+  if (t===10 || t===255) return t===10?"开盘集合":"收盘集合";
+  const minutes=t<=135?570+t-16:780+t-136;
+  return pad(Math.floor(minutes/60))+":"+pad(minutes%60);
+}
+const C={line:"#2b4054",text:"#a4bdd2",blue:"#76d9ff",gold:"#ffdb75",buy:"#ff8588",sell:"#48d8ad",rest:"#cad8e7"};
+const line=(x,y,u,v,c=C.line,w=1)=>`<line x1="${x}" y1="${y}" x2="${u}" y2="${v}" stroke="${c}" stroke-width="${w}"/>`;
+const label=(x,y,s,c=C.text,anchor="middle")=>`<text x="${x}" y="${y}" font-size="17" fill="${c}" text-anchor="${anchor}">${s}</text>`;
+let chart,indices,frames,zoom,peak,commonBp,commonVol,locked=false,windowTicks,focus;
+const current=()=>$("sample").selectedIndex;
+$("title").textContent="Real 计划复审　·　"+title;
+document.title=$("title").textContent;
+samples.forEach((s,i)=>$("sample").add(new Option(pad(i+1)+"　"+s.code+"　"+s.labels,i)));
+function span(){
+  if ($("range").value==="pulse") return [185,208,194,202];
+  if ($("range").value!=="day"&&peak!==null) {
+    const lo=peak<=135?16:136,hi=peak<=135?135:252,start=Math.max(lo,Math.min(hi-20,peak-12));
+    return [start,start+20,peak-4,peak];
+  }
+  return [10,255,current()===0?194:0,current()===0?202:0];
+}
+function step(t) {
+  return windowTicks.length===239?(t===10?0:t===255?250:t-16+4+(t>=136?6:0)):t-windowTicks[0];
+}
+function x(t){return 107+820*(step(t)+.5)/(step(windowTicks.at(-1))+1)}
+function priceValues(pts){return pts.flatMap(p=>p.slice(1,3)).filter(v=>v!==null)}
+function panel(id){
+  const r=chart.charts[id],pts=frames[id],all=priceValues(pts);
+  const center=zoom&&all.length?(Math.max(...all)+Math.min(...all))/2:r.prev;
+  const delta=zoom&&all.length?Math.max(1,.56*(Math.max(...all)-Math.min(...all))):r.prev*commonBp/10000;
+  const toY=p=>117-(p-center)*98/delta;
+  const volume=$("size").value==="local"?Math.max(...pts.map(p=>p[3])):commonVol;
+  const width=820/(step(windowTicks.at(-1))+1);
+  const ticks=pts.length===239?[10,16,46,76,106,135,136,166,196,226,252,255]:pts.filter((p,i)=>i%4===0).map(p=>p[0]);
+  let svg='<svg viewBox="0 0 1010 336" role="img" aria-label="分时、累计 VWAP、分方向成交量，右轴相对昨收基点">';
+  for(const [t,,,q] of pts){
+    if(!q)svg+=line(x(t),19,x(t),215,"#1a2d40",width);
+    if(t>=focus[0]&&t<=focus[1])svg+=line(x(t),19,x(t),307,"#20405988",width);
+  }
+  for(const t of ticks){
+    svg+=line(x(t),19,x(t),215)+line(x(t),236,x(t),307);
+    if(pts.length===239&&[10,136,255].includes(t))continue;
+    svg+=label(x(t),329,t===135?"11:30 / 13:00":t===252?"14:57":time(t));
+  }
+  for(let i=-2;i<=2;i++){
+    const v=center+i*delta/2,yy=toY(v),rate=(v/r.prev-1)*10000;
+    const color=rate>0?C.buy:rate<0?C.sell:C.text;
+    svg+=line(103,yy,930,yy,i===0?"#446077":C.line)+label(98,yy+5,yuan(v,delta<2?3:2),color,"end")+label(1005,yy+5,rate===0?"昨收":rate.toFixed(1),color,"end");
+  }
+  for (const [field,color] of [[2,C.gold],[1,C.blue]]){
+    for(const [start,end] of [[10,10],[16,135],[136,252],[255,255]]){
+      const path=pts.filter(p=>p[0]>=start&&p[0]<=end&&p[field]!==null&&(start!==end||p[3])).map(p=>[x(p[0]),toY(p[field])]);
+      if(path.length>1)svg+=`<polyline fill="none" stroke="${color}" stroke-width="2.3" points="${path.map(p=>p.join(",")).join(" ")}"/>`;
+      if(path.length===1)svg+=`<circle fill="${color}" cx="${path[0][0]}" cy="${path[0][1]}" r="3"/>`;
+    }
+  }
+  svg+=label(98,244,num(volume),C.text,"end")+label(98,302,"成交股数",C.text,"end")+line(103,307,930,307)+line(103,236,930,236);
+  for(const [t,,,q,,,buy,sell] of pts){
+    let y=307;
+    for(const [size,color] of [[buy,C.buy],[sell,C.sell],[q-buy-sell,C.rest]]){
+      if(size>0){
+        const target=y-71*size/volume;
+        svg+=line(x(t),y,x(t),target,color,width*.78);
+        y=target;
+      }
+    }
+  }
+  const change=(r.close/r.prev-1)*100;
+  return `<article><div class="row"><h2>${names[id]}</h2><span>昨收 ${yuan(r.prev)}　全天 ${num(r.qty)} 股</span><strong style="color:${change>0?C.buy:change<0?C.sell:C.text}">${yuan(r.close)}　${change>0?"+":""}${change.toFixed(2)}%</strong></div><div class="metrics"><span>零量 <b>${r.zero} 分</b></span><span>双向 <b>${r.two} 分</b></span><span>最长同价 <b>${r.flat} 分</b></span><span>穿越均价 <b>${r.cross} 次</b></span><span>净主买 <b>${num(r.buy-r.sell)} 股</b></span><span>右轴 bp</span></div><figure>${svg}</svg><i></i></figure><div class="snap" id="snap${id}"></div></article>`;
+}
+function track(index){
+  $("slider").value=index;
+  const t=windowTicks[index];$("clock").textContent=time(t);
+  document.querySelectorAll("figure i").forEach(el=>el.style.left=x(t)/10.1+"%");
+  for(const id of indices){
+    const [,price,vwap,q,bid,ask,buy,sell]=frames[id][index];
+    $("snap"+id).innerHTML=`<span>成交 <b>${q?yuan(price):"无"}</b></span><span>VWAP <b>${yuan(vwap,3)}</b></span><span>量 <b>${num(q)}</b></span><span>主买 / 主卖 <b>${[10,255].includes(t)?"—":num(buy)+" / "+num(sell)}</b></span><span>买一 / 卖一 <b>${yuan(bid)} / ${yuan(ask)}</b></span>`;
+  }
+  document.querySelectorAll("td,th").forEach(cell=>cell.classList.toggle("focus",Number(cell.dataset.tick)===t));
+}
+function showOrders(){
+  if(!chart.charts[0].review)return "";
+  const reviews=chart.charts.map(c=>c.review);
+  const table=reviews[0].slice(1,-1).map(([t],i)=>{
+    const cells=reviews.map(rows=>{
+      const [at,received,active,now]=rows[i+1], prev=rows[i][3];
+      if(at!==t)throw Error("计划时钟错位");
+      const same=prev&&now&&prev.plan===now.plan&&prev.side===now.side;
+      const delta=same?prev.remaining-now.remaining:null;
+      const filled=same?now.filled-prev.filled:null;
+      const status={Active:"",Paused:" 暂停",Completed:" 完成",Cancelled:" 撤回",HorizonExpired:" 到期",FilledBeyondTarget:" 超目标",FundsUnavailable:" 资金不足"};
+      if(now&&!Object.hasOwn(status,now.status))throw Error("未知计划状态 "+now.status);
+      const label=now?now.plan+" / "+now.version+(now.side==="Buy"?" 买":" 卖")+status[now.status]:"—";
+      const details=now?"持股 "+num(now.held)+" 股 · "+now.status:"无可见计划";
+      return [label, num(received)+" / "+num(active), ...["target","filled","remaining"].map(k=>now?num(now[k]):"—"),
+        filled===null?"—":num(filled)+" / "+num(delta)].map((v,j)=>'<td title="'+details+'" data-tick="'+t+'" class="'+(j===0?"group":"")+'">'+v+'</td>').join("");
+    }).join("");
+    return '<tr><th data-tick="'+t+'">'+time(t)+'</th>'+cells+'</tr>';
+  }).join("");
+  const cols='<th class="group">计划 / 版</th><th>受理 / 主买</th><th>总目标</th><th>累计成交</th><th>剩余</th><th>新成交 / 减少</th>';
+  return '<p>600610　·　账户 510　·　首日计划复核（股）</p><table><thead><tr><th></th>'+names.map(n=>'<th class="group" colspan="6" style="text-align:center;color:var(--blue)">'+n+'</th>').join("")+'</tr><tr><th>时间</th>'+cols+cols+'</tr></thead><tbody>'+table+'</tbody></table><footer>受理 / 主买仅计本人计划买单受理量与当拍异户主动买量。计划列给出拍末状态，悬停可见持仓和状态。新成交 / 减少为同计划同向累计成交增量与剩余减少量，换计划或换向留空。复审可能改变真实意向，两数不必相等。</footer>';
+}
+function draw(){
+  chart=samples[current()];
+  indices=[0,1];
+  const ends={peak:chart.charts[0].peak5_tick,after:chart.charts[1].peak5_tick};
+  for(const o of $("range").options)o.disabled=ends[o.value]===null;
+  peak=ends[$("range").value];
+  if(peak===null)$("range").value="day";
+  const [first,last,start,end]=span();focus=[start,end];
+  $("info").textContent=chart.date+"　种子 "+chart.seed+"　D"+chart.day;
+  frames=chart.charts.map(r=>r.pts.filter(p=>p[0]>=first&&p[0]<=last));
+  windowTicks=frames[0].map(p=>p[0]);
+  commonBp=Math.max(1,Math.ceil(1.05*Math.max(0,...indices.flatMap(id=>priceValues(frames[id]).map(v=>Math.abs(v/chart.charts[id].prev-1)*10000)))));
+  commonVol=Math.max(...indices.flatMap(id=>frames[id].map(p=>p[3])));
+  zoom=$("axis").value==="zoom";
+  $("panels").innerHTML=indices.map(panel).join("");
+  $("orders").innerHTML=showOrders();
+  $("slider").max=windowTicks.length-1;
+  document.querySelectorAll("figure").forEach(el=>{
+    const seek=e=>{
+      const box=el.getBoundingClientRect(),pos=(e.clientX-box.left)*1010/box.width;
+      let best=0;
+      windowTicks.forEach((t,i)=>{if(Math.abs(x(t)-pos)<Math.abs(x(windowTicks[best])-pos))best=i});
+      track(best);
+    };
+    el.onpointermove=e=>{if(!locked)seek(e)};
+    el.onclick=e=>{seek(e);toggle()};
+  });
+  track(windowTicks.indexOf(start===end&&start?start:current()===0&&start===194&&windowTicks.includes(195)?195:windowTicks[Math.floor(windowTicks.length/2)]));
+}
+function toggle(){locked=!locked;$("lock").textContent=locked?"解除锁定":"锁定指针"}
+function change(){ $("range").value=current()===0&&high?"pulse":"day";draw() }
+$("lock").onclick=toggle;
+$("slider").oninput=e=>track(Number(e.target.value));
+$("sample").onchange=change;
+$("next").onclick=()=>{$("sample").selectedIndex=(current()+1)%samples.length;change()};
+$("before").onclick=()=>{$("sample").selectedIndex=(current()+samples.length-1)%samples.length;change()};
+for(const id of ["axis","size","range"])$(id).onchange=draw;
+if(params.has("sample"))$("sample").selectedIndex=Math.max(0,Math.min(samples.length-1,Number(params.get("sample"))-1));
+$("range").value=current()===0&&high?"pulse":"day";
+$("axis").value="zoom";
+for(const id of ["axis","size","range"])if(params.has(id)&&[...$(id).options].some(o=>o.value===params.get(id)))$(id).value=params.get(id);
+draw();
+</script>
+</html>

@@ -4147,9 +4147,8 @@ fn mid_day_termination_cancels_the_in_flight_child_first() {
         .active_investor_plan(AccountId(1), &session.stock_id("000812").unwrap())
         .and_then(|plan| plan.active_child_order_id())
         .expect("child must be in flight");
-    // 手工推进计划进度（计划簿事件路径）：filled 500_000 / target 599_300；
-    // 同向弱信号（score 1000）修订后的目标差量 ≈13.9 万股 < 已成交 50 万股
-    // ⇒ below_filled_rationale ⇒ 终止（真实撤子单先行）。
+    // 已成交 50 万股。弱正信号下仍有买入需求，不能因其小于历史成交而终止。
+    // 随后撤回买入意见，才应先撤真实子单再终止计划。
     // D3b 件 4 fixture 适配：runtime 下镜像簿写入组权威不感知——同一
     // 变换经簿通道直施组簿。
     {
@@ -4176,7 +4175,16 @@ fn mid_day_termination_cancels_the_in_flight_child_first() {
         }
     }
 
-    let events = drive_once(&mut session, &reversal_assessment(1_000));
+    let kept = drive_once(&mut session, &reversal_assessment(1_000));
+    assert!(!kept.iter().any(|event| matches!(
+        event, Event::OrderCanceled { id, .. } if *id == child_id
+    )));
+    let (direction, target, filled, status) = plan_summary(&session);
+    assert_eq!((direction, filled), (Side::Buy, 500_000));
+    assert!(target > filled && target - filled < filled);
+    assert_eq!(status, "Active");
+
+    let events = drive_once(&mut session, &reversal_assessment(0));
 
     assert!(
         events.iter().any(|event| matches!(
@@ -4188,7 +4196,7 @@ fn mid_day_termination_cancels_the_in_flight_child_first() {
     let (_, _, _, status) = plan_summary(&session);
     assert_eq!(
         status, "Terminated { reason: Cancelled }",
-        "below-filled revision must terminate the plan"
+        "买入意见撤回后应终止计划"
     );
     // 终止路径连链接母单条目一并移除（计划已死，不再有后续子单）。
     assert!(
@@ -4249,8 +4257,8 @@ fn mid_day_termination_removes_a_linked_parent_without_an_active_child() {
         }
     }
 
-    // When: the target is revised below the true fill, terminating the plan.
-    let events = drive_once(&mut session, &reversal_assessment(1_000));
+    // 无在途子单时撤回买入意见，也必须清除已链接的执行腿。
+    let events = drive_once(&mut session, &reversal_assessment(0));
 
     // Then: no child cancellation is needed, but the dead plan cannot retain the parent slot.
     assert!(!events
@@ -4725,3 +4733,4 @@ fn institutional_zero_position_observation_permits_a_fresh_buy() {
     );
     assert_eq!(memory.feedback.exit_records.len(), 1);
 }
+include!("review_remaining_tests.rs");
