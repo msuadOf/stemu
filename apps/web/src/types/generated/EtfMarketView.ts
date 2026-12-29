@@ -24,7 +24,7 @@ export type EtfMarketView = {
    */
   market_maker_inventory: number;
   /**
-   * 是否开启成份股联动对冲（向后兼容保留字段；实物申赎架构下恒为 true）。
+   * 开局配置是否开启成份股联动对冲。
    */
   hedging_enabled: boolean;
   /**

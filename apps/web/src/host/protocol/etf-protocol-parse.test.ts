@@ -73,6 +73,10 @@ test("协议 Snapshot 解析允许 ETF 折价（负 premium_bp）与超过 u32 �
   };
   const parsed = parseSnapshotRaw(protocolSnapshot, "EngineUpdate.CivilSettlement.refresh.snapshot");
   assert.equal(parsed.etf_market?.premium_bp, -125);
+  assert.equal(parsed.etf_market?.hedging_enabled, true);
+  const disabled = { ...protocolSnapshot.etf_market, hedging_enabled: false };
+  const snapshot = parseSnapshotRaw({ ...protocolSnapshot, etf_market: disabled }, "snapshot");
+  assert.equal(snapshot.etf_market?.hedging_enabled, false);
   assert.equal(parsed.etf_market?.market_maker_inventory, 5_200_000_000);
   assert.equal(parsed.etf_market?.issued_shares, 5_000_000_000);
   assert.equal(parsed.stabilization_fund?.target_code, "510300");
@@ -81,8 +85,11 @@ test("协议 Snapshot 解析允许 ETF 折价（负 premium_bp）与超过 u32 �
 });
 
 test("存档 Snapshot schema 允许携带 etf_market（含负 premium_bp）与 stabilization_fund", { timeout: 10000 }, () => {
-  const parsed = parseSnapshot(makeBaseRawSnapshot(), "snapshot");
+  const raw = makeBaseRawSnapshot();
+  const parsed = parseSnapshot(raw, "snapshot");
   assert.equal(parsed.day, 2);
+  const disabled = { ...raw.etf_market, hedging_enabled: false };
+  assert.deepEqual(parseSnapshot({ ...raw, etf_market: disabled }, "snapshot").etf_market, disabled);
 });
 
 test("平准基金旧档升级后明确标出累计成交范围，金额保留分字符串", { timeout: 10000 }, () => {
