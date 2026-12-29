@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R17 · 双模式分时和五档盘口</title>
+<style>
+:root{color-scheme:dark;--ink:#e6eef7;--mid:#9fb4c9;--grid:#263b50;--blue:#74d6ff;--rise:#ff7b7c;--fall:#48d8aa;--gold:#ffdc64}
+*{box-sizing:border-box}body{margin:0 auto;max-width:2110px;padding:18px 2.3vw 20px;background:#081421;color:var(--ink);font:14px/1.45 "Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.head,.tags,.rail,section,.snap,.book,.level,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:23px}h2{font-size:20px}header{margin-bottom:15px}
+header b,em{color:var(--blue);font-style:normal}header b{border:1px solid #396282;padding:2px 8px;font:700 15px monospace;letter-spacing:.1em;border-radius:6px}
+header span{margin-left:auto;color:var(--mid)}button,select{background:#12263a;border:1px solid #36546f;font:inherit;color:var(--ink);border-radius:6px;padding:6px 10px;cursor:pointer}
+select{max-width:100%}button:hover,select:hover{border-color:var(--blue)}#scale{margin-left:auto}
+.rail{margin:15px 0;gap:14px;color:var(--mid)}#clock{color:#f1f7fd;font:700 16px monospace}
+input{flex:1;accent-color:#72cfff;min-width:110px;cursor:pointer}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+article{background:#0d1c2c;border:1px solid #2a4157;border-radius:10px;overflow:hidden}
+.head{padding:12px 16px 5px}.head span{color:var(--mid)}.head strong{margin-left:auto;font-size:20px}
+.tags{padding:0 16px;color:var(--mid);justify-content:space-between;font-size:13px}
+.tags b{color:#cde1f1;margin-left:4px}figure{position:relative;margin:0;cursor:crosshair;touch-action:pan-y}
+svg{display:block;width:100%;height:auto}figure i{position:absolute;top:7.7%;bottom:6.7%;border-left:1px dashed #d9f1ffba;pointer-events:none}
+.snap,section{border-top:1px solid var(--grid);padding:8px 14px;gap:5px 16px;color:#a3bad1;justify-content:space-between;font-size:13px;background:#112439}
+.snap strong,section b{color:#e1edf8}.book{gap:0;padding:0 10px 9px;align-items:flex-start}.side{width:50%;padding:0 6px}
+.level{position:relative;gap:4px;justify-content:space-between;padding:3px 6px;font:14px/1.5 monospace}
+.level span:first-child{width:38px}.level span:last-child{width:36%;text-align:right}.level span{z-index:1}
+.level i{position:absolute;top:2px;bottom:2px;left:0;opacity:.12}.bid{color:var(--rise)}.ask{color:var(--fall)}
+.legend{color:var(--mid);font-size:12px;padding:6px}footer{margin-top:14px;color:var(--mid);font-size:13px}
+@media(max-width:1050px){main{grid-template-columns:1fr}header span{margin-left:0}#scale{margin-left:0}.head strong{font-size:16px}}
+</style>
+<header><b>R17</b><h1>分时与五档盘口</h1><span>模拟市场 · 同股同日同种子 · 成交量和挂单量均按股</span></header>
+<nav>
+<button id="prev" aria-label="上一组">←</button><select id="sample" aria-label="配对样本"></select><button id="next" aria-label="下一组">→</button>
+<span id="meta"></span>
+<select id="scale" aria-label="坐标"><option value="common">共用 bp 刻度</option><option value="zoom">分别放大日内范围</option></select>
+<button id="freeze" aria-pressed="false">锁定指针</button>
+</nav>
+<div class="rail"><span>开盘集合</span><input type="range" aria-label="查看时点" id="cursor" min="0" max="238" value="31"><span>收盘集合</span><strong id="clock"></strong></div>
+<main></main>
+<footer><p>移动指针联动查看拍末五档，单击锁定，再单击解锁。滑块可用方向键微调。灰底为无成交分钟，首笔前价格留白，午休断开。量柱与价差柱各图按自身峰值缩放，紫柱为买卖一缺档。</p>
+<p>五档连续指买、卖各五个价格均逐分相邻。内圈按完整盘口核对最新价上下各五分，遇涨跌停裁切，首笔前使用昨收。集合不展示连续盘口。<span id="axis"></span></p></footer>
+<script>
+const samples=<!--SAMPLES-->;
+const $=id=>document.getElementById(id), menu=$("sample"), cursor=$("cursor"), main=document.querySelector("main");
+const modes=["real","simple"], number=n=>n.toLocaleString("zh-CN"), yuan=(n,d=2)=>n===null?"—":(n/100).toFixed(d);
+const bp=(v,ref)=>v*10000/ref, pct=(n,d)=>d?(100*n/d).toFixed(1)+"%":"—";
+const C={up:"#ff7b7c",down:"#48d8aa",price:"#74d6ff",vwap:"#ffdc64",grey:"#9fb4c9",grid:"#263b50",gap:"#b69af9",spread:"#82aee0"};
+const x=t=>t===10?90:t===255?1106:118+(t-16)*4+(t>135?20:0);
+const line=(u,v,w,z,c=C.grid,width=1)=>`<line x1="${u}" y1="${v}" x2="${w}" y2="${z}" stroke="${c}" stroke-width="${width}"/>`;
+const text=(u,v,value,c=C.grey,anchor="start")=>`<text x="${u}" y="${v}" fill="${c}" text-anchor="${anchor}" font-size="17">${value}</text>`;
+const gap=p=>p.book[0].length&&p.book[1].length?p.book[1][0][0]-p.book[0][0][0]:null;
+function time(t){
+  if(t===10||t===255)return t===10?"开盘集合":"收盘集合";
+  const mins=t<=135?570+t-16:780+t-136;
+  return [Math.floor(mins/60),mins%60].map(n=>String(n).padStart(2,"0")).join(":");
+}
+function values(r){return r.points.flatMap(p=>[p.price,p.vwap]).filter(v=>v!==null)}
+function plot(r,extent){
+  const a=r.points, list=values(r), zoom=$("scale").value==="zoom"&&list.length;
+  const mid=zoom?(Math.max(...list)+Math.min(...list))/2:r.prev;
+  const delta=zoom?Math.max(1,(Math.max(...list)-Math.min(...list))*.54):extent*r.prev/10000;
+  const y=v=>188-(v-mid)*143/delta;
+  const peak=Math.max(...a.map(p=>p.qty)), widths=a.map(gap).filter(n=>n!==null).sort((a,b)=>a-b);
+  const widest=widths.at(-1), median=widths[Math.floor((widths.length-1)/2)];
+  let svg='<svg viewBox="0 0 1200 606" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="真实成交价、累计均价、成交量与买卖一价差">';
+  svg+=text(16,29,"最新价 · 元",C.price)+text(139,29,"累计 VWAP",C.vwap)+text(292,29,"昨收 "+yuan(r.prev))+text(496,29,zoom?"日内放大":"共用 ±"+extent+" bp")+text(1180,29,"零成交 "+r.zero+" / 237 分钟　　右轴 bp",C.grey,"end");
+  for(const p of a)if(!p.qty&&p.inner)svg+=line(x(p.tick),45,x(p.tick),331,"#192e42",4);
+  for(const t of [10,255])svg+=line(x(t),45,x(t),565,"#1c3045",16);
+  for(const t of [16,46,76,106,135,136,166,196,226,252])for(const [top,end] of [[45,331],[383,465],[515,565]])svg+=line(x(t),top,x(t),end);
+  for(let k=-2;k<=2;k++){
+    const v=mid+delta*k/2, yy=y(v), rate=bp(v-r.prev,r.prev), color=rate>0?C.up:rate<0?C.down:C.grey;
+    svg+=line(80,yy,1116,yy,k===0?"#49647b":C.grid);
+    if(k===0||delta>=2||(delta>=1&&Math.abs(k)===2))svg+=text(76,yy+6,yuan(v,delta<2?3:2),color,"end");
+    svg+=text(1196,yy+6,rate===0?"昨收":rate.toFixed(1),color,"end");
+  }
+  for(const field of ["vwap","price"]){
+    for(const section of [a.slice(0,1),a.slice(1,121),a.slice(121,-1),a.slice(-1)]){
+      const path=section.filter(p=>p[field]!==null&&(p.inner||p.qty)).map(p=>[x(p.tick),y(p[field])]);
+      if(path.length>1)svg+=`<polyline points="${path.map(pair=>pair.join(",")).join(" ")}" fill="none" stroke="${C[field]}" stroke-width="2.3" stroke-linejoin="round"/>`;
+      else if(path.length===1)svg+=`<circle cx="${path[0][0]}" cy="${path[0][1]}" r="3" fill="${C[field]}"/>`;
+    }
+  }
+  svg+=text(16,369,"成交量 · 股　全天 "+number(r.qty)+"　峰值 "+number(peak))+text(1180,369,"开盘集合 "+pct(r.open_call,r.qty)+"　收盘集合 "+pct(r.close_call,r.qty)+"　同户 "+number(r.own)+" 股",C.grey,"end");
+  const spread=n=>n+" 分 / "+bp(n,r.prev).toFixed(2)+" bp";
+  svg+=text(16,499,"价差　"+(widths.length?"P50 "+spread(median)+"　峰值 "+spread(widest):"无双边盘口"),C.spread)+text(1180,499,"缺档 "+(237-widths.length)+" 分钟",C.grey,"end");
+  svg+=line(80,465,1116,465)+line(80,565,1116,565);
+  let prev=r.prev;
+  for(const p of a){
+    const xx=x(p.tick), g=gap(p);
+    if(p.qty){svg+=line(xx,465,xx,465-p.qty*82/peak,p.last>prev?C.up:p.last<prev?C.down:C.grey,p.inner?3:6);prev=p.last}
+    if(p.inner)svg+=line(xx,565,xx,g===null?547:565-50*g/widest,g===null?C.gap:C.spread,3);
+  }
+  for(const [u,label] of [[54,"开盘集合"],[137,"09:30"],[238,"10:00"],[358,"10:30"],[478,"11:00"],[606,"11:30 / 13:00"],[738,"13:30"],[858,"14:00"],[978,"14:30"],[1060,"14:57"],[1150,"收盘集合"]])svg+=text(u,593,label,C.grey,"middle");
+  return svg+"</svg>";
+}
+let pair,locked=false;
+function render(){
+  const s=samples[menu.selectedIndex];pair=s.pair;
+  $("meta").textContent=pair.real.date+" · 种子 "+s.seed+" · 第 "+s.day+" 日";
+  $("axis").textContent=$("scale").value==="zoom"?"日内放大后两图高度不可直接比较。":"两图共享相对各自昨收的 bp 轴。";
+  const extent=Math.max(2,...modes.map(mode=>{const r=pair[mode];return Math.ceil(Math.max(0,...values(r).map(v=>Math.abs(bp(v-r.prev,r.prev))))*1.04)}));
+  main.innerHTML=modes.map(mode=>{
+    const r=pair[mode], last=r.close, delta=last===null?0:100*(last/r.prev-1);
+    return `<article id="${mode}"><div class="head"><h2>${mode==="real"?"Real · 拟真":"Simple · 简化"}</h2><span>${r.code}</span>
+      <strong style="color:${delta>0?C.up:delta<0?C.down:C.grey}">${last===null?"全天无成交":yuan(last)+"　"+(delta>0?"+":"")+delta.toFixed(2)+"%"}</strong></div>
+      <div class="tags"><span>五档齐全<b>${pct(r.full5,237)}</b></span><span>五档连续<b>${pct(r.ladder5,237)}</b></span><span>内圈覆盖<b>${pct(r.inner,r.inner_possible)}</b></span><span>最长静默<b>${r.silent} 分钟</b></span></div>
+      <figure>${plot(r,extent)}<i></i></figure><div class="snap"></div><section></section><div class="book"></div></article>`;
+  }).join("");
+  mark(+cursor.value);
+}
+function mark(i){
+  cursor.value=i;
+  const stamp=time(pair.real.points[i].tick);
+  $("clock").textContent=stamp;
+  for(const mode of modes){
+    const r=pair[mode], p=r.points[i], article=$(mode), [bids,asks]=p.book;
+    article.querySelector("i").style.left=x(p.tick)/12+"%";
+    const gapValue=gap(p);
+    article.querySelector(".snap").innerHTML=`<strong>${stamp}</strong><span>成交 <strong>${p.last===null?"无":yuan(p.last)+" 元"}</strong></span><span>均价 <strong>${yuan(p.vwap,3)}</strong></span><span><strong>${number(p.qty)}</strong> 股</span><span>价差 <strong>${gapValue===null?(p.inner?"缺档":"—"):gapValue+" 分 · "+bp(gapValue,r.prev).toFixed(2)+" bp"}</strong></span>`;
+    const ref=p.price===null?r.prev:p.price;
+    article.querySelector("section").innerHTML=`<span>${p.inner?"内圈　买 <b>"+p.inner[0]+" / "+Math.min(5,ref-r.lower)+"</b>　卖 <b>"+p.inner[1]+" / "+Math.min(5,r.upper-ref)+"</b>":"集合清算不展示连续盘口"}</span>
+    <span>受理 <b>${p.flow[0]}</b> 张　撤单 <b>${p.flow[1]}</b> 张</span>`;
+    const max=Math.max(1,...p.book.flat().map(s=>s[1]));
+    article.querySelector(".book").innerHTML=[bids,asks].map((book,k)=>{
+      const name=k?"卖":"买",color=k?C.down:C.up;
+      return '<div class="side"><div class="level legend"><span>档位</span><span>价格 · 元</span><span>挂单量 · 股</span></div>'+[0,1,2,3,4].map(j=>{
+        const entry=book[j];
+        return `<div class="level"><i style="background:${color};width:${entry?100*entry[1]/max:0}%"></i><span>${name}${j+1}</span><span style="color:${color}">${entry?yuan(entry[0]):"—"}</span><span>${entry?number(entry[1]):"—"}</span></div>`;
+      }).join("")+"</div>"
+    }).join("");
+  }
+}
+function hover(e){
+  const f=e.target.closest("figure");if(!f)return;
+  const rect=f.getBoundingClientRect(), at=(e.clientX-rect.left)*1200/rect.width;
+  const pts=pair.real.points;
+  let candidate=0;
+  for(let i=1;i<pts.length;i++)if(Math.abs(at-x(pts[i].tick))<Math.abs(at-x(pts[candidate].tick)))candidate=i;
+  if(+cursor.value!==candidate)mark(candidate);
+}
+function lock(){locked=!locked;$("freeze").textContent=locked?"解锁指针":"锁定指针";$("freeze").setAttribute("aria-pressed",String(locked))}
+main.onpointermove=e=>{if(!locked)hover(e)};
+main.onclick=e=>{if(e.target.closest("figure")){if(!locked)hover(e);lock()}};
+cursor.oninput=()=>mark(+cursor.value);
+$("freeze").onclick=lock;
+samples.forEach((s,i)=>menu.add(new Option(String(i+1).padStart(2,"0")+"　"+s.code+" · "+s.label)));
+menu.onchange=render;$("scale").onchange=render;
+function step(n){menu.selectedIndex=(menu.selectedIndex+n+samples.length)%samples.length;render()}
+$("prev").onclick=()=>step(-1);$("next").onclick=()=>step(1);
+render();
+</script>
+</html>
