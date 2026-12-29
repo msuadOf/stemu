@@ -183,10 +183,14 @@ fn institution(
     // 先为计划腾出有冲突的价位。旧委托撤销未确认时仍由 diff 拦截。
     // 只有当前可支配资源足够时才为主动计划撤单，不预支仍在冻结中的资产。
     let feasible = |at| {
-        execution(key, at).filter(|&(side, _, reach)| {
-            let price = limit(m, side, reach);
-            m.legal(side, price) && funded(side, price)
-        })
+        // 机构只愿为立即成交多付约 30 bp，上下至少留一档。预撤与报单共用预算。
+        let budget = (m.price.saturating_mul(30) / 10_000).max(1);
+        execution(key, at)
+            .map(|(side, qty, reach)| (side, qty, reach.min(budget)))
+            .filter(|&(side, _, reach)| {
+                let price = limit(m, side, reach);
+                m.legal(side, price) && funded(side, price)
+            })
     };
     let now = feasible(tick);
     let next = feasible(tick.wrapping_add(1));

@@ -311,3 +311,38 @@ fn noise_splits_a_short_demand_across_taker_and_passive_prices() {
     }
     assert!(directions.iter().all(|&n| n > 0));
 }
+
+#[test]
+fn pulse_and_its_pre_cancel_share_a_price_relative_budget() {
+    for (price, reach) in [(285, 1), (1000, 3), (2735, 6)] {
+        let m = Market {
+            price,
+            lower: price - 40,
+            upper: price + 40,
+            min_sell: price - 40,
+            max_buy: price + 40,
+            bid: Some(price - 1),
+            ask: Some(price + 1),
+            ..market()
+        };
+        for side in [Side::Buy, Side::Sell] {
+            let t = (2..10000)
+                .find(|&t| {
+                    matches!(execution(19, t), Some((s, _, 6)) if s == side)
+                        && execution(19, t - 1).is_none()
+                })
+                .unwrap();
+            let sign = if side == Side::Buy { 1 } else { -1 };
+            let before = institution(m, 19, t - 1, false, |_, _| true);
+            assert!(before
+                .iter()
+                .all(|q| q.side == side || (q.price - price) * sign > reach));
+            assert!(before.iter().any(|q| q.side != side
+                && (q.price - price) * sign == if reach == 6 { 8 } else { reach + 1 }));
+            let now = institution(m, 19, t, false, |_, _| true);
+            assert_eq!(now[0].price, price + sign * reach);
+            assert_eq!(now[0].side, side);
+            assert!(now[0].qty >= 5000);
+        }
+    }
+}
