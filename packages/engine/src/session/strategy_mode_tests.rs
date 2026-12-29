@@ -42,8 +42,10 @@ fn strategy_mode_restore_rejects_an_incompatible_roster() {
     let session = GameSession::new(setup, 9).unwrap();
     let mut save = session.save().unwrap();
     save.setup.config.strategy_mode = StrategyMode::Simple;
+    rejects(save.setup.clone(), 1071);
+    // validate_save_slot 统一将所有非法配置包装为 InvalidSave 2002。
     assert!(
-        matches!(GameSession::restore(&save), Err(SessionError::InvalidSetup(f)) if f.code == 1071)
+        matches!(GameSession::restore(&save), Err(SessionError::InvalidSave(f)) if f.code == 2002)
     );
 }
 
