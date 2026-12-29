@@ -206,6 +206,7 @@ impl WindowConsolidationBuilder {
             }
         }
         for member in members {
+            self.acc.include_history(member.books);
             let is_sub = self.sub_ids.contains(&member.spec.id);
             let is_root = &member.spec.id == root;
             let mut prior_equity = AccountingAmount::ZERO;
@@ -602,6 +603,50 @@ mod tests {
             }])
             .unwrap();
         books
+    }
+
+    #[test]
+    fn partial_member_blocks_group_flow_but_keeps_balances() {
+        let root = books(8, "2028-12-31");
+        for (opened, complete) in [("2028-12-31", true), ("2029-07-31", false)] {
+            let sub = books(10, opened);
+            let member = |id: u32, parent: Option<u32>, held, books| GroupMember {
+                spec: MemberSpec {
+                    id: MemberId(id),
+                    group_parent: parent.map(MemberId),
+                    issued_shares: 100,
+                    parent_held_shares: held,
+                },
+                books,
+            };
+            let request = ConsolidationRequest {
+                root: MemberId(0),
+                members: vec![member(0, None, 0, &root), member(1, Some(0), 60, &sub)],
+                intercompany_balances: vec![],
+                intercompany_sales: vec![],
+            };
+            let year = |y| {
+                (
+                    AccountingPeriod::from_ymd(y, 1).unwrap(),
+                    AccountingPeriod::from_ymd(y, 12).unwrap(),
+                )
+            };
+            // 独立检查成员窗口交集。对外合并入口还要求成员实际期间集合完全一致。
+            let mut builder = WindowConsolidationBuilder::new(year(2030), year(2029)).unwrap();
+            builder
+                .scan_members(&request.root, &request.members, &BTreeMap::new())
+                .unwrap();
+            let windows = builder.acc.finish(builder.defs, None);
+            assert_eq!(windows.prior_year.is_some(), complete);
+            assert!(windows.prior_year_end.is_some());
+            let group = consolidated(request, year(2030), year(2029));
+            if complete {
+                assert!(group.unwrap().prior_year.is_some());
+            } else {
+                assert!(matches!(group, Err(ReportError::Consolidation(e))
+                    if matches!(*e, crate::accounting::consolidation::ConsolidationError::PeriodCoverageMismatch { .. })));
+            }
+        }
     }
 
     #[test]

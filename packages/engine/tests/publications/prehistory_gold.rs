@@ -143,20 +143,19 @@ fn earliest_start_prehistory_is_legal_and_restorable() {
                 scheduled_instant(kind, year, offset).unwrap()
             );
             assert_eq!(published.reports.period, period);
-            // 比较项诚实性：前史开局凭证落在 1997-12-31，
-            // 故 1998 年报（上年窗口 = 全年 1997）比较项 Available（年初余额）；
-            // 1998 中期报告的上年同季窗口早于开局凭证 ⇒ 合法 Unavailable。
+            // 1997 年末开账能证明期末余额，不能提供任何完整的 1997 年流量窗口。
             if year == 1998 {
-                match kind {
-                    ScheduledReportKind::Annual => assert!(matches!(
-                        published.reports.income.prior_year,
-                        engine::accounting::reports::Comparative::Available(_)
-                    )),
-                    _ => assert!(matches!(
-                        published.reports.income.prior_year,
-                        engine::accounting::reports::Comparative::Unavailable { .. }
-                    )),
-                }
+                use engine::accounting::reports::{Comparative, UnavailableReason};
+                assert!(matches!(
+                    published.reports.balance_sheet.prior_year_end,
+                    Comparative::Available(_)
+                ));
+                assert_eq!(
+                    published.reports.income.prior_year,
+                    Comparative::Unavailable {
+                        reason: UnavailableReason::NoPriorYearHistory,
+                    }
+                );
             }
         }
     }

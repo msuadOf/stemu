@@ -53,31 +53,27 @@ pub(crate) fn income_notes_total(
     Ok(total)
 }
 
-/// 账套是否含上年流量 / 上年年末余额（比较项诚实性基准；宽松口径：任一
-/// 上年分录即视为有流量——生成器按比较窗口精确判定 Unavailable）。
+/// 单体账套按实际过账日期判定上年同期流量与年末存量。
+/// OpeningBalance 是 as_of 日终的余额，次日起账套连续。完整静止期仍有真实零流量。
+/// 不能用有效期间重述或期中开账倒推出更早的覆盖。
 pub(crate) fn prior_year_facts(
     books: &Books,
-    period: crate::accounting::AccountingPeriod,
+    current_start: crate::accounting::AccountingPeriod,
 ) -> (bool, bool) {
-    let prior_year = period.year() - 1;
-    let mut flows = false;
+    let prior_year = current_start.year() - 1;
     let mut end = false;
     for entry in books.journal().entries() {
         let p = entry.period();
-        if p.year() == prior_year
-            || (entry.kind == crate::accounting::BusinessKind::OpeningBalance
-                && p.year() < prior_year)
-        {
-            flows = true;
-        }
         if p.year() <= prior_year {
             end = true;
         }
-        if flows && end {
+        if entry.kind == crate::accounting::BusinessKind::OpeningBalance
+            && (p.year(), p.month()) < (prior_year, current_start.month())
+        {
             return (true, true);
         }
     }
-    (flows, end)
+    (false, end)
 }
 
 /// 比较项诚实性：缺历史却呈 `Available`（捏造 0/值）→ 类型化拒绝；
@@ -563,6 +559,9 @@ mod prior_year_coverage_tests {
             report.balance_sheet.prior_year_end,
             Comparative::Available(_)
         ));
+        // 1 月中旬开账，仅能覆盖后续完整月份，不能覆盖整个年度。
+        assert!(matches!(report.income.prior_year, Comparative::Unavailable { .. }));
+        assert_eq!(prior_year_facts(&books, report.window.0), (false, true));
         let facts = prior_year_facts(&books, handle.period);
         assert_eq!(facts, (true, true));
     }

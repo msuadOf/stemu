@@ -97,7 +97,7 @@ pub fn ensure_original_registered(
     }
     set.validate()
         .map_err(|err| InformationError::ReportNotPublishable(Box::new(err)))?;
-    let (has_flows, has_end) = prior_year_facts(books, period);
+    let (has_flows, has_end) = prior_year_facts(books, set.window.0);
     verify_comparative_honesty(&set, has_flows, has_end)
         .map_err(|err| InformationError::ReportNotPublishable(Box::new(err)))?;
     let handle = closing
