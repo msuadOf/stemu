@@ -637,7 +637,7 @@ pub(super) fn account_held_qty(acct: &GroupAccount, stock: usize) -> u64 {
 /// 组账户 → 只读持仓投影（root read context / observe_personal 的面）。
 ///
 /// qty 用账户级总持仓（含外部/无票在途卖单）；曾持有但真清仓的股保留
-/// 零量条目（held 集语义），与修复前条目集合一致。
+/// 零量观察位；RootReadContext::held_codes 只将正持仓纳入选股优先集。
 fn projected_positions(
     acct: &GroupAccount,
 ) -> std::collections::BTreeMap<crate::StockId, crate::account::Position> {

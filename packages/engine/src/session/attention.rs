@@ -1,5 +1,5 @@
 //! 管理 NPC 个体注意力与观察节奏。
-//! 候选接受概率由市场、个人观察节奏与最近关注共同决定，保持候选抽样与存档格式。
+//! 候选接受概率由市场、个人观察节奏与最近关注共同决定，候选调度和个股发现分别保存进度。
 //! 公共信号形成发现权重，个人状态决定是否观察；发现机会不等于自动获知。
 
 use super::*;
@@ -24,6 +24,19 @@ pub struct NpcAttentionState {
     #[serde(with = "u64_decimal")]
     #[ts(type = "string")]
     pub rng_state: u64,
+    /// 个股发现随机流独立于候选调度。旧档缺此项时，沿用该档恢复时的调度起点。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::experience::optional_u64_decimal::serialize",
+        deserialize_with = "deserialize_discovery"
+    )]
+    #[ts(optional, type = "string")]
+    pub discovery_rng_state: Option<u64>,
+}
+
+fn deserialize_discovery<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    crate::orderbook::canonical_u64_decimal::deserialize(d).map(Some)
 }
 
 fn stock_attention_signal(stock: &StockView) -> f64 {
@@ -417,9 +430,10 @@ impl NpcAttentionState {
         watchlist: &PersonalWatchlist,
         announcement_exposed: &BTreeSet<StockId>,
     ) -> Option<StockId> {
-        let mut rng = SplitMix64::new(self.rng_state);
+        let mut rng = SplitMix64::new(self.discovery_rng_state.unwrap_or(self.rng_state));
         let picked =
             select_discovery_stock(market, held, watchlist, announcement_exposed, &mut rng);
+        self.discovery_rng_state = Some(rng.state);
         self.rng_state = rng.state;
         picked
     }

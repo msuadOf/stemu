@@ -1084,6 +1084,7 @@ impl GameSession {
                 state.next_attention_candidate_tick = due;
                 // D5 #2：注意力共享流续传写回（组内 evaluate 消费后的
                 // 权威——restore 双轨逐位等价依赖该面）。
+                state.discovery_rng_state.get_or_insert(state.rng_state);
                 state.rng_state = *rng_state;
             }
         }

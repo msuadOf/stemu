@@ -417,7 +417,7 @@ mod u64_decimal {
     }
 }
 
-mod optional_u64_decimal {
+pub(crate) mod optional_u64_decimal {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     pub fn serialize<S>(value: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error>

@@ -571,12 +571,14 @@ fn faded_stock_root_preserves_old_knowledge_without_acquiring_new_material() {
         .find(|seed| {
             let mut attention = personal.attention.clone();
             attention.rng_state = *seed;
+            attention.discovery_rng_state = Some(*seed);
             attention
                 .sample_discovery_stock(&market, &empty, &personal.watchlist, &exposed)
                 .is_some_and(|code| code != faded)
         })
         .unwrap();
     personal.attention.rng_state = seed;
+    personal.attention.discovery_rng_state = Some(seed);
     let mut operations = PlanChainOperationBatch::empty();
     InstitutionDecisionRoot::observe_personal(
         &context,
@@ -667,6 +669,7 @@ fn personal_root_prunes_price_memory_to_protected_union_plus_eight() {
         .find(|seed| {
             let mut attention = personal.attention.clone();
             attention.rng_state = *seed;
+            attention.discovery_rng_state = Some(*seed);
             attention.sample_discovery_stock(
                 &market,
                 &held,
@@ -676,6 +679,7 @@ fn personal_root_prunes_price_memory_to_protected_union_plus_eight() {
         })
         .unwrap();
     personal.attention.rng_state = seed;
+    personal.attention.discovery_rng_state = Some(seed);
     let mut operations = PlanChainOperationBatch::empty();
     InstitutionDecisionRoot::observe_personal(
         &snapshot,

@@ -41,6 +41,7 @@ pub fn personal(id: AccountId) -> BeliefParticipantSnapshot {
             next_information_check: at(9, 0),
             base_probability: 0.7,
             next_attention_candidate_tick: 31,
+            discovery_rng_state: None,
             rng_state: id.0 + 23,
         },
         history_reads: Default::default(),

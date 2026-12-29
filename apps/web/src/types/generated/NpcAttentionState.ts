@@ -20,4 +20,8 @@ export type NpcAttentionState = {
    * 该 NPC 独立注意力随机流的状态。
    */
   rng_state: string;
+  /**
+   * 个股发现随机流独立于候选调度。旧档缺此项时，沿用该档恢复时的调度起点。
+   */
+  discovery_rng_state?: string;
 };

@@ -1355,6 +1355,7 @@ impl GameSession {
             {
                 let row = Arc::make_mut(&mut merged);
                 row.next_attention_candidate_tick = scheduled.next_attention_candidate_tick;
+                row.discovery_rng_state.get_or_insert(row.rng_state);
                 row.rng_state = scheduled.rng_state;
             }
             npc_attention.insert_arc(*id, merged);
@@ -1367,6 +1368,7 @@ impl GameSession {
         for (id, due, seed) in attention {
             if let Some(state) = npc_attention.get_mut(&id) {
                 state.next_attention_candidate_tick = if is_static { due } else { due.max(tick) };
+                state.discovery_rng_state.get_or_insert(state.rng_state);
                 state.rng_state = seed;
             }
         }
