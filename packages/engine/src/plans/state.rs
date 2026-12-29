@@ -464,7 +464,7 @@ impl TradingPlan {
         self.created_trading_day + u64::from(self.horizon_trading_days - 1)
     }
 
-    /// 份额目标下的剩余数量；比例目标或剩余已非正时为 `None`。
+    /// 本方向累计目标减去真实成交。恰好完成为 `Some(0)`，比例目标或超额为 `None`。
     pub fn remaining_share_qty(&self) -> Option<u64> {
         match self.target {
             PlanTarget::ShareCount(target_qty) => target_qty.checked_sub(self.filled_qty),

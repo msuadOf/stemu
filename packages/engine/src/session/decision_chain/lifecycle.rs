@@ -641,8 +641,15 @@ impl<'a> PlanLifecycleReview<'a> {
                     });
                     return actions;
                 }
+                // delta 已按最新持仓算出，表示尚需成交的股数。计划簿保存本方向的
+                // 累计目标，只有 ReverseRestart 会清空旧方向的成交进度。
+                let filled = if flip { 0 } else { plan.filled_qty() };
+                let total = filled.checked_add(delta)
+                    .filter(|&qty| qty <= crate::orderbook::js_safe_u64::MAX)
+                    .unwrap_or_else(|| panic!("计划 {plan_id:?} 累计目标超出存档可表示范围：已成交 {filled} 股，尚需 {delta} 股"));
+                let target = PlanTarget::ShareCount(total);
                 let unchanged = same_direction
-                    && plan.target() == PlanTarget::ShareCount(delta)
+                    && plan.target() == target
                     && plan.confidence_bp() == confidence
                     && plan.urgency() == reviewed_urgency.urgency
                     && plan.opinion() == opinion;
@@ -657,27 +664,18 @@ impl<'a> PlanLifecycleReview<'a> {
                     reason: RevisionReason::SignalShift,
                     trading_day,
                     direction: new_direction,
-                    target: PlanTarget::ShareCount(delta),
+                    target,
                     opinion,
                     confidence_bp: confidence,
                     urgency: reviewed_urgency.urgency,
-                    below_filled_rationale: (same_direction && delta < plan.filled_qty())
-                        .then_some(TerminationReason::Cancelled),
+                    below_filled_rationale: None,
                 };
-                // 生命周期约束：终止或反向修订结束旧执行腿，
-                // 在途子单必须先经真实路由撤销——否则子单被搁置在市场继续
-                // 成交到日终，且反向后的新子单会触发
-                // record_parent_order_submission 的「第二在途子单」断言。
-                let will_terminate = revision.below_filled_rationale.is_some();
+                // 在途余量尚未成交。反向或旧单余量超过新需求时，先经真实路由撤单。
                 let child_order_id = plan.active_child_order_id();
-                let child_would_exceed_new_target =
-                    plan.active_child_remaining_qty().is_some_and(|remaining| {
-                        plan.filled_qty()
-                            .checked_add(remaining)
-                            .expect("linked child exposure must fit in u32")
-                            > delta
-                    });
-                if will_terminate || flip || child_would_exceed_new_target {
+                let child_exceeds_need = plan
+                    .active_child_remaining_qty()
+                    .is_some_and(|remaining| remaining > delta);
+                if flip || child_exceeds_need {
                     if child_order_id.is_some() && !host.child_cancellable_now() {
                         actions.push(PlanLifecycleAction::Observe {
                             plan_id,
@@ -690,7 +688,7 @@ impl<'a> PlanLifecycleReview<'a> {
                         plan_id,
                         code: *code,
                         child_order_id,
-                        terminating: will_terminate,
+                        terminating: false,
                         revision,
                     });
                     return actions;

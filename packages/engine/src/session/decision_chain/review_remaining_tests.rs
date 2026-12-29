@@ -15,6 +15,10 @@ fn review_after_fills(
         .unwrap();
     review.chain_params.position_step_bp = 10_000;
     review.held_by_code.insert(code, held);
+    let plan = plans.active_investor_plan(owner, &code).unwrap();
+    review
+        .stock_days
+        .insert(code, Some(plan.last_event_trading_day()));
     review.collect(
         &SessionReviewHost {
             session,
@@ -198,7 +202,7 @@ fn review_remaining_pause_restore_and_rejected_batch_preserve_the_leg() {
                 id,
                 PlanEvent::Resumed {
                     reason: ResumeReason::TriggerCleared,
-                    trading_day: 0,
+                    trading_day: 1,
                 },
             )
             .unwrap();
