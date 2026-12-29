@@ -98,3 +98,38 @@ fn retain_overlap_across_moves_and_obey_phase_windows() {
         )
         .is_empty());
 }
+
+#[test]
+fn first_entry_waits_for_a_discount_while_inventory_can_trade_both_ways() {
+    let m = market();
+    let buy = Quote {
+        side: Side::Buy,
+        price: 1001,
+        qty: 200,
+    };
+    let sell = Quote {
+        side: Side::Sell,
+        price: 999,
+        qty: 200,
+    };
+    assert_eq!(retail_order(m, buy, 0).unwrap().price, 999);
+    assert_eq!(retail_order(m, buy, 100), Some(buy));
+    assert_eq!(retail_order(m, sell, 100), Some(sell));
+    assert!(retail_order(m, sell, 0).is_none());
+    assert!(retail_order(Market { bid: None, ..m }, buy, 0).is_none());
+    let auction = Market {
+        phase: TradingPhase::CallAuction,
+        bid: None,
+        ..m
+    };
+    assert_eq!(retail_order(auction, buy, 0).unwrap().price, 999);
+    assert!(retail_order(
+        Market {
+            price: m.lower,
+            ..auction
+        },
+        buy,
+        0
+    )
+    .is_none());
+}

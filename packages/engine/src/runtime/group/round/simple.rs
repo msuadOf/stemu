@@ -1,6 +1,6 @@
 //! 将 Simple 报价差集转换为普通委托。以受理和终结回报为唯一在途依据，不提前释放资源。
 use super::*;
-use crate::strategy::simple::{diff, Market, Quote};
+use crate::strategy::simple::{diff, retail_order, Market, Quote};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -39,6 +39,7 @@ impl GroupState {
         }
         let roster = self.simple_roster.as_ref().ok_or_else(missing)?;
         let root = self.root_projection.as_ref().ok_or_else(missing)?;
+        let (profiles, _) = self.decision.as_ref().ok_or_else(missing)?;
         let mut orders = BTreeMap::<(LocalIdx, StockIdx), Orders>::new();
         for (&(local, stock, serial), &(side, price)) in &self.own_limits {
             if self.stock_is_open(stock)? {
@@ -69,6 +70,15 @@ impl GroupState {
                     .checked_sub(self.roster_offset)
                     .filter(|&i| i < self.accounts.len())
                 {
+                    let q = if profiles[local].strategy.kind == crate::AccountKind::Retail {
+                        let Some(q) = retail_order(market, q, self.accounts[local].sellable(stock))
+                        else {
+                            continue;
+                        };
+                        q
+                    } else {
+                        q
+                    };
                     orders
                         .entry((local as LocalIdx, stock))
                         .or_default()

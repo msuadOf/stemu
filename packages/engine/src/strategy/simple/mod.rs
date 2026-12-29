@@ -128,6 +128,22 @@ impl Roster {
     }
 }
 
+/// 没有可卖底仓的散户只愿排队试仓。持有底仓时可按原意向主动增减仓。
+/// 集合期没有连续盘口，以观察价低一档出价，触及下限时放弃。
+pub(crate) fn retail_order(m: Market, mut q: Quote, sellable: u64) -> Option<Quote> {
+    if sellable == 0 {
+        if q.side == Side::Sell {
+            return None;
+        }
+        q.price = match m.phase {
+            TradingPhase::Continuous => m.bid?,
+            TradingPhase::CallAuction | TradingPhase::ClosingAuction => m.price.checked_sub(1)?,
+            TradingPhase::PreOpen => return None,
+        };
+    }
+    m.legal(q.side, q.price).then_some(q)
+}
+
 /// 单户单股差集。已成交部分不补量，剩余委托继续排队。撤单尚未确认时不跨过本人挂单。
 pub(crate) fn diff(
     wanted: &[Quote],
