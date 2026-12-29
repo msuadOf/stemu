@@ -1,0 +1,48 @@
+//! 策略模式只决定 NPC 的决策入口，不允许悄悄删除账户或改写初始分配。
+use super::{npc_working_quote_tests::quote_setup, *};
+use crate::StrategyMode;
+
+fn simple() -> SessionSetup {
+    let mut setup = quote_setup(0);
+    setup.config.strategy_mode = StrategyMode::Simple;
+    setup
+}
+
+fn rejects(setup: SessionSetup, code: u16) {
+    assert!(matches!(setup.validate(), Err(SessionError::InvalidSetup(f)) if f.code == code));
+}
+
+#[test]
+fn strategy_mode_rejects_hot_accounts_or_initial_weight() {
+    let mut setup = simple();
+    setup.validate().unwrap();
+    setup.npcs.hot_count = 1;
+    rejects(setup.clone(), 1071);
+    setup.config.strategy_mode = StrategyMode::Real;
+    setup.validate().unwrap();
+
+    let mut setup = simple();
+    setup.float_allocation =
+        FloatAllocation::class_percentages(0.0, 0.9, 0.1, WithinKindDistribution::Random);
+    rejects(setup, 1072);
+}
+
+#[test]
+fn strategy_mode_rejects_etf_even_without_market_maker() {
+    let mut setup = simple();
+    setup.stocks[0].code = StockCode("510300".to_owned());
+    setup.stocks[0].category = SecurityCategory::BroadMarketEtf;
+    rejects(setup, 1073);
+}
+
+#[test]
+fn strategy_mode_restore_rejects_an_incompatible_roster() {
+    let mut setup = quote_setup(0);
+    setup.npcs.hot_count = 1;
+    let session = GameSession::new(setup, 9).unwrap();
+    let mut save = session.save().unwrap();
+    save.setup.config.strategy_mode = StrategyMode::Simple;
+    assert!(
+        matches!(GameSession::restore(&save), Err(SessionError::InvalidSetup(f)) if f.code == 1071)
+    );
+}

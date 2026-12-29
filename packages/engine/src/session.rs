@@ -6875,6 +6875,8 @@ mod retained_snapshot_tests;
 
 #[cfg(test)]
 mod npc_working_quote_tests;
+#[cfg(test)]
+mod strategy_mode_tests;
 
 mod committable_state;
 
