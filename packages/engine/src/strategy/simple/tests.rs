@@ -16,7 +16,7 @@ fn market() -> Market {
 #[test]
 fn dense_near_sparse_far_and_clipped_at_both_limits() {
     let m = market();
-    let p = ladder(m);
+    let p = ladder(m, 7);
     for side in [Side::Buy, Side::Sell] {
         let distances: Vec<_> = p
             .iter()
@@ -27,17 +27,20 @@ fn dense_near_sparse_far_and_clipped_at_both_limits() {
         assert!(distances[5..].windows(2).all(|d| d[1] - d[0] > 1));
     }
     for price in [900, 1100] {
-        let p = ladder(Market { price, ..m });
+        let p = ladder(Market { price, ..m }, 7);
         assert!(!p.is_empty());
         assert!(p
             .iter()
             .all(|q| (900..=1100).contains(&q.price) && q.price != price));
     }
-    let p = ladder(Market {
-        max_buy: 997,
-        min_sell: 1003,
-        ..m
-    });
+    let p = ladder(
+        Market {
+            max_buy: 997,
+            min_sell: 1003,
+            ..m
+        },
+        7,
+    );
     assert!(p.iter().all(|q| q.price.abs_diff(1000) >= 3));
 }
 
@@ -70,12 +73,12 @@ fn projection_excludes_player_and_keeps_live_quotes_by_identity() {
 #[test]
 fn retain_overlap_across_moves_and_obey_phase_windows() {
     let m = market();
-    let live: Vec<_> = ladder(m)
+    let live: Vec<_> = ladder(m, 7)
         .iter()
         .enumerate()
         .map(|(i, q)| (i as u64, q.side, q.price))
         .collect();
-    let wanted = ladder(Market { price: 1001, ..m });
+    let wanted = ladder(Market { price: 1001, ..m }, 7);
     let (cancel, add) = diff(&wanted, &live, m.phase);
     assert!(!cancel.is_empty() && cancel.len() < live.len());
     assert!(add.iter().any(|q| q.price == 1000 && q.side == Side::Buy));
@@ -171,59 +174,111 @@ fn owners_are_dedicated_to_stock_even_when_each_desk_sees_only_its_owner() {
             let all = roster.targets(market(), 73, tick, stock, |_| Some(300000));
             let mut reconstructed = Vec::new();
             for index in [3 + stock as usize, 1 + stock as usize] {
-                reconstructed.extend(roster.targets(market(),73,tick,stock, |i| (i==index).then_some(300000)));
+                reconstructed.extend(roster.targets(market(), 73, tick, stock, |i| {
+                    (i == index).then_some(300000)
+                }));
             }
             assert_eq!(all, reconstructed);
-            both.extend(all.iter().map(|(i,_)| *i));
+            both.extend(all.iter().map(|(i, _)| *i));
         }
-        assert_eq!(both.into_iter().collect::<Vec<_>>(), [1+stock as usize,3+stock as usize]);
+        assert_eq!(
+            both.into_iter().collect::<Vec<_>>(),
+            [1 + stock as usize, 3 + stock as usize]
+        );
     }
 }
 
 #[test]
 fn seed_varies_the_mean_centered_ladder_without_repricing_live_queue() {
     let r = Roster::new([AccountKind::Inst, AccountKind::Retail]);
-    let opening = Market { phase: TradingPhase::CallAuction, ..market() };
-    let bids = |seed| r.targets(opening,seed,1,0, |_| Some(200000)).into_iter()
-        .filter(|(i,q)| *i==0 && q.side==Side::Buy && q.price==999)
-        .map(|(_,q)| q.qty).next().unwrap();
+    let opening = Market {
+        phase: TradingPhase::CallAuction,
+        ..market()
+    };
+    let bids = |seed| {
+        r.targets(opening, seed, 1, 0, |_| Some(200000))
+            .into_iter()
+            .filter(|(i, q)| *i == 0 && q.side == Side::Buy && q.price == 999)
+            .map(|(_, q)| q.qty)
+            .next()
+            .unwrap()
+    };
     let samples: Vec<_> = (1..=512).map(bids).collect();
     assert_eq!(bids(1), bids(1));
-    assert!(samples.iter().all(|n| n%100==0 && (11000..=15000).contains(n)));
+    assert!(samples
+        .iter()
+        .all(|n| n % 100 == 0 && (11000..=15000).contains(n)));
     assert!(samples.iter().min() < samples.iter().max());
-    assert!((12800..=13200).contains(&(samples.iter().sum::<u64>()/512)));
+    assert!((12800..=13200).contains(&(samples.iter().sum::<u64>() / 512)));
 }
 
 #[test]
 fn two_sided_book_never_crosses_self_and_can_trade_both_ways_at_two_speeds() {
     let r = Roster::new([AccountKind::Inst, AccountKind::Retail]);
-    let mut active = [[0;2];3];
-    let mut passive = [0;2];
+    let mut active = [[0; 2]; 3];
+    let mut passive = [0; 2];
     for tick in 1..=8192 {
         let out = r.targets(market(), 9, tick, 0, |_| Some(200000));
-        for (id,q) in &out {
-            let s = usize::from(q.side==Side::Sell);
-            assert!(market().legal(q.side, q.price) && q.qty>0 && q.qty%100==0);
-            if *id == 1 { assert!(q.qty<=800); }
-            if (s==0 && q.price>=1001) || (s==1 && q.price<=999) {
-                active[if *id==1 {2} else {usize::from(q.qty>=5000)}][s]+=1;
-            } else if *id==1 { passive[s]+=1; }
-            if s==0 {
-                assert!(!out.iter().any(|(other,sell)| other==id && sell.side==Side::Sell && q.price>=sell.price));
+        for (id, q) in &out {
+            let s = usize::from(q.side == Side::Sell);
+            assert!(market().legal(q.side, q.price) && q.qty > 0 && q.qty % 100 == 0);
+            if *id == 1 {
+                assert!(q.qty <= 800);
+            }
+            if (s == 0 && q.price >= 1001) || (s == 1 && q.price <= 999) {
+                active[if *id == 1 {
+                    2
+                } else {
+                    usize::from(q.qty >= 5000)
+                }][s] += 1;
+            } else if *id == 1 {
+                passive[s] += 1;
+            }
+            if s == 0 {
+                assert!(!out.iter().any(|(other, sell)| other == id
+                    && sell.side == Side::Sell
+                    && q.price >= sell.price));
             }
         }
     }
-    assert!(active.iter().flatten().all(|n| *n>0), "{active:?}");
+    assert!(active.iter().flatten().all(|n| *n > 0), "{active:?}");
     assert!(active[1].iter().sum::<i32>() < active[0].iter().sum::<i32>());
-    assert!(passive.iter().all(|n| *n>0));
+    assert!(passive.iter().all(|n| *n > 0));
 }
 
 #[test]
 fn unconfirmed_cancels_and_same_batch_orders_cannot_trade_with_self() {
-    let buy = Quote{ side: Side::Buy, price:1004, qty:8000 };
-    let sell = Quote{ side: Side::Sell, price:1004, qty:500 };
-    let (cancel,add) = diff(&[buy,sell], &[(9, Side::Sell,1001)], TradingPhase::Continuous);
+    let buy = Quote {
+        side: Side::Buy,
+        price: 1004,
+        qty: 8000,
+    };
+    let sell = Quote {
+        side: Side::Sell,
+        price: 1004,
+        qty: 500,
+    };
+    let (cancel, add) = diff(
+        &[buy, sell],
+        &[(9, Side::Sell, 1001)],
+        TradingPhase::Continuous,
+    );
     assert_eq!(cancel, [9]);
     assert_eq!(add, [sell]);
-    assert_eq!(diff(&[buy,sell], &[], TradingPhase::Continuous).1, [buy]);
+    assert_eq!(diff(&[buy, sell], &[], TradingPhase::Continuous).1, [buy]);
+}
+
+#[test]
+fn passive_only_keeps_the_full_ladder_and_the_same_retail_noise() {
+    let full = Roster::new([AccountKind::Inst, AccountKind::Retail]);
+    let passive = Roster::new([AccountKind::Inst, AccountKind::Retail]).passive_only(true);
+    for tick in 1..256 {
+        let a = full.targets(market(), 9, tick, 0, |_| Some(200000));
+        let b = passive.targets(market(), 9, tick, 0, |_| Some(200000));
+        assert_eq!(b.iter().filter(|(i, _)| *i == 0).count(), 22);
+        assert!(a
+            .iter()
+            .filter(|(i, _)| *i == 1)
+            .eq(b.iter().filter(|(i, _)| *i == 1)));
+    }
 }

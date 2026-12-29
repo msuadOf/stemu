@@ -1249,7 +1249,7 @@ impl World {
             .filter(|_| config.strategy_mode == crate::StrategyMode::Simple)
             .map(|d| Arc::new(crate::strategy::simple::Roster::new(
                 d.profiles.iter().map(|p| p.strategy.kind),
-            )));
+            ).passive_only(config.simple_passive_only)));
         for g in 0..n_groups as GroupIdx {
             let mut accounts = Vec::with_capacity(accounts_per_group);
             for l in 0..accounts_per_group {

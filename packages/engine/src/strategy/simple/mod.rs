@@ -35,7 +35,7 @@ impl Market {
 }
 
 /// 该原型仅接收一分一档的股票。第六档承接一次跳动，外圈按递增间距报价。
-fn ladder(m: Market) -> Vec<Quote> {
+fn ladder(m: Market, key: u64) -> Vec<Quote> {
     let mut quotes = Vec::with_capacity(22);
     for d in [1, 2, 3, 4, 5, 6, 8, 11, 15, 21, 30] {
         for (side, offset) in [(Side::Buy, -d), (Side::Sell, d)] {
@@ -43,7 +43,23 @@ fn ladder(m: Market) -> Vec<Quote> {
                 quotes.push(Quote {
                     side,
                     price,
-                    qty: 100 * ((18 - d / 2) as u64),
+                    // 以分价和方向固定这一档的扰动。保留重叠价位时不丢队列位置。
+                    qty: {
+                        let mut rng = SplitMix64::new(
+                            key ^ (price as u64).rotate_left(19)
+                                ^ if side == Side::Buy {
+                                    0x193C_714E
+                                } else {
+                                    0x576B_2EDA
+                                },
+                        );
+                        let lots = if d <= 6 {
+                            110 + rng.next_u64() % 41
+                        } else {
+                            30 + rng.next_u64() % 20
+                        };
+                        lots * 100
+                    },
                 });
             }
         }
@@ -56,6 +72,7 @@ fn ladder(m: Market) -> Vec<Quote> {
 pub(crate) struct Roster {
     institutions: Vec<usize>,
     retail: Vec<usize>,
+    passive_only: bool,
 }
 
 impl Roster {
@@ -71,6 +88,11 @@ impl Roster {
         roster
     }
 
+    pub(crate) fn passive_only(mut self, passive: bool) -> Self {
+        self.passive_only = passive;
+        self
+    }
+
     pub(crate) fn targets(
         &self,
         m: Market,
@@ -84,38 +106,131 @@ impl Roster {
         }
         let mut result = Vec::new();
         let key = seed ^ u64::from(stock).wrapping_mul(0x94D0_49BB_1331_11EB);
-        if !self.institutions.is_empty() {
-            for q in ladder(m) {
-                // 按绝对分价分工。锚点移动时仍在范围内的旧单不丢队列位置。
-                let index = key.wrapping_add(q.price as u64) % self.institutions.len() as u64;
-                result.push((self.institutions[index as usize], q));
+        let i = usize::from(stock);
+        if let Some(&owner) = self.institutions.get(i) {
+            if local_sellable(owner).is_some() {
+                let quotes = institution(m, key, tick, self.passive_only);
+                result.extend(quotes.into_iter().map(|q| (owner, q)));
             }
         }
-        if self.retail.is_empty() {
-            return result;
-        }
-        // 从散户中抽取少量本拍有需求的人。随机流无可变游标，Abort 重试仍是同一决定。
-        let mut rng = SplitMix64::new(key ^ tick.wrapping_mul(0xD1B5_4A32_D192_ED03));
-        // 所有组消耗相同的抽样流。仅户主所在组读取本人库存和检查最终报价。
-        let mut selected = Vec::with_capacity(3);
-        for _ in 0..(rng.next_u64() % 4) {
-            let index = self.retail[(rng.next_u64() % self.retail.len() as u64) as usize];
-            if selected.contains(&index) {
-                continue;
-            }
-            let side = if rng.next_u64() & 1 == 0 {
-                Side::Buy
-            } else {
-                Side::Sell
-            };
-            selected.push(index);
-            let qty = 100 * (1 + rng.next_u64() % 8);
-            if let Some(q) = local_sellable(index).and_then(|n| retail_order(m, side, qty, n)) {
-                result.push((index, q));
+        if let Some(&owner) = self.retail.get(i) {
+            if let Some(sellable) = local_sellable(owner) {
+                result.extend(
+                    noise(m, key, tick, sellable)
+                        .into_iter()
+                        .map(|q| (owner, q)),
+                );
             }
         }
         result
     }
+}
+
+fn direction(rng: &mut SplitMix64) -> Side {
+    if rng.next_u64() & 1 == 0 {
+        Side::Buy
+    } else {
+        Side::Sell
+    }
+}
+
+fn crosses(side: Side, price: i64, other: Side, limit: i64) -> bool {
+    side != other
+        && match side {
+            Side::Buy => price >= limit,
+            Side::Sell => price <= limit,
+        }
+}
+
+/// 每个时间段有独立的方向偏好。正常执行间歇下单，偶发较大订单愿意多付几档。
+/// 下一拍是否想交易只依赖本人的计划，不使用未来行情。
+fn execution(key: u64, tick: u64) -> Option<(Side, u64, i64)> {
+    let mut plan = SplitMix64::new(key ^ (tick / 32).wrapping_mul(0xA24B_AED4_963E_E407));
+    let side = direction(&mut plan);
+    let mut rng = SplitMix64::new(key ^ tick.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    if rng.next_u64() % 96 == 0 {
+        Some((side, 100 * (50 + rng.next_u64() % 51), 6))
+    } else if plan.next_u64() % 3 != 0 && rng.next_u64() % 4 == 0 {
+        Some((side, 100 * (3 + rng.next_u64() % 8), 1))
+    } else {
+        None
+    }
+}
+
+fn limit(m: Market, side: Side, reach: i64) -> i64 {
+    match side {
+        Side::Buy => m.price.saturating_add(reach).min(m.upper).min(m.max_buy),
+        Side::Sell => m.price.saturating_sub(reach).max(m.lower).max(m.min_sell),
+    }
+}
+
+fn institution(m: Market, key: u64, tick: u64, passive: bool) -> Vec<Quote> {
+    let mut quotes = ladder(m, key);
+    if passive || m.phase != TradingPhase::Continuous {
+        return quotes;
+    }
+    // 先为计划腾出有冲突的价位。旧委托撤销未确认时仍由 diff 拦截。
+    let now = execution(key, tick);
+    let next = execution(key, tick.wrapping_add(1));
+    for (side, _, reach) in now.into_iter().chain(next) {
+        let price = limit(m, side, reach);
+        quotes.retain(|q| !crosses(side, price, q.side, q.price));
+    }
+    if let Some((side, qty, reach)) = now {
+        let price = limit(m, side, reach);
+        let best = match side {
+            Side::Buy => m.ask,
+            Side::Sell => m.bid,
+        };
+        if m.legal(side, price)
+            && best.is_some_and(|p| match side {
+                Side::Buy => p <= price,
+                Side::Sell => p >= price,
+            })
+        {
+            quotes.insert(0, Quote { side, price, qty });
+        }
+    }
+    quotes
+}
+
+/// 散户独立抽取小单。被动方向短时保持，主动需求可优先于有冲突的挂单。
+fn noise(m: Market, key: u64, tick: u64, sellable: u64) -> Vec<Quote> {
+    let mut rng = SplitMix64::new(key ^ tick.wrapping_mul(0xD1B5_4A32_D192_ED03));
+    let side = direction(&mut rng);
+    let qty = 100 * (1 + rng.next_u64() % 8);
+    let mut out = Vec::new();
+    if m.phase != TradingPhase::Continuous || rng.next_u64() % 4 != 0 {
+        if let Some(mut q) = retail_order(m, side, qty, sellable) {
+            if m.phase != TradingPhase::Continuous && sellable > 0 {
+                q.price = limit(m, side, 1);
+            }
+            out.push(q);
+        }
+    }
+    if m.phase == TradingPhase::Continuous && sellable > 0 {
+        let mut rest = SplitMix64::new(key ^ 0xE50D_B728 ^ (tick / 7).rotate_left(27));
+        let passive = direction(&mut rest);
+        let sign = if passive == Side::Buy { -1 } else { 1 };
+        // 在现价附近真实排队，形成可供其他账户吃到的小额流动性。
+        for d in 1..=7 {
+            let Some(price) = m.price.checked_add(d * sign) else {
+                continue;
+            };
+            if m.legal(passive, price)
+                && !out
+                    .iter()
+                    .any(|q| q.price == price || crosses(passive, price, q.side, q.price))
+            {
+                out.push(Quote {
+                    side: passive,
+                    price,
+                    qty: 100 * (1 + rest.next_u64() % 8),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// 没有可卖底仓的散户只愿排队试仓。持有底仓时可按原意向主动增减仓。
@@ -156,14 +271,17 @@ pub(crate) fn diff(
             cancel.push(serial);
         }
     }
-    add.retain(|q| {
-        !live.iter().any(|&(_, side, p)| {
-            side != q.side
-                && match q.side {
-                    Side::Buy => q.price >= p,
-                    Side::Sell => q.price <= p,
-                }
-        })
-    });
-    (cancel, add)
+    let mut safe: Vec<Quote> = Vec::with_capacity(add.len());
+    for q in add {
+        if !live
+            .iter()
+            .any(|&(_, side, p)| crosses(q.side, q.price, side, p))
+            && !safe
+                .iter()
+                .any(|other| crosses(q.side, q.price, other.side, other.price))
+        {
+            safe.push(q);
+        }
+    }
+    (cancel, safe)
 }
