@@ -307,6 +307,17 @@ impl super::GameSession {
         if receipts.is_empty() {
             return Ok(());
         }
+        let mut fund = if self.state.stabilization_state.is_some() {
+            self.build_etf_and_stabilization_views().1
+        } else {
+            None
+        };
+        self.project_fund_fills(&mut fund, |id| {
+            receipts
+                .iter()
+                .filter(move |p| p.account == id)
+                .map(|p| &p.confirmation)
+        })?;
         self.mark_external_mutation();
         for pending in receipts {
             // 写时 undo：账户首写尾长（回滚截断源——每拍一记录）。
@@ -341,6 +352,7 @@ impl super::GameSession {
                 self.state.receipt_watermark = id + 1;
             }
         }
+        self.install_fund_fills(fund.as_ref());
         Ok(())
     }
 }

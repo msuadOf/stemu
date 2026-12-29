@@ -267,6 +267,10 @@ pub struct StabilizationFundView {
     /// 持仓均价（分；空仓时为 None）。
     #[ts(optional)]
     pub avg_cost: Option<Money>,
+    /// 旧档缺少历史成交，累计额仅覆盖升级后的成交。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub partial_turnover: Option<bool>,
     /// 当日已执行买入额（分）。
     pub daily_buy_amount: Money,
     /// 当日已执行卖出额（分）。

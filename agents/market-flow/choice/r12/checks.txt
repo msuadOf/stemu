@@ -1,0 +1,64 @@
+R12 成交口径专项验证。实验和编译日志均在 astra-r12 缓存。
+首次调试测试构建到达外部时限，保留依赖缓存分开重编。以下为成功批次。
+/data2/home/baiyifan/.cache/stock_market_game/astra-r12/rebuild.log:    Finished `smoke` profile [optimized] target(s) in 2m 28s
+/data2/home/baiyifan/.cache/stock_market_game/astra-r12/unit.log:    Finished `test` profile [unoptimized] target(s) in 3m 01s
+277 个定向用例，6 路分片，每片 3 线程
+93 277 0 0
+
+running 7 tests
+test etf_float_allocation_is_conserved_across_special_accounts_and_npcs ... ok
+test invalid_fund_turnover_is_rejected ... ok
+test setup_validation_rejects_invalid_etf_and_stabilization_configs ... ok
+test legacy_estimates_never_become_turnover ... ok
+test deferred_mirrors_count_each_real_fund_fill_once ... ok
+test minute_tick_trading_day_runs_market_maker_and_roundtrips_save_slot ... ok
+test fund_amounts_follow_partial_fills_and_survive_restore ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s
+
+
+running 2 tests
+test backed_whole_baskets_matches_floor_division_with_cap ... ok
+test constituent_buys_are_always_backed_by_whole_baskets_of_etf_bid_depth ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+test constituent_hedge_buys_only_whole_baskets_backed_by_etf_bid_depth ... ok
+test constituent_hedge_does_not_flicker_giant_seal_wall_at_limit_up ... ok
+test full_trading_day_and_in_kind_creation_redemption_conserve_all_invariants_every_tick ... ok
+test intraday_hot_switch_between_1s_and_1m_aligns_granularity_and_conserves_all_invariants ... ok
+test large_etf_limit_down_sell_drives_iopv_down_and_triggers_intraday_redemption ... ok
+test large_etf_limit_up_buy_drives_iopv_up_and_converges_premium_with_intraday_creation ... ok
+test next_day_tick_granularity_switch_from_1m_to_1s_rebuilds_runtime_driver_without_layout_fatal ... ok
+test odd_lot_discount_sell_below_one_basket_is_absorbed_without_deadlock ... ok
+test protocol_session_intraday_hot_switch_settles_civil_day_without_fault_3009 ... ok
+test setup_schema_price_cage_toggle_resolves_both_states ... ok
+test zero_cash_zero_inventory_fund_company_expands_and_shrinks_strictly_conserved ... ok
+
+running 2 tests
+test etf::export_bindings_stabilizationfundview ... ok
+test etf::stabilization::export_bindings_stabilizationstate ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3980 filtered out; finished in 0.22s
+
+第 1 日买单 34500 份，实购 0 份，原累计 13724100 分，修复后累计 0 分
+第 2 日买单 184200 份，实购 41700 份，原累计 87275100 分，修复后累计 16638300 分
+
+ RUN  v5.1.2 /data2/home/baiyifan/.cache/stock_market_game/astra-r12/fix/apps/web
+
+
+ Test Files  2 passed (2)
+      Tests  2 passed (2)
+   Start at  17:58:37
+   Duration  2.89s (environment 60%, import 15%, transform 13%, tests 10%, worker 1%)
+
+
+ RUN  v5.1.2 /data2/home/baiyifan/.cache/stock_market_game/astra-r12/fix/apps/web
+
+
+ Test Files  2 passed (2)
+      Tests  7 passed (7)
+   Start at  17:58:37
+   Duration  1.51s (transform 53%, import 33%, tests 9%, worker 5%)
+
+Web 应用 tsc --noEmit 及改动文件 oxlint --deny-warnings 通过。

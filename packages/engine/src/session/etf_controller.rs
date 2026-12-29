@@ -245,6 +245,7 @@ impl GameSession {
                 let shares = pos.map_or(0u64, |p| u64::from(p.qty()));
                 let sellable = pos.map_or(0u64, |p| u64::from(p.sellable()));
                 let avg_cost = pos.and_then(|p| p.cost_price());
+                let today = stab_state.turnover_day == Some(self.civil_date());
                 Some(StabilizationFundView {
                     target_code: stab_cfg.target_code.clone(),
                     mode: stab_state.mode,
@@ -254,14 +255,77 @@ impl GameSession {
                     shares,
                     sellable_shares: sellable,
                     avg_cost,
-                    daily_buy_amount: stab_state.daily_buy_spent,
-                    daily_sell_amount: stab_state.daily_sell_amount,
+                    partial_turnover: Some(stab_state.partial_turnover),
+                    daily_buy_amount: if today {
+                        stab_state.daily_buy_amount
+                    } else {
+                        Money::ZERO
+                    },
+                    daily_sell_amount: if today {
+                        stab_state.daily_sell_amount
+                    } else {
+                        Money::ZERO
+                    },
                     total_buy_amount: stab_state.total_buy_amount,
                     total_sell_amount: stab_state.total_sell_amount,
                 })
             });
 
         (etf_view, stab_view)
+    }
+
+    /// 仅投影本拍专户的新增确认。candidate 失败时不改权威金额。
+    pub(super) fn project_fund_fills<
+        'a,
+        I: Iterator<Item = &'a super::PersonalTradeConfirmation>,
+    >(
+        &self,
+        view: &mut Option<StabilizationFundView>,
+        receipts: impl FnOnce(AccountId) -> I,
+    ) -> Result<(), String> {
+        let Some(fund) = view else { return Ok(()) };
+        let id = self
+            .special_account_id(AccountKind::StabilizationFund)
+            .ok_or("平准基金专户缺失")?;
+        let code = self
+            .state
+            .stocks
+            .id(&fund.target_code.0)
+            .ok_or("平准基金交易标的缺失")?;
+        for row in receipts(id) {
+            if row.stock != code || row.civil_date != self.civil_date() || row.gross_cents <= 0 {
+                return Err(format!(
+                    "平准基金交割单 {} 的日期、证券或成交金额异常",
+                    row.receipt_id
+                ));
+            }
+            let (daily, total) = match row.side {
+                Side::Buy => (&mut fund.daily_buy_amount, &mut fund.total_buy_amount),
+                Side::Sell => (&mut fund.daily_sell_amount, &mut fund.total_sell_amount),
+            };
+            for amount in [daily, total] {
+                *amount = amount
+                    .add(Money::from_cents(row.gross_cents))
+                    .map_err(|e| format!("平准基金交割单 {} 成交额溢出：{e}", row.receipt_id))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 与同一批回单一起提交，日终清空预算不抹去当日成交。
+    pub(super) fn install_fund_fills(&mut self, view: Option<&StabilizationFundView>) {
+        let Some(view) = view else { return };
+        let date = self.civil_date();
+        let state = self
+            .state
+            .stabilization_state
+            .as_mut()
+            .expect("平准基金视图应有对应运行态");
+        state.turnover_day = Some(date);
+        state.daily_buy_amount = view.daily_buy_amount;
+        state.daily_sell_amount = view.daily_sell_amount;
+        state.total_buy_amount = view.total_buy_amount;
+        state.total_sell_amount = view.total_sell_amount;
     }
 
     /// 每 tick 市场步进前，为 ETF 做市商执行盘中实时实物申赎，并为做市商与平准基金生成经 `ExternalPlan` 注入的限价/撤单意图。

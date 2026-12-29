@@ -1273,7 +1273,11 @@ impl GameSession {
             entries: cache_entries,
         });
         let origin = self.origin_from_runtime_source(source, install_sequence, phase)?;
-        let (etf_market_view, stabilization_fund_view) = self.build_etf_and_stabilization_views();
+        let (etf_market_view, mut stabilization_fund_view) =
+            self.build_etf_and_stabilization_views();
+        self.project_fund_fills(&mut stabilization_fund_view, |id| {
+            receipts.get(&id).into_iter().flatten()
+        })?;
         let mut snapshot = Snapshot {
             mirror_origin: origin,
             tick,
@@ -1565,6 +1569,7 @@ impl GameSession {
         self.state.runtime_resting_snapshot = Some(prepared.resting);
         self.state.desk_book_mirror = prepared.mirrors;
         self.state.runtime_desk_serial_cursors = prepared.serials;
+        self.install_fund_fills(prepared.projection.snapshot.stabilization_fund.as_ref());
         for (account, delta) in prepared.receipts {
             let history = self
                 .state

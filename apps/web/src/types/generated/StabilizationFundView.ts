@@ -40,6 +40,10 @@ export type StabilizationFundView = {
    */
   avg_cost?: Money;
   /**
+   * 旧档缺少历史成交，累计额仅覆盖升级后的成交。
+   */
+  partial_turnover?: boolean;
+  /**
    * 当日已执行买入额（分）。
    */
   daily_buy_amount: Money;

@@ -3201,11 +3201,13 @@ impl GameSession {
                 )?;
             }
             sess.accounts_insert_with_history_reads(stab_id, stab_acc);
-            sess.state.stabilization_state = Some(crate::etf::StabilizationState::new(
+            let mut state = crate::etf::StabilizationState::new(
                 target_initial_price,
                 stab_cfg.initial_cash,
                 stab_cfg.initial_shares,
-            ));
+            );
+            state.turnover_day = Some(sess.civil_date());
+            sess.state.stabilization_state = Some(state);
         }
         sess.seed_float()?; // 分配流通盘给 NPC（筹码守恒、确定性、玩家不分配）
                             // 开局自动装配公司行为基础（N2a 决策，产品默认开启）：名册 + 注册资本
@@ -5901,6 +5903,24 @@ impl GameSession {
         sess.state.etf_market_maker = save.etf_market_maker.clone();
         sess.state.etf_custody = save.etf_custody.clone();
         sess.state.stabilization_state = save.stabilization_state.clone();
+        if let Some(state) = &mut sess.state.stabilization_state {
+            if state.turnover_day.is_none() {
+                // 已归档的非玩家回单可能释放，旧版累计动作估算无法反推已成交金额。
+                state.turnover_day = Some(save.civil_clock.current_date);
+                state.partial_turnover = true;
+                state.daily_buy_amount = Money::ZERO;
+                state.daily_sell_amount = Money::ZERO;
+                state.total_buy_amount = Money::ZERO;
+                state.total_sell_amount = Money::ZERO;
+            } else if state.turnover_day > Some(save.civil_clock.current_date)
+                || state.daily_buy_amount < Money::ZERO
+                || state.daily_sell_amount < Money::ZERO
+                || state.daily_buy_amount > state.total_buy_amount
+                || state.daily_sell_amount > state.total_sell_amount
+            {
+                return Err(SessionError::InvalidSave(ValidationFault::bare(3022)));
+            }
+        }
         sess.state.dynamic_listings = save.dynamic_listings.clone();
         for member in save.market_memberships.members.values() {
             if !sess.state.accounts.contains_key(&member.account_id) {

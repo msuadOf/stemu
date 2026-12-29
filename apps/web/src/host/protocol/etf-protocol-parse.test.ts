@@ -84,3 +84,28 @@ test("存档 Snapshot schema 允许携带 etf_market（含负 premium_bp）与 s
   const parsed = parseSnapshot(makeBaseRawSnapshot(), "snapshot");
   assert.equal(parsed.day, 2);
 });
+
+test("平准基金旧档升级后明确标出累计成交范围，金额保留分字符串", { timeout: 10000 }, () => {
+  const raw = makeBaseRawSnapshot();
+  const fund = { ...raw.stabilization_fund, partial_turnover: true, total_buy_amount: "9007199254740993" };
+  const parsed = parseSnapshot({ ...raw, stabilization_fund: fund }, "snapshot");
+  assert.deepEqual(parsed.stabilization_fund, fund);
+  const live = {
+    ...raw,
+    mirror_origin: {
+      authority_epoch: 1,
+      install_sequence: 1,
+      source_tick: 15300,
+      source_generation: 1,
+      day_end_stage: "day_end_committed",
+      non_tick_revision: 0,
+      mirror_phase: "CallAuction",
+    },
+    stabilization_fund: fund,
+  };
+  assert.deepEqual(parseSnapshotRaw(live, "snapshot").stabilization_fund, fund);
+  assert.throws(
+    () => parseSnapshotRaw({ ...live, stabilization_fund: { ...fund, partial_turnover: 1 } }, "snapshot"),
+    /partial_turnover/,
+  );
+});
