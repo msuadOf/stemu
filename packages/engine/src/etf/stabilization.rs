@@ -105,7 +105,6 @@ impl StabilizationState {
         self.day_start_cash = next_day_cash;
         self.day_start_sellable = next_day_sellable;
         self.daily_buy_spent = Money::ZERO;
-
         self.cooldown_ticks_remaining = 0;
         self.wave_burst_remaining = 0;
         self.mode = StabilizationMode::Idle;
