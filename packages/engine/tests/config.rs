@@ -56,6 +56,8 @@ fn sample_config() -> GameConfig {
         price_cage_enabled: true,
         lot_size: 100,
         starting_cash: Money::from_cents(10_000_000),
+        intraday_u_curve_enabled: false,
+        strategy_mode: engine::StrategyMode::Real,
     }
 }
 
@@ -694,6 +696,8 @@ fn config_and_configerror_reexported_from_crate_root() {
         price_cage_enabled: true,
         lot_size: 100,
         starting_cash: Money::from_cents(10_000_000),
+        intraday_u_curve_enabled: false,
+        strategy_mode: engine::StrategyMode::Real,
     };
     assert_eq!(
         cfg.lot_size, 100,
@@ -706,4 +710,37 @@ fn config_and_configerror_reexported_from_crate_root() {
         err.to_string().contains("0"),
         "ConfigError 经 crate root 可用"
     );
+}
+
+#[test]
+fn strategy_mode_defaults_to_real_and_omits_the_old_wire_field() {
+    let cfg = GameConfig::proposed_defaults();
+    let bytes = serde_json::to_string(&cfg).unwrap();
+    assert!(!bytes.contains("strategy_mode"));
+    let mut wire = serde_json::from_str::<serde_json::Value>(&bytes).unwrap();
+    let old = serde_json::from_value::<GameConfig>(wire.clone()).unwrap();
+    assert_eq!(old.strategy_mode, engine::StrategyMode::Real);
+    wire["strategy_mode"] = "real".into();
+    let explicit = serde_json::from_value::<GameConfig>(wire).unwrap();
+    assert_eq!(serde_json::to_string(&explicit).unwrap(), bytes);
+}
+
+#[test]
+fn strategy_mode_simple_is_persisted_and_unknown_modes_fail() {
+    let mut cfg = GameConfig::proposed_defaults();
+    cfg.strategy_mode = engine::StrategyMode::Simple;
+    let mut wire = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(wire["strategy_mode"], "simple");
+    assert_eq!(
+        serde_json::from_value::<GameConfig>(wire.clone()).unwrap(),
+        cfg
+    );
+    for invalid in [
+        serde_json::json!("Simple"),
+        serde_json::json!(""),
+        serde_json::Value::Null,
+    ] {
+        wire["strategy_mode"] = invalid;
+        assert!(serde_json::from_value::<GameConfig>(wire.clone()).is_err());
+    }
 }

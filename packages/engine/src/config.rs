@@ -6,6 +6,7 @@
 use thiserror::Error;
 
 use crate::money::{Money, MoneyError};
+use crate::strategy::StrategyMode;
 
 /// 中国结算 A 股交易过户费：成交金额 0.01‰，买卖双方收取。
 pub const A_SHARE_TRANSFER_FEE_RATE: f64 = 0.000_01;
@@ -169,6 +170,10 @@ pub struct GameConfig {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub intraday_u_curve_enabled: bool,
+    /// NPC 决策模式。省略时沿用 Real，保持既有配置与存档的字节表示。
+    #[serde(default, skip_serializing_if = "StrategyMode::is_real")]
+    #[ts(as = "Option<StrategyMode>", optional)]
+    pub strategy_mode: StrategyMode,
     #[cfg(test)]
     #[serde(skip)]
     #[ts(skip)]
@@ -203,6 +208,7 @@ impl GameConfig {
             lot_size,
             starting_cash,
             intraday_u_curve_enabled: false,
+            strategy_mode: StrategyMode::Real,
             #[cfg(test)]
             fee_probe: FeeHelperProbe::default(),
         };

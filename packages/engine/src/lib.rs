@@ -45,8 +45,8 @@ pub mod strategy;
 pub use strategy::{
     decide_data, BeliefInstitutionStrategy, HotParams, InstParams, Intent, LimitPrice, MarketView,
     MomentumStrategy, PositionView, RetailParams, RetailStyle, Rng, SelfView, StockView, Strategy,
-    StrategyData, StrategyDecision, StrategyError, StrategyFactory, StrategyFamily, StrategyParams,
-    StrategyProfile, TargetPolicy, ZiNoiseStrategy,
+    StrategyData, StrategyDecision, StrategyError, StrategyFactory, StrategyFamily, StrategyMode,
+    StrategyParams, StrategyProfile, TargetPolicy, ZiNoiseStrategy,
 };
 
 pub mod error;
@@ -89,14 +89,13 @@ pub mod verification_evidence;
 pub mod session;
 pub use session::{
     decode_save_slot, AccountSnap, AuctionOrderSnap, BetweenKindDistribution, DailyCandle,
-    DailyTradeStats, Event, FloatAllocation, GameSession, IngressReceiptCursors, MarketSnap,
-    NpcAttentionState, NpcSetup, PositionSnap, ReceiptBearingIntent, RejectionReason,
+    DailyTradeStats, DayTickTiming, Event, FloatAllocation, GameSession, IngressReceiptCursors,
+    MarketSnap, NpcAttentionState, NpcSetup, PositionSnap, ReceiptBearingIntent, RejectionReason,
     SaveDecodeLimits, SaveSlot, SavedEnvelopeKey, SavedFeeComponents, SavedJournalRank,
     SavedLiveEnvelope, SavedReceiptLocalKey, SavedReceiptSource, SavedReceiptTransition,
-    DayTickTiming, SavedRetailReceiptIdentity, SavedRuntimeState, SecurityCategory, SessionError,
-    SessionSetup, SnapshotDayTiming,
-    SharedSessionIngress, Snapshot, SplitMix64, StockExchange, StockSpec, TradingPhase,
-    WithinKindDistribution, MAX_SAVE_DECODE_BYTES, SIMULATION_POLICY_ID,
+    SavedRetailReceiptIdentity, SavedRuntimeState, SecurityCategory, SessionError, SessionSetup,
+    SharedSessionIngress, Snapshot, SnapshotDayTiming, SplitMix64, StockExchange, StockSpec,
+    TradingPhase, WithinKindDistribution, MAX_SAVE_DECODE_BYTES, SIMULATION_POLICY_ID,
 };
 
 pub mod diagnostics;
