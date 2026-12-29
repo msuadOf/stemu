@@ -1068,27 +1068,19 @@ native 日终 restore 以公司 book／finance／binding／canonical Plan／curs
 
 三项机制均为**新游戏初始化可选项**（默认关闭，开局写入 `SessionSetup` 并随 `SaveSlot` 固化，不影响既有局与旧存档）。现行规则依据：沪深交易所《交易规则（2026 年修订）》与交易所交易型开放式指数基金（ETF）交易及申购赎回规则（本次核对日期：2026-12-17）。
 
-- **宽基股票型 ETF（`SecurityCategory::BroadMarketEtf`）**：
-  - 证券代码前缀显式绑定沪市 `510xxx` / 深市 `159xxx`，与普通主板、ST、创业板双向校验；涨跌幅为 **10%**，买入申报为 **100 份（1 手）**整数倍，零股可一次卖出；**二级市场卖出免征印花税**（符合现行 A 股规则）。
-  - 实时参考净值（**IOPV**）按成份股权重（之和严格等于 10000 bp）与成份股最新价（当日无成交取前收）经 `i128` 定点整数计算；逐 tick 随 `ContinuousPoint.iopv` 下发供分时图叠加紫色参考净值线，快照同步公开 `etf_market`（含 IOPV、折溢价率、基金公司账户持有的 ETF 份额，正常恒为 0），顶部信息栏标注实时折溢价。
-  - **显式游戏简化（用户批准）**：真实 A 股 ETF 最小变动价位为 `0.001` 元（厘），本引擎沿用统一 `Money` 分精度 **`0.01` 元（1 分）**，不在本批重构全引擎金额单位。
-  - **真实托管专户与一级市场实物申赎（`EtfCustodyVault` + PCF）**：
-    - 每一份流通在外的 ETF 份额均 100% 由基金托管专户（`EtfCustodyVault`）中真实锁仓的成份股篮子（PCF，每篮子精确整数股数）足额抵押，随 `SaveSlot.etf_custody` 持久化并校验；
-    - 开局初始 ETF 份额由成份股初始流通盘划转锁仓铸造（成份股交易流通股 + 托管锁仓股 == 初始总流通股），绝不凭空增发股权；
-    - 一级市场实物申购（Creation：账户扣成份股 → 托管专户锁仓 → 铸造 ETF）与实物赎回（Redemption：账户扣 ETF → 托管专户注销 → 释放成份股）均为纯实物划转、零现金变动；实时 IOPV 按真实 PCF 篮子精确计算；
-    - 基金公司专户（`AccountKind::EtfMarketMaker`，代码名保留 market maker）**不做常驻双边报价**，只在 ETF 盘口出现真实折溢价单时套利（见下条零库存规则）；其账户内的成份股与 ETF 均为托管代持，涨跌差价由 ETF 持有人承担，基金公司不承担价格风险；普通玩家与 NPC 买卖股票型 ETF 仍严格执行 **T+1**（显式简化：PCF 未包含现金替代成分，一级市场自动申赎归拢在日终静点执行）。
-    - **零运行时开销守恒验证**：全市场现金守恒、成份股股权守恒（账户 + 托管专户）与 ETF 100% 物理篮子抵押守恒通过离线 **Z3 SMT-LIB2 归纳证明**（`packages/engine/formal/etf_conservation.smt2`）、**Kani 源码级符号验证**（`#[cfg(kani)]`）、**Miri UB 检测**与测试套件逐拍断言（`tests/etf_conservation.rs`）验证，生产运行路径不增加任何全市场扫描开销。
-    - **基金公司零自有现金、零自有库存与对冲“有依据”规则（2026-12-20）**：
-      - 开局不给基金公司任何现金或 ETF 底仓，**不存在目标库存、库存倾斜、常规价差报价、二档厚度挂单、“平价补库”**；`EtfMarketConfig` 已删除 `half_spread_bp`、`quote_order_qty`、`inventory_skew_bp`、`market_maker_initial_cash`、`market_maker_initial_etf_shares`，`EtfMarketMakerState` 已删除 `target_inventory`；
-      - **溢价**（盘口买价 > IOPV）：按真实溢价买单深度铸造**整篮** ETF 并以 IOPV+1 分（遵守卖出价格笼子）卖出，同时按 PCF 比例买入成份股入库代持；
-      - **折价**（盘口卖价 < IOPV）：先将托管锁仓的成份股预释放并卖出回笼现金，再按折价卖单真实深度买入**整篮** ETF 并立即赎回；
-      - 凑不满一整篮的零碎折/溢价单无法套利，**不触发任何申赎、入库、对冲或报价**；
-      - 成份股涨停买不进、跌停卖不出时走现金替代，之后按托管专户 `substituted_constituents` 的真实欠账补买/补卖，这是唯一的“补库”场景；
-      - 成份股涨停价买单只吃盘口真实卖盘深度，不留超出卖盘的剩余买单，避免封单“一拍有、一拍无”的闪烁；
-      - **存档兼容**：旧存档中已删除的字段一律忽略、不读取、不迁移、不拒绝（Rust 反序列化不开 `deny_unknown_fields`，网页端存档 schema 允许这些旧键存在但不读取）；
-      - **验证**：`formal/etf_hedge_backing.smt2`（Z3，全称）、`kani_backing_proofs`（Kani，有界域）、`kani_proofs`（custody.rs，已随 ADR-0049 迁到 `u64`）、`tests/etf_hedge_backing.rs`（20000 组属性测试）、`tests/etf_conservation.rs` / `etf_stabilization.rs` 回归；一键运行 `scripts/formal-verify.sh`，手动 workflow 为 `.github/workflows/formal-verification.yml`（与 `ci.yml` 一致仅手动触发，Kani 步骤尚未在 GitHub 上实跑）。
-      - **价格笼子与承接约束**：开启价格笼子（`price_cage_enabled`）时，成份股套利对冲买卖报价严格按上交所规则 3.3.14 基准价约束至大 A ±2%（与 ±0.10 元取宽）笼子边界，避免 `PriceCageExceeded` 拒单；折价缩容的速度仍受成份股盘口真实买盘承接深度限制（基金公司零现金，只能靠卖出释放的成份股回笼现金）。
-      - **行为变化**：ETF 不再有基金公司常驻挂单提供流动性，二级市场流动性仅来自 NPC、玩家与平准基金；基金公司只在出现可套利的整篮折溢价单时出手。
+- **宽基股票型 ETF（`SecurityCategory::BroadMarketEtf`，2026-12-29 复核）**
+  - **二级市场**。游戏仅支持沪市 `510xxx`、深市 `159xxx` 的合成宽基，涨跌幅限制取 10%，不覆盖其他产品的特殊限幅。竞价买入按 100 份（一手）的整数倍申报，卖出时不足 100 份的余额一次卖出，卖出免征印花税。普通玩家和 NPC 当日买入的股票型 ETF 次一交易日可卖。沪深基金通常按 0.001 元报价，游戏统一使用 `Money` 的 0.01 元精度。申报数量、报价单位和一般限幅依据为 2026-07-06 生效的[沪市交易规则](https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/exchange/c/c_20260424_10816482.shtml)和[深市交易规则](https://www.szse.cn/lawrules/rule/trade/current/t20260424_620190.html)第 3.3.8、3.3.11、3.3.13 条。
+  - **一级市场**。申赎按产品最小申赎单位（一篮）或其整数倍申报，需有足额可用对价或基金份额。申购赎回清单（PCF）及产品约定决定实物和现金替代。二级市场可以逐次买入，凑足一篮再赎回。
+    - [沪市 ETF 实施细则](https://www.sse.com.cn/lawandrules/sselawsrules2025/fund/trading/c/c_20250606_10781071.shtml)（2020-12-04 生效）第十六、十九、二十一、二十二、二十五条规定，沪市指数及跨市场指数股票 ETF 当日买入可当日赎回，赎回所得证券当日可卖出但不得再用于申购。当日买入证券可用于申购，当日申购所得份额可卖出但不得赎回。
+    - [深市基金交易和申购赎回实施细则](https://www.szse.cn/lawrules/rule/fund/trade/t20220610_593780.html)（2022-06-10 生效）第二十二、二十八、三十、三十七、四十条规定，单市场及跨市场股票 ETF 当日竞价买入可当日赎回，通过交易所赎回所得股票当日可竞价卖出。大宗买入份额次一交易日可赎回，跨市场股票 ETF 通过登记结算机构申购的份额交收前不得卖出或赎回。游戏未单独模拟大宗、登记结算机构申赎或不同产品的交收时序。
+  - **游戏托管和估值**。开局从成份股流通盘划转初始篮子，`SaveSlot.etf_custody` 记录 [EtfCustodyVault](../packages/engine/src/etf/custody.rs)。有托管篮子时，IOPV 按每篮各股数量乘最新价（无有效最新价时取前收）求和，再除以每篮 ETF 份额，四舍五入至分，最低取 1 分。无托管篮子时才走权重估值。分时点通过 `ContinuousPoint.iopv` 公开参考净值，`etf_market` 快照还包括折溢价率、通道持有的 ETF 份额及配置的 `hedging_enabled`。通道库存可随交易变化。
+  - **游戏专户与盘中划转**。[控制器](../packages/engine/src/session/etf_controller.rs)在连续竞价期间逐拍评估申赎、预铸、预释放和回存，划转同步给 `RuntimeDriver`。专户 `AccountKind::EtfMarketMaker` 开局无自有现金和 ETF 底仓，不常驻双边报价。以下为游戏融资和库存假设，交易所允许卖出当日赎回所得证券，并不意味着赎回前可动用托管股。[证券投资基金法](https://www.sse.com.cn/lawandrules/rules/law/securities/c/10116058/files/529b45029a1547f9a3d0be2602be7c10.docx)（2015-04-24 修正）第五条要求基金财产与管理人、托管人固有财产独立。
+    - **溢价**。外部高于 IOPV 的买盘达到整篮深度后，可用自由成份股实物申购。现有可卖 ETF 不足时，按剩余需求向下取整篮，在发行余量等约束内预铸并登记待补股数。二级市场报价仍按整手、实际可卖份额与盘口深度计算。
+    - **折价**。外部低于 IOPV 的卖盘达到一手即可触发评估。通道可用现金按整手承接。现金与已有可卖成份股估值仍不足时，可把资金缺口向上折算为整篮，受剩余锁仓等限制，先从托管转出成份股供卖出筹资。预释放增加待补股数，不注销 ETF，也不保证后续能买足一篮。通道扣除在途卖单占用后，符合缩容条件的整篮 ETF 才可赎回，至少保留一篮发行量。赎回先冲减各股替代数量，再转出所需实股，有现金替代池时可退回相应现金。
+    - **报价与成交**。通道按 IOPV 加 1 分拟卖出 ETF、减 1 分拟买入 ETF，并按涨跌停价和通道内部价格保护调整。成份股套利对冲启用 `price_cage_enabled` 时还要约束报价。涨停价新增成份股买单按观察时的外部可成交卖盘深度限量。提交、撤单和成交之间盘口可能变化，最终以撮合为准。
+    - **对冲与补库**。`hedging_enabled` 控制连续竞价成份股对冲委托，关闭后 ETF 报价和盘中托管划转仍可发生。开启时，[对冲策略](../packages/engine/src/etf/market_maker.rs)按待补股数扣除通道持有 ETF 对应的篮子股数。存在净缺口且有可用资金，在未触发折价或已无可卖成份股时可发起补买。未触发折价时，即使关闭对冲，控制器也可将未被卖单占用的自由成份股回存，冲减待补股数。
+  - **数量核对**。逐股核对 `locked_constituents + substituted_constituents == issued_baskets × shares_per_basket`。待补股数包括预铸、预释放等产生的缺口，不计入实股，也不代表必有等值现金。无其他股本变动时，账户总持股加托管实股等于初始流通股本。见[逐拍守恒测试](../packages/engine/tests/etf_conservation.rs)与[整篮深度测试](../packages/engine/tests/etf_hedge_backing.rs)。离线模型 [etf_conservation.smt2](../packages/engine/formal/etf_conservation.smt2) 和 [etf_hedge_backing.smt2](../packages/engine/formal/etf_hedge_backing.smt2) 分别核对实物划转和整篮取整的建模条件，不能证明盘中每刻均有足额实物覆盖。Z3 和 Kani 验证入口见 [formal-verify.sh](../scripts/formal-verify.sh)。
+  - **存档兼容**。[Web 入站校验](../apps/web/src/save/schema/market.ts)保留 `EtfMarketConfig` 旧键 `half_spread_bp`、`quote_order_qty`、`inventory_skew_bp`、`market_maker_initial_cash`、`market_maker_initial_etf_shares` 的识别，允许旧档带这些字段但忽略其值。Rust 反序列化同样不依赖这些字段。
 - **平准基金 / 国家队（`AccountKind::StabilizationFund`）**：
   - 绑定已启用的宽基 ETF（未启用 ETF 时显式拒绝），独立现货多头专户（隔离普通 NPC 决策），所有买卖均走真实订单簿撮合、T+1 与资金/股份守恒。
   - **非对称滞回状态机（`Idle` / `Support` / `CoolDown` / `Rebalance`）与可选仓位策略**：大跌或深幅低于中期 20 日 EMA 锚时分批买入托底（`Support`），过热急涨且存在可卖库存（可选成本保护）时分批卖出降温（`CoolDown`），**可卖库存归零即自然停止卖出（绝不裸空）**。开局可选择仓位策略：默认 `CounterCyclicalHoldCash`（逆周期持现，高位横盘绝不回补，现金沉淀为储备）；或选择 `RebalanceToTarget`（市场企稳非急跌/非过热且持仓低于目标底仓时，进入 `Rebalance` 温和分批回补至目标底仓）。
