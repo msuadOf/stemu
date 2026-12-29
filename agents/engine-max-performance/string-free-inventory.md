@@ -108,3 +108,17 @@ session/runtime 所属边界。错误码2690对所有 owner 游标检查，不�
 |---|---|---|
 | 2186 | 账户 ID、列表最近关注分钟、存档当前市场分钟 | 列表时钟晚于可观察的市场时间，含已裁剪为空的列表 |
 | 2187 | 账户 ID、StockId、条目最近关注分钟、列表最近关注分钟 | 内存 SaveSlot 的条目观察晚于所属列表时钟 |
+
+## 交易策略模式的配置校验
+
+错误码均无 context。经存档校验时沿用 InvalidSave 2002 的包装。
+
+| 错误码 | 语义 |
+|---|---|
+| 1071 | StrategyMode::Simple 不支持游资账户，请将 hot_count 设为零 |
+| 1072 | StrategyMode::Simple 的类间分配不能为游资指定非零权重 |
+| 1073 | StrategyMode::Simple 仅支持个股，不能启用 ETF、平准基金或包含 ETF 证券 |
+| 1074 | StrategyMode::Simple 试验不支持公司系统、经营配置和集团 |
+
+Simple 读档校验另有 InvalidSave 2188，context 顺序为 AccountId、有限的关注候选 tick。
+Simple 应保持 Real 的关注候选未调度，不能在读档时激活。

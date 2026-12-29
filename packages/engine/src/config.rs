@@ -6,6 +6,7 @@
 use thiserror::Error;
 
 use crate::money::{Money, MoneyError};
+use crate::strategy::StrategyMode;
 
 /// 中国结算 A 股交易过户费：成交金额 0.01‰，买卖双方收取。
 pub const A_SHARE_TRANSFER_FEE_RATE: f64 = 0.000_01;
@@ -133,6 +134,12 @@ pub enum ConfigError {
     InvalidCash(Money),
     #[error("invalid commission_min: {0:?} (must be >= 0)")]
     InvalidCommissionMinimum(Money),
+    #[error("simple_passive_only 仅在 strategy_mode 为 simple 时可启用")]
+    PassiveOnlyOutsideSimple,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// 可配置的游戏参数集合。纯数据 + 边界校验，可序列化。
@@ -143,10 +150,6 @@ pub enum ConfigError {
 /// 比率字段（`commission_rate` / `stamp_tax_rate` / `default_limit` / `st_limit`）为 `f64`，
 /// 仅作为 [`Money::apply_rate`] 的比率入参使用，绝不参与存储为金额；
 /// 金额类字段（`commission_min` / `starting_cash`）为定点 [`Money`]，遵循 money 模块铁律。
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 pub struct GameConfig {
     /// 成交额佣金率（ref 提议: 0.00025）。
@@ -169,6 +172,14 @@ pub struct GameConfig {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub intraday_u_curve_enabled: bool,
+    /// NPC 决策模式。省略时沿用 Real，保持既有配置与存档的字节表示。
+    #[serde(default, skip_serializing_if = "StrategyMode::is_real")]
+    #[ts(as = "Option<StrategyMode>", optional)]
+    pub strategy_mode: StrategyMode,
+    /// Simple 是否停用机构主动执行计划。被动阶梯与散户交易仍启用。
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub simple_passive_only: bool,
     #[cfg(test)]
     #[serde(skip)]
     #[ts(skip)]
@@ -203,6 +214,8 @@ impl GameConfig {
             lot_size,
             starting_cash,
             intraday_u_curve_enabled: false,
+            strategy_mode: StrategyMode::Real,
+            simple_passive_only: false,
             #[cfg(test)]
             fee_probe: FeeHelperProbe::default(),
         };
@@ -213,6 +226,10 @@ impl GameConfig {
     /// 重新校验一个可能来自 serde 的配置。
     /// 反序列化不会经过 [`Self::new`]，所有外部边界必须调用本方法。
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.simple_passive_only && self.strategy_mode != StrategyMode::Simple {
+            return Err(ConfigError::PassiveOnlyOutsideSimple);
+        }
+
         // 比率字段：必须有限（拒绝 NaN / ±Inf）且非负。
         if !self.commission_rate.is_finite() || self.commission_rate < 0.0 {
             return Err(ConfigError::InvalidRate {

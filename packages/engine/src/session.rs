@@ -161,6 +161,7 @@ pub mod baseline;
 pub mod checkpoint;
 pub(crate) mod information_anchor;
 mod initial_allocation;
+mod simple_opening;
 mod institutional_behavior;
 mod market_monitor;
 mod memberships;
@@ -1761,6 +1762,31 @@ impl SessionSetup {
                 vec![0, 0],
             )));
         }
+        if self.config.strategy_mode == crate::StrategyMode::Simple {
+            // 只允许个股的两类 NPC，不能在构造或读档时悄悄改名册、重分配库存。
+            if self.npcs.hot_count != 0 {
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1071)));
+            }
+            if matches!(
+                self.float_allocation.between_kinds,
+                BetweenKindDistribution::Percentage { hot, .. } if hot != 0.0
+            ) {
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1072)));
+            }
+            if self.etf_market.is_some()
+                || self.stabilization_fund.is_some()
+                || self.stocks.iter().any(|stock| stock.category.is_etf())
+            {
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1073)));
+            }
+            if self.company_system.is_some()
+                || self.company_operations.is_some()
+                || !self.groups.is_empty()
+            {
+                return Err(SessionError::InvalidSetup(ValidationFault::bare(1074)));
+            }
+            simple_opening::validate(self)?;
+        }
         // ── 公司字段族三态校验链（B4b 恢复，基 18725d07；缺省=旧局跳过）──
         self.validate_company_fields()?;
         // 冻结日历与双时钟 开局日期门：运行区间 2000-01-01..2099-12-31；1998–1999 仅供前史。
@@ -3075,9 +3101,11 @@ impl GameSession {
                 .set_matching_mode(mode)
                 .expect("新局空簿可以进入配置交易阶段");
         }
-        sess.populate_npcs(AccountKind::Retail)?;
-        sess.populate_npcs(AccountKind::Inst)?;
-        sess.populate_npcs(AccountKind::Hot)?;
+        let pairs = (sess.state.setup.config.strategy_mode == crate::StrategyMode::Simple)
+            .then(|| simple_opening::pairs(&sess.state.setup, seed));
+        sess.populate_npcs(AccountKind::Retail, pairs.as_deref())?;
+        sess.populate_npcs(AccountKind::Inst, pairs.as_deref())?;
+        sess.populate_npcs(AccountKind::Hot, pairs.as_deref())?;
         let mut next_special_account_id = {
             let npc_count = u64::from(sess.state.setup.npcs.retail_count)
                 + u64::from(sess.state.setup.npcs.inst_count)
@@ -3209,9 +3237,11 @@ impl GameSession {
             state.turnover_day = Some(sess.civil_date());
             sess.state.stabilization_state = Some(state);
         }
-        sess.seed_float()?; // 分配流通盘给 NPC（筹码守恒、确定性、玩家不分配）
-                            // 开局自动装配公司行为基础（N2a 决策，产品默认开启）：名册 + 注册资本
-                            // 法定事实 + 按三层税制模式的个人税账。任一步失败显式失败（铁律二）。
+        if pairs.is_none() {
+            sess.seed_float()?; // Simple 定向底仓已在开户时一次分完。
+        }
+        // 开局自动装配公司行为基础（N2a 决策，产品默认开启）：名册 + 注册资本
+        // 法定事实 + 按三层税制模式的个人税账。任一步失败显式失败（铁律二）。
         if sess.state.setup.auto_corporate_foundation && sess.state.companies.system_arc().is_some()
         {
             sess.assemble_corporate_foundation()?;
@@ -3762,6 +3792,10 @@ impl GameSession {
         initial_holders: &[(AccountId, u64)],
     ) -> Result<StockId, SessionError> {
         self.require_healthy()?;
+        if self.state.setup.config.strategy_mode == crate::StrategyMode::Simple {
+            // fault1077：此入口只给现有名册配股，无法为新股同时建立独立双户。
+            return Err(SessionError::InvalidSetup(ValidationFault::bare(1077)));
+        }
         if self.has_current_external_runtime_authority() {
             return Err(SessionError::InvalidSetup(ValidationFault::new(1036, vec![1])));
         }
@@ -4251,7 +4285,11 @@ impl GameSession {
     ///
     /// `next_id = accounts.keys().max() + 1`：保证 id 单调递增且不冲突。
     /// 策略参数非法时返回 [`SessionError::Strategy`]；不创建无策略 NPC。
-    fn populate_npcs(&mut self, kind: AccountKind) -> Result<(), SessionError> {
+    fn populate_npcs(
+        &mut self,
+        kind: AccountKind,
+        pairs: Option<&[simple_opening::Pair]>,
+    ) -> Result<(), SessionError> {
         let count = match kind {
             AccountKind::Retail => self.state.setup.npcs.retail_count,
             AccountKind::Inst => self.state.setup.npcs.inst_count,
@@ -4274,13 +4312,22 @@ impl GameSession {
         })?;
         for (ordinal, next_id) in (first_id..end_id).enumerate() {
             let id = AccountId(next_id);
-            let initial_cash = sample_npc_cash(
-                kind,
-                self.state.setup.npcs.retail_cash_median,
-                self.state.seed,
-                id,
-            )?;
-            let mut acc = Account::new(id, kind, initial_cash);
+            let mut acc = if let Some(pairs) = pairs {
+                pairs[ordinal].account(
+                    id,
+                    kind,
+                    StockId(ordinal as u32),
+                    self.state.setup.npcs.retail_cash_median == Money::ZERO,
+                )?
+            } else {
+                let initial_cash = sample_npc_cash(
+                    kind,
+                    self.state.setup.npcs.retail_cash_median,
+                    self.state.seed,
+                    id,
+                )?;
+                Account::new(id, kind, initial_cash)
+            };
             if let Some(s) = StrategyFactory::build_for_market_day_with_ordinal(
                 kind,
                 &self.state.setup.strategy_params,
@@ -4389,6 +4436,12 @@ impl GameSession {
                     maximum_observation_probability(kind, base_probability),
                     &mut attention_rng,
                 ) - 1;
+                // Simple 每拍按名册挑选交易者，不消费 Real 的注意力候选。
+                // 会话与组投影均保留同一未调度值，保证跨日和存档时没有过期候选。
+                let first_candidate_tick = match self.state.setup.config.strategy_mode {
+                    crate::StrategyMode::Real => first_candidate_tick,
+                    crate::StrategyMode::Simple => u64::MAX,
+                };
                 self.state.npc_attention.insert(
                     id,
                     NpcAttentionState {
@@ -6875,6 +6928,9 @@ mod retained_snapshot_tests;
 
 #[cfg(test)]
 mod npc_working_quote_tests;
+
+#[cfg(test)]
+mod strategy_mode_tests;
 
 mod committable_state;
 

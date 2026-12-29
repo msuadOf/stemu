@@ -5,7 +5,19 @@ pub(super) type QuoteKey = (LocalIdx, StockIdx, u64);
 pub(super) type OwnLimits = std::collections::BTreeMap<QuoteKey, (Side, i64)>;
 
 impl GroupState {
-    fn has_plan_strategy(&self, local: LocalIdx) -> bool {
+    fn tracks_own_quotes(&self, local: LocalIdx) -> bool {
+        if self.config.strategy_mode == crate::StrategyMode::Simple {
+            return self
+                .decision
+                .as_ref()
+                .and_then(|(profiles, _)| profiles.get(local as usize))
+                .is_some_and(|p| {
+                    matches!(
+                        p.strategy.kind,
+                        crate::AccountKind::Inst | crate::AccountKind::Retail
+                    )
+                });
+        }
         self.root_projection.as_ref().is_some_and(|root| {
             root.chain_params
                 .get(self.roster_offset + local as usize)
@@ -21,7 +33,7 @@ impl GroupState {
         side: Side,
         price: i64,
     ) {
-        if self.has_plan_strategy(local) {
+        if self.tracks_own_quotes(local) {
             self.own_limits
                 .insert((local, stock, serial), (side, price));
         }
@@ -35,7 +47,7 @@ impl GroupState {
         side: Side,
         price: i64,
     ) {
-        if !self.has_plan_strategy(local) {
+        if !self.tracks_own_quotes(local) {
             return;
         }
         let key = (local, stock, serial);

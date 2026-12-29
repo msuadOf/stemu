@@ -56,6 +56,9 @@ fn sample_config() -> GameConfig {
         price_cage_enabled: true,
         lot_size: 100,
         starting_cash: Money::from_cents(10_000_000),
+        intraday_u_curve_enabled: false,
+        strategy_mode: engine::StrategyMode::Real,
+        simple_passive_only: false,
     }
 }
 
@@ -694,6 +697,9 @@ fn config_and_configerror_reexported_from_crate_root() {
         price_cage_enabled: true,
         lot_size: 100,
         starting_cash: Money::from_cents(10_000_000),
+        intraday_u_curve_enabled: false,
+        strategy_mode: engine::StrategyMode::Real,
+        simple_passive_only: false,
     };
     assert_eq!(
         cfg.lot_size, 100,
@@ -706,4 +712,65 @@ fn config_and_configerror_reexported_from_crate_root() {
         err.to_string().contains("0"),
         "ConfigError 经 crate root 可用"
     );
+}
+
+#[test]
+fn strategy_mode_defaults_to_real_and_omits_the_old_wire_field() {
+    let cfg = GameConfig::proposed_defaults();
+    let bytes = serde_json::to_string(&cfg).unwrap();
+    assert!(!bytes.contains("strategy_mode"));
+    let mut wire = serde_json::from_str::<serde_json::Value>(&bytes).unwrap();
+    let old = serde_json::from_value::<GameConfig>(wire.clone()).unwrap();
+    assert_eq!(old.strategy_mode, engine::StrategyMode::Real);
+    wire["strategy_mode"] = "real".into();
+    let explicit = serde_json::from_value::<GameConfig>(wire).unwrap();
+    assert_eq!(serde_json::to_string(&explicit).unwrap(), bytes);
+}
+
+#[test]
+fn strategy_mode_simple_is_persisted_and_unknown_modes_fail() {
+    let mut cfg = GameConfig::proposed_defaults();
+    cfg.strategy_mode = engine::StrategyMode::Simple;
+    let mut wire = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(wire["strategy_mode"], "simple");
+    assert_eq!(
+        serde_json::from_value::<GameConfig>(wire.clone()).unwrap(),
+        cfg
+    );
+    for invalid in [
+        serde_json::json!("Simple"),
+        serde_json::json!(""),
+        serde_json::Value::Null,
+    ] {
+        wire["strategy_mode"] = invalid;
+        assert!(serde_json::from_value::<GameConfig>(wire.clone()).is_err());
+    }
+}
+
+#[test]
+fn simple_passive_only_is_explicit_and_rejected_in_real() {
+    let config = GameConfig::proposed_defaults();
+    let mut wire = serde_json::to_value(&config).unwrap();
+    assert!(wire.get("simple_passive_only").is_none());
+    wire["simple_passive_only"] = true.into();
+    let real: GameConfig = serde_json::from_value(wire.clone()).unwrap();
+    assert!(real
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("simple_passive_only"));
+    wire["strategy_mode"] = "simple".into();
+    let simple: GameConfig = serde_json::from_value(wire.clone()).unwrap();
+    simple.validate().unwrap();
+    assert_eq!(serde_json::to_value(&simple).unwrap(), wire);
+    wire["simple_passive_only"] = false.into();
+    let active: GameConfig = serde_json::from_value(wire.clone()).unwrap();
+    assert!(serde_json::to_value(&active)
+        .unwrap()
+        .get("simple_passive_only")
+        .is_none());
+    for invalid in [serde_json::Value::Null, 1.into(), "false".into()] {
+        wire["simple_passive_only"] = invalid;
+        assert!(serde_json::from_value::<GameConfig>(wire.clone()).is_err());
+    }
 }

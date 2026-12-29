@@ -45,8 +45,8 @@ pub mod strategy;
 pub use strategy::{
     decide_data, BeliefInstitutionStrategy, HotParams, InstParams, Intent, LimitPrice, MarketView,
     MomentumStrategy, PositionView, RetailParams, RetailStyle, Rng, SelfView, StockView, Strategy,
-    StrategyData, StrategyDecision, StrategyError, StrategyFactory, StrategyFamily, StrategyParams,
-    StrategyProfile, TargetPolicy, ZiNoiseStrategy,
+    StrategyData, StrategyDecision, StrategyError, StrategyFactory, StrategyFamily, StrategyMode,
+    StrategyParams, StrategyProfile, TargetPolicy, ZiNoiseStrategy,
 };
 
 pub mod error;

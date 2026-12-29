@@ -630,6 +630,25 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
         .validate(save)
         .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(2020)))?;
 
+    if save.setup.config.strategy_mode == crate::StrategyMode::Simple {
+        let n = u64::from(save.setup.npcs.retail_count);
+        for i in 0..n {
+            for id in [AccountId(1 + i), AccountId(1 + n + i)] {
+                // fault2189：Simple 清仓后允许零持股，但不能持有另一对账户负责的股票。
+                if let Some(other) = save.snapshot.accounts[&id]
+                    .positions
+                    .keys()
+                    .find(|code| u64::from(code.0) != i)
+                {
+                    return Err(SessionError::InvalidSave(ValidationFault::new(
+                        2189,
+                        vec![id.0, i, u64::from(other.0)],
+                    )));
+                }
+            }
+        }
+    }
+
     let expected_attention_accounts: BTreeSet<AccountId> = (1..=npc_count).map(AccountId).collect();
     let actual_attention_accounts: BTreeSet<AccountId> =
         save.npc_attention.keys().copied().collect();
@@ -651,6 +670,15 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
             return Err(SessionError::InvalidSave(ValidationFault::new(
                 2023,
                 vec![id.0],
+            )));
+        }
+        if save.setup.config.strategy_mode == crate::StrategyMode::Simple
+            && state.next_attention_candidate_tick != u64::MAX
+        {
+            // fault2188：Simple 不消费 Real 的关注候选，恢复有限时钟会导致下次跨日失败。
+            return Err(SessionError::InvalidSave(ValidationFault::new(
+                2188,
+                vec![id.0, state.next_attention_candidate_tick],
             )));
         }
         if state.next_attention_candidate_tick < save.snapshot.tick {

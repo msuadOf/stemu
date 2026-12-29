@@ -44,6 +44,11 @@ pub enum OperationSource {
         kind: crate::AccountKind,
         observed_tick: u64,
     },
+    /// Simple 基于本拍快照直接生成挂撤单，不产生 Real 的观察链。
+    SimpleNpc {
+        kind: crate::AccountKind,
+        observed_tick: u64,
+    },
     InstitutionCancel,
     RetailCancelAll,
     NonPlayerUnresolved,
