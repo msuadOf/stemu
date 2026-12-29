@@ -17,15 +17,17 @@ use std::{
 
 fn setup(mode: &str) -> SessionSetup {
     let mut config = fixture::setup(false, 1);
-    config.npcs.hot_count = 0;
-    config.float_allocation =
-        FloatAllocation::class_percentages(0.47, 0.53, 0.0, WithinKindDistribution::Random);
+    if !matches!(mode, "hot-base" | "hot-real") {
+        config.npcs.hot_count = 0;
+        config.float_allocation =
+            FloatAllocation::class_percentages(0.47, 0.53, 0.0, WithinKindDistribution::Random);
+    }
     #[cfg(r17_base)]
-    assert_eq!(mode, "base", "旧引擎仅可运行基线");
+    assert!(matches!(mode, "base" | "hot-base"), "旧引擎仅可运行基线");
     #[cfg(not(r17_base))]
     {
         config.config.strategy_mode = match mode {
-            "real" => engine::StrategyMode::Real,
+            "real" | "hot-real" => engine::StrategyMode::Real,
             "simple" => engine::StrategyMode::Simple,
             _ => panic!("非法策略组 {mode}"),
         };
@@ -45,14 +47,15 @@ fn reconcile(game: &GameSession, setup: &SessionSetup, first: u64, volume: u64) 
     let mut fees = 0;
     let mut positions = [0u64; 5];
     let mut legs = [0; 2];
-    let mut kinds = [0; 3];
+    let mut kinds = [0u64; 4];
     for owner in game.account_roster() {
         let a = game.account(owner).expect("名册内账户存在");
         kinds[match a.kind() {
             AccountKind::Player => 0,
             AccountKind::Retail => 1,
             AccountKind::Inst => 2,
-            other => panic!("发现非双角色账户 {other:?}"),
+            AccountKind::Hot => 3,
+            other => panic!("名册出现未配置角色 {other:?}"),
         }] += 1;
         assert!(a.cash().cents() >= 0);
         cash += i128::from(a.cash().cents());
@@ -67,7 +70,7 @@ fn reconcile(game: &GameSession, setup: &SessionSetup, first: u64, volume: u64) 
             }
         }
     }
-    assert_eq!(kinds, [1, 500, 25]);
+    assert_eq!(kinds, [1, 500, 25, setup.npcs.hot_count as u64]);
     for stock in &setup.stocks {
         let code = game.stock_id(&stock.code.0).expect("已挂牌");
         assert_eq!(positions[code.0 as usize], stock.float_shares);
@@ -281,4 +284,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     serde_json::to_writer(&mut saved, &slot)?;
     saved.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn real_controls_are_explicit() {
+        let (two, three) = if cfg!(r17_base) {
+            ("base", "hot-base")
+        } else {
+            ("real", "hot-real")
+        };
+        assert_eq!(setup(two).npcs.hot_count, 0);
+        assert_eq!(setup(three).npcs.hot_count, 6);
+    }
+
+    #[test]
+    #[should_panic]
+    fn no_simple_with_hot() {
+        setup("hot-simple");
+    }
 }
