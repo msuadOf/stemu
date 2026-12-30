@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 /// 更正日终准备错误；仅暴露分类，真实 owner／proof／披露 cause 保持私有。
 #[derive(Debug, thiserror::Error)]
-#[error("报表更正日终准备失败：settled_date={settled_date}，{source}")]
+#[error("settled_date={settled_date}，classification={classification:?}")]
 pub struct ReportCorrectionDayEndError {
     settled_date: crate::CivilDate,
     classification: CompanyErrorClass,

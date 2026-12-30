@@ -88,6 +88,15 @@ pub fn failure_description(
             )
         };
     }
+    // 两层域内 Display 都含申请人的原始更正理由。保留原错误码及下一层会计诊断。
+    if let Some(crate::company::report_correction::DisclosureCorrectionPrepareError::Owner(_)) =
+        error.downcast_ref()
+    {
+        return ("UNKNOWN_ERROR", "公司更正候选准备失败".to_owned());
+    }
+    if error.is::<crate::company::CompanyCorrectionError>() {
+        return ("UNKNOWN_ERROR", "公司更正处理失败".to_owned());
+    }
     if error.is::<crate::session::CivilInformationError>() {
         return (
             "CIVIL_INFORMATION_FAILED",
@@ -431,7 +440,12 @@ pub fn classify_cycle<E: Into<HostFailure>>(failure: CycleError<E>) -> HostFailu
         CycleError::Batch {
             source,
             unpublished,
-        } => (HostFailure::step(source), Some(unpublished)),
+        } => {
+            // 投影详情可能含尚未交付的私有事实，只公开原位置和下方的已提交范围。
+            let mut failure = HostFailure::step(source);
+            failure.message = "引擎不变量校验失败：无法生成已提交批次的公开视图".to_owned();
+            (failure, Some(unpublished))
+        }
         CycleError::Civil { source, retryable } => {
             let error = source.into_error();
             (
