@@ -1,6 +1,7 @@
 use engine::session::protocol::{EngineUpdate as ProtocolUpdate, EventFact, TickBatch, TickFrame};
 use engine::{Event, Money, TradingPhase};
 use server::{ClientFrameBuffer, EngineUpdate, MAX_BUFFERED_EVENTS_PER_CLIENT};
+use std::sync::Arc;
 
 fn update(tick: u64, seq: u64) -> EngineUpdate {
     let events = vec![Event::AuctionTick {
@@ -15,7 +16,7 @@ fn update(tick: u64, seq: u64) -> EngineUpdate {
     EngineUpdate {
         update: Some(ProtocolUpdate::TickBatch(
             TickBatch {
-                frames: vec![TickFrame {
+                frames: vec![Arc::new(TickFrame {
                     tick,
                     facts: events
                         .into_iter()
@@ -27,7 +28,7 @@ fn update(tick: u64, seq: u64) -> EngineUpdate {
                     timeseries_payload: Default::default(),
                     seq_from: seq - 1,
                     seq_to: seq,
-                }],
+                })],
                 runtime_snapshot: None,
                 runtime_delta: None,
             }
@@ -64,7 +65,7 @@ fn publisher_rejects_malformed_protocol_without_partial_insertion() {
     let Some(ProtocolUpdate::TickBatch(batch)) = &mut malformed.update else {
         panic!()
     };
-    batch.frames[0].facts.clear();
+    Arc::make_mut(&mut batch.frames[0]).facts.clear();
 
     assert!(buffer.push(malformed).is_err());
 
@@ -139,6 +140,9 @@ fn snapshot_and_public_metadata_stay_with_their_own_wire_batch() {
         accounts: Default::default(),
         daily_candles: Default::default(),
         active_daily_candles: Default::default(),
+        etf_market: None,
+        stabilization_fund: None,
+        day_timing: None,
     });
     let mut second = update(2, 2);
     second.public_revision = 5;
@@ -174,19 +178,20 @@ fn publisher_preserves_an_oversized_update_when_backlog_is_flushed() {
             seq_from: 0,
             seq_to: 0,
         })
+        .map(Arc::new)
         .collect();
 
     let next_tick = u64::try_from(MAX_BUFFERED_EVENTS_PER_CLIENT + 2).unwrap();
     let next = EngineUpdate {
         update: Some(ProtocolUpdate::TickBatch(
             TickBatch {
-                frames: vec![TickFrame {
+                frames: vec![Arc::new(TickFrame {
                     tick: next_tick,
                     facts: vec![],
                     timeseries_payload: Default::default(),
                     seq_from: 0,
                     seq_to: 0,
-                }],
+                })],
                 runtime_snapshot: None,
                 runtime_delta: None,
             }
