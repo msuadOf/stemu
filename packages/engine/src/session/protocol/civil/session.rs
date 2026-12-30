@@ -976,13 +976,42 @@ impl ProtocolSession {
         &self,
         frames: Vec<Arc<TickFrame>>,
     ) -> Result<TickBatch, StepFatal> {
+        self.freeze_batch(frames, super::super::PublicRuntimeState::tick_batch_delta)
+    }
+
+    /// 最近一次成功发布的本地席位视图。日界、重置和首批发布前均无已发布版本。
+    pub fn published_player_runtime(&self) -> Option<super::super::PlayerRuntime> {
+        self.state
+            .published_runtime
+            .borrow()
+            .as_ref()
+            .map(super::super::PublicRuntimeState::player_view)
+    }
+
+    /// 批次内最后一拍决定可见的账户与委托，成功校验后才推进共同发布游标。
+    pub(in crate::session) fn freeze_native_frames(
+        &self,
+        frames: Vec<Arc<TickFrame>>,
+    ) -> Result<super::super::NativeTickBatch, StepFatal> {
+        self.freeze_batch(frames, super::super::PublicRuntimeState::native_batch)
+    }
+
+    fn freeze_batch<T>(
+        &self,
+        frames: Vec<Arc<TickFrame>>,
+        project: impl FnOnce(
+            &super::super::PublicRuntimeState,
+            Vec<Arc<TickFrame>>,
+            Option<&super::super::PublicRuntimeState>,
+        ) -> Result<T, StepFatal>,
+    ) -> Result<T, StepFatal> {
         let mut previous = self.state.published_runtime.borrow_mut();
         let current = self
             .state
             .committed_runtime
             .as_ref()
             .ok_or_else(|| protocol_fatal(super::super::ProtocolError::RuntimeDeltaMismatch))?;
-        let batch = current.tick_batch_delta(frames, previous.as_ref())?;
+        let batch = project(current, frames, previous.as_ref())?;
         *previous = Some(current.clone());
         Ok(batch)
     }
