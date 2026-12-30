@@ -130,6 +130,19 @@ def tape(thirty, five, relative, imbalance):
     return round(Fraction(five * 10 * 6, 10)), round(Fraction(int(depth), 2))
 
 
+def episode(rows):
+    check([int(row["tick"]) for row in rows] == list(range(16, 253)), len(rows))
+    check(len({int(r["prev"]) for r in rows}) == 1, rows[0])
+    check(all(int(r["buy"]) + int(r["sell"]) == int(r["qty"]) for r in rows), rows[0])
+    return dict(
+        prev=int(rows[0]["prev"]),
+        zero=sum(int(r["qty"]) == 0 for r in rows),
+        both=sum(bool(r["bid"] and r["ask"]) for r in rows),
+        two=sum(bool(int(r["buy"]) and int(r["sell"])) for r in rows),
+        shares=sum(int(r["qty"]) for r in rows),
+    )
+
+
 def read(job):
     root, v, a, s = job
     logfile = Path(f"arm-{a}") / f"{s}.log"
@@ -138,7 +151,9 @@ def read(job):
     reasons = Counter()
     cases = []
     public = defaultdict(set)
-    target = v == "score_wide" and a == 316 and s == 2004
+    track = a == 316 and s == 2004
+    target = v == "score_wide" and track
+    follow = Counter()
     control = v in ORIGINAL
     if control:
         baseline = root.parent / "astra-r35" / ORIGINAL[v] / logfile
@@ -146,6 +161,14 @@ def read(job):
             expected = Counter(line for line in stream if line.startswith("R31,"))
     with (root / v / logfile).open() as stream:
         for line in stream:
+            if track and line.startswith("O,14,"):
+                u = line.split(",")
+                if u[3] == "3" and 16 <= int(u[2]) <= 252:
+                    if u[4] == "N":
+                        follow[u[5] + u[6]] += 1
+                    else:
+                        follow["matched"] += int(u[7])
+                continue
             if target and line.startswith("G29,"):
                 _, t, i, _, thirty, five, relative, imbalance = line.strip().split(",")
                 if i == "3" and day(int(t)) == 14:
@@ -182,6 +205,11 @@ def read(job):
                 counts["sell_to_buy"] += int(r.want > 0)
                 counts["changed_sell"] += facts["changed"]
                 continue
+            if track and day(r.tick) == 14 and r.orig == 3:
+                follow["initial_buy"] += 1
+                follow["flip"] += int(r.want < 0 and r.code == 3)
+                follow["kept"] += int(r.want > 0 and r.code == 3)
+                follow["restored"] += int(facts is not None and facts["changed"])
             counts["buys"] += 1
             if facts:
                 counts["changed_buy"] += facts["changed"]
@@ -238,7 +266,38 @@ def read(job):
     check(not details, logfile, len(details))
     if control:
         check(not any(expected.values()), v, a, s)
-    return dict(version=v, arm=a, seed=s), counts, reasons, cases
+    sample = None
+    if track:
+        with (root / v / logfile.with_suffix(".minute")).open() as f:
+            items = [
+                r
+                for r in csv.DictReader(f)
+                if r["code"] == "600101"
+                and int(r["day"]) == 14
+                and 16 <= int(r["tick"]) <= 252
+            ]
+        sample = dict(
+            version=v,
+            **episode(items),
+            **{
+                k: follow[k]
+                for k in "initial_buy flip kept restored RB RS TB TS PB PS HB HS".split()
+            },
+        )
+        check(sample["shares"] == follow["matched"], sample)
+        if target:
+            check(
+                (
+                    sample["initial_buy"],
+                    sample["flip"],
+                    sample["TB"],
+                    sample["zero"],
+                    sample["both"],
+                )
+                == (21, 21, 197, 237, 237),
+                sample,
+            )
+    return dict(version=v, arm=a, seed=s), counts, reasons, cases, sample
 
 
 def write(path, rows):
@@ -255,8 +314,11 @@ def main(root, out):
     detail = defaultdict(Counter)
     seeds = []
     focus = []
+    episodes = []
     with ProcessPoolExecutor(14) as pool:
-        for m, n, buckets, cases in pool.map(read, jobs):
+        for m, n, buckets, cases, one in pool.map(read, jobs):
+            if one:
+                episodes.append(one)
             v, a = m["version"], m["arm"]
             seeds.append(rollup(m, n))
             total[v, a].update(n)
@@ -289,6 +351,7 @@ def main(root, out):
     out.mkdir()
     write(out / "case.csv", sorted(focus, key=lambda r: (r["tick"], r["owner"])))
     write(out / "seeds.csv", seeds)
+    write(out / "episode.csv", episodes)
     write(out / "drivers.csv", rows)
     write(
         out / "totals.csv",

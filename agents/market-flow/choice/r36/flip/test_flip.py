@@ -9,6 +9,23 @@ DETAIL = "B36,3334,209,3,33500,-800,0,0,-5000,0,1000,,0,4000,2000,2000,1750,250"
 
 
 class Attribution(unittest.TestCase):
+    def test_episode(self):
+        from flip import episode
+
+        rows = [
+            dict(tick=t, qty=0, bid=3, ask=4, buy=0, sell=0, prev=4)
+            for t in range(16, 253)
+        ]
+        rows[2].update(qty=500, buy=300, sell=200)
+        self.assertEqual(
+            episode(rows), dict(prev=4, zero=236, both=237, two=1, shares=500)
+        )
+        with self.assertRaises(ValueError):
+            episode(rows[:-1])
+        rows[2]["qty"] = 501
+        with self.assertRaises(ValueError):
+            episode(rows)
+
     def test_counts(self):
         from collections import Counter
         from flip import rollup
