@@ -1,0 +1,173 @@
+diff --git a/packages/engine/src/experience/feedback.rs b/packages/engine/src/experience/feedback.rs
+index 011aa2771..e33211d7e 100644
+--- a/packages/engine/src/experience/feedback.rs
++++ b/packages/engine/src/experience/feedback.rs
+@@ -77,2 +77,6 @@ pub struct OwnObservation {
+ pub struct HoldingEpoch {
++    /// R25 仅运行连续研究局。每笔机构真实买入刷新，卖光随持仓周期移除。
++    #[serde(skip)]
++    #[ts(skip)]
++    pub institution_buy_minute: Option<u64>,
+     pub entry_moment: ExperienceMoment,
+diff --git a/packages/engine/src/experience/feedback/lifecycle.rs b/packages/engine/src/experience/feedback/lifecycle.rs
+index 0f64ec5df..156a513de 100644
+--- a/packages/engine/src/experience/feedback/lifecycle.rs
++++ b/packages/engine/src/experience/feedback/lifecycle.rs
+@@ -153,2 +153,3 @@ impl RetailExperienceState {
+                 HoldingEpoch {
++                    institution_buy_minute: None,
+                     entry_moment: moment,
+@@ -159,2 +160,6 @@ impl RetailExperienceState {
+         }
++        if side == Side::Buy {
++            self.feedback.stocks.get_mut(code).expect("机构买入应有持仓周期")
++                .institution_buy_minute = Some(moment.market_minute);
++        }
+         self.feedback.advance_clocks(moment);
+@@ -282,2 +287,3 @@ impl RetailExperienceState {
+                 HoldingEpoch {
++                    institution_buy_minute: None,
+                     entry_moment: moment,
+diff --git a/packages/engine/src/experience/feedback/lifecycle/institutional_transition_tests.rs b/packages/engine/src/experience/feedback/lifecycle/institutional_transition_tests.rs
+index 448c02029..62b0f8062 100644
+--- a/packages/engine/src/experience/feedback/lifecycle/institutional_transition_tests.rs
++++ b/packages/engine/src/experience/feedback/lifecycle/institutional_transition_tests.rs
+@@ -409 +409,19 @@ fn institutional_fill_accepts_epoch_without_legacy_and_preserves_closed_legacy_r
+ }
++
++#[test]
++fn r25_buy_clock_follows_each_fill_and_expires_with_position() {
++    let (mut state, code) = holding();
++    assert_eq!(state.feedback.stocks[&code].institution_buy_minute, Some(10));
++    for (t, side, before, after, order, expected) in [
++        (11, Side::Buy, 100, 200, 1, Some(11)),
++        (12, Side::Sell, 200, 100, 2, Some(11)),
++        (13, Side::Sell, 100, 0, 3, None),
++        (14, Side::Buy, 0, 100, 4, Some(14)),
++    ] {
++        state.record_institutional_fill_dated(
++            &code, side, Money::from_cents(1000), before, after,
++            Money::from_cents(1), false, order, moment(t),
++        ).unwrap();
++        assert_eq!(state.feedback.stocks.get(&code).and_then(|e| e.institution_buy_minute), expected);
++    }
++}
+diff --git a/packages/engine/src/experience/position_transition.rs b/packages/engine/src/experience/position_transition.rs
+index afff39a5b..93ae5615b 100644
+--- a/packages/engine/src/experience/position_transition.rs
++++ b/packages/engine/src/experience/position_transition.rs
+@@ -45,2 +45,3 @@ impl<'a> PositionExperienceTransition<'a> {
+         HoldingEpoch {
++            institution_buy_minute: None,
+             entry_moment: moment,
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index dfa0fc1ff..9e9004803 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -10,2 +10,3 @@
+
++mod adverse_memory;
+ mod coordination;
+@@ -3838,6 +3839,26 @@ impl GroupState {
+                 .map(crate::plans::TradingPlan::direction);
+-            let buy_paused = paused.is_some()
++            let other_pause = paused.is_some()
+                 || urgent_side == Some(Side::Sell)
+-                || behavior.risk_pressure_pause == Some(true)
+-                || behavior.adverse_selection_pause;
++                || behavior.risk_pressure_pause == Some(true);
++            let mut adverse = behavior.adverse_selection_pause;
++            if adverse {
++                let experience = belief.experience();
++                let buy = experience.stocks[&code].last_buy_price.expect("逆向暂停需要真实买价").cents();
++                let threshold = belief.institution_policy().expect("已校验机构行为策略").adverse_move_threshold_bp();
++                let stamp = experience.feedback.stocks.get(&code).and_then(|epoch| epoch.institution_buy_minute);
++                if adverse_memory::enabled() || projection.session_seed == 2001 {
++                    let stamp = stamp.expect("R25 连续局缺少真实买入时间");
++                    let age = moment.market_minute.checked_sub(stamp).expect("机构买入时间晚于观察");
++                    let revised = adverse_memory::pause(buy, observation_price, view.last_close, age, threshold);
++                    if adverse_memory::enabled() {
++                        adverse = revised;
++                    }
++                    if stock_idx == 0 && projection.session_seed == 2001 {
++                        eprintln!("M,{tick},{},{buy},{stamp},{},{observation_price},{},{threshold},{},{},{}",
++                            account_id.0, moment.market_minute, view.last_close, u8::from(revised),
++                            u8::from(other_pause), u8::from(adverse));
++                    }
++                }
++            }
++            let buy_paused = other_pause || adverse;
+             // 游戏假设：与本人正在执行的方向相反时，信心越强越愿意等待更好的报价。
+diff --git a/packages/engine/src/session/institutional_behavior.rs b/packages/engine/src/session/institutional_behavior.rs
+index 62e2e7fdd..178e9710a 100644
+--- a/packages/engine/src/session/institutional_behavior.rs
++++ b/packages/engine/src/session/institutional_behavior.rs
+@@ -376,2 +376,3 @@ mod tests {
+             crate::experience::HoldingEpoch {
++                institution_buy_minute: None,
+                 entry_moment: moment(1),
+diff --git a/packages/engine/tests/money.rs b/packages/engine/tests/money.rs
+index e73152d90..87b50bd47 100644
+--- a/packages/engine/tests/money.rs
++++ b/packages/engine/tests/money.rs
+@@ -342,2 +342,3 @@ fn institutional_fee_money_has_string_types_and_nonnull_exact_roundtrip() {
+     let epoch = HoldingEpoch {
++        institution_buy_minute: None,
+         entry_moment: ExperienceMoment {
+diff --git a/packages/engine/src/runtime/group/adverse_memory.rs b/packages/engine/src/runtime/group/adverse_memory.rs
+new file mode 100644
+index 000000000..bade10a47
+--- /dev/null
++++ b/packages/engine/src/runtime/group/adverse_memory.rs
+@@ -0,0 +1,51 @@
++//! 做 T 研究。只改变本人真实买入对当前报价的解释，不改成本和受挫事实。
++pub(crate) fn pause(buy: i64, price: i64, close: i64, age: u64, threshold: u32) -> bool {
++    assert!(buy > 0 && price > 0 && close > 0 && (1..10_000).contains(&threshold));
++    // 首 240 个交易分钟保留原风险。此后按个人阈值将旧成交逐渐重评至昨收。
++    // 昨收高于买价时不新增暂停。仍在大跌时，即使旧成交完全失去权重也能暂停。
++    let scale = 4 * 240 * 1000u64;
++    let shift = age.saturating_sub(240).saturating_mul(u64::from(threshold)).min(scale);
++    let anchor = i128::from(buy) * i128::from(scale - shift)
++        + i128::from(close.min(buy)) * i128::from(shift);
++    (anchor - i128::from(price) * i128::from(scale)) * 10_000
++        >= anchor * i128::from(threshold)
++}
++
++pub(crate) fn enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| match std::env::var("R25_MEMORY").as_deref() {
++        Ok("revalue") => true,
++        Ok("original") | Err(std::env::VarError::NotPresent) => false,
++        other => panic!("未知 R25 研究组 {other:?}"),
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::pause;
++    #[test]
++    fn fresh_and_exact_boundary_keep_the_original_pause() {
++        for age in [0, 1, 239, 240] {
++            assert!(pause(1000, 950, 900, age, 500));
++            assert!(!pause(1000, 951, 1100, age, 500));
++        }
++    }
++    #[test]
++    fn old_fill_loses_its_veto_but_a_new_break_retains_it() {
++        assert!(pause(5454, 4336, 4818, 480, 933));
++        assert!(!pause(5454, 4336, 4336, 4800, 933));
++        assert!(pause(5454, 4336, 4818, 4800, 933));
++        assert!(pause(5454, 3800, 3900, 0, 933));
++    }
++    #[test]
++    fn preference_changes_time_to_reassess() {
++        assert!(!pause(1000, 800, 800, 1200, 1000));
++        assert!(pause(1000, 800, 800, 1200, 300));
++        assert!(!pause(1000, 800, 800, u64::MAX, 300));
++    }
++    #[test]
++    fn previous_close_cannot_create_a_pause_above_the_buy() {
++        assert!(!pause(900, 901, 1100, 4800, 500));
++        assert!(pause(i64::MAX, 1, i64::MAX, u64::MAX, 300));
++    }
++}
