@@ -200,3 +200,88 @@ fn listing_must_not_import_the_next_days_queued_buy_into_the_sealed_save() {
     market.shutdown().unwrap();
     opened.shutdown().unwrap();
 }
+
+fn assert_rejected_listing_is_atomic(spec: StockSpec, founder_shares: u64) {
+    let mut market = Simulation::new(setup(), 42).unwrap();
+    market.advance_day(&mut |_| {}).unwrap();
+    let before = market.baseline().unwrap();
+    let key = before.latest_checkpoint.unwrap();
+    let slot = market.save_candidate(&key).unwrap();
+    let input = market.input();
+    assert!(market.list_stock(spec, founder_shares).is_err());
+    let after = market.baseline().unwrap();
+    assert_eq!(after.stock_catalog, before.stock_catalog);
+    assert_eq!(after.company_catalog, before.company_catalog);
+    assert_eq!(after.snapshot, before.snapshot);
+    assert!(std::sync::Arc::ptr_eq(
+        &slot,
+        &market.save_candidate(&key).unwrap()
+    ));
+    input
+        .submit(Intent::PlaceLimit {
+            code: StockId(0),
+            side: Side::Buy,
+            qty: 100,
+            price: LimitPrice::Fixed(Money::from_cents(1000)),
+        })
+        .unwrap();
+    assert_eq!(market.list_stock(issue("605901"), 100).unwrap(), StockId(1));
+    market.shutdown().unwrap();
+}
+
+#[test]
+fn invalid_listing_price_band_does_not_publish_a_partial_catalog() {
+    let mut spec = issue("605901");
+    spec.limit_pct = f64::NAN;
+    assert_rejected_listing_is_atomic(spec, 100);
+}
+
+#[test]
+fn overflowing_founder_cost_does_not_publish_a_partial_catalog() {
+    let mut spec = issue("605901");
+    spec.initial_price = Money::from_cents(i64::MAX / 100 + 1);
+    assert_rejected_listing_is_atomic(spec, 100);
+}
+
+#[test]
+fn listing_requires_a_valid_allocation_for_the_first_public_float() {
+    let mut config = setup();
+    config.npcs.retail_count = 1;
+    config.float_allocation.between_kinds = engine::BetweenKindDistribution::Percentage {
+        retail: 0.0,
+        inst: 1.0,
+        hot: 0.0,
+    };
+    let mut market = Simulation::new(config, 42).unwrap();
+    let mut spec = issue("605901");
+    spec.float_shares = 100;
+    assert!(matches!(
+        market.list_stock(spec, 100),
+        Err(engine::SessionError::InvalidSetup(fault)) if fault.code == 1025
+    ));
+    assert_eq!(market.baseline().unwrap().stock_catalog.len(), 1);
+    market.shutdown().unwrap();
+}
+
+#[test]
+fn failed_listing_monitor_keeps_the_previous_sealed_catalog() {
+    let mut market = Simulation::new(setup(), 42).unwrap();
+    market.advance_day(&mut |_| {}).unwrap();
+    market.list_stock(issue("605901"), 100).unwrap();
+    let before = market.baseline().unwrap();
+    let key = before.latest_checkpoint.unwrap();
+    let slot = market.save_candidate(&key).unwrap();
+    // 新股单独计价未溢出，加上上一只的市值后超出 Money 范围。
+    let mut spec = issue("605902");
+    spec.initial_price = Money::from_cents(i64::MAX / 100);
+    assert!(market.list_stock(spec, 100).is_err());
+    assert!(std::sync::Arc::ptr_eq(
+        &slot,
+        &market.save_candidate(&key).unwrap()
+    ));
+    assert_eq!(
+        market.baseline().unwrap().stock_catalog,
+        before.stock_catalog
+    );
+    market.shutdown().unwrap();
+}
