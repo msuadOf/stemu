@@ -313,6 +313,28 @@ def cause(counts):
     return "allowed" if counts["permitted"] else "budget_zero"
 
 
+PREVIOUS = ("prior_floor", "prior_room", "prior_no_ask", "prior_bid", "prior_break")
+
+
+def previous_state(tick, prior):
+    """只看同半天上一拍的截面，不把集合竞价或午休前的报价当作连续观测。"""
+    if tick in (16, 136):
+        return "prior_break"
+    floor, bid, ask = prior
+    if (
+        floor <= 0
+        or (ask and ask < floor)
+        or (bid and bid < floor)
+        or (bid and ask and bid >= ask)
+    ):
+        raise ValueError(f"前拍盘口与价格下限冲突 {prior}")
+    if bid:
+        return "prior_bid"
+    if not ask:
+        return "prior_no_ask"
+    return "prior_floor" if ask == floor else "prior_room"
+
+
 def detail(job):
     name, stem, base = job
     dates, rows, _ = read_days(stem, 25)
@@ -322,15 +344,26 @@ def detail(job):
         flow, orders = legs(f, {k: int(r["lower"]) for k, r in bars.items()})
         f.seek(0)
         decisions = stages(f, name == "b", reconcile=True)
+    previous = {}
     with stem.with_suffix(".minute").open() as f:
         for r in csv.DictReader(f):
             tick = int(r["tick"])
-            if 16 <= tick <= 252 and not r["bid"]:
-                key = r["code"], int(r["day"])
+            if not 16 <= tick <= 252:
+                continue
+            key = r["code"], int(r["day"])
+            if not r["bid"]:
                 kind = category(orders[key, tick], int(r["qty"]))
                 flow[key][kind] += 1
                 if kind == "no_buy_no_trade":
-                    flow[key][cause(decisions[key, tick])] += 1
+                    stage = cause(decisions[key, tick])
+                    flow[key][stage] += 1
+                    if stage == "no_candidate":
+                        flow[key][previous_state(tick, previous.get(key))] += 1
+            previous[key] = (
+                int(bars[key]["lower"]),
+                int(r["bid"]) if r["bid"] else 0,
+                int(r["ask"]) if r["ask"] else 0,
+            )
     days = []
     stocks = []
     for code in CODES:
@@ -349,10 +382,11 @@ def detail(job):
                 sum(y[k] for k in GAPS) != x["missing_bid"]
                 or y["T_filled"] != x["T_all"]
                 or sum(y[k] for k in CAUSES) != y["no_buy_no_trade"]
+                or sum(y[k] for k in PREVIOUS) != y["no_candidate"]
             ):
                 raise ValueError(f"缺档拍数或机构做 T 交割不符 {key}")
             facts = {k: x[k] for k in MEASURES}
-            facts.update({k: y[k] for k in FLOW + list(GAPS + CAUSES)})
+            facts.update({k: y[k] for k in FLOW + list(GAPS + CAUSES + PREVIOUS)})
             facts.update(
                 T_absent=int(not y["T_accepted"]), lower_qty=int(bars[key]["lower_qty"])
             )

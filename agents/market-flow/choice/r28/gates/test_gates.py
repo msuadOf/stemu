@@ -118,3 +118,14 @@ class GateTests(unittest.TestCase):
             and r["version"] == "after"
         ]
         self.assertAlmostEqual(results[0]["sold_pct"], 100 * 262 / 2610)
+
+    def test_preceding_book_requires_same_half_day(self):
+        prev = (1000, 0, 1000)
+        self.assertEqual(gates.previous_state(17, prev), "prior_floor")
+        self.assertEqual(gates.previous_state(17, (1000, 0, 1001)), "prior_room")
+        self.assertEqual(gates.previous_state(17, (1000, 0, 0)), "prior_no_ask")
+        self.assertEqual(gates.previous_state(17, (1000, 1001, 1002)), "prior_bid")
+        for t in (16, 136):
+            self.assertEqual(gates.previous_state(t, prev), "prior_break")
+        with self.assertRaises(ValueError):
+            gates.previous_state(17, (1000, 0, 999))
