@@ -11,6 +11,26 @@ pub struct SharedSessionIngress {
     inner: Arc<Mutex<IngressState>>,
 }
 
+/// 入队回执不代表受理。弱引用仅用于区分会话，不延长队列和账户的寿命。
+#[derive(Clone, Debug)]
+pub struct InputReceipt {
+    source: Weak<Mutex<IngressState>>,
+    input: u64,
+}
+
+/// 同一 ingress 每次冻结 [上次截止, 本次截止) 的完整前缀，失败保留原输入。
+/// 只有成功提交交易的会话可以发布该前缀；日界、快照、传输确认都不会推进它。
+#[derive(Clone, Debug, Default)]
+pub struct ProcessedInputs(Option<InputReceipt>);
+
+impl ProcessedInputs {
+    pub fn includes(&self, receipt: &InputReceipt) -> bool {
+        self.0.as_ref().is_some_and(|last| {
+            last.source.ptr_eq(&receipt.source) && receipt.input <= last.input
+        })
+    }
+}
+
 struct IngressState {
     closed: bool,
     suspended: bool,
@@ -89,6 +109,19 @@ impl SharedSessionIngress {
         account: AccountId,
         intent: Intent,
     ) -> Result<(), SessionError> {
+        self.register(account, intent).map(|_| ())
+    }
+
+    /// 直接在实际接收点登记，回执沿用同一把入口锁内分配的输入位置。
+    pub fn submit(&self, account: AccountId, intent: Intent) -> Result<InputReceipt, SessionError> {
+        let input = self.register(account, intent)?;
+        Ok(InputReceipt {
+            source: Arc::downgrade(&self.inner),
+            input,
+        })
+    }
+
+    fn register(&self, account: AccountId, intent: Intent) -> Result<u64, SessionError> {
         let mut state = self.lock()?;
         state.require_player_policy()?;
         if state.suspended && !state.closed {
@@ -116,7 +149,7 @@ impl SharedSessionIngress {
         let receipt = state.receipts.receive(account, intent)?;
         state.next_input = next;
         state.inputs.push_back((input, receipt));
-        Ok(())
+        Ok(input)
     }
 
     pub(super) fn update_runtime_progress(
@@ -205,6 +238,15 @@ impl SharedSessionIngress {
 }
 
 impl IngressBinding {
+    /// 在交易已提交且整段输入已处理后读取。冻结时读取会错误确认失败的候选。
+    pub(super) fn committed_prefix(&self) -> ProcessedInputs {
+        let cutoff = self.consumed.load(Ordering::Relaxed);
+        ProcessedInputs(cutoff.checked_sub(1).map(|input| InputReceipt {
+            source: Arc::downgrade(&self.source.inner),
+            input,
+        }))
+    }
+
     pub(super) fn fork(&self) -> Result<Self, SessionError> {
         let consumed = Arc::new(AtomicU64::new(self.consumed.load(Ordering::Relaxed)));
         self.source.lock()?.readers.push(Arc::downgrade(&consumed));

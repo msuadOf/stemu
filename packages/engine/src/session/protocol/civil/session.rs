@@ -22,6 +22,7 @@ struct ProtocolState {
     fact_cursor: crate::session::protocol::SessionFactCursor,
     day_end_save: Option<Arc<crate::SaveSlot>>,
     archived_day_end: Option<super::super::SaveCandidateKey>,
+    processed_inputs: crate::session::ProcessedInputs,
     committed_runtime: Option<super::super::PublicRuntimeState>,
     published_runtime: RefCell<Option<super::super::PublicRuntimeState>>,
     pending_save_candidates: RefCell<BTreeMap<u64, Arc<crate::SaveSlot>>>,
@@ -47,6 +48,7 @@ impl ProtocolState {
             fact_cursor: self.fact_cursor.clone(),
             day_end_save: self.day_end_save.clone(),
             archived_day_end: self.archived_day_end.clone(),
+            processed_inputs: self.processed_inputs.clone(),
             committed_runtime: self.committed_runtime.clone(),
             published_runtime: RefCell::new(self.published_runtime.borrow().clone()),
             pending_save_candidates: RefCell::new(self.pending_save_candidates.borrow().clone()),
@@ -413,6 +415,7 @@ impl ProtocolSession {
                 fact_cursor,
                 day_end_save,
                 archived_day_end: None,
+                processed_inputs: Default::default(),
                 committed_runtime: None,
                 published_runtime: RefCell::new(None),
                 pending_save_candidates: RefCell::new(BTreeMap::new()),
@@ -434,6 +437,11 @@ impl ProtocolSession {
     #[cfg(test)]
     pub(crate) fn game_mut(&mut self) -> &mut GameSession {
         &mut self.state.game
+    }
+
+    /// 与当前已提交账户同版。未处理的挂起输入不随日界或刷新获得确认。
+    pub fn processed_inputs(&self) -> &crate::session::ProcessedInputs {
+        &self.state.processed_inputs
     }
 
     pub fn shared_ingress(&self) -> crate::SharedSessionIngress {
@@ -492,11 +500,12 @@ impl ProtocolSession {
     pub fn flush_now(&mut self) -> Result<crate::Snapshot, StepFatal> {
         self.state.game.flush_now()?;
         let snapshot = self.state.game.runtime_snapshot();
-        let current = self
+        let mut current = self
             .state
             .game
             .public_runtime_state()
             .map_err(|fatal| self.state.game.poison_runtime_step(fatal))?;
+        current.processed_inputs = self.state.processed_inputs.clone();
         self.state.committed_runtime = Some(current);
         // 显式同步后的宿主可能重建基线；下一批须携带完整委托而非增量。
         *self.state.published_runtime.borrow_mut() = None;
@@ -834,7 +843,7 @@ impl ProtocolSession {
         // 只复制数值游标；frame、runtime 和游标检查都在同版 candidate 的 precommit
         // callback 中完成。失败时从未安装 authority，不靠 install→rollback 修复。
         let mut cursor = self.state.fact_cursor.clone();
-        let ((frame, runtime), evidence) = self.state.game.step_frame_and_commit(
+        let ((frame, mut runtime), evidence) = self.state.game.step_frame_and_commit(
             capture_commit_evidence,
             |mut projection, facts| {
                 let (frame, runtime) = projection.project_frame_and_runtime(facts)?;
@@ -851,6 +860,15 @@ impl ProtocolSession {
         // 全部可失败工作已结束：只安装已验证记录与同版 runtime，intraday 与返回值共享同一 Arc<TickFrame>（零深拷贝）。
         self.state.install_fact_cursor(cursor);
         self.state.intraday.push(Arc::clone(&frame));
+        // 交易已通过校验，所有截止前的委托（含拒单和撤单）均已处理。
+        self.state.processed_inputs = self
+            .state
+            .game
+            .ingress
+            .as_ref()
+            .expect("ProtocolSession 初始化共享入口")
+            .committed_prefix();
+        runtime.processed_inputs = self.state.processed_inputs.clone();
         self.state.committed_runtime = Some(runtime);
         Ok((frame, evidence))
     }

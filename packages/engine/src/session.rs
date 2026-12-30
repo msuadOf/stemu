@@ -119,7 +119,7 @@ mod market_history_query;
 /// 派生入口 pub(crate)）。
 pub(crate) mod personal_trade_history;
 mod shared_ingress;
-pub use shared_ingress::SharedSessionIngress;
+pub use shared_ingress::{InputReceipt, ProcessedInputs, SharedSessionIngress};
 mod shutdown;
 pub use shutdown::SessionShutdownReport;
 #[cfg(feature = "verification-harness")]
