@@ -1,0 +1,105 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 672f277a7..ccf1d2ada 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -11,2 +11,3 @@
+ mod coordination;
++mod ask_gap;
+ mod opportunity;
+@@ -3876,2 +3877,19 @@ impl GroupState {
+             };
++            let (dev_bp, executable_edge) = if ask_gap::enabled() {
++                if let Some(ask) = ask_gap::discount(
++                    observation_price, anchor, view.best_bid, view.best_ask,
++                    acct.foreign_active[stock_idx] != 0, dev_bp, vel_bp,
++                ) {
++                    let adjusted = ((i128::from(ask) - i128::from(anchor)) * 10_000
++                        / i128::from(anchor)) as i64;
++                    if enabled {
++                        eprintln!("A29,{tick},{stock_idx},{},{dev_bp},{adjusted}", account_id.0);
++                    }
++                    (adjusted, true)
++                } else {
++                    (dev_bp, executable_edge)
++                }
++            } else {
++                (dev_bp, executable_edge)
++            };
+             let sellable = acct.sellable(stock_idx as StockIdx);
+diff --git a/packages/engine/src/runtime/group/ask_gap.rs b/packages/engine/src/runtime/group/ask_gap.rs
+new file mode 100644
+index 000000000..84767ac37
+--- /dev/null
++++ b/packages/engine/src/runtime/group/ask_gap.rs
+@@ -0,0 +1,71 @@
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn require_discount_to_both() {
++        assert_eq!(
++            discount(10000, 10000, None, Some(9960), false, 0, 0),
++            Some(9960)
++        );
++        assert_eq!(discount(10000, 10000, None, Some(9961), false, 0, 0), None);
++        assert_eq!(discount(10000, 9990, None, Some(9960), false, 10, 0), None);
++        assert_eq!(discount(9990, 10000, None, Some(9960), false, -10, 0), None);
++    }
++    #[test]
++    fn public_unambiguous_quote() {
++        for (bid, ask, pending) in [
++            (Some(9900), Some(9950), false),
++            (None, None, false),
++            (None, Some(9950), true),
++            (None, Some(0), false),
++        ] {
++            assert_eq!(discount(10000, 10000, bid, ask, pending, 0, 0), None);
++        }
++    }
++    #[test]
++    fn keep_existing_directions() {
++        for (dev, vel) in [(40, 0), (-40, 0), (0, 35), (0, -35)] {
++            assert_eq!(
++                discount(10000, 10000, None, Some(9500), false, dev, vel),
++                None
++            );
++        }
++    }
++    #[test]
++    fn price_scale_and_rounding() {
++        assert_eq!(discount(755, 755, None, Some(752), false, 0, 0), None);
++        assert_eq!(discount(755, 755, None, Some(751), false, 0, 0), Some(751));
++        assert_eq!(
++            discount(i64::MAX, i64::MAX, None, Some(1), false, 0, 0),
++            Some(1)
++        );
++    }
++}
++
++// 研究开关只控制单边卖一的信息使用。个人风险、价格保护与资金仍由原路径判断。
++pub(super) fn enabled() -> bool {
++    static SWITCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *SWITCH.get_or_init(|| match std::env::var("R29_ASK") {
++        Ok(v) if v == "main" => false,
++        Ok(v) if v == "ask" => true,
++        Err(std::env::VarError::NotPresent) => false,
++        value => panic!("未知单边卖一实验 {value:?}"),
++    })
++}
++
++// 缺买一时没有双边价差。仅在原信号中性且卖一对两种参考均折价至少 40 bp 时复核。
++pub(super) fn discount(
++    last: i64,
++    anchor: i64,
++    bid: Option<i64>,
++    ask: Option<i64>,
++    pending: bool,
++    dev: i64,
++    vel: i64,
++) -> Option<i64> {
++    if pending || bid.is_some() || !(-39..=39).contains(&dev) || !(-34..=34).contains(&vel) {
++        return None;
++    }
++    let reference = last.min(anchor);
++    ask.filter(|&a| a > 0 && i128::from(a) * 10000 <= i128::from(reference) * 9960)
++}
