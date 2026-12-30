@@ -1226,3 +1226,82 @@ fn rejected_self_cross_does_not_reduce_another_stocks_intraday_budget() {
     assert!(ops.iter().any(|op| op.stock == 1 && op.side == Side::Buy && op.qty == 100));
     assert!(!ops.iter().any(|op| op.stock == 0));
 }
+
+#[test]
+fn hot_live_quotes_survive_until_close_and_rollback() {
+    let (mut state, _) = intraday_fixture(1000);
+    Arc::get_mut(state.root_projection.as_mut().unwrap()).unwrap().chain_params[0] = None;
+    state.decision = Some((vec![NpcProfile {
+        strategy: crate::strategy::StrategyData::hot(3, 0.03, 2000),
+        seed: 41,
+        next_due: 0,
+        attention_base: 1.0,
+        retail_style: None,
+    }], 0));
+    state.seed_own_quote(0, 0, 7, Side::Sell, 1000);
+    assert_eq!(state.crossing(0, 0, Side::Buy, 1000).next(), Some(7));
+    state.note_quote(0, 0, 8, Side::Buy, 999);
+    assert_eq!(state.crossing(0, 0, Side::Sell, 999).next(), Some(8));
+    state.release_child_ticket(0, 0, 7).unwrap();
+    assert!(state.crossing(0, 0, Side::Buy, 1000).next().is_none());
+    state.rollback();
+    assert_eq!(state.crossing(0, 0, Side::Buy, 1000).next(), Some(7));
+    assert!(state.crossing(0, 0, Side::Sell, 999).next().is_none());
+}
+
+#[test]
+fn hot_reversal_keeps_external_liquidity_and_only_cancels_conflicts_once() {
+    let (mut state, snapshot) = intraday_fixture(1000);
+    for (local, stock, serial, side, price) in [
+        (0, 0, 7, Side::Sell, 1000),
+        (0, 0, 8, Side::Sell, 1002),
+        (0, 0, 9, Side::Buy, 999),
+        (0, 1, 10, Side::Sell, 999),
+        (1, 0, 11, Side::Sell, 999),
+    ] {
+        state.own_limits.insert((local, stock, serial), (side, price));
+    }
+    let mut cancels = std::collections::BTreeSet::new();
+    for (side, price, expected) in [
+        (Side::Buy, 1001, vec![(0, 0, 7)]),
+        (Side::Buy, 1000, vec![(0, 0, 7)]),
+        (Side::Sell, 998, vec![(0, 0, 7), (0, 0, 9)]),
+    ] {
+        let op = PendingOp {
+            local: 0, stock: 0, side, routed: RoutedPrice::Fixed(price),
+            purse_reference: price, qty: 36_700,
+        };
+        let result = coordination::coordinate_hot(
+            &state.own_limits, &snapshot, state.root_projection.as_deref(), op, &mut cancels,
+        ).unwrap();
+        assert_eq!(result, Some(op), "外部同价和更优价仍可全量成交");
+        assert_eq!(cancels.iter().copied().collect::<Vec<_>>(), expected);
+    }
+    assert_eq!(state.own_limits.len(), 5, "实单终结前不提前释放");
+}
+
+#[test]
+fn hot_noncontinuous_quote_stays_short_of_own_price_within_daily_limits() {
+    let (mut state, _) = intraday_fixture(1000);
+    let snapshot = snapshot_arc();
+    let mut cancels = std::collections::BTreeSet::new();
+    for (side, other, price, old, expected) in [
+        (Side::Buy, Side::Sell, 1001, 1000, Some(999)),
+        (Side::Sell, Side::Buy, 999, 1000, Some(1001)),
+        (Side::Buy, Side::Sell, 900, 900, None),
+        (Side::Sell, Side::Buy, 1100, 1100, None),
+    ] {
+        state.own_limits.insert((0, 0, 1), (other, old));
+        let op = PendingOp {
+            local: 0, stock: 0, side, routed: RoutedPrice::Fixed(price),
+            purse_reference: price, qty: 100,
+        };
+        let result = coordination::coordinate_hot(
+            &state.own_limits, &snapshot, state.root_projection.as_deref(), op, &mut cancels,
+        ).unwrap();
+        assert_eq!(result, expected.map(|p| PendingOp {
+            routed: RoutedPrice::Fixed(p), purse_reference: p, ..op
+        }));
+    }
+    assert!(cancels.is_empty());
+}
