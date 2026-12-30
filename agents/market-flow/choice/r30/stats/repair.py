@@ -5,6 +5,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import sys
 
+from archive import combine
 from recount import CODES, PRICES, SEEDS, read, write
 
 
@@ -42,6 +43,26 @@ def zero_run(days):
     return longest
 
 
+def cases(price, base, trial, name):
+    """只按主线零量日选样，保留同一日期各组恢复状态及实成股数。"""
+    if base.keys() != trial.keys():
+        raise ValueError("零量对照日期不符")
+    return [
+        dict(
+            price=price,
+            version=v,
+            seed=k[0],
+            code=k[1],
+            date=k[2],
+            result=classify(rows[k]),
+            **rows[k],
+        )
+        for k in sorted(base)
+        if base[k]["no_trade"]
+        for v, rows in (("main", base), (name, trial))
+    ]
+
+
 def review(job):
     source, name = job
     groups = {(price, v): {} for price in PRICES for v in ("main", name)}
@@ -54,11 +75,12 @@ def review(job):
             k: int(r[k])
             for k in ("qty", "active_buy", "active_sell", "two", "own", "no_trade")
         }
-    out = []
+    out, detail = [], []
     for price in PRICES:
         base, trial = groups[price, "main"], groups[price, name]
-        if len(base) != len(CODES) * len(SEEDS) * 25 or base.keys() != trial.keys():
+        if len(base) != len(CODES) * len(SEEDS) * 25:
             raise ValueError("日历或股票不符")
+        detail.extend(cases(price, base, trial, name))
         for c in ("all", *CODES):
             selected = {k for k in base if c in ("all", k[1])}
             zeros = [k for k in selected if base[k]["no_trade"]]
@@ -81,7 +103,7 @@ def review(job):
                         end_date=end,
                     )
                 )
-    return out
+    return out, detail
 
 
 if __name__ == "__main__":
@@ -89,10 +111,8 @@ if __name__ == "__main__":
     groups = sys.argv[3:]
     with ProcessPoolExecutor(len(groups)) as workers:
         data = list(workers.map(review, [(source, n) for n in groups]))
-    main = [r for r in data[0] if r["version"] == "main"]
-    if any([r for r in g if r["version"] == "main"] != main for g in data):
-        raise ValueError("分组间主线不一致")
-    write(
-        output / "recovery.csv",
-        main + [r for g in data for r in g if r["version"] != "main"],
-    )
+    for i, table in enumerate(("recovery", "outcomes")):
+        rows = combine(
+            {name: result[i] for name, result in zip(groups, data, strict=True)}
+        )
+        write(output / f"{table}.csv", rows)

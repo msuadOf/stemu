@@ -47,3 +47,27 @@ class Restore(unittest.TestCase):
         }
         self.assertEqual(zero_run(days), (2, "7", "600610", "02"))
         self.assertEqual(zero_run({(*a, "01"): point(1)}), (0, None, None, None))
+
+
+class Cases(unittest.TestCase):
+    def test_same_day(self):
+        from repair import cases
+
+        idle, active = ("7", "600101", "01"), ("7", "600101", "02")
+        before = {idle: point(), active: point(100)}
+        trial = {active: point(), idle: point(900, 300, 600, 2)}
+        rows = cases("200", before, trial, "demo")
+        self.assertEqual(
+            [(r["date"], r["version"], r["result"]) for r in rows],
+            [("01", "main", "zero"), ("01", "demo", "two")],
+        )
+        self.assertEqual(rows[-1]["active_buy"], 300)
+        self.assertEqual(rows[-1]["two"], 2)
+        self.assertEqual(rows[-1]["price"], "200")
+        self.assertEqual(rows[-1]["seed"], "7")
+
+    def test_day_missing(self):
+        from repair import cases
+
+        with self.assertRaises(ValueError):
+            cases("200", {("7", "600101", "01"): point()}, {}, "demo")
