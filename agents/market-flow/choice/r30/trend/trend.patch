@@ -1,0 +1,157 @@
+diff --git a/packages/engine/src/session.rs b/packages/engine/src/session.rs
+index d71feb990..b1a3e209d 100644
+--- a/packages/engine/src/session.rs
++++ b/packages/engine/src/session.rs
+@@ -165,2 +165,3 @@ mod simple_opening;
+ mod institutional_behavior;
++mod trend30;
+ mod market_monitor;
+@@ -4419,2 +4420,21 @@ impl GameSession {
+                         );
++                        let active = style == crate::strategy::InstitutionStyle::ActiveTrader;
++                        let split = trend30::mode(std::env::var("R30_TREND"));
++                        let draw = SplitMix64::new(decision_chain::derived_stream(
++                            self.state.seed,
++                            "institution-trend-preference",
++                            id,
++                        )).next_u64();
++                        belief.r30_reverse = trend30::new_preference(split, active, draw);
++                        if std::env::var("R30_ROSTER").as_deref() == Ok("1") {
++                            let policy = belief.institution_policy().expect("机构须有经历策略");
++                            let response = policy.loss_response();
++                            let normal = active && response == crate::strategy::InstitutionLossResponse::HoldOrAdd;
++                            let reverse = belief.r30_reverse.unwrap_or(normal);
++                            eprintln!("B30,{},{},{style:?},{response:?},{},{},{},{},{},{},{draw},{},{},{}",
++                                self.state.seed, id.0, policy.cost_loss_threshold_bp(), policy.cost_profit_threshold_bp(),
++                                policy.risk_pause_drawdown_bp(), policy.risk_resume_drawdown_bp(),
++                                policy.risk_pause_failed_buys(), policy.adverse_move_threshold_bp(),
++                                u8::from(normal), u8::from(reverse), u8::from(split));
++                        }
+                     }
+diff --git a/packages/engine/src/session/decision_chain/roots.rs b/packages/engine/src/session/decision_chain/roots.rs
+index 5e121dc02..70a51cb76 100644
+--- a/packages/engine/src/session/decision_chain/roots.rs
++++ b/packages/engine/src/session/decision_chain/roots.rs
+@@ -231,11 +231,17 @@ impl RootReadContext {
+         let five_day_bp = ratio_to_bp(path.five_day.return_ratio);
+-        let trend = contrarian::personal_trend(
+-            belief.profile(),
+-            belief
+-                .institution_policy()
+-                .expect("机构分析须有本人冻结的经历策略")
+-                .loss_response(),
+-            thirty_bp,
+-            five_day_bp,
+-        )?;
++        let trend = match belief.r30_reverse {
++            Some(reverse) => crate::plans::trend_signal(
++                thirty_bp,
++                crate::session::trend30::outlook(reverse, five_day_bp),
++            )?,
++            None => contrarian::personal_trend(
++                belief.profile(),
++                belief
++                    .institution_policy()
++                    .expect("机构分析须有本人冻结的经历策略")
++                    .loss_response(),
++                thirty_bp,
++                five_day_bp,
++            )?,
++        };
+         let relative_volume_bp = view
+@@ -271,5 +277,13 @@ impl RootReadContext {
+         )?;
+-        let experience = self
+-            .institution_behavior(id, belief, code, market_view, None)
+-            .cost_signal;
++        let personal = self.institution_behavior(id, belief, code, market_view, None);
++        let experience = personal.cost_signal;
++        if std::env::var("R30_DETAIL").as_deref() == Ok("1") {
++            let num = |v: Option<i32>| v.map(|x| x.to_string()).unwrap_or_default();
++            eprintln!("B30D,{},{},{},{},{},{},{},{},{},{}",
++                market_view.tick, code.0, id.0, num(thirty_bp), num(five_day_bp),
++                num(trend.score().map(|x| x.value())), num(experience.score().map(|x| x.value())),
++                u8::from(belief.institution_account_risk_paused()),
++                u8::from(personal.risk_pressure_pause == Some(true)),
++                u8::from(personal.adverse_selection_pause));
++        }
+         Ok(CandidateSignals {
+diff --git a/packages/engine/src/session/trend30.rs b/packages/engine/src/session/trend30.rs
+new file mode 100644
+index 000000000..ef45ac3b4
+--- /dev/null
++++ b/packages/engine/src/session/trend30.rs
+@@ -0,0 +1,59 @@
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn keeps_main_and_other_styles() {
++        for draw in [0, u64::MAX] {
++            assert_eq!(new_preference(false, true, draw), None);
++            assert_eq!(new_preference(true, false, draw), None);
++            assert_eq!(new_preference(false, false, draw), None);
++        }
++    }
++
++    #[test]
++    fn split_is_half_open_and_frozen() {
++        assert_eq!(new_preference(true, true, 0), Some(true));
++        assert_eq!(new_preference(true, true, (1 << 63) - 1), Some(true));
++        assert_eq!(new_preference(true, true, 1 << 63), Some(false));
++        assert_eq!(new_preference(true, true, u64::MAX), Some(false));
++    }
++
++    #[test]
++    fn only_five_day_interpretation_changes() {
++        for value in [-900, 0, 157] {
++            assert_eq!(outlook(true, Some(value)), Some(-value));
++            assert_eq!(outlook(false, Some(value)), Some(value));
++        }
++        assert_eq!(outlook(true, None), None);
++        assert_eq!(outlook(true, Some(i32::MIN)), Some(i32::MAX));
++    }
++
++    #[test]
++    #[should_panic(expected = "未知趋势实验")]
++    fn rejects_unknown_group() {
++        mode(Ok("typo".to_string()));
++    }
++}
++
++// 只供独立研究进程使用。全程不改持仓亏损反应、全局抽样流或其他四种风格。
++pub(super) fn mode(s: Result<String, std::env::VarError>) -> bool {
++    match s {
++        Ok(v) if v == "main" => false,
++        Ok(v) if v == "split" => true,
++        Err(std::env::VarError::NotPresent) => false,
++        other => panic!("未知趋势实验 {other:?}"),
++    }
++}
++
++pub(super) fn new_preference(split: bool, active: bool, draw: u64) -> Option<bool> {
++    (split && active).then_some(draw < 1 << 63)
++}
++
++pub(super) fn outlook(reverse: bool, five: Option<i32>) -> Option<i32> {
++    if reverse {
++        five.map(i32::saturating_neg)
++    } else {
++        five
++    }
++}
+diff --git a/packages/engine/src/strategy/beliefs.rs b/packages/engine/src/strategy/beliefs.rs
+index 151e0670d..7c7bf9e49 100644
+--- a/packages/engine/src/strategy/beliefs.rs
++++ b/packages/engine/src/strategy/beliefs.rs
+@@ -123,2 +123,5 @@ pub struct BeliefBook {
+     pub(crate) feedback_cursor: FeedbackCursor,
++    // 仅供一次启动至结束的研究进程。独立抽样只控制五日收益的解释。
++    #[serde(skip)]
++    pub(crate) r30_reverse: Option<bool>,
+ }
+@@ -157,2 +160,3 @@ impl BeliefBook {
+             feedback_cursor: FeedbackCursor::default(),
++            r30_reverse: None,
+         }
