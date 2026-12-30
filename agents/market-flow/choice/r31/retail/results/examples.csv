@@ -1,0 +1,12 @@
+version,arm,seed,event,day,t,tick,owner,style,orig,initial,motive,delta,code,action,reason,want,eligible,bid,ask,trades,held,cost,pending,sell,cancel,intents,take,anchor,budget,quote,limit,score,chase
+base,16,503,overturn,1,16,16,76,LongTerm,2,Add,InsufficientHistory,20700,2,Reduce,PersonalAnalysis,-7100,-7100,0,3553,0,14102,3556,0,0,0,1,0,3665,1,3555,3664,-3279,0.16000000000000003
+base,16,503,revisit_idle,1,20,20,99,Momentum,3,Add,InsufficientHistory,12900,3,Add,PersonalAnalysis,12900,12900,1178,1180,25,108638,1120,1,0,1,0,1,1180,1,1180,1180,2549,0.85
+base,16,503,flip,1,24,24,334,Noise,4,Add,InsufficientHistory,1900,4,Reduce,PersonalAnalysis,-11200,-11200,768,769,6,22286,760,1,0,1,0,0,767,1,782,782,-399,0.4
+base,16,503,revisit_active,1,26,26,416,Momentum,0,Reduce,InsufficientHistory,-33500,0,Add,PersonalAnalysis,198200,198200,299,300,44,66942,285,1,0,1,0,1,299,1,300,300,4603,0.85
+base,16,503,override,1,47,47,128,Momentum,3,Add,Momentum,73200,0,Add,PersonalAnalysis,283800,283800,297,301,166,25266,265,1,0,0,0,0,301,1,297,297,4342,0.85
+base,316,503,overturn,1,16,16,111,DipBuyer,4,Reduce,InsufficientHistory,-12100,4,Add,PersonalAnalysis,24800,24800,20304,0,7,24100,20330,0,0,0,1,0,20304,1,20298,20298,1781,0.75
+base,316,503,ref_ok,1,21,21,119,Momentum,2,Reduce,InsufficientHistory,-8600,2,Add,PersonalAnalysis,5200,5200,96515,96518,17,17033,97483,0,0,0,1,1,96515,1,96518,96516,4615,0.85
+base,316,503,revisit_active,1,26,26,99,Momentum,3,Add,InsufficientHistory,12900,3,Add,PersonalAnalysis,12900,12900,31184,31186,40,108638,29669,1,0,1,0,1,31186,1,31186,31186,1972,0.85
+base,316,503,revisit_idle,1,31,31,85,Momentum,2,Add,InsufficientHistory,10700,2,Add,PersonalAnalysis,10700,10700,96517,96518,55,20575,97483,1,0,1,0,1,96518,1,96518,96518,4119,0.85
+base,316,503,flip,1,32,32,421,DipBuyer,1,Add,PositionRisk,17400,1,Add,PositionRisk,17400,17400,71356,71357,37,59564,84056,1,1,1,0,1,71356,1,71357,71357,-391,0.75
+base,316,503,override,1,50,50,255,Momentum,1,Add,RangeBreakout,12300,2,Add,PersonalAnalysis,9100,9100,96520,96528,132,12977,95114,1,0,0,0,0,96520,1,81218,81218,3491,0.85
