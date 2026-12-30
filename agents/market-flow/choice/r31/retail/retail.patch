@@ -1,0 +1,129 @@
+diff --git a/packages/engine/src/behavior/mod.rs b/packages/engine/src/behavior/mod.rs
+index d8ddae370..b6542923f 100644
+--- a/packages/engine/src/behavior/mod.rs
++++ b/packages/engine/src/behavior/mod.rs
+@@ -127,2 +127,8 @@ mod decision;
+ mod heuristics;
++
++// 只读诊断在当次调用前清空，不消耗随机数，不跨拍传递决策信息。
++std::thread_local! {
++    pub(crate) static R31_QUOTE: std::cell::Cell<(bool, i64, i64, i64, i64)> =
++        const { std::cell::Cell::new((false, 0, 0, 0, 0)) };
++}
+ mod liquidity;
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index 95fb86ea3..386b41129 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -311,2 +311,3 @@ impl GroupState {
+         );
++        let before = original.clone();
+         let position = if data.arrival_rate == 0.0 {
+@@ -375,2 +376,3 @@ impl GroupState {
+         });
++        crate::behavior::R31_QUOTE.set((false, 0, 0, 0, 0));
+         let (intents, cancel) = submit_or_review_retail_quote(
+@@ -386,2 +388,18 @@ impl GroupState {
+         );
++        if let Some(code) = position.code {
++            let stock = &snapshot.stocks[code.0 as usize];
++            let (take, anchor, budget, quote, limit) = crate::behavior::R31_QUOTE.get();
++            let held = own.positions.get(&code);
++            let score = match assessments.get(&code) {
++                Some(crate::plans::CandidateAssessment::Scored { score, .. }) => score.value().to_string(),
++                _ => String::new(),
++            };
++            eprintln!("R31,{tick},{},{retail_style:?},{},{:?},{:?},{},{},{:?},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{anchor},{budget},{quote},{limit},{score},{}",
++                account.0, before.code.expect("有行情时须有原始选股").0, before.action, before.reason, before.desired_delta_shares,
++                code.0, position.action, position.reason, position.desired_delta_shares, position.executable_delta_shares,
++                stock.best_bid.unwrap_or(0), stock.best_ask.unwrap_or(0), stock.daily_active_trade_count,
++                held.map_or(0, |p|p.qty), held.and_then(|p|p.cost_price).map_or(0, |m|m.cents()),
++                u8::from(acct.foreign_active[code.0 as usize]!=0), u8::from(acct.pending_sell_qty[code.0 as usize]!=0),
++                u8::from(cancel.is_some()), intents.len(), u8::from(take), data.chase_prob);
++        }
+         let reviewed_stocks: std::collections::BTreeSet<crate::StockId> =
+diff --git a/packages/engine/src/strategy/zi_noise.rs b/packages/engine/src/strategy/zi_noise.rs
+index aaba970ee..3ce67c311 100644
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -3,2 +3,3 @@
+ mod wait_cost;
++mod guard;
+
+@@ -418,2 +419,7 @@ fn retail_price_choice(
+         };
++        let tolerance = if patient && ctx.continuous {
++            guard::allowance(reference(), strategy.chase_prob, guard::relative())
++        } else {
++            1
++        };
+         let quote = if decision.desired_delta_shares > 0 {
+@@ -430,3 +436,3 @@ fn retail_price_choice(
+                             && ask <= stock.max_buy_price
+-                            && (!patient || ask.cents() <= reference().saturating_add(1)) =>
++                            && (!patient || ask.cents() <= reference().saturating_add(tolerance)) =>
+                     {
+@@ -442,2 +448,3 @@ fn retail_price_choice(
+             };
++            crate::behavior::R31_QUOTE.set((tier < buy_taker_prob, reference(), tolerance, 0, 0));
+             if tier < buy_taker_prob {
+@@ -473,2 +480,3 @@ fn retail_price_choice(
+             };
++            crate::behavior::R31_QUOTE.set((tier < sell_taker_prob, reference(), tolerance, 0, 0));
+             if tier < sell_taker_prob {
+@@ -503,3 +511,11 @@ fn retail_price_choice(
+         };
+-        // 连续竞价的耐心调仓即使选中主动成交，也只愿在个人参考价上让一分。
++        let (take, anchor, budget, _, _) = crate::behavior::R31_QUOTE.get();
++        crate::behavior::R31_QUOTE.set((take, anchor, budget, quote.cents(), 0));
++        // 实验仅在愿意接受且确有对手价时比较让步预算。指定价等待仍用原先的一分保护。
++        let can_cross = if decision.desired_delta_shares > 0 {
++            stock.best_ask.is_some_and(|ask| quote >= ask)
++        } else {
++            stock.best_bid.is_some_and(|bid| quote <= bid)
++        };
++        let concession = if can_cross { tolerance } else { 1 };
+         // 在此收紧限价不会把被动单改成主动单。无合法交集时保留筹码或现金。
+@@ -508,3 +524,3 @@ fn retail_price_choice(
+             if decision.desired_delta_shares > 0 {
+-                let ceiling = Money::from_cents(reference.saturating_add(1));
++                let ceiling = Money::from_cents(reference.saturating_add(concession));
+                 if ceiling < stock.effective_lower_limit() {
+@@ -514,3 +530,3 @@ fn retail_price_choice(
+             } else {
+-                let mut floor = Money::from_cents(reference.saturating_sub(1));
++                let mut floor = Money::from_cents(reference.saturating_sub(concession));
+                 if matches!(
+@@ -570,2 +586,4 @@ fn retail_price_choice(
+     };
++    let (take, anchor, budget, raw, _) = crate::behavior::R31_QUOTE.get();
++    crate::behavior::R31_QUOTE.set((take, anchor, budget, raw, limit.cents()));
+     Some(RetailPriceChoice {
+diff --git a/packages/engine/src/strategy/zi_noise/guard.rs b/packages/engine/src/strategy/zi_noise/guard.rs
+new file mode 100644
+index 000000000..407131f60
+--- /dev/null
++++ b/packages/engine/src/strategy/zi_noise/guard.rs
+@@ -0,0 +1,22 @@
++// 研究开关只用于独立进程的一局。缺省沿用现有报价。
++pub(super) fn relative() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("R31_RETAIL") {
++        Err(std::env::VarError::NotPresent) => false,
++        Ok(v) if v == "main" => false,
++        Ok(v) if v == "guard" => true,
++        v => panic!("未知散户对照 {v:?}"),
++    })
++}
++
++// 游戏假设：对可成交对手价的让步预算为 1 至 5 bp，至少沿用原来一分。
++// 追势偏好舍到万分位。预算向下取整到分，不放宽止盈与解套的成本底线。
++pub(super) fn allowance(reference: i64, chase: f64, enabled: bool) -> i64 {
++    if !enabled {
++        return 1;
++    }
++    assert!(reference > 0 && (0.0..=1.0).contains(&chase));
++    let weight = (chase * 10_000.0).round() as i128;
++    let cents = i128::from(reference) * (10_000 + 4 * weight) / 100_000_000;
++    i64::try_from(cents.max(1)).expect("五个基点的预算不会超过原金额")
++}
