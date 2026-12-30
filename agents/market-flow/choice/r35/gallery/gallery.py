@@ -1,4 +1,4 @@
-"""R35 逐笔核验、四组同日联动对照。"""
+"""R35 逐笔核验、五组同日联动对照。"""
 
 import csv
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from r31.lab import cards  # noqa: E402
 
-VERSIONS = ("base", "bp_offset", "retail_2x", "combo")
+VERSIONS = ("base", "bp_offset", "retail_2x", "combo", "wide10")
 TICKS = [10, *range(16, 253), 255]
 
 
@@ -83,9 +83,9 @@ def frame(chart, lines, day, stock):
     )
 
 
-def join(group, day):
+def join(group, day, expected=4):
     if (
-        len(group) != 4
+        len(group) != expected
         or len({r["date"] for r in group}) != 1
         or (day == 1 and len({r["prev"] for r in group}) != 1)
     ):
@@ -132,14 +132,14 @@ def reconcile(r, daily):
 
 def references(root):
     samples = {}
-    with (root / "results/daily.csv").open() as f:
+    with (root / "final/daily.csv").open() as f:
         for r in csv.DictReader(f):
             key = r["version"], int(r["arm"]), int(r["seed"]), int(r["day"]), r["code"]
             if key in samples:
                 raise ValueError(f"重复股票日 {key}")
             samples[key] = r
     market = {}
-    with (root / "results/market.csv").open() as f:
+    with (root / "final/market.csv").open() as f:
         for r in csv.DictReader(f):
             key = int(r["arm"]), r["version"]
             if r["version"] not in VERSIONS:
@@ -170,9 +170,12 @@ def export(root, out, cases):
         records = list(p.map(load, jobs))
     payload = []
     for i, case in enumerate(cases):
-        group = join(records[4 * i : 4 * i + 4], case[2])
+        n = len(versions)
+        group = join(records[n * i : n * (i + 1)], case[2], n)
         for v, r in zip(versions, group, strict=True):
             reconcile(r, stats[v, *case[:4]])
+            # 时钟与分方向成交量可从拍序和逐笔还原，避免重复占用离线文件。
+            r["pts"] = [[p[1], p[3], p[4]] for p in r["pts"]]
         payload.append([case, group])
         print(case, [(r["active"], r["daily"], r["p90"]) for r in group], flush=True)
     text = html([payload, summary])

@@ -74,6 +74,12 @@ class Gallery(unittest.TestCase):
                 join([row] * 3 + [dict(row, **{k: v})], 1)
         join([row] * 3 + [dict(row, prev=30000)], 2)
 
+    def test_fifth(self):
+        row = frame(sample(), TRADES, 1, 4)
+        join([row] * 5, 1, 5)
+        with self.assertRaises(ValueError):
+            join([row] * 4, 1, 5)
+
     def test_size(self):
         with self.assertRaises(ValueError):
             html(["大" * 340000])

@@ -67,12 +67,12 @@
 
 - retail 计 R31 最终选中该股的人次，original 另按初选股计，switched 为从该股转出。initial_buy、initial_sell、initial_idle 是这些最终观察者在复核前的原始方向，原始方向也可能指另一只股。want_buy、want_sell 是最终目标。institution 计 P29，hot 计 H31，两类按每户每拍每股一次观察对账。相同机构方向和做 T 不重复计。专业资金每次到达观察五只股票，不能将五股观察数相加当作实际人数。
 - 每次散户观察依次判断 idle 无目标、keep 保留旧单或 cancel 撤旧单、unavailable 可执行差额为零、failed 被动试价失败、invalid 收紧后无合法限价、size 有限价却未生成订单。进入新报才区分 wait 选等待、no_other 没有对手、cage 原报价未触及对手、cost 成本底线、reference 参考价保护、cross 观察时可跨价。成本和参考价同时受限时优先计成本。one_cent_guard 是 reference 中预算刚好一分的子集。any_reference、any_cost、any_failed 跨越上述优先级，包含在途单复核等情况，不能累加。
-- R、T、P、H 分别表示散户、机构做 T、机构方向、游资，尾缀 B 和 S 表示新买和新卖。one、far、empty 按 N31 送达时本单限价与对手最优价计算，分别为差一分、更远、无对手。逐单核对 F31 受理与 O 公开申报，逐分钟核对 F31、O 成交和分钟量。later_filled 仅计当拍新报的散户订单中后来至少部分成交的张数，wait_later 是其中选择被动者，later_shares 为实际后续成交股数。
+- R、T、P、H 分别表示散户、机构做 T、机构方向、游资，尾缀 B 和 S 表示新买和新卖。one、far、empty 按 N31 送达时本单限价与对手最优价计算，分别为差一分、更远、无对手。逐单核对 F31 申报与 O 公开申报，逐分钟核对 F31、O 成交和分钟量。later_filled 仅计当拍新报的散户订单中后来至少部分成交的张数，wait_later 是其中选择被动者，later_shares 为实际后续成交股数。
 - both、penny、no_buy、no_sell、end_up、end_down 都取拍末盘口，不能当作当事人观察时盘口。no_new、one_side、two_sides 是全部交易者的新报侧数分类，未包含旧单。guard_min、pending_min、wait_min、fail_min 为相应分支至少出现一次的分钟，彼此可以重叠。
 
 ## 复验
 
-从本目录读取现有模拟日志，14 路并行，写入全新临时目录。12 项短测通过。56 局收集与不同阶段复核的同名指标一致，56 行逐种子和 8 行分组无量总数与独立市场统计一致。只使用实验日志，未改交易规则、撮合、企业或生产逻辑。
+从本目录读取现有模拟日志，14 路并行，写入全新临时目录。13 项短测通过。56 局收集与不同阶段复核的同名指标一致，56 行逐种子和 8 行分组无量总数与独立市场统计一致。只使用实验日志，未改交易规则、撮合、企业或生产逻辑。
 
 ```bash
 set -euo pipefail

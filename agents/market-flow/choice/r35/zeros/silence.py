@@ -97,8 +97,11 @@ def distance(side, price, bid, ask):
     )
 
 
-def order_stage(side, price, bid, ask):
+def order_stage(side, price, bid, ask, rejection=None):
     gap = distance(side, price, bid, ask)
+    if rejection is not None:
+        check(rejection == "PriceCageExceeded", rejection)
+        return "rejected"
     check(gap is None or gap > 0, side, price, bid, ask)
     return "empty" if gap is None else "one" if gap == 1 else "far"
 
@@ -252,6 +255,8 @@ def read(stem):
     orders = {}
     roles = {}
     arrivals = {}
+    rejected = {}
+    aborted = set()
     pending_by_owner = Counter()
     submitted = Counter()
     fills = Counter()
@@ -345,6 +350,12 @@ def read(stem):
                     line,
                 )
                 arrivals[oid] = (t, int(raw[6:-1]), side, int(q), int(b), int(a))
+            elif line.startswith("J31,"):
+                _, oid, reason = line.strip().split(",")
+                oid = int(oid)
+                if oid in arrivals:
+                    check(oid not in rejected, oid)
+                    rejected[oid] = reason
             elif line.startswith("F31,"):
                 _, d, p, raw = line.split(",", 3)
                 t = (int(d) - 1) * 255 + int(p)
@@ -359,10 +370,11 @@ def read(stem):
                         oid = x[leg]
                         if oid in orders:
                             check(t > orders[oid][0] and i == oid >> 32, t, x)
-                            if orders[oid][1] <= 500:
-                                transition[oid] += q
+                            transition[oid] += q
                     continue
                 if kind == "Terminated":
+                    if x["reason"] == "Aborted":
+                        aborted.add(x["order"])
                     continue
                 check(kind == "Submitted", line)
                 if not span(t):
@@ -375,8 +387,7 @@ def read(stem):
                 check(oid not in orders and i == oid >> 32, line)
                 orders[oid] = (t, o, x["side"], q)
                 roles[oid] = order_role(o, x["plan"])
-                if o <= 500:
-                    transition[oid] = 0
+                transition[oid] = 0
             elif line.startswith("O,"):
                 cells = line.split(",")
                 d, p, i = map(int, cells[1:4])
@@ -407,7 +418,9 @@ def read(stem):
         c[roles[oid] + side[0]] += 1
         submitted[key] -= 1
         check(submitted[key] >= 0, key)
-        c[order_stage(side, px, bid, ask)] += 1
+        if oid in rejected:
+            check(oid in aborted and not transition[oid], oid)
+        c[order_stage(side, px, bid, ask, rejected.get(oid))] += 1
         c["buy" if side == "Buy" else "sell"] += 1
         if o <= 500:
             r = quotes[t, o]
@@ -440,7 +453,7 @@ def flags(c, bid, ask):
     check(c["retail"] == c["idle"] + c["want_buy"] + c["want_sell"], c)
     check(
         c["buy"] + c["sell"]
-        == c["one"] + c["empty"] + c["far"]
+        == c["one"] + c["empty"] + c["far"] + c["rejected"]
         == sum(c[k + "_orders"] for k in ROLES),
         c,
     )
@@ -486,9 +499,11 @@ def process(job):
     lengths = defaultdict(list)
     histograms = defaultdict(Counter)
     metadata = dict(version=v, arm=a, seed=s)
+    # 主四组无此配置，保留原始明细格式。开笼后单列已发出但未入簿的申报。
+    fields = KEYS + FLAGS + (["rejected"] if v.startswith("cage_") else [])
     with (out / f"{v}-{a}-{s}.csv").open("x") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow(["day", "tick", "code", "bid", "ask", *KEYS, *FLAGS])
+        w.writerow(["day", "tick", "code", "bid", "ask", *fields])
         for (t, i), c in sorted(zero.items()):
             code = CODES[i]
             a_min = minutes[t, i]
@@ -497,9 +512,7 @@ def process(job):
             if a_min["seal"]:
                 c["end_" + a_min["seal"]] += 1
             c.update(flags(c, bid, ask))
-            w.writerow(
-                [day(t), stamp(t), code, bid, ask, *(c[k] for k in KEYS + FLAGS)]
-            )
+            w.writerow([day(t), stamp(t), code, bid, ask, *(c[k] for k in fields)])
             for role in ROLES:
                 histograms[role][c[role]] += 1
             summary.update(c)
@@ -508,6 +521,7 @@ def process(job):
         check(i in range(5), i)
         histograms["runs"].update(total_runs(values))
     check(sum(n * v for n, v in histograms["runs"].items()) == len(zero), stem)
+    check(not summary["rejected"] or "rejected" in fields, stem)
     summary["zero"] = len(zero)
     summary["minutes"] = len(minutes)
     summary["seal_minutes"] = sum(bool(r["seal"]) for r in minutes.values())

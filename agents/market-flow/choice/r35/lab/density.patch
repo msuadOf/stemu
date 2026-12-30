@@ -1,0 +1,19 @@
+diff --git a/packages/engine/src/session/attention.rs b/packages/engine/src/session/attention.rs
+index c8394993f..3a42ff067 100644
+--- a/packages/engine/src/session/attention.rs
++++ b/packages/engine/src/session/attention.rs
+@@ -224,2 +224,4 @@ pub(crate) fn market_attention_signal(market: &MarketView) -> f64 {
+
++mod r35;
++
+ fn effective_observation_probability(kind: AccountKind, base_probability: f64, signal: f64) -> f64 {
+@@ -236,3 +238,3 @@ fn effective_observation_probability(kind: AccountKind, base_probability: f64, s
+     };
+-    (base_probability * (1.0 + sensitivity * signal)).min(1.0)
++    r35::observed((base_probability * (1.0 + sensitivity * signal)).min(1.0), kind == AccountKind::Retail)
+ }
+@@ -249,3 +251,3 @@ pub(crate) fn maximum_observation_probability(kind: AccountKind, base_probabilit
+     };
+-    (base_probability * (1.0 + sensitivity * 3.0)).min(1.0)
++    r35::observed((base_probability * (1.0 + sensitivity * 3.0)).min(1.0), kind == AccountKind::Retail)
+ }

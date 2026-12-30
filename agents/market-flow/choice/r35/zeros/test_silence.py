@@ -61,6 +61,14 @@ class Attribution(unittest.TestCase):
         with self.assertRaises(ValueError):
             order_stage("Sell", 30581, 30581, 30582)
 
+    def test_cage_receipt(self):
+        args = ("Buy", 968, 927, 932)
+        with self.assertRaises(ValueError):
+            order_stage(*args)
+        self.assertEqual(order_stage(*args, "PriceCageExceeded"), "rejected")
+        with self.assertRaises(ValueError):
+            order_stage(*args, "unknown")
+
     def test_observation(self):
         who = {}
         add_observer(who, 17, 0, 502)

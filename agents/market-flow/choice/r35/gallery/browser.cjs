@@ -10,7 +10,7 @@ async function inspect(browser,folder,width,height,name){
   await page.goto(pathToFileURL(folder+'/index.html').href)
   const count=await page.locator('option').count()
   assert.equal(count,9)
-  assert.equal(await page.locator('tbody tr').count(),8)
+  assert.equal(await page.locator('tbody tr').count(),10)
   await page.click('summary')
   assert.match(await page.locator('tbody').innerText(),/66.27%/)
   assert.match(await page.locator('tbody').innerText(),/56.55%/)
@@ -25,6 +25,8 @@ async function inspect(browser,folder,width,height,name){
     await page.click('#prev')
     assert.equal(await page.locator('output').innerText(),initial)
     if(!i) {
+      assert.match(await page.locator(".story").innerText(),/0\.50 bp.*0\.07 元.*0\.66 元/)
+      await page.click('[data-choice="3"]')
       await page.screenshot({path:process.argv[3]+'/'+name+'.png',fullPage:true})
       assert.match(await page.locator('.story').innerText(),/0.50 bp.*0.07 元.*0.15 元/)
       assert.match(await page.locator('article').last().locator('.legs').innerText(),/主卖.*203.18 元 × 9,900 股.*505 买.*510 卖/)
@@ -41,7 +43,7 @@ async function inspect(browser,folder,width,height,name){
     assert.equal(await page.locator('svg path[stroke="#2a69c2"]').count(),2)
     await page.uncheck('#depth')
     assert.equal(await page.locator('svg path[stroke="#2a69c2"]').count(),0)
-    for(const v of [1,2,3]){
+    for(const v of [1,2,3,4]){
       await page.click('[data-choice="'+v+'"]')
       const labels=await page.locator('.axis').allTextContents()
       assert.equal(labels.length,10)
@@ -49,6 +51,11 @@ async function inspect(browser,folder,width,height,name){
       assert.deepEqual(labels.slice(0,5),labels.slice(5))
       assert.equal(new Set(labels).size,5)
       const cards=await page.locator('article').allTextContents()
+      if(!i&&v===4){
+        assert.match(cards[1],/33\.00/)
+        assert.match(await page.locator(".story").innerText(),/0\.66 元/)
+        await page.screenshot({path:process.argv[3]+"/wide-"+name+".png",fullPage:true})
+      }
       assert.ok(cards.every(x=>x.includes('bp')&&x.includes('昨收')&&x.includes('无量')))
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     }

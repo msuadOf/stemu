@@ -66,9 +66,10 @@ tr:nth-child(4n){background:#edf7f4}
 <select id="case" aria-label="选择同种子同股同日对照"></select></header>
 <div class="toolbar"><div id="context" class="context"></div>
 <div class="tabs" aria-label="选择对照方案">
-<button data-choice="1">仅改报价</button>
+<button data-choice="1">仅改报价 · 1 bp</button>
 <button data-choice="2">仅提高观察频率</button>
-<button data-choice="3">两项叠加</button>
+<button data-choice="3">1 bp 与提频</button>
+<button data-choice="4">10 bp 与提频</button>
 </div></div>
 <p class="story"></p>
 <div class="bar">
@@ -88,13 +89,24 @@ tr:nth-child(4n){background:#edf7f4}
 <footer>
 两图共用百分比和成交量刻度。涨跌幅相对各自昨收，首笔前留空，随后沿用最新成交。细竖线为拍内最高与最低成交价，盘口缺档时断线。浅橙条标记无成交分钟。<br>
 振幅按逐笔最高与最低价之差除以昨收计算，1 bp 等于 0.01%。全天含两次集合竞价，分钟 P90 只取有成交的连续竞价分钟。覆盖率分母为 237 分钟，双向要求同分钟主动买卖均成交。<br>
-指向图表、拖动滑块或使用方向键逐拍查看。价格单位为元，数量单位为股。提频将散户每次观察概率加倍，上限 100%，人数不变。各组从开局分别模拟，此前可能已经分叉。精选样本仅用于观察机制，不能代替全样本统计。
+指向图表、拖动滑块或使用方向键逐拍查看。价格单位为元，数量单位为股。提频将散户每次观察概率加倍，上限 100%，人数不变。1 bp 和 10 bp 是心理报价每档的尺度，散户个人让价预算仍为 1 到 5 bp。各组从开局分别模拟，此前可能已经分叉。精选样本仅用于观察机制，不能代替全样本统计。
 </footer>
 </main>
 <script>
 const [data,market]=__DATA__;
+for(const [,group] of data)for(const r of group){
+  r.pts=r.pts.map(([last,bid,ask],i)=>{
+    let qty=0,buy=0,sell=0
+    for(const [side,,,,,n] of r.legs[i]){
+      qty+=n
+      if(side==='B')buy+=n
+      if(side==='S')sell+=n
+    }
+    return [i===0?10:i===238?255:i+15,last,qty,bid,ask,buy,sell]
+  })
+}
 const $=s=>document.querySelector(s), all=s=>document.querySelectorAll(s), selector=$("#case"), slider=$("#tick")
-const names=["基线","相对报价","提高散户观察频率","相对报价与散户提频"]
+const names=["基线","相对报价","提高散户观察频率","1 bp 与散户提频","10 bp 与散户提频"]
 const roles={R:"散户",T:"机构做 T",P:"机构计划",H:"游资"}
 const money=p=>p==null?"—":(p/100).toFixed(2)
 const qty=n=>n.toLocaleString("zh-CN")
