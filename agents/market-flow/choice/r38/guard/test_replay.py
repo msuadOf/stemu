@@ -3,7 +3,7 @@ from pathlib import Path
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 
-from replay import check_guard, divergence, selected_events, worst_drop
+from replay import activity, check_guard, divergence, selected_events, worst_drop
 
 
 class Replay(unittest.TestCase):
@@ -51,3 +51,13 @@ class Replay(unittest.TestCase):
         self.assertIsNone(worst_drop([morning, afternoon]))
         morning[2] = "136"
         self.assertEqual(worst_drop([morning, afternoon])[1:3], (136, 137))
+
+    def test_stock_day_coverage_deduplicates_same_minute(self):
+        trades = [
+            "O,7,77,3,S,R,T,300,78,525,44,77,1013,3,4".split(","),
+            "O,7,77,3,S,R,T,100,79,525,44,77,1006,5,6".split(","),
+        ]
+        self.assertEqual(activity(trades), (2, 1, 400, 400, 0))
+        self.assertEqual(activity([]), (0, 0, 0, 0, 0))
+        trades[0][8] = trades[0][9]
+        self.assertEqual(activity(trades)[-1], 1)

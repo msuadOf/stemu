@@ -25,6 +25,16 @@ def check_guard(row):
         raise ValueError(f"分价让步额与个人预算不符 {row}")
 
 
+def activity(trades):
+    return (
+        len(trades),
+        len({r[2] for r in trades}),
+        sum(int(r[7]) for r in trades),
+        sum(int(r[7]) for r in trades if r[2] == "77"),
+        sum(r[8] == r[9] for r in trades),
+    )
+
+
 def worst_drop(trades):
     # O 记录的第 6、7 列分别是买卖腿来源，按主动方向取其中一列。
     drops = []
@@ -127,7 +137,10 @@ def run(root):
             "首次成交汇总差异",
             divergence(base, rows, True),
         )
-        print("第 77 拍成交", [r for r in trades if r[2] == "77"])
+        print(
+            "连续竞价笔数、分钟数、成交股数、第 77 拍成交股数、同户笔数",
+            activity(trades),
+        )
         print("日内最大连续竞价相邻下跳", worst_drop(trades))
 
 
