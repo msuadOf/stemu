@@ -1,0 +1,141 @@
+diff --git b/packages/engine/src/runtime/group/r38_queue.rs b/packages/engine/src/runtime/group/r38_queue.rs
+new file mode 100644
+index 0000000..85dfa49
+--- /dev/null
++++ b/packages/engine/src/runtime/group/r38_queue.rs
+@@ -0,0 +1,61 @@
++// 日内做 T 实成净额。方向性计划和订单意图不计入。
++#[derive(Clone, Copy, Default, Debug)]
++pub(crate) struct Inventory {
++    day: u64,
++    delta: i128,
++}
++impl Inventory {
++    pub(crate) fn add(&mut self, day: u64, buy: bool, qty: u64) {
++        self.delta = self.net(day)
++            + if buy {
++                i128::from(qty)
++            } else {
++                -i128::from(qty)
++            };
++        self.day = day;
++    }
++    pub(crate) fn net(&self, day: u64) -> i128 {
++        if self.day == day {
++            self.delta
++        } else {
++            0
++        }
++    }
++}
++pub(crate) fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("R38_QUEUE").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        other => panic!("未知 R38_QUEUE {other:?}"),
++    })
++}
++// 仅补回或减去已成交的库存差额。个人等待阈值每 100 bp 三拍。
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn improve(
++    buy: bool,
++    price: i64,
++    bid: i64,
++    ask: i64,
++    net: i128,
++    qty: u64,
++    age: u64,
++    risk: u32,
++    visible: u64,
++    own: u64,
++) -> i64 {
++    assert!(bid > 0 && ask > bid && qty > 0 && risk > 0);
++    let exposure = if buy { -net } else { net };
++    if exposure < i128::from(qty)
++        || age * 100 < u64::from(risk) * 3
++        || visible <= own
++        || i128::from(ask - bid) * 10000 > i128::from(bid) * 3
++    {
++        return price;
++    }
++    if buy {
++        price.max(bid + 1)
++    } else {
++        price.min(ask - 1)
++    }
++}
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index fc5e349..40b42cb 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -14,2 +14,3 @@ mod overnight;
+ mod r35_offset;
++mod r38_queue;
+ mod r36_t_wait;
+@@ -760,2 +761,3 @@ pub(crate) fn desk_order_serial(id: u64) -> u64 {
+ enum GroupUndo {
++    T38 { key:(LocalIdx, StockIdx), prev:Option<r38_queue::Inventory> },
+     Intent37 { key:(LocalIdx,crate::StockId), prev: Option<r37_intent::Memory> },
+@@ -1135,2 +1137,3 @@ pub struct GroupState {
+     non_plan_orders: std::collections::HashSet<u64>,
++    inv38: std::collections::BTreeMap<(LocalIdx, StockIdx), r38_queue::Inventory>,
+     intent37: std::collections::BTreeMap<(LocalIdx,crate::StockId),r37_intent::Memory>,
+@@ -1483,2 +1486,3 @@ impl GroupState {
+             non_plan_orders: Default::default(),
++            inv38: Default::default(),
+             intent37: Default::default(),
+@@ -1719,2 +1723,6 @@ impl GroupState {
+                 },
++                GroupUndo::T38 { key, prev } => match prev {
++                    Some(v) => { self.inv38.insert(key,v); }
++                    None => { self.inv38.remove(&key); }
++                },
+                 GroupUndo::Intent37 { key, prev } => match prev {
+@@ -1900,2 +1908,3 @@ impl GroupState {
+             GroupUndo::SaleMemory { .. }
++            | GroupUndo::T38 { .. }
+             | GroupUndo::Intent37 { .. }
+@@ -2155,2 +2164,15 @@ impl GroupState {
+             }
++            if r38_queue::enabled() && self.decision.as_ref().is_some_and(|(profiles,_)|
++                profiles[key.0 as usize].strategy.kind == crate::AccountKind::Inst) {
++                let who = self.root_projection.as_ref().expect("机构名册").account_ids[self.roster_offset + key.0 as usize];
++                let code = crate::StockId(u32::from(stock));
++                let ticket = self.child_in_flight.get(&(who, code));
++                if self.non_plan_orders.contains(&key.2) || ticket.is_none_or(|t|
++                    t.side != fill.side || t.order_id.is_some_and(|id| id.0 != key.2)) {
++                    let key=(key.0,stock);
++                    let prev=self.inv38.get(&key).copied();
++                    self.inv38.entry(key).or_default().add((self.cur_tick-1)/self.ticks_per_day, fill.side==Side::Buy, fill.qty);
++                    self.push_undo(GroupUndo::T38 {key,prev});
++                }
++            }
+             self.apply_fill_plan_progress(stock, fill)?;
+@@ -2615,3 +2637,3 @@ impl GroupState {
+         self.config.strategy_mode == crate::StrategyMode::Real && self.decision.as_ref().is_some_and(|(profiles,_)|
+-            matches!(profiles[local as usize].strategy.kind,crate::AccountKind::Hot | crate::AccountKind::Retail) || (profiles[local as usize].strategy.kind == crate::AccountKind::Inst && r36_t_wait::enabled()))
++            matches!(profiles[local as usize].strategy.kind,crate::AccountKind::Hot | crate::AccountKind::Retail) || (profiles[local as usize].strategy.kind == crate::AccountKind::Inst && (r36_t_wait::enabled() || r38_queue::enabled())))
+     }
+@@ -4267,3 +4289,3 @@ impl GroupState {
+                 let compete = |side: Side, original: i64| {
+-                    if !r36_t_wait::enabled() || acct.foreign_active[stock_idx] == 0 {
++                    if (!r36_t_wait::enabled() && !r38_queue::enabled()) || acct.foreign_active[stock_idx] == 0 {
+                         return original;
+@@ -4292,2 +4314,16 @@ impl GroupState {
+                     let buy = side == Side::Buy;
++                    if r38_queue::enabled() {
++                        let top=if buy { bid } else { ask };
++                        let depth=if buy { &view.depth_bids } else { &view.depth_asks };
++                        let Some(&(_,visible))=depth.first().filter(|(p,_)| *p==top) else {return original;};
++                        let own=self.r33_orders.range((local,stock,0)..=(local,stock,u64::MAX))
++                            .filter(|(_,q)| q.0==side && q.1==top).map(|(_,q)| q.2)
++                            .try_fold(0u64,u64::checked_add).expect("本人同侧余量溢出");
++                        let net=self.inv38.get(&(local,stock)).copied().unwrap_or_default()
++                            .net((tick-1)/self.ticks_per_day);
++                        let p=r38_queue::improve(buy,original,bid,ask,net,small_qty,age,risk,visible,own);
++                        let new=if buy {p.min(view.max_buy_price)} else {p.max(sell_floor)};
++                        eprintln!("Q38,{tick},{stock_idx},{who},{side:?},{original},{new},{bid},{ask},{net},{small_qty},{age},{risk},{visible},{own}");
++                        return new;
++                    }
+                     let (top, fair) = if buy {
