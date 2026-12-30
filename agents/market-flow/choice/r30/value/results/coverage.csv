@@ -1,0 +1,11 @@
+group,seed,price,valuations,unseen,no_continuous,windows,no_trade_days,series,revised
+base,2001,original,2190,,,721,1,60,0
+base,503,original,2190,,,44,0,60,0
+base,2001,high,2190,,,1552,2,60,0
+base,503,high,2190,,,108,9,60,0
+value,2001,original,2190,,,721,1,60,0
+value,503,original,2190,,,44,0,60,0
+value,2001,high,2190,,,58,0,60,0
+value,503,high,2190,,,39,2,60,0
+stress,2001,original,2190,,,1551,0,60,0
+stress,2001,high,2190,,,5914,10,60,0

@@ -1,0 +1,119 @@
+diff --git a/packages/engine/src/strategy/fundamental/mod.rs b/packages/engine/src/strategy/fundamental/mod.rs
+index 37704c35a..1fedd7bcd 100644
+--- a/packages/engine/src/strategy/fundamental/mod.rs
++++ b/packages/engine/src/strategy/fundamental/mod.rs
+@@ -14,2 +14,3 @@ mod forecast;
+ mod interim_window_tests;
++mod nominal;
+ mod update;
+@@ -272,2 +273,15 @@ pub fn estimate_by_method(
+     };
++    let estimates = estimates.and_then(|value| {
++        let matched = nominal::active();
++        let convert = |total| {
++            nominal::quoted_total(total, matched).ok_or_else(|| ValuationUnavailable::Overflow {
++                step: "R30 个人估值换算到报价单位".into(),
++            })
++        };
++        Ok(ScenarioEstimates {
++            central: convert(value.central)?,
++            pessimistic: convert(value.pessimistic)?,
++            optimistic: convert(value.optimistic)?,
++        })
++    });
+     match estimates {
+diff --git a/packages/engine/src/strategy/fundamental/nominal.rs b/packages/engine/src/strategy/fundamental/nominal.rs
+new file mode 100644
+index 000000000..e91f5d7e1
+--- /dev/null
++++ b/packages/engine/src/strategy/fundamental/nominal.rs
+@@ -0,0 +1,89 @@
++// 仅供 R30 同尺度夹具。固定的货币换算因子与市场成交价格无关。
++fn enabled_for(mode: Option<&str>, group: Option<&str>) -> bool {
++    match mode {
++        None | Some("main") => false,
++        Some("matched") => match group {
++            Some("16" | "17") => false,
++            Some("316" | "317") => true,
++            _ => panic!("估值对照缺少合法价格组 {group:?}"),
++        },
++        _ => panic!("未知估值对照 {mode:?}"),
++    }
++}
++
++pub(super) fn active() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| {
++        let read = |key: &str| match std::env::var(key) {
++            Ok(value) => Some(value),
++            Err(std::env::VarError::NotPresent) => None,
++            Err(error) => panic!("估值对照环境 {key} 非法 {error}"),
++        };
++        enabled_for(read("R30_VALUE").as_deref(), read("R20").as_deref())
++    })
++}
++
++// 有效估值均为正。755 为奇数，无正好半分的结果。
++pub(super) fn quoted_total(value: i128, matched: bool) -> Option<i128> {
++    if !matched {
++        return Some(value);
++    }
++    assert!(value > 0, "有效三情景估值必须为正");
++    Some(value.checked_mul(20_000)?.checked_add(377)? / 755)
++}
++
++// 测试使用独立参数，避免并发修改进程环境。
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn conditional() {
++        for group in ["16", "17", "316", "317"] {
++            assert!(!enabled_for(None, Some(group)));
++            assert!(!enabled_for(Some("main"), Some(group)));
++            assert_eq!(
++                enabled_for(Some("matched"), Some(group)),
++                matches!(group, "316" | "317")
++            );
++        }
++    }
++
++    #[test]
++    #[should_panic(expected = "估值对照缺少合法价格组")]
++    fn unknown_group() {
++        enabled_for(Some("matched"), Some("318"));
++    }
++
++    #[test]
++    #[should_panic(expected = "估值对照缺少合法价格组")]
++    fn missing_group() {
++        enabled_for(Some("matched"), None);
++    }
++
++    #[test]
++    #[should_panic(expected = "未知估值对照")]
++    fn unknown_mode() {
++        enabled_for(Some("match"), Some("316"));
++    }
++
++    #[test]
++    fn amounts_and_overflow() {
++        assert_eq!(quoted_total(755, true), Some(20_000));
++        assert_eq!(quoted_total(1_120, true), Some(29_669));
++        assert_eq!(quoted_total(1, true), Some(26));
++        assert_eq!(quoted_total(2, true), Some(53));
++        assert_eq!(quoted_total(i128::MAX, true), None);
++        assert_eq!(quoted_total(i128::MAX, false), Some(i128::MAX));
++    }
++
++    #[test]
++    fn ordered_range() {
++        for n in 1..=755 {
++            let low = quoted_total(n, true).unwrap();
++            let high = quoted_total(n + 1, true).unwrap();
++            assert!(low < high);
++            assert!((low * 755 - n * 20_000).abs() <= 377);
++        }
++    }
++}

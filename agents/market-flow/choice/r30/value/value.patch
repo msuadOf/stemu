@@ -1,0 +1,44 @@
+diff --git a/packages/engine/src/session/decision_chain/roots.rs b/packages/engine/src/session/decision_chain/roots.rs
+index 5e121dc02..1d2ebfb32 100644
+--- a/packages/engine/src/session/decision_chain/roots.rs
++++ b/packages/engine/src/session/decision_chain/roots.rs
+@@ -185,2 +185,16 @@ impl RootReadContext {
+             }
++            if std::env::var("R30_DETAIL").as_deref() == Ok("1") {
++                let item = belief.entry(code).map(|entry| {
++                    let bounds = match &entry.valuation {
++                        crate::strategy::ValuationOutcome::Available { total_equity_estimate, per_share } =>
++                            Some((total_equity_estimate.cents(), per_share.pessimistic.cents(), per_share.optimistic.cents())),
++                        crate::strategy::ValuationOutcome::Unavailable { .. } => None,
++                    };
++                    (entry.company.0, entry.method, entry.forecast.growth_bp, bounds)
++                });
++                eprintln!("V30,{}", serde_json::to_string(&(
++                    market_view.tick, code.0, id.0, belief.profile(), view.last_price.cents(),
++                    item, signals.fundamental.score().map(|v| v.value()), effective_weights.fundamental_bp(),
++                )).expect("机构估值观察序列化失败"));
++            }
+             let assessment = blend_candidate(&effective_weights, &signals);
+diff --git a/packages/engine/src/strategy/fundamental/update.rs b/packages/engine/src/strategy/fundamental/update.rs
+index b26b3aaae..306f1e5e7 100644
+--- a/packages/engine/src/strategy/fundamental/update.rs
++++ b/packages/engine/src/strategy/fundamental/update.rs
+@@ -407,3 +407,4 @@ impl BeliefBook {
+     ) -> ValuationOutcome {
+-        match self.analysis.method_for_company_kind(inputs.kind) {
++        let method = self.analysis.method_for_company_kind(inputs.kind);
++        let decision = match method {
+             None => ValuationOutcome::Unavailable {
+@@ -418,3 +419,12 @@ impl BeliefBook {
+             ),
++        };
++        if std::env::var("R30_DETAIL").as_deref() == Ok("1")
++            && matches!(self.profile(), crate::strategy::StrategyProfile::Institution(_))
++        {
++            eprintln!("W30,{}", serde_json::to_string(&(
++                self.npc().0, inputs.company.0, inputs.total_issued_shares, method,
++                self.assumptions(), growth_bp, facts, &decision,
++            )).expect("机构估值输入序列化失败"));
+         }
++        decision
+     }
