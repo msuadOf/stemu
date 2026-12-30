@@ -1,0 +1,52 @@
+--- a/agents/market-flow/choice/r20/probe/probe.rs
++++ b/agents/market-flow/choice/r20/probe/probe.rs
+@@ -145,7 +145,32 @@
+ }
+
++// 只替换散户人数，其他账户和现金分布参数保持和 R37 一致。
++fn retail_for_scale(text: &str) -> Result<u32, &'static str> {
++    match text {
++        "500" => Ok(500),
++        "2000" => Ok(2_000),
++        "5000" => Ok(5_000),
++        "20000" => Ok(20_000),
++        _ => Err("未知散户规模"),
++    }
++}
++#[test]
++fn accepts_declared_ladder() {
++    for n in [500, 2_000, 5_000, 20_000] {
++        assert_eq!(retail_for_scale(&n.to_string()), Ok(n));
++    }
++}
++#[test]
++fn rejects_unknown_or_missing_rung() {
++    for x in ["0", "5000 ", "five", "", "1000", "0500"] {
++        assert!(retail_for_scale(x).is_err());
++    }
++}
++
+ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     let arm = std::env::var("R20")?.parse::<u32>()?;
+-    let setup = setup(arm);
++    let mut setup = setup(arm);
++    assert_eq!(setup.npcs.retail_count, 500);
++    setup.npcs.retail_count = retail_for_scale(&std::env::var("R38_RETAIL")?)?;
+     assert_eq!(
+         cfg!(r20_fixed),
+@@ -177,4 +202,15 @@
+     )?;
+     let mut session = GameSession::new(setup.clone(), seed)?;
++    let mut cash = 0i128;
++    let mut count = 0;
++    for id in session.account_roster() {
++        let a = session.account(id).ok_or("初始账户缺失")?;
++        if a.kind() == engine::AccountKind::Retail {
++            cash += i128::from(a.cash().cents());
++            count += 1;
++        }
++    }
++    assert_eq!(count, setup.npcs.retail_count);
++    eprintln!("S38,{seed},{arm},{count},{},{cash}", setup.npcs.retail_cash_median.cents());
+     let profiles = session.account_strategy_profiles();
+     println!("seed,date,code,float,prev,upper,lower,high,low,close,qty,upper_qty,lower_qty,sealed_ticks,lower_sealed,reopened,after_low,post_seal_upper_qty,post_break_high,upper_retail,upper_inst,upper_hot,below_retail,below_inst,below_hot");
