@@ -97,6 +97,7 @@ fn competing_plans_state() -> GroupState {
 
 fn snapshot_arc() -> std::sync::Arc<TickSnapshot> {
     let stock = |last: i64| super::super::protocol::StockPublic {
+        opening_indicative: None,
         daily_active_turnover_cents: 0,
         daily_active_trade_count: 0,
         last_price: last,
@@ -1360,4 +1361,18 @@ fn opening_indicative_respects_cash_t1_pending_and_plan_ownership() {
     Arc::make_mut(&mut state.accounts[0]).shares[0] = 0;
     Arc::make_mut(&mut state.accounts[0]).frozen_today[0] = 0;
     assert!(opening_ops(&state, cheap, &[]).is_empty());
+}
+
+#[test]
+fn opening_indicative_minimum_commission_fits_personal_budget() {
+    let (state, _) = intraday_fixture(1000);
+    let price = Money::from_cents(10);
+    let cost = buy_purse_limit(&state.config, price, 100, Money::ZERO).unwrap().cents();
+    assert!(cost > 1100, "低价最小佣金必须高于简单比例估算");
+    for (available, expected) in [(cost - 1, 0), (cost, 100)] {
+        let mut cash = available * 25;
+        let qty = opening::buy_qty(&state.config, 10, 100, 100, &mut cash).unwrap();
+        assert_eq!(qty, expected);
+        assert_eq!(cash, available * 25 - if expected == 0 { 0 } else { cost });
+    }
 }
