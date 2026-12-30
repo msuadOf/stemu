@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R30　补充分时</title>
+<style>
+/*公共样式*/
+#note{line-height:1.7}
+#dots{display:grid;grid-template-columns:repeat(25,1fr);gap:4px}
+#dots button{padding:5px 1px;font-size:12px;min-width:0}
+#dots b{display:block;margin-bottom:4px;font-weight:500}
+#dots span{display:block;height:4px;border-radius:1px;margin:3px;width:calc(100% - 6px)}
+#dots .quiet{background:var(--rose)}
+#dots .empty{background:var(--gold)}
+#dots .normal{background:#3b706f}
+#dots button[aria-pressed=true] .normal{background:#144343}
+#aggregate tr.pick{background:#17314a}
+#aggregate tr.base{background:#163032}
+#aggregate tr.pick td:first-child{color:var(--gold)}
+#aggregate tr.base td:first-child{color:var(--mint)}
+#aggregate tr>:first-child{position:sticky;left:0;background:var(--panel)}
+.priceLine{color:#f4f7ff}.avgLine{color:var(--mint)}
+#cards small{overflow-wrap:anywhere}
+#cards article>header{min-height:44px}
+#cards h3{font-size:15px}
+#cards .read{min-height:68px}
+input[type=checkbox]{accent-color:var(--mint)}
+@media(max-width:760px){#dots{grid-template-columns:repeat(13,1fr)}.selector select{max-width:78vw}}
+</style>
+<header class="row"><h1><span>R30</span>补充分时</h1>
+<a class="primary" id="home" href="../index.html">← 盘口与逐单复盘</a></header>
+<main>
+<div class="selector"><div class="flex">
+<label>实验<select id="group"></select></label>
+<label>档位<select id="price"><option value="original">原价</option><option value="200">200 元档</option></select></label>
+<label>种子<select id="seed"></select></label><label>证券<select id="code"></select></label>
+<label>交易日<select id="day"></select></label></div>
+<p id="note"></p></div>
+<p id="error" role="alert"></p>
+<section>
+<div class="row identity"><h2 id="stock"></h2>
+<div class="flex"><label><input type="checkbox" id="quotes" checked>拍末买卖一</label><label><input type="checkbox" id="relative">共用涨跌幅轴</label><a id="link">当前分钟链接</a></div></div>
+<div class="flex shortcuts"><span>600101 典型日</span>
+<button id="high">高价 503 · 第 11 日</button><button id="low">原价 2001 · 第 24 日</button>
+<button id="diff">本股双向分钟差异最大日</button></div>
+<div id="cards"></div>
+<div class="row legend"><span class="flex">
+<span><i class="priceLine"></i>最新成交价</span><span><i class="avgLine"></i>累计成交均价</span>
+<span><i class="bid"></i>买一</span><span><i class="ask"></i>卖一</span><span><i class="trades"></i>成交股数</span>
+</span><span id="scale"></span></div>
+<label id="clockrow"><b id="clock"></b><input id="cursor" type="range" min="0" max="238" value="5" aria-label="两幅分时图同步时刻"></label>
+<p>白点表示当拍有成交，白线在无成交时沿用最近成交价，首笔前留空。午休断线。两场集合各用一个时点，主动买卖股数只计连续竞价的异户成交。买卖一取拍末。价格按元、成交量按股。</p>
+</section>
+<section><div class="row"><h2>本股 25 日</h2><span>上条为对照，下条为实验。点选日期切换分时</span></div>
+<div id="dots"></div>
+<p>金色表示全天零成交，粉色表示有成交但双向分钟为零，青色表示至少有一个双向分钟。双向要求同一分钟内有异户主动买入和主动卖出实成。</p>
+</section>
+<section><div class="row"><h2 id="totalTitle"></h2><span>27 种子 × 5 股 × 25 日，每条路径 3,375 个股票日</span></div>
+<div class="scroll"><table id="aggregate"><thead>
+<tr><th>实际路径</th><th>当前角色</th><th>双向分钟</th><th>缺买一</th><th>双边空簿</th><th>一分价差</th><th>冻结日</th><th>触跌日</th><th>零成交日</th><th>600101 零成交日</th></tr>
+</thead><tbody></tbody></table></div>
+<p>同一档位的共用路径只列一次。缺买一、双边空簿和一分价差均按连续竞价拍末分钟计。冻结按同半天连续至少 60 分钟缺买一且无成交计，触跌要求在跌停价成交。200 元档以 600610 初价为基准，其余证券同比缩放，600101 初价为 296.69 元。</p>
+</section>
+</main>
+<footer>全部为模拟成交。两条路径从开局运行，当日历史可能已不同。补充页仅提供分时与盘口，原四组的典型逐单明细见总览。</footer>
+<script type="application/json" id="data"><!--补充数据--></script>
+<script>/*补充分时*/</script>
+</html>
