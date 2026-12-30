@@ -154,8 +154,7 @@ impl<S: super::HostEventSink> SessionActor<S> {
         generation: u64,
         id: &str,
     ) -> Result<Value, String> {
-        self.generation_response(generation, Ok(()))
-            .map_err(|e| e.to_string())?;
+        require_generation(generation, self.generation).map_err(|e| e.to_string())?;
         require_action(id)?;
         self.contract_verify_disk()?;
         let archive = self.archive_order.trace();
@@ -171,8 +170,7 @@ impl<S: super::HostEventSink> SessionActor<S> {
         id: &str,
         checkpoint: Option<Value>,
     ) -> Result<Value, String> {
-        self.generation_response(generation, Ok(()))
-            .map_err(|e| e.to_string())?;
+        require_generation(generation, self.generation).map_err(|e| e.to_string())?;
         require_action(id)?;
         let mut extra = Value::Null;
         match id {
