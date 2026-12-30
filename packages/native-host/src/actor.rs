@@ -77,8 +77,6 @@ pub struct MarketStatus {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RestoreResult {
-    #[serde(skip)]
-    pub processed_inputs: engine::session::ProcessedInputs,
     pub snapshot: Snapshot,
     pub working_orders: Vec<PlayerWorkingOrder>,
     /// 仅本地席位的近期交割，按 receipt_id 降序。传输客户端继续按需查询历史。
@@ -577,15 +575,6 @@ impl SessionHandles {
         player_id: AccountId,
         intent: Intent,
     ) -> Result<(), SendCommandError> {
-        self.submit(generation, player_id, intent).map(|_| ())
-    }
-
-    pub fn submit(
-        &self,
-        generation: u64,
-        player_id: AccountId,
-        intent: Intent,
-    ) -> Result<engine::session::InputReceipt, SendCommandError> {
         if self.cmd_tx.is_closed() {
             return Err(SendCommandError::ActorGone);
         }
@@ -600,7 +589,7 @@ impl SessionHandles {
         }
         ingress
             .1
-            .submit(player_id, intent)
+            .enqueue_player_intent(player_id, intent)
             .map_err(|error| SendCommandError::Rejected(error.to_string()))
     }
 
@@ -2295,7 +2284,6 @@ impl<S: SessionOutput> SessionActor<S> {
         S::scope_snapshot(&mut captured.snapshot);
         let publication_ordinal = self.delivery.offer_baseline_fence().to_string();
         Ok(RestoreResult {
-            processed_inputs: self.game.processed_inputs().clone(),
             snapshot: captured.snapshot,
             working_orders: captured.working_orders,
             recent_trades: self
