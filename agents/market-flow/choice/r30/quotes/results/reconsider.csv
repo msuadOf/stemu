@@ -1,0 +1,13 @@
+version,arm,bucket,hits,orders,repeated,longest_chain,next_visit,opened_buy,opened_sell,multilevel,max_walk,active_shares,observation,no_requote,later_day,cross,posted,miss,auction
+base,16,all,856,289,0,0,0,0,0,0,0,0,856,0,0,0,0,0,0
+base,16,zero,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+base,16,positive,856,289,0,0,0,0,0,0,0,0,856,0,0,0,0,0,0
+cross,16,all,272,272,4,2,263,0,3,6,3,1840400,0,6,0,249,12,4,1
+cross,16,zero,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+cross,16,positive,272,272,4,2,263,0,3,6,3,1840400,0,6,0,249,12,4,1
+base,316,all,1187,344,0,0,0,0,0,0,0,0,1187,0,0,0,0,0,0
+base,316,zero,75,11,0,0,0,0,0,0,0,0,75,0,0,0,0,0,0
+base,316,positive,1112,333,0,0,0,0,0,0,0,0,1112,0,0,0,0,0,0
+cross,316,all,350,350,3,2,346,1,18,1,1,1544572,0,1,0,336,7,6,0
+cross,316,zero,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+cross,316,positive,350,350,3,2,346,1,18,1,1,1544572,0,1,0,336,7,6,0
