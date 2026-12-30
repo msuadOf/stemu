@@ -199,6 +199,12 @@ class Gallery(unittest.TestCase):
         with self.assertRaises(ValueError):
             feedback([w[0].replace("drop", "new")], 14, 3, {})
 
+    def test_wait_budget(self):
+        from gallery import PAIRS
+
+        self.assertEqual(PAIRS["wait_budget"][0], "cage_wide10")
+        self.assertEqual(len(PAIRS), 10)
+
     def test_selection(self):
         cases = [
             [316, s, 14, "600101", "样本", 19, "flip_open"]

@@ -127,12 +127,13 @@ const $=s=>document.querySelector(s), all=s=>document.querySelectorAll(s), selec
 const names={
   base:"原始基线",wide10:"10 bp · 价格笼子关闭",cage_wide10:"10 bp · 价格笼子开启",
   flip_open:"散户复核 · 笼子关闭",wait_open:"散户等待 · 笼子关闭",
-  flip_test:"散户复核",wait_adapt:"散户等待",t_adapt:"机构做 T",hot_base:"原版游资复核",hot_test:"游资退出",combined:"组合实验"
+  flip_test:"散户复核",wait_adapt:"散户等待",wait_budget:"等待与让价预算",t_adapt:"机构做 T",hot_base:"原版游资复核",hot_test:"游资退出",combined:"组合实验"
 }
 const drivers={Trend:"趋势",Fundamental:"基本面",PriceVolume:"量价",Technical:"技术",ExperienceCost:"经验成本"}
 const reasoning={InsufficientHistory:"历史不足",BaselinePositioning:"基础仓位"}
 const descriptions={
   flip_open:"复核初选反向交易时，移去个人最强反向依据，再看其他分项是否仍支持反手。",
+  wait_budget:"当可见价差超过本人让价预算时，按预算与价差的比例折减排队增加的紧迫性。",
   wait_open:"结合本人排队经历、成交反馈和错失机会，重新权衡等待与让价。",
   t_adapt:"机构做 T 时保留旧单，根据同侧余单的排队时长、个人风险要求和执行目标调整新报价。",
   hot_test:"游资退出前检查本人卖出实成和外部挂单持续性。",

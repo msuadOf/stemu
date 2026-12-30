@@ -19,6 +19,7 @@ PAIRS = {
     "wait_open": ("wide10", "散户等待 · 笼子关闭"),
     "flip_test": ("cage_wide10", "散户复核"),
     "wait_adapt": ("cage_wide10", "散户等待"),
+    "wait_budget": ("cage_wide10", "等待与让价预算"),
     "t_adapt": ("cage_wide10", "机构做 T"),
     "hot_test": ("cage_wide10", "游资退出"),
     "hot_base": ("base", "原版游资复核"),
