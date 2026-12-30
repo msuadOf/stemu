@@ -3932,6 +3932,7 @@ impl GroupState {
                     .max(sell_floor);
                 (price <= view.daily_upper_limit && view.best_bid.is_none_or(|bid| price > bid))
                     .then_some(price)
+                    .filter(|&p| !self.has_live_quote(local, stock_idx as StockIdx, Side::Sell, p))
             };
             let passive_bid = |offset| {
                 let price = waiting_bid
@@ -3942,7 +3943,9 @@ impl GroupState {
                     })
                     .saturating_sub(offset)
                     .min(view.max_buy_price);
-                (price >= buy_floor && view.best_ask.is_none_or(|ask| price < ask)).then_some(price)
+                (price >= buy_floor && view.best_ask.is_none_or(|ask| price < ask))
+                    .then_some(price)
+                    .filter(|&p| !self.has_live_quote(local, stock_idx as StockIdx, Side::Buy, p))
             };
             let sealed_up = view.best_ask.is_none()
                 && view.daily_upper_limit > 0

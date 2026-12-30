@@ -63,6 +63,20 @@ impl GroupState {
         self.push_undo(GroupUndo::OwnLimit { key, prev });
     }
 
+    /// 做 T 复核本人同股的最终限价。部分成交的原单仍占有队列位置，
+    /// 包括其他策略已经申报的同向委托，直到收到终结回报。
+    pub(super) fn has_live_quote(
+        &self,
+        local: LocalIdx,
+        stock: StockIdx,
+        side: Side,
+        limit: i64,
+    ) -> bool {
+        self.own_limits
+            .range((local, stock, 0)..=(local, stock, u64::MAX))
+            .any(|(_, &quote)| quote == (side, limit))
+    }
+
     pub(super) fn crossing(
         &self,
         local: LocalIdx,
