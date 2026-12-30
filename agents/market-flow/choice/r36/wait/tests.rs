@@ -43,6 +43,7 @@ mod split {
         assert_eq!(arms("1"), (true, true));
         assert_eq!(arms("2"), (true, false));
         assert_eq!(arms("3"), (false, true));
+        assert_eq!(arms("4"), (true, true));
         assert_eq!(enabled(), (true, true));
     }
     #[test]
