@@ -1,0 +1,58 @@
+diff --git a/packages/engine/src/runtime/group/chain_decision.rs b/packages/engine/src/runtime/group/chain_decision.rs
+index e3b015fef..5e9aedae6 100644
+--- a/packages/engine/src/runtime/group/chain_decision.rs
++++ b/packages/engine/src/runtime/group/chain_decision.rs
+@@ -439,2 +439,31 @@ impl GroupState {
+         }
++        // R29 只读复审后的真实方向计划，按观察拍覆盖全部证券。
++        if write_back && std::env::var("R29_TRACE").as_deref() == Ok("1") {
++            for idx in 0..snapshot.stocks.len() {
++                let code = crate::StockId(idx as u32);
++                let score = match assessments_map.get(&code) {
++                    Some(crate::plans::CandidateAssessment::Scored { score, .. }) => score.value().to_string(),
++                    Some(crate::plans::CandidateAssessment::InsufficientInformation { .. }) => "insufficient".to_owned(),
++                    None => "outside".to_owned(),
++                };
++                let ready = if out.belief.analysis().weights().fundamental_bp() == 0 {
++                    "unused"
++                } else if out.belief.entry(&code).is_some_and(|entry| matches!(
++                    entry.valuation, crate::strategy::ValuationOutcome::Available { .. }
++                )) { "ready" } else { "missing" };
++                let (direction, status) = match self.plan_book.active_investor_plan(account, &code) {
++                    Some(plan) => (format!("{:?}", plan.direction()), match plan.status() {
++                        crate::plans::PlanStatus::Active => "active".to_owned(),
++                        crate::plans::PlanStatus::Paused { reason } => format!("{reason:?}"),
++                        other => panic!("在执行计划不应终结 {other:?}"),
++                    }),
++                    None => ("none".to_owned(), "-".to_owned()),
++                };
++                let inflight = u8::from(self.child_in_flight.contains_key(&(account, code)));
++                let held = account_held_qty(&self.accounts[local as usize], idx);
++                let threshold = self.plan_book.policy().reverse_revision_threshold_bp;
++                eprintln!("P29,{tick},{idx},{},{:?},{score},{ready},{threshold},{held},{direction},{status},{inflight}",
++                    account.0, style.expect("研究夹具必须具备机构风格"));
++            }
++        }
+         // 首子单报价（D3a-3 件4b——生产路径；读面不算子单）。existing=
+diff --git a/packages/engine/src/runtime/group/plan_execution.rs b/packages/engine/src/runtime/group/plan_execution.rs
+index 73100ccce..2f81bc358 100644
+--- a/packages/engine/src/runtime/group/plan_execution.rs
++++ b/packages/engine/src/runtime/group/plan_execution.rs
+@@ -434,2 +434,5 @@ impl GroupState {
+                 if paused || withdraw {
++                    if withdraw && std::env::var("R29_TRACE").as_deref() == Ok("1") {
++                        eprintln!("Q29,{},{},{},withdraw", snapshot.tick, code.0, account.0);
++                    }
+                     match plan.active_child_order_id() {
+@@ -456,2 +459,5 @@ impl GroupState {
+             else {
++                if plan.direction() == Side::Buy && std::env::var("R29_TRACE").as_deref() == Ok("1") {
++                    eprintln!("Q29,{},{},{},no_grant", snapshot.tick, code.0, account.0);
++                }
+                 continue;
+@@ -564,2 +570,5 @@ impl GroupState {
+             }
++            if plan.direction() == Side::Buy && std::env::var("R29_TRACE").as_deref() == Ok("1") {
++                eprintln!("Q29,{},{},{},{:?}", snapshot.tick, code.0, account.0, decision.reason);
++            }
+             match decision.action {
