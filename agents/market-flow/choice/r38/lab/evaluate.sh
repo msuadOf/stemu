@@ -32,3 +32,4 @@ for pid in "${pids[@]:1}";do wait "$pid" || rc=1;done
 if ((rc));then exit 1;fi
 /usr/bin/python3 -B "$H/lab/report.py" summary "$R" "$1" "${versions[@]}"
 echo "$(date -Is) 复核完成"
+/usr/bin/python3 -B "$H/lab/tails.py" "$out"
