@@ -73,8 +73,7 @@ fn small_setup() -> SessionSetup {
     }
 }
 
-#[test]
-fn in_game_next_day_tick_granularity_switch_and_save_restore() {
+fn restore_at_second_open() -> ProtocolSession {
     let setup = small_setup();
     let mut session = ProtocolSession::new(setup, 42).expect("创建测试会话失败");
 
@@ -124,23 +123,62 @@ fn in_game_next_day_tick_granularity_switch_and_save_restore() {
     assert_eq!(saved.setup.ticks_per_day, 60);
     assert_eq!(saved.day_start_tick, Some(20));
     assert_eq!(saved.day_index, Some(1));
-    let mut restored = ProtocolSession::restore(&saved).expect("跨粒度日终存档恢复失败");
+    let restored = ProtocolSession::restore(&saved).expect("跨粒度日终存档恢复失败");
     assert_eq!(restored.tick(), 20);
     assert_eq!(restored.snapshot_day_timing().day_start_tick, 20);
     assert_eq!(restored.snapshot_day_timing().ticks_per_day, 60);
 
-    // 5. 第 2 日按新粒度 60 ticks 完整推进至 tick = 80（80 % 60 != 0），并预约第 3 日切回 30 ticks
-    let d3_timing = DayTickTiming {
-        ticks_per_day: 30,
-        auction_ticks: 6,
-        closing_auction_ticks: 3,
-    };
     restored
-        .schedule_next_day_timing(d3_timing)
-        .expect("预约第 3 日粒度失败");
-    for _ in 0..60 {
+}
+
+const THIRTY_TICKS: DayTickTiming = DayTickTiming {
+    ticks_per_day: 30,
+    auction_ticks: 6,
+    closing_auction_ticks: 3,
+};
+
+#[test]
+fn aligned_switch_after_restore_applies_before_first_frame() {
+    // 复现开盘前立即预约的旧场景。日内已过零秒，同时对齐 60 拍和 30 拍两种粒度。
+    let mut restored = restore_at_second_open();
+    restored.schedule_next_day_timing(THIRTY_TICKS).unwrap();
+    restored.step_frame().unwrap();
+    let timing = restored.snapshot_day_timing();
+    assert_eq!(timing.ticks_per_day, 30);
+    assert_eq!(timing.day_start_tick, 20);
+    assert_eq!(timing.pending_next_day, None);
+    for _ in 1..30 {
+        assert!(!restored.civil_day_ready().unwrap());
+        restored.step_frame().unwrap();
+    }
+    assert!(restored.civil_day_ready().unwrap());
+    assert_eq!(restored.tick(), 50);
+    let update = restored.end_civil_day_update().unwrap();
+    assert_eq!(update.refresh.ticks_per_day, 30);
+    assert_eq!(update.refresh.intraday.len(), 30);
+    assert_eq!(
+        update.refresh.snapshot.day_timing.unwrap().day_start_tick,
+        50
+    );
+}
+
+#[test]
+fn in_game_next_day_tick_granularity_switch_and_save_restore() {
+    let mut restored = restore_at_second_open();
+    // 第 59 拍后离收盘还差一拍，已过的 59 × 255 秒不对齐新步长 510 秒。
+    // 此时预约才能覆盖必须到次日生效的路径，第二日仍按 60 拍完整推进。
+    for _ in 0..59 {
         restored.step_frame().expect("第 2 日按 60 ticks 推进失败");
     }
+    restored
+        .schedule_next_day_timing(THIRTY_TICKS)
+        .expect("预约第 3 日粒度失败");
+    assert_eq!(
+        restored.snapshot_day_timing().pending_next_day,
+        Some(THIRTY_TICKS)
+    );
+    restored.step_frame().expect("第 2 日第 60 拍推进失败");
+    assert!(restored.civil_day_ready().unwrap());
     assert_eq!(restored.tick(), 80);
     let update2 = restored.end_civil_day_update().expect("第 2 日日结失败");
     assert_eq!(update2.tick, 80);
