@@ -1,0 +1,103 @@
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index a83db83..66ffb55 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -2,2 +2,5 @@ use super::*;
+
++#[path = "retail_decision/r36_flip.rs"]
++mod r36_flip;
++
+ #[path = "old_retail.rs"]
+@@ -215,2 +218,5 @@ impl GroupState {
+         let mut drivers = std::collections::BTreeMap::new();
++        let mut inputs = std::collections::BTreeMap::new();
++        let flip = r36_flip::enabled("R36_FLIP");
++        let record = r36_flip::enabled("R36_SCORE");
+         let (assessments, mut _diagnostics) = crate::GameSession::observe_retail_analysis_core(
+@@ -223,2 +229,3 @@ impl GroupState {
+             is_opening.then_some(&mut drivers),
++            (flip || record).then_some(&mut inputs),
+         )
+@@ -351,3 +358,3 @@ impl GroupState {
+         let before = original.clone();
+-        let position = if data.arrival_rate == 0.0 {
++        let mut position = if data.arrival_rate == 0.0 {
+             original
+@@ -369,2 +376,28 @@ impl GroupState {
+         let continuous = snapshot.calendar.phase_before() == crate::TradingPhase::Continuous;
++        // 只修改连续竞价中同一只股票的独立需求反手，风险判断与换股保持原样。
++        if continuous && (flip || record) {
++            use crate::behavior::DecisionReason::*;
++            let old = before.desired_delta_shares;
++            let new = position.desired_delta_shares;
++            let independent = matches!(before.reason, BaselinePositioning | InsufficientHistory);
++            let same = before.code == position.code;
++            let opposite = old.signum() * new.signum() == -1;
++            if opposite && position.reason == PersonalAnalysis {
++                let code = position.code.expect("反手必须有标的");
++                let (values, weights) = inputs[&code];
++                let active = std::array::from_fn(|i| if values[i].is_some() { weights[i] } else { 0 });
++                let supported = r36_flip::supported(values.map(|v| v.unwrap_or(0)), active, new.signum());
++                let change = flip && independent && same && !supported;
++                if record {
++                    let scores = values.map(|v| v.map(|n| n.to_string()).unwrap_or_default());
++                    eprintln!("B36,{tick},{},{},{old},{new},{},{},{},{}", account.0, code.0,
++                        u8::from(supported), u8::from(change), scores.join(","),
++                        weights.map(|v| v.to_string()).join(","));
++                }
++                if change {
++                    position = before.clone();
++                    position.reason = PersonalAnalysis;
++                }
++            }
++        }
+         // 保留初选理由供真实记录。个人分析复核过的目标仍按原耐心预算报价，
+diff --git a/packages/engine/src/runtime/group/retail_decision/r36_flip.rs b/packages/engine/src/runtime/group/retail_decision/r36_flip.rs
+new file mode 100644
+index 0000000..64de1ae
+--- /dev/null
++++ b/packages/engine/src/runtime/group/retail_decision/r36_flip.rs
+@@ -0,0 +1,20 @@
++// 本人最强的反向依据若不再成立，其余可用分项加权后是否仍支持反手。
++// 只检验符号，恰好半分按 ties-to-even 为零。等贡献时与 leading_signal 一样取后一项。
++pub(super) fn supported(values: [i32; 5], weights: [u32; 5], side: i64) -> bool {
++    assert!(matches!(side, -1 | 1));
++    let contribution =
++        std::array::from_fn::<_, 5, _>(|i| i64::from(values[i]) * i64::from(weights[i]) * side);
++    let index = (0..5).max_by_key(|&i| contribution[i]).expect("五个分项");
++    assert!(contribution[index] > 0);
++    let rest = contribution.iter().sum::<i64>() - contribution[index];
++    let weight = weights.iter().sum::<u32>() - weights[index];
++    2 * rest > i64::from(weight)
++}
++
++pub(super) fn enabled(name: &str) -> bool {
++    match std::env::var(name).as_deref() {
++        Ok("1") => true,
++        Ok("0") => false,
++        other => panic!("未知 {name} 配置 {other:?}"),
++    }
++}
+diff --git a/packages/engine/src/session/decision_chain/retail_analysis.rs b/packages/engine/src/session/decision_chain/retail_analysis.rs
+index eadf704..14436fe 100644
+--- a/packages/engine/src/session/decision_chain/retail_analysis.rs
++++ b/packages/engine/src/session/decision_chain/retail_analysis.rs
+@@ -179,2 +179,3 @@ impl GameSession {
+             None,
++            None,
+         )
+@@ -228,2 +229,3 @@ impl GameSession {
+         mut drivers: Option<&mut BTreeMap<StockId, crate::plans::SignalComponent>>,
++        mut detail: Option<&mut BTreeMap<StockId, ([Option<i32>; 5], [u32; 5])>>,
+     ) -> Result<(BTreeMap<StockId, CandidateAssessment>, PlanRootDiagnostics), StepFatal> {
+@@ -463,2 +465,10 @@ impl GameSession {
+             let assessment = blend_candidate(&weights, &signals);
++            if let Some(out) = detail.as_deref_mut() {
++                let values = [signals.fundamental.score(), signals.trend.score(),
++                    signals.price_volume.score(), signals.technical.score(), signals.experience.score()]
++                    .map(|v| v.map(|x| x.value()));
++                let weights = [weights.fundamental_bp(), weights.trend_bp(), weights.price_volume_bp(),
++                    weights.technical_bp(), weights.experience_cost_bp()];
++                out.insert(*code, (values, weights));
++            }
+             if let (Some(drivers), CandidateAssessment::Scored { score, .. }) =
