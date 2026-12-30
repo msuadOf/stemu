@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R27 · 机构低吸与库存风险</title>
+<style>
+:root{color-scheme:dark;--bg:#08141e;--paper:#102130;--stroke:#284052;--dim:#a6bdcb;--a:#84c9ff;--b:#ffca73;--mint:#56dec5}
+*{box-sizing:border-box}
+body{background:var(--bg);color:#f0f6fa;max-width:1460px;margin:0 auto;padding:26px clamp(16px,4vw,56px) 50px;font:15px/1.55 "Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.tabs,.controls,.legend,.row{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap}
+header b,.chip{border:1px solid #40677b;padding:4px 8px;color:var(--mint);font:700 16px monospace;border-radius:4px}
+header span{margin-left:auto;color:var(--dim)}
+h1,h2,h3{margin:0;line-height:1.45}
+h1{font-size:25px}h2{font-size:20px}h3{font-size:16px}
+p{color:var(--dim);margin:7px 0}
+a{color:var(--a);text-decoration:none}a:hover{text-decoration:underline}
+nav{margin:18px 0 26px}
+nav a,button{padding:9px 15px;background:var(--paper);border:1px solid var(--stroke);border-radius:6px}
+nav a{flex:1 1 340px;display:flex;justify-content:space-between;gap:8px;align-items:center;padding:14px 16px}
+nav a span{font-size:14px;color:var(--dim);white-space:nowrap}
+button{font:inherit;cursor:pointer;color:var(--dim)}
+button:hover,button:focus-visible{color:white;border-color:var(--a)}
+button[aria-pressed="true"]{color:#082025;font-weight:700;border-color:var(--mint);background:var(--mint)}
+.tabs{margin:15px 0;gap:8px}
+.scroller{background:var(--paper);border:1px solid var(--stroke);border-radius:8px;overflow:auto}
+table{border-spacing:0;min-width:100%;white-space:nowrap;text-align:right;font-size:14px}
+th,td{padding:10px 12px;border-top:1px solid var(--stroke)}
+thead th{background:#152a3c;color:var(--dim);font-weight:500;border-top:none}
+th:first-child{text-align:left}tbody tr:first-child th,.a{color:var(--a)}tbody tr:last-child th,.b{color:var(--b)}
+.legend{font-size:14px;color:var(--dim);margin:16px 0 8px}
+#paths,.panels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.card,.panel{background:var(--paper);border-radius:8px;border:1px solid var(--stroke);padding:12px 15px;min-width:0}
+svg{display:block;width:100%;touch-action:pan-y;cursor:crosshair}
+svg text{font:12px sans-serif;fill:var(--dim)}
+svg .dot{fill:var(--bg);stroke-width:2}
+svg .gap{fill:#e2a1b8}
+svg .trade{fill:#b8dcf3}svg .hit{fill:none}
+.row{justify-content:space-between}
+.row span{white-space:nowrap}
+.controls{margin:12px 0;gap:12px}
+input{accent-color:var(--mint);flex:1;min-width:110px}
+output{font-weight:700;color:var(--mint)}
+.panels{grid-template-columns:repeat(2,minmax(0,1fr))}
+.panel:first-child h3{color:var(--a)}.panel:last-child h3{color:var(--b)}
+.readout,.ledger{font-size:14px;margin:8px 0 0;line-height:1.9}
+.readout{border-top:1px solid var(--stroke);padding-top:8px;color:#d6e2ec}
+.lower{color:var(--mint)}.mute{color:var(--dim)}
+section{margin-top:25px}
+@media(max-width:890px){#paths,.panels{grid-template-columns:1fr}body{padding-top:18px}header span{margin-left:0;font-size:13px}nav a{flex-wrap:wrap}.card,.panel{padding:10px}.tabs button{font-size:14px;padding:8px}nav a span{font-size:13px}}
+details{margin:-12px 0 24px;padding:10px 14px;border:1px solid var(--stroke);border-radius:8px}
+summary{color:var(--mint);cursor:pointer}
+#matrix tr:nth-child(odd) th {color:var(--a)}
+#matrix tr:nth-child(even) th {color:var(--b)}
+#matrix tr:nth-child(odd) td, #matrix tr:nth-child(odd) th{border-top-color:#43647a}
+@media(max-width:700px){
+#overview{display:grid;grid-template-columns:30% 35% 35%;font-size:13px}
+#overview thead,#overview tbody{display:contents}
+#overview tr{display:grid;grid-template-rows:62px repeat(9,31px)}
+#overview th,#overview td{padding:4px 6px;white-space:normal;text-align:right}
+#overview thead th{text-align:left;border-top:1px solid var(--stroke)}
+#overview th{align-content:center}#overview tbody th{background:#132938}
+}
+</style>
+<header><b>R27</b><h1>机构低吸与库存风险</h1><span>Real　·　27 个种子　·　原价与 200 元　·　5 只股票</span></header>
+<p>两组各含 6,750 对股票日，点击进入 25 日双版本分时，逐笔查看做 T 买入和计划子单。开局股数预算仅改变机构低吸买腿的基础规模。</p>
+<nav>
+<a href="base/index.html"><strong>R25 组合　/　加入开局股数预算</strong><span>查看分时 ↗</span></a>
+<a href="learn/index.html"><strong>R26 学习　/　加入开局股数预算</strong><span>查看分时 ↗</span></a>
+</nav>
+<details>
+<summary>27 种子汇总　·　双向成交、缺买一与隔夜退出</summary>
+<p>每版每档 3,375 个股票日。双向成交分钟要求主动买卖两边均有异户成交。缺买一按分钟末计数。连续缺档统计至少 60 分钟缺买一的股票日，冻结日还要求这段时间没有成交，午休前后分别计时。</p>
+<div class="scroller"><table id="matrix">
+<thead><tr><th>实验版本</th><th>初价组</th><th>双向 / 分</th><th>缺买一 / 分</th><th>连续缺档日</th><th>冻结日</th><th>触跌日</th><th>零量日</th><th>次日退出 / 股</th><th>退出率</th><th>总收益 / bp</th></tr></thead>
+<tbody></tbody></table></div>
+<p>退出率分母为前 24 日机构实际买入的全部股数，次日售出按同户同股新增隔夜批次 FIFO 归属。总收益包含已售部分扣费净收益与未售部分按次日收盘价计算的估值变化。窄屏可横向滑动。</p>
+</details>
+<h2>000812　·　机构 512 的 40 日持仓</h2>
+<p>种子 2001，600610 初价 200 元组。切换同一基线下的两条独立回放。前两组为分时矩阵的延长样本，后两组单独检验可见价风控。</p>
+<div class="tabs" aria-label="对照基线">
+<button data-pair="base">R25 组合</button><button data-pair="learn">R26 学习</button><button data-pair="main">main</button><button data-pair="visible">可见价风控</button>
+</div>
+<div class="scroller"><table id="overview">
+<thead><tr><th>实验版本</th><th>512 新增 / 股</th><th>占比</th><th>次日退出 / 股</th><th>期末持仓 / 股</th><th>浮盈亏 / 万元</th><th>缺买一 / 分</th><th>触跌日</th><th>零量日</th><th>末收 / 元</th></tr></thead>
+<tbody></tbody></table></div>
+<p>新增取第 26–39 日全部买入，占比按本股所有机构同期买入计算。次日退出按新增隔夜批次 FIFO 归属，浮盈亏只计该窗口未售部分，按第 40 日收盘价估值。期末持仓含旧仓。缺买一、触跌与全天零成交累计 40 日。</p>
+<div class="legend"><strong class="a">● 基线</strong><strong class="b">● 加入开局股数预算</strong>点击折线定位到同一交易日，半透明底色为第 26–39 日买入窗口。</div>
+<div id="paths"></div>
+<section>
+<div class="row"><h2>逐日盘口与真实成交</h2><a id="jump">打开当日双版本分时 ↗</a></div>
+<div class="controls"><label for="day">交易日</label><input id="day" type="range" min="1" max="40" value="31"><output id="stamp" for="day"></output></div>
+<p>蓝点为当拍成交末价，金色圆环表示该拍有 512 户做 T 买入。下沿粉色短线表示连续竞价拍末缺买一，午休压缩。无成交处留白，虚线为昨收，两图共用相对涨跌幅坐标。</p>
+<div class="controls"><label for="minute">同步查看</label><input id="minute" type="range" min="0" max="238" value="2"><output id="tick" for="minute"></output></div>
+<div class="panels"><article class="panel"></article><article class="panel"></article></div>
+<p>成交量与库存均为股，价格以元计。做 T 买入按实际成交买腿统计，当天卖出可能来自更早的持仓。缺买一按每交易日 237 个连续竞价分钟末统计，无法描述拍内挂撤变化。触跌要求跌停价有成交。</p>
+</section>
+<script>
+const data=<!--DATA-->;
+const matrix=<!--MATRIX-->;
+const $=id=>document.getElementById(id);
+const num=n=>n.toLocaleString("en-US"), price=n=>n===null?"—":(n/100).toFixed(2);
+const colors=["#84c9ff","#ffca73"];
+document.querySelector("#matrix tbody").innerHTML=matrix.map((r,i)=>{
+  const label=data[i<4?"base":"learn"][i%2].label;
+  const values=[i%4<2?"原价":"200 元",num(r.two),num(r.missing_bid),num(r.bid60),num(r.frozen60),num(r.touch),num(r.no_trade),num(r.next_sold),r.sold_pct.toFixed(2)+"%",r.total_bp.toFixed(2)];
+  return '<tr><th scope="row">'+label+'</th>'+values.map(v=>'<td>'+v+'</td>').join("")+'</tr>';
+}).join("");
+let day=31,group="learn";
+const line=(x,y,a,b,attrs="")=>'<line x1="'+x+'" y1="'+y+'" x2="'+a+'" y2="'+b+'" stroke="#395365" '+attrs+'/>';
+const circle=(x,y,attrs)=>'<circle cx="'+x+'" cy="'+y+'" '+attrs+'/>';
+const text=(x,y,v)=>'<text x="'+x+'" y="'+y+'">'+v+'</text>';
+const graph=(width,height,content)=>'<svg viewBox="0 0 '+width+' '+height+'">'+content+'</svg>';
+function selectAt(svg,slider,left,width,canvas){
+  const move=e=>{
+    const bounds=svg.getBoundingClientRect();
+    const ratio=((e.clientX-bounds.left)*canvas/bounds.width-left)/width;
+    const lo=Number(slider.min), hi=Number(slider.max);
+    slider.value=String(Math.min(hi,Math.max(lo,Math.round(lo+(hi-lo)*ratio))));
+    slider.oninput();
+  };
+  svg.onclick=move;
+  if(slider===$("minute")) svg.onpointermove=move;
+}
+function paths(){
+  const box=$("paths");
+  box.replaceChildren();
+  for(const [key,title,format] of [["held","512 户收盘持仓 / 万股",v=>(v/1e4).toFixed(2)],["close","每日收盘价 / 元",price],["missing","缺买一 / 分钟",num]]){
+    const arms=data[group].map(a=>a.rows.map(r=>r[key]));
+    const lo=key==="close"?Math.min(...arms.flat()):0;
+    const hi=key==="missing"?237:Math.max(lo+1,...arms.flat());
+    const x=i=>48+i*8.5, y=v=>127-(v-lo)/(hi-lo)*105;
+    let svg='<rect x="'+x(24.5)+'" y="14" width="119" height="113" fill="#203847"/>';
+    svg+=line(x(0),127,x(39),127)+line(x(day-1),10,x(day-1),127,'stroke-dasharray="3 3"');
+    svg+=text(0,25,format(hi))+text(0,130,format(lo));
+    for(const i of [1,10,20,30,40]) svg+=text(x(i-1)-5,146,i);
+    for(const [i,row] of arms.entries()){
+      svg+='<polyline points="'+row.map((v,j)=>x(j)+','+y(v)).join(" ")+'" stroke="'+colors[i]+'" fill="none" stroke-width="2" '+(i?'stroke-dasharray="5 2"':'')+'/>';
+      svg+=circle(x(day-1),y(row[day-1]),'class="dot" r="3.5" stroke="'+colors[i]+'"');
+    }
+    const card=document.createElement("div");
+    card.className="card";
+    card.innerHTML='<div class="row"><strong>'+title+'</strong><span><b class="a">'+format(arms[0][day-1])+'</b> / <b class="b">'+format(arms[1][day-1])+'</b></span></div>'+graph(393,150,svg);
+    box.append(card);
+    selectAt(card.querySelector("svg"),$("day"),48,331.5,393);
+  }
+}
+const xTick=i=>51+i*2.25;
+function showDay(){
+  day=Number($("day").value);
+  paths();
+  const pair=data[group].map(v=>v.rows[day-1]);
+  $("stamp").textContent="第 "+day+" 日　"+pair[0].date;
+  $("jump").hidden=day>25 || !["base","learn"].includes(group);
+  if(!$("jump").hidden) $("jump").href=group+"/index.html?price=200&seed=2001&code=000812&day="+day;
+  const limit=Math.ceil(Math.max(.5,...pair.flatMap(r=>r.points.filter(p=>p[1]!==null).map(p=>Math.abs(100*(p[1]-r.prev)/r.prev))))*10)/10;
+  for(const [side,r] of pair.entries()){
+    const box=document.querySelectorAll(".panel")[side];
+    let svg=text(0,20,"+"+limit+"%")+text(0,94,"0%")+text(0,168,"−"+limit+"%");
+    svg+=line(51,90,xTick(238),90,'stroke-dasharray="4 4"')+line(xTick(120.5),9,xTick(120.5),185);
+    svg+=text(46,204,"开盘")+text(xTick(120)-33,204,"午间休市")+text(xTick(238)-22,204,"收盘");
+    for(const [idx,p] of r.points.entries()){
+      if(idx>0 && idx<238 && p[3]===null) svg+='<rect class="gap" x="'+(xTick(idx)-1.125)+'" y="180" width="2.25" height="6"/>';
+      if(!p[2]) continue;
+      const y=90-74*100*(p[1]-r.prev)/r.prev/limit;
+      svg+=circle(xTick(idx),y,'class="trade" r="2"');
+      if(p[5]) svg+=circle(xTick(idx),y,'class="hit" r="3.5" fill="none" stroke="#ffca73" stroke-width="1.5"');
+    }
+    svg+=line(0,8,0,187,'class="cursor" style="stroke:#56dec5"');
+    const status=r.touch?'<strong class="lower">触跌</strong>':r.qty?"":"全天无成交";
+    box.innerHTML='<div class="row"><h3>'+data[group][side].label+'</h3><span>'+status+'　收盘 '+price(r.close)+' 元</span></div>'+
+      '<p>本股成交 '+num(r.qty)+'　双向 '+r.two+' 分钟　缺买一 '+r.missing+' 分钟</p>'+graph(600,210,svg)+
+      '<div class="readout"></div><p class="ledger">512 户买入 / 卖出　'+num(r.bought)+' / '+num(r.sold)+'　收盘持仓　'+num(r.held)+'<br>做 T 买入　512 户 '+num(r.my_t)+'　全部机构 '+num(r.bought_T)+'</p>';
+    selectAt(box.querySelector("svg"),$("minute"),51,xTick(238)-51,600);
+  }
+  minute();
+}
+function minute(){
+  const idx=Number($("minute").value);
+  for(const [side,arm] of data[group].entries()){
+    const box=document.querySelectorAll(".panel")[side];
+    const [tick,last,q,bid,ask,mine]=arm.rows[day-1].points[idx];
+    $("tick").textContent="第 "+tick+" 拍";
+    box.querySelector(".cursor").setAttribute("transform","translate("+xTick(idx)+" 0)");
+    box.querySelector(".readout").innerHTML="第 "+tick+" 拍　买一 "+price(bid)+"　卖一 "+price(ask)+"　成交末价 "+price(last)+"<br>本拍成交 "+num(q)+"　512 户做 T 买入 "+num(mine);
+  }
+}
+function choose(key){
+  group=key;
+  for(const b of document.querySelectorAll("[data-pair]")) b.setAttribute("aria-pressed",String(b.dataset.pair===group));
+  document.querySelector("#overview tbody").innerHTML=data[group].map(({label,agg:r})=>{
+    const values=[num(r.bought),r.bought_all?(100*r.bought/r.bought_all).toFixed(2)+"%":"—",num(r.next_sold),num(r.held),(r.end_pnl/1e6).toFixed(2),num(r.missing),r.touch,r.zero,price(r.close)];
+    return '<tr><th scope="row">'+label+'</th>'+values.map(v=>'<td>'+v+'</td>').join("")+'</tr>';
+  }).join("");
+  showDay();
+}
+for(const b of document.querySelectorAll("[data-pair]")) b.onclick=()=>choose(b.dataset.pair);
+$("day").oninput=showDay;
+$("minute").oninput=minute;
+choose(group);
+</script>
+</html>
