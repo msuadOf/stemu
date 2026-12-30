@@ -1,0 +1,5 @@
+arm,parent,version,arrival_ratio,original_visits_per_minute,original_idle_pct,original_orders_per_minute,original_attended_pct,original_with_target_pct,original_with_new_pct,dense_visits_per_minute,dense_idle_pct,dense_orders_per_minute,dense_attended_pct,dense_with_target_pct,dense_with_new_pct
+16,base,retail_2x,2.0352,3.1036,39.204,0.7467,89.8435,75.0028,47.228,6.3164,48.327,1.2452,98.4347,86.3981,62.3638
+16,bp_offset,combo,2.0256,3.1448,41.35,0.8082,90.7511,73.6352,49.3772,6.3702,49.6261,1.3166,98.7834,86.5939,64.0077
+316,base,retail_2x,2.0259,3.0781,45.4288,0.718,89.4235,67.8158,44.598,6.236,53.412,1.171,98.0002,81.7615,59.3316
+316,bp_offset,combo,2.0298,3.0454,46.1372,0.7145,89.0614,65.9265,44.4017,6.1816,53.1888,1.159,97.7722,81.0107,58.8976
