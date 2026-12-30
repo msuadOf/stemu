@@ -109,7 +109,20 @@ def link(rows, cohorts, dates):
 
 
 def totals(x):
-    return {**{k: x[k] for k in MEASURES}, **audit.summarize(x)}
+    if not x["next_sold"] <= x["max_next"] <= x["eligible"]:
+        raise ValueError("次日退出超出可归属股数")
+    return {
+        **{k: x[k] for k in MEASURES},
+        "max_next": x["max_next"],
+        **audit.summarize(x),
+    }
+
+
+def overnight_ceiling(ledger, day, stock):
+    return sum(
+        min(ledger[day, owner, stock]["buy"], ledger[day + 1, owner, stock]["sell"])
+        for owner in range(501, 526)
+    )
 
 
 def read_days(stem, days):
@@ -158,6 +171,7 @@ def read_days(stem, days):
                 qty=qty,
                 touch=int(bool(lower)),
                 no_trade=int(not qty),
+                max_next=overnight_ceiling(ledger, d, i) if d < days else 0,
                 T_all=sum(ledger[d, o, i]["T"] for o in range(501, 526)),
             )
             rows[c, d] = x
@@ -263,6 +277,24 @@ def matrix(root, out):
     print(f"盘口与交割通过 {len(jobs) * 6} 分组", flush=True)
 
 
+def exit_bounds(rows):
+    """逐户给出实际成交允许的归属上下界，不预设 FIFO。"""
+    if len(rows) != 40:
+        raise ValueError("退出上下界需要 40 日交割")
+    base = rows[24]["holding"]
+    open_qty = 0
+    x = Counter(min_exit=max(0, sum(r["day_sell"] for r in rows[25:]) - base))
+    for r, n in zip(rows[25:39], rows[26:], strict=True):
+        buy, sold = r["eligible"], n["day_sell"]
+        x["min_next"] += max(0, sold - (r["holding"] - buy))
+        x["max_next"] += min(buy, sold)
+        open_qty += buy
+        hit = min(open_qty, sold)
+        open_qty -= hit
+        x["max_exit"] += hit
+    return x
+
+
 def long_window(rows, closes):
     if len(rows) != 40 or len(closes) != 40:
         raise ValueError("需要完整 40 日路径")
@@ -304,7 +336,14 @@ def extended(root, out):
             chosen = groups.values() if owner == "all" else [groups[owner]]
             rows = [audit.aggregate(x) for x in zip(*chosen, strict=True)]
             key = dict(version=v, owner=owner)
-            summary.append(dict(**key, **long_window(rows, closes)))
+            bounds = audit.aggregate(exit_bounds(x) for x in chosen)
+            result = long_window(rows, closes)
+            if not (
+                bounds["min_exit"] <= result["sold_final"] <= bounds["max_exit"]
+                and bounds["min_next"] <= result["next_sold"] <= bounds["max_next"]
+            ):
+                raise ValueError(f"批次退出超出交割允许的范围 {key}")
+            summary.append(dict(**key, **result, **bounds))
             if owner in ("all", 512):
                 for d, row in enumerate(rows, 1):
                     z = books["000812", d]

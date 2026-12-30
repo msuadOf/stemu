@@ -1,6 +1,16 @@
 import unittest
 from collections import Counter
-from tail import book, thin, combine, difference, link, totals, long_window
+from tail import (
+    exit_bounds,
+    overnight_ceiling,
+    book,
+    thin,
+    combine,
+    difference,
+    link,
+    totals,
+    long_window,
+)
 
 
 def day(gaps=(), prints=()):
@@ -146,6 +156,7 @@ class Tail(unittest.TestCase):
             Counter(
                 eligible=200,
                 next_sold=100,
+                max_next=150,
                 next_cost=1000,
                 next_net=990,
                 open_cost=1000,
@@ -160,6 +171,34 @@ class Tail(unittest.TestCase):
         self.assertEqual(x["total_bp"], -250)
         self.assertEqual(x["T_all"], 300)
         self.assertIsNone(totals(Counter())["sold_pct"])
+
+    def test_personal_exit_bounds_exclude_same_day_sales_and_spare_base(self):
+        rows = [Counter(holding=100) for _ in range(40)]
+        rows[25] = Counter(eligible=50, holding=120, day_sell=30)
+        rows[26] = Counter(eligible=200, holding=240, day_sell=80)
+        rows[27] = Counter(holding=230, day_sell=10)
+        x = exit_bounds(rows)
+        self.assertEqual((x["min_exit"], x["max_exit"]), (20, 60))
+        self.assertEqual((x["min_next"], x["max_next"]), (10, 60))
+
+    def test_exit_bounds_include_last_sale_once(self):
+        rows = [Counter(holding=0) for _ in range(40)]
+        rows[37] = Counter(eligible=200, holding=200)
+        rows[38] = Counter(eligible=100, holding=300)
+        rows[39] = Counter(holding=400, day_sell=300)
+        x = exit_bounds(rows)
+        self.assertEqual((x["min_exit"], x["max_exit"]), (300, 300))
+        self.assertEqual((x["min_next"], x["max_next"]), (100, 100))
+
+    def test_overnight_ceiling_never_pairs_different_owners(self):
+        from collections import defaultdict
+
+        records = defaultdict(Counter)
+        records[1, 501, 0]["buy"] = 300
+        records[2, 501, 0]["sell"] = 100
+        records[2, 502, 0]["sell"] = 100
+        records[2, 501, 1]["sell"] = 300
+        self.assertEqual(overnight_ceiling(records, 1, 0), 100)
 
     def test_long_window_ignores_day_40_new_buys(self):
         rows = [Counter(holding=10) for _ in range(40)]
