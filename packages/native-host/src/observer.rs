@@ -19,6 +19,7 @@ pub struct NativeCursor {
     timeline: Arc<str>,
     lease: u64,
     ordinal: u64,
+    rejectable: bool,
 }
 
 impl NativeCursor {
@@ -159,6 +160,7 @@ impl SessionOutput for LocalOutput {
             timeline: Arc::clone(&source.timeline_id),
             lease,
             ordinal,
+            rejectable: !matches!(&packet, Packet::Failure(_)),
         });
         let event = match packet {
             Packet::Tick(batch) => NativeEvent::Tick {
@@ -208,6 +210,14 @@ impl BaselineCursor {
 
 type Refresh = oneshot::Receiver<Result<Box<RestoreResult>, String>>;
 
+#[derive(Clone, Copy)]
+enum Gap {
+    // 通道溢出前已经交付的事件仍需逐一接纳。
+    Overflow,
+    // 本地确认无法应用的事件及其后续增量全部失效。
+    Rejected { from: u64 },
+}
+
 /// 一个 NativeObserver 与一个会话绑定。运行时只移动事件，冷路径换代时切换收件箱及确认端点。
 pub struct NativeObserver {
     session_id: String,
@@ -222,7 +232,7 @@ pub struct NativeObserver {
     release_pending: bool,
     release_reply: Option<ControlReply>,
     refresh: Option<Refresh>,
-    gap: bool,
+    gap: Option<Gap>,
     terminal: bool,
 }
 
@@ -284,7 +294,7 @@ impl NativeObserver {
                 release_pending: false,
                 release_reply: None,
                 refresh: None,
-                gap: false,
+                gap: None,
                 terminal: false,
             };
             observer.install_baseline(&baseline).await?;
@@ -370,7 +380,7 @@ impl NativeObserver {
         self.lease = cursor.lease;
         self.received = cursor.ordinal;
         self.accepted = cursor.ordinal;
-        self.gap = false;
+        self.gap = None;
     }
 
     fn release_baseline(&mut self) -> Result<(), String> {
@@ -393,30 +403,58 @@ impl NativeObserver {
         }
         self.release_baseline()?;
         self.check_replies()?;
-        if let Some(refresh) = &mut self.refresh {
-            let ready = match refresh.try_recv() {
+        let ready = self
+            .refresh
+            .as_mut()
+            .and_then(|refresh| match refresh.try_recv() {
                 Ok(result) => Some(result),
                 Err(oneshot::error::TryRecvError::Empty) => None,
                 Err(oneshot::error::TryRecvError::Closed) => {
                     Some(Err("观察恢复任务异常结束".into()))
                 }
-            };
-            if let Some(result) = ready {
-                self.refresh = None;
-                match result {
-                    Ok(baseline) => {
-                        let cursor = BaselineCursor::read(&baseline)?;
-                        if !self.gap && cursor.ordinal != self.accepted {
-                            return Err("主动刷新切点与已接纳的事件不一致".into());
-                        }
-                        self.reset_position(&cursor);
-                        self.release_pending = true;
-                        return Ok(Some(NativeEvent::Baseline(baseline)));
-                    }
-                    // Gap 和 terminal 仍在原收件箱中，先交付成功前缀再报告对应事件。
-                    Err(error) if error == "OBSERVER_GAP" || self.inbox.endpoint.terminated() => (),
-                    Err(error) => return Err(error),
+            });
+        if let Some(Gap::Rejected { from }) = self.gap {
+            if matches!(ready, Some(Ok(_))) {
+                // 新租约已经挂起且尚未放行。此时清空失效的旧队列，给新窗口腾出完整空间。
+                // terminal 独立锁存在 endpoint，下面会连同不可用的发布范围一起报告。
+                while let Ok(message) = self.inbox.events.try_recv() {
+                    debug_assert!(
+                        message.lease == self.lease
+                            || matches!(message.event, NativeEvent::Failure { cursor: None, .. })
+                    );
                 }
+            }
+            if let Some(failure) = self.inbox.endpoint.rejected_terminal(from) {
+                self.terminal = true;
+                self.refresh = None;
+                return Ok(Some(NativeEvent::Failure {
+                    failure: Box::new(failure),
+                    cursor: None,
+                }));
+            }
+            if ready.is_none() {
+                return Ok(None);
+            }
+        }
+        if let Some(result) = ready {
+            self.refresh = None;
+            match result {
+                Ok(baseline) => {
+                    let cursor = BaselineCursor::read(&baseline)?;
+                    if self.gap.is_none() && cursor.ordinal != self.accepted {
+                        return Err("主动刷新切点与已接纳的事件不一致".into());
+                    }
+                    self.reset_position(&cursor);
+                    self.release_pending = true;
+                    return Ok(Some(NativeEvent::Baseline(baseline)));
+                }
+                // Gap 和 terminal 仍在原收件箱中，先交付成功前缀再报告对应事件。
+                Err(error) if error == "OBSERVER_GAP" || self.inbox.endpoint.terminated() => {
+                    if matches!(self.gap, Some(Gap::Rejected { .. })) {
+                        return Ok(None);
+                    }
+                }
+                Err(error) => return Err(error),
             }
         }
         loop {
@@ -455,7 +493,7 @@ impl NativeObserver {
                 }
                 NativeEvent::Gap { .. } => {
                     self.refresh = None;
-                    self.gap = true;
+                    self.gap = Some(Gap::Overflow);
                 }
                 _ => (),
             }
@@ -463,8 +501,10 @@ impl NativeObserver {
         }
     }
 
-    /// 只确认调用方已处理的事件。控制队列独立于市场命令，确认结果在下一次 try_recv 检查。
-    pub fn accept(&mut self, cursor: NativeCursor) -> Result<(), String> {
+    fn check_next(&self, cursor: &NativeCursor) -> Result<(), String> {
+        if matches!(self.gap, Some(Gap::Rejected { .. })) {
+            return Err("已拒收的观察序列不能继续接纳，请等待新基线".into());
+        }
         if !Arc::ptr_eq(&cursor.timeline, &self.inbox.timeline) || cursor.lease != self.lease {
             return Err("观察游标不属于当前时间线或租约".into());
         }
@@ -473,6 +513,12 @@ impl NativeObserver {
         {
             return Err("只能按顺序确认已经收到的事件".into());
         }
+        Ok(())
+    }
+
+    /// 只确认调用方已处理的事件。控制队列独立于市场命令，确认结果在下一次 try_recv 检查。
+    pub fn accept(&mut self, cursor: NativeCursor) -> Result<(), String> {
+        self.check_next(&cursor)?;
         match self
             .inbox
             .endpoint
@@ -488,7 +534,7 @@ impl NativeObserver {
     }
 
     fn check_replies(&mut self) -> Result<(), String> {
-        if !self.gap && !self.inbox.endpoint.terminated() {
+        if self.gap.is_none() && !self.inbox.endpoint.terminated() {
             if let Some(error) = self.ack_error.get() {
                 return Err(error.clone());
             }
@@ -508,8 +554,22 @@ impl NativeObserver {
         Ok(())
     }
 
+    /// 仅当下一条未确认的 Tick 或 Civil 无法应用时调用。显式废弃其后所有旧增量，
+    /// 取消等待旧 ACK 的主动刷新，从权威基线恢复。若挂起失败，可用 request_refresh 重试。
+    pub fn reject_and_refresh(&mut self, cursor: NativeCursor) -> Result<(), String> {
+        self.check_next(&cursor)?;
+        if self.terminal || !cursor.rejectable {
+            return Err("不能通过拒收行情跳过故障".into());
+        }
+        self.gap = Some(Gap::Rejected {
+            from: cursor.ordinal,
+        });
+        self.refresh = None;
+        self.request_refresh()
+    }
+
     /// 主动刷新时继续取出并接纳切点前的所有事件，随后收到 Baseline。
-    /// 仅在已经交付 Gap 后才跳到缺口后的权威快照，不用快照代替可读的成功前缀。
+    /// 仅在已交付 Gap 或显式拒收损坏的增量后，才跳到缺口后的权威快照。
     pub fn request_refresh(&mut self) -> Result<(), String> {
         if self.refresh.is_some() {
             return Ok(());
@@ -521,7 +581,7 @@ impl NativeObserver {
             // 已有终止首错等待交付，不能让刷新回执覆盖它。
             return Ok(());
         }
-        if self.gap && self.received != self.accepted {
+        if matches!(self.gap, Some(Gap::Overflow)) && self.received != self.accepted {
             return Err("恢复缺口前，需要先接纳已经收到的事件".into());
         }
         self.release_baseline()?;
@@ -532,8 +592,12 @@ impl NativeObserver {
             .checked_add(1)
             .ok_or("观察租约已耗尽")?;
         let endpoint = self.inbox.endpoint.clone();
-        let held = if self.gap {
-            Some(endpoint.hold(lease, true)?)
+        let held = if self.gap.is_some() {
+            match endpoint.hold(lease, true) {
+                Ok(reply) => Some(reply),
+                Err(_) if endpoint.terminated() => return Ok(()),
+                Err(error) => return Err(error),
+            }
         } else {
             None
         };

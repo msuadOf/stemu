@@ -152,6 +152,13 @@ impl AckEndpoint {
         self.terminal.get().is_some()
     }
 
+    pub(crate) fn rejected_terminal(&self, from: u64) -> Option<super::HostFailure> {
+        let terminal = self.terminal.get()?;
+        let mut payload = terminal.failure.clone();
+        payload.note_missing_publications(from, terminal.after);
+        Some(payload.failure)
+    }
+
     fn submit(
         &self,
         control: impl FnOnce(oneshot::Sender<Result<(), String>>) -> Control,
@@ -360,6 +367,12 @@ where
                         lifecycle.release(expected)
                     };
                     if accepted {
+                        if next {
+                            // 显式拒收可以在主动刷新等待旧 ACK 时抢先挂起，旧切点随租约失效。
+                            if let Some(cut) = pause_after.take() {
+                                let _ = cut.reply.send(Err("OBSERVER_GAP".into()));
+                            }
+                        }
                         lease_counter.store(lease, Ordering::Release);
                     }
                     let _ = reply.send(if accepted {

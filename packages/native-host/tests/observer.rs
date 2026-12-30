@@ -317,6 +317,7 @@ async fn listing_replaces_the_timeline_even_when_generation_and_lease_repeat() {
         (before.lease(), before.ordinal()),
         (after.lease(), after.ordinal())
     );
+    assert!(observer.reject_and_refresh(before.clone()).is_err());
     assert!(observer.accept(before).is_err());
     observer.accept(after).unwrap();
     handles.shutdown().await.unwrap();
@@ -532,6 +533,7 @@ async fn refresh_waits_for_the_archiving_failure_after_the_committed_close() {
     };
     assert!(failure.recoverable);
     assert_eq!(failure.code, "DAY_END_ARCHIVE_FAILED");
+    assert!(observer.reject_and_refresh(cursor.clone()).is_err());
     assert!(observer.try_recv().unwrap().is_none());
     observer.accept(cursor).unwrap();
     let NativeEvent::Baseline(snapshot) = receive(&mut observer).await else {
@@ -737,6 +739,7 @@ async fn opening_a_save_starts_paused_with_a_fresh_cursor_and_the_same_day_end()
         (cursor.lease(), cursor.ordinal()),
         (previous.lease(), previous.ordinal())
     );
+    assert!(opened.reject_and_refresh(previous.clone()).is_err());
     assert!(opened.accept(previous.clone()).is_err());
     first.accept(previous).unwrap();
     opened.accept(cursor).unwrap();
@@ -859,3 +862,6 @@ async fn a_reissued_listing_baseline_at_a_later_cut_does_not_block_the_next_refr
     observer.accept(cursor).unwrap();
     handles.shutdown().await.unwrap();
 }
+
+#[path = "observer/rejection.rs"]
+mod rejection;
