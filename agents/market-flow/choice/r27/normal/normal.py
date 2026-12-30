@@ -133,12 +133,80 @@ def signs(pairs, field):
     )
 
 
+def anchor(lines, full=False):
+    """在候选同一状态下比较两种低吸基数。保留现金上限、整手和原有一手下限。"""
+    seen = set()
+    initial = {}
+    result = defaultdict(Counter)
+    for line in lines:
+        if line.startswith("J27,"):
+            o, i, qty = map(int, line.strip().split(",")[1:])
+            if not (
+                501 <= o <= 525
+                and 0 <= i < len(CODES)
+                and qty >= 0
+                and (i, o) not in initial
+            ):
+                raise ValueError(f"开局仓位不合法 {line}")
+            initial[i, o] = qty
+            continue
+        if not line.startswith("Z,") or line.count(",") != 8:
+            continue
+        _, t, i, o, first, current, pressure, cap, raw = line.strip().split(",")
+        t, i, o, first, current, cap, raw = map(
+            int, (t, i, o, first, current, cap, raw)
+        )
+        strength = float(pressure)
+        key = t, i, o
+        if not (
+            key not in seen
+            and 1 <= t <= 25 * 255
+            and 0 <= i < len(CODES)
+            and 501 <= o <= 525
+            and (not full or (i, o) in initial)
+            and 0 <= first == initial.setdefault((i, o), first)
+            and current >= 100
+            and 0.15 <= strength <= 1
+            and 0 <= cap <= 40000
+            and cap % 100 == 0
+        ):
+            raise ValueError(f"低吸决策异常 {line}")
+        seen.add(key)
+        ratio = 0.002 + 0.008 * strength
+        if raw != int(first * ratio):
+            raise ValueError(f"开局持股与原量不符 {line}")
+
+        def allowed(amount):
+            return min(max(amount, 100), cap) // 100 * 100
+
+        held = allowed(int(current * ratio))
+        opening = allowed(raw)
+        result[CODES[i], (t - 1) // 255 + 1].update(
+            observations=1,
+            up=int(opening > held),
+            same=int(opening == held),
+            down=int(opening < held),
+            held_qty=held,
+            opening_qty=opening,
+            added=max(opening - held, 0),
+            removed=max(held - opening, 0),
+        )
+    if full and len(initial) != 25 * len(CODES):
+        raise ValueError("缺少开局持股")
+    return result
+
+
 def load(job):
     root, arm, seed = job
     stem = root / f"arm-{arm}/{seed}"
     dates, rows, _ = read_days(stem, 25)
     with stem.with_suffix(".log").open() as f:
         orders = legs(f)
+    if arm in (17, 317):
+        with stem.with_suffix(".log").open() as f:
+            decisions = anchor(f, full=True)
+        for k, r in decisions.items():
+            rows[k].update(r)
     groups = {}
     with stem.with_suffix(".csv").open() as f:
         for r in csv.DictReader(f):
@@ -183,6 +251,7 @@ def matrix(root, out):
     with ProcessPoolExecutor(24) as pool:
         runs = dict(pool.map(load, jobs))
     group, seed_rows, paired, details = [], [], [], []
+    pre = []
     scopes = [("all", "all")] + [
         (i, k)
         for i in ("previous", "same", "common")
@@ -211,6 +280,22 @@ def matrix(root, out):
                             **fields(row),
                         )
                     )
+            if scope == "previous":
+                z = totals[1]
+                if (
+                    z["observations"] != z["up"] + z["down"] + z["same"]
+                    or z["held_qty"] + z["added"] != z["opening_qty"] + z["removed"]
+                ):
+                    raise ValueError("低吸基数配对未守恒")
+                pre.append(
+                    dict(
+                        **key,
+                        **{
+                            k: z[k]
+                            for k in "days observations down same up held_qty opening_qty added removed".split()
+                        },
+                    )
+                )
             for name, row in zip(("control", "budget"), totals, strict=True):
                 group.append(dict(**key, variant=name, **fields(row)))
             for field in MEASURES[1:]:
@@ -240,6 +325,7 @@ def matrix(root, out):
                     )
     out.mkdir()
     for filename, rows in (
+        ("anchor", pre),
         ("groups", group),
         ("seeds", seed_rows),
         ("pairs", paired),

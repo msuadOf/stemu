@@ -29,8 +29,14 @@ set -eu
 export R=/data2/home/baiyifan/.cache/stock_market_game/astra-r27
 export TMPDIR="$R/normal-tmp"
 mkdir -p "$TMPDIR"
-timeout -k1 9 bash -ec 'python3 -B -m unittest test_normal & a=$!; ruff check --no-cache . & b=$!; wait "$a"; wait "$b"'
+timeout -k1 9 bash -ec 'python3 -B -m unittest test_normal test_anchor & a=$!; ruff check --no-cache . & b=$!; wait "$a"; wait "$b"'
 for group in base learn; do
     flock "$R/lock" timeout -k1 294 python3 -B normal.py "$R/$group" "$R/normal-$group"
 done
 ```
+
+## 低吸数额变化的局部复算
+
+anchor.csv 只做前序分组。对候选路径的每条 9 列 Z 低吸记录，先核对 J27 中 25 户 × 5 股的开局数量。固定同一拍的买入强度和现金上限，分别按当前持股和开局持股乘以原有比例，沿用该夹具的 100 股整手、最低一手及原有现金上限。held_qty 和 opening_qty 是这两种计算的合计股数。down、same、up 是开局方式比当前持股方式缩小、不变和放大的次数，removed 与 added 是对应股数的绝对差各自加总。
+
+这些记录发生在退出能力学习及委托受理之前，不能与实际受理股数直接等同。固定开局数量会限制积累仓位后的放大，也会在减仓之后相对抬高买量。该复算只能说明相同局部状态下两种基数的区别，不能替代从开局分别模拟的对照。
