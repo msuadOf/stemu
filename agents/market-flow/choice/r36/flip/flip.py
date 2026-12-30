@@ -175,7 +175,7 @@ def read(job):
                     public[stamp(int(t))].add(
                         (
                             int(thirty) if thirty else None,
-                            int(five),
+                            int(five) if five else None,
                             float(relative),
                             float(imbalance),
                         )
