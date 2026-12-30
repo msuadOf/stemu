@@ -178,7 +178,7 @@ def overview(runs):
 
 
 def legs(lines, lower):
-    """O 受理无订单号，按当日、股票、账号、买入动机和提交拍核对成交上限。"""
+    """O 申报无订单号，按当日、股票、账号、买入动机和提交拍核对成交上限。"""
     flow = defaultdict(Counter)
     orders = Counter()
     left = Counter()
@@ -201,7 +201,7 @@ def legs(lines, lower):
         x = flow[key]
         if action == "N":
             if len(v) != 9 or sell not in ("B", "S"):
-                raise ValueError(f"受理方向异常 {line}")
+                raise ValueError(f"申报方向异常 {line}")
             if sell == "B":
                 orders[key, tick] += qty
                 left[key, owner, buy, tick] += qty
@@ -217,7 +217,7 @@ def legs(lines, lower):
         submitted = int(v[10])
         k = key, owner, buy, submitted
         if submitted > tick or left[k] < qty:
-            raise ValueError(f"买入超过受理量或引用未来委托 {line}")
+            raise ValueError(f"买入超过申报量或引用未来委托 {line}")
         left[k] -= qty
         x[buy + "_filled"] += qty
         if action == "B":
@@ -300,7 +300,7 @@ def stages(lines, budget, *, reconcile=False):
         )
     if reconcile and expected != accepted:
         raise ValueError(
-            f"候选与做 T 受理不符 {(expected - accepted).most_common(2)} {(accepted - expected).most_common(2)}"
+            f"候选与做 T 申报不符 {(expected - accepted).most_common(2)} {(accepted - expected).most_common(2)}"
         )
     return data
 
