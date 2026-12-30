@@ -55,3 +55,12 @@ flock "$R/lock" timeout -k1 294 /usr/bin/python3 -B detail.py "$R" "$R/retail-tm
 ```
 
 追加核对的 detail.csv 中 initial_here 和 final_here 表示初选和最终目标是否为待解释股票，1 为是，0 为否。可分别按初选和最终原因求和，不能将两次判断加总为两次观察。
+
+## 从撤单到再入场
+
+[follow.py](follow.py) 只跟踪 upstream 中本股目标增持、当拍先撤单的机会。若前次或后次挂了多笔同方向订单，按申报拍合并。取当日同户同股最近一次原申报，核对原方向与当时的可执行增减一致。再查当天下一次选中该股的决定和第一次重新申报买单的时间，二者可以不同。按 O 中买入腿的账户、股票和原申报拍加总该批实成，既不计此前旧单的迟到成交，也不跨日配对。仅有原单方向证据，未区分原始订单号或将发出撤单请求记作撤单完成。不同撤单可能共用后续一次申报，不能把逐行股数直接加总为全市场实成。
+
+```bash
+timeout -k1 9 bash -ec '/usr/bin/python3 -B -m unittest test_retail test_detail test_follow & a=$!; ruff check --no-cache . & b=$!; ruff format --check --no-cache . & c=$!; wait "$a"; wait "$b"; wait "$c"'
+timeout -k1 9 /usr/bin/python3 -B follow.py "$R" "$R/retail-tmp/revisit.csv"
+```
