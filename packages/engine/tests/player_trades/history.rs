@@ -184,6 +184,7 @@ fn the_display_window_is_bounded_without_truncating_the_trade_log() {
     let slot = session.save().unwrap();
     let rows = &slot.personal_trade_confirmations[&AccountId(0)];
     assert_eq!(rows.len(), 202);
+    assert_eq!(slot.player_trade_confirmations(), rows.as_slice());
     assert_matches_frames(&recent, &update.refresh.intraday);
     assert_eq!(recent.len(), RECENT_PLAYER_TRADES_LIMIT);
     for (display, saved) in recent.iter().zip(rows.iter().rev()) {

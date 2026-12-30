@@ -93,3 +93,60 @@ fn restored_rows_are_always_scoped_to_the_local_seat() {
     assert_eq!(recent[0].confirmation.side, Side::Buy);
     assert_eq!(recent[0].timing, None);
 }
+
+#[test]
+fn save_borrows_only_the_local_seats_confirmations() {
+    let mut slot = two_member_day_end();
+    let rows = slot.player_trade_confirmations();
+    assert!(std::ptr::eq(
+        rows,
+        slot.personal_trade_confirmations[&AccountId(0)].as_slice()
+    ));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].side, Side::Buy);
+    slot.personal_trade_confirmations.remove(&AccountId(0));
+    assert_eq!(slot.personal_trade_confirmations.len(), 1);
+    assert!(slot.player_trade_confirmations().is_empty());
+}
+
+#[test]
+fn trading_day_uses_both_clock_fields_or_the_legacy_tick_layout() {
+    let mut slot = two_member_day_end();
+    assert_eq!(slot.trading_day().unwrap(), 1);
+    for (start, day) in [(Some(4), None), (None, Some(1)), (None, None)] {
+        slot.day_start_tick = start;
+        slot.day_index = day;
+        assert_eq!(slot.trading_day().unwrap(), 1);
+        assert_eq!(GameSession::restore(&slot).unwrap().day(), 1);
+    }
+    // 孤立的错误日序不用于推算，完整恢复仍由原信息时钟守卫拒绝。
+    slot.day_index = Some(99);
+    assert_eq!(slot.trading_day().unwrap(), 1);
+    assert!(
+        matches!(GameSession::restore(&slot), Err(engine::SessionError::InvalidSave(f)) if f.code == 2791 && f.context == [7, 4, 4, 4, 4, 1, 99])
+    );
+    slot.day_index = None;
+    slot.snapshot.tick = 11;
+    assert_eq!(slot.trading_day().unwrap(), 2);
+    slot.day_start_tick = Some(10);
+    slot.day_index = Some(3);
+    assert_eq!(slot.trading_day().unwrap(), 3);
+}
+
+#[test]
+fn trading_day_checks_legacy_arithmetic_without_reordering_restore_guards() {
+    use engine::SessionError;
+    let mut slot = two_member_day_end();
+    slot.day_index = None;
+    slot.day_start_tick = None;
+    slot.snapshot.tick = (u64::from(u32::MAX) + 1) * slot.setup.ticks_per_day;
+    assert!(slot.trading_day().is_err());
+    assert!(
+        matches!(GameSession::restore(&slot), Err(SessionError::InvalidSave(f)) if f.code == 2000)
+    );
+    slot.setup.ticks_per_day = 0;
+    assert!(slot.trading_day().is_err());
+    assert!(
+        matches!(GameSession::restore(&slot), Err(SessionError::InvalidSave(f)) if f.code == 2002)
+    );
+}
