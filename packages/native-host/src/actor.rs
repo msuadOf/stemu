@@ -37,6 +37,8 @@ use native_store::{
 use serde::Serialize;
 
 use crate::HostEventSink;
+mod controls;
+pub use controls::ControlReceipt;
 pub(crate) mod delivery;
 use delivery::{AckRoute, Delivery, Packet, SessionOutput};
 mod failure;
@@ -976,18 +978,6 @@ impl SessionHandles {
             .map_err(|error| SendCommandError::Rejected(error.to_string()))
     }
 
-    /// 暂停时提交一拍。命令回执只表示操作结果，市场事实由观察流按序交付。
-    pub async fn step_once(&self, generation: u64) -> Result<(), SendCommandError> {
-        let (reply, result) = oneshot::channel();
-        self.cmd_tx
-            .send(SessionCommand::StepOnce { generation, reply })
-            .map_err(|_| SendCommandError::ActorGone)?;
-        result
-            .await
-            .map_err(|_| SendCommandError::ActorGone)?
-            .map_err(|error| SendCommandError::Rejected(error.to_string()))
-    }
-
     #[cfg(feature = "host-parity")]
     pub async fn step(&self, generation: u64) -> Result<EngineUpdate, SendCommandError> {
         let (tx, rx) = oneshot::channel();
@@ -998,29 +988,6 @@ impl SessionHandles {
             })
             .map_err(|_| SendCommandError::ActorGone)?;
         rx.await
-            .map_err(|_| SendCommandError::ActorGone)?
-            .map_err(|error| SendCommandError::Rejected(error.to_string()))
-    }
-
-    /// 改变倍速并等待 actor 应用；actor 已关闭则 `ActorGone`。
-    pub async fn set_speed(&self, speed: f64) -> Result<(), SendCommandError> {
-        let (reply, applied) = oneshot::channel();
-        self.cmd_tx
-            .send(SessionCommand::SetSpeed { speed, reply })
-            .map_err(|_| SendCommandError::ActorGone)?;
-        applied
-            .await
-            .map_err(|_| SendCommandError::ActorGone)?
-            .map_err(|error| SendCommandError::Rejected(error.to_string()))
-    }
-
-    pub async fn set_running(&self, running: bool) -> Result<(), SendCommandError> {
-        let (reply, applied) = oneshot::channel();
-        self.cmd_tx
-            .send(SessionCommand::SetRunning { running, reply })
-            .map_err(|_| SendCommandError::ActorGone)?;
-        applied
-            .await
             .map_err(|_| SendCommandError::ActorGone)?
             .map_err(|error| SendCommandError::Rejected(error.to_string()))
     }
@@ -1049,20 +1016,6 @@ impl SessionHandles {
             .await
             .map_err(|_| SendCommandError::ActorGone)?
             .map_err(SendCommandError::Rejected)
-    }
-
-    pub async fn set_pause_preferences(
-        &self,
-        preferences: PausePreferences,
-    ) -> Result<(), SendCommandError> {
-        let (reply, applied) = oneshot::channel();
-        self.cmd_tx
-            .send(SessionCommand::SetPausePreferences { preferences, reply })
-            .map_err(|_| SendCommandError::ActorGone)?;
-        applied
-            .await
-            .map_err(|_| SendCommandError::ActorGone)?
-            .map_err(|error| SendCommandError::Rejected(error.to_string()))
     }
 }
 

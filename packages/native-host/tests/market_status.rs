@@ -161,3 +161,58 @@ async fn running_etf_does_not_require_a_stabilization_fund() {
     assert!(!check(host, 1).await.pacing.running);
     host.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_controls_apply_in_submission_order_even_if_the_ui_is_not_polling() {
+    let (mut observer, _) = NativeObserver::connect(&SessionManager::default(), setup(), 7)
+        .await
+        .unwrap();
+    let host = Arc::clone(observer.handles());
+    let mut start = host.request_running(true).unwrap();
+    let mut pause = host.request_running(false).unwrap();
+    let mut speed = host.request_speed(2.0).unwrap();
+    let mut preference = host
+        .request_pause_preferences(PausePreferences {
+            pause_after_close: true,
+            pause_before_open: false,
+        })
+        .unwrap();
+    let mut step = host.request_step(1).unwrap();
+    // 同一个 actor 随后的查询已经跨过五个控制点。逆序收回执不能改变生效顺序。
+    let status = host.market_status(1).await.unwrap();
+    assert!(!status.pacing.running);
+    assert!(status.pacing.pause_preferences.pause_after_close);
+    assert_eq!(status.tick, 1);
+    for reply in [
+        &mut step,
+        &mut preference,
+        &mut speed,
+        &mut pause,
+        &mut start,
+    ] {
+        reply.try_result().expect("控制还没执行").unwrap();
+    }
+    assert!(matches!(
+        host.request_step(17).unwrap().wait().await.unwrap_err(),
+        SendCommandError::Rejected(_)
+    ));
+    assert_eq!(host.market_status(1).await.unwrap().tick, 1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(event) = observer.try_recv().unwrap() {
+            let NativeEvent::Tick { batch, cursor } = event else {
+                panic!("缺少单步行情")
+            };
+            assert_eq!(batch.runtime.tick(), 1);
+            observer.accept(cursor).unwrap();
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::task::yield_now().await;
+    }
+    host.shutdown().await.unwrap();
+    assert!(matches!(
+        host.request_running(true),
+        Err(SendCommandError::ActorGone)
+    ));
+}
