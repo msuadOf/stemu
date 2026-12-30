@@ -309,3 +309,31 @@ fn etf_status_uses_committed_prices_through_day_end() {
     );
     market.shutdown().unwrap();
 }
+
+#[test]
+fn a_manual_market_close_and_simulation_agree_on_the_next_days_first_tick() {
+    let mut game = engine::GameSession::new(setup(), 7).unwrap();
+    let mut driver = engine::runtime::drive::RuntimeDriver::from_session(&mut game).unwrap();
+    for _ in 0..4 {
+        driver.step_frame_equivalent(&mut game).unwrap();
+        driver.install_market_views(&mut game).unwrap();
+        driver.install_candles(&mut game).unwrap();
+    }
+    driver.day_end_with_runtime_market_day(&mut game).unwrap();
+
+    let mut market = Simulation::new(setup(), 7).unwrap();
+    market.advance_day(&mut |_| {}).unwrap();
+    let next = market.status();
+    assert_eq!((next.day, next.tick, next.day_start_tick), (1, 4, 4));
+    assert_eq!(game.day_start_tick(), next.day_start_tick);
+    assert_eq!(
+        game.snapshot().day_timing.unwrap().day_start_tick,
+        next.day_start_tick
+    );
+
+    driver.step_frame_equivalent(&mut game).unwrap();
+    market.step(&mut |_| {}).unwrap();
+    assert_eq!((game.day(), game.tick()), (1, 5));
+    assert_eq!(game.tick(), market.status().tick);
+    market.shutdown().unwrap();
+}
