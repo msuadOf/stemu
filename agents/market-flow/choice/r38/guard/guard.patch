@@ -1,0 +1,94 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index fc5e349..012b2b2 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -18,2 +18,3 @@ mod reservation;
+ mod sale_impact;
++mod r38_guard;
+ mod r33_quantity;
+@@ -3995,2 +3996,16 @@ impl GroupState {
+             };
++            // 做 T 各条路径共用报价代价复核。早于自有挂单冲突、预留资金和报单。
++            let protect_t = |side: Side, price: i64| {
++                if !r38_guard::enabled() {
++                    return price;
++                }
++                let risk = belief.institution_policy().expect("已校验机构策略").adverse_move_threshold_bp();
++                let new = r38_guard::protect(side == Side::Buy, price, observation_price,
++                    view.best_bid, view.best_ask, risk);
++                if new != price {
++                    eprintln!("TG38,{tick},{stock_idx},{who},{side:?},{price},{new},{observation_price},{},{},{risk}",
++                        view.best_bid.unwrap_or(0), view.best_ask.unwrap_or(0));
++                }
++                new
++            };
+             let sell_floor = view.min_sell_price.max(1);
+@@ -4183,2 +4198,3 @@ impl GroupState {
+                     };
++                    let price = protect_t(Side::Sell, price);
+                     if !compatible(Side::Sell, price) {
+@@ -4236,2 +4252,3 @@ impl GroupState {
+                 };
++                let price = protect_t(Side::Buy, price);
+                 if !compatible(Side::Buy, price) {
+@@ -4334,2 +4351,3 @@ impl GroupState {
+                 };
++                let own_ask = own_ask.map(|p| protect_t(Side::Sell, p));
+                 if let Some(ask_p) = own_ask.filter(|&p| compatible(Side::Sell, p)) {
+@@ -4353,2 +4371,3 @@ impl GroupState {
+                     };
++                    let bid_p = protect_t(Side::Buy, bid_p);
+                     if !compatible(Side::Buy, bid_p) {
+diff --git a/packages/engine/src/runtime/group/r38_guard.rs b/packages/engine/src/runtime/group/r38_guard.rs
+new file mode 100644
+index 0000000..db248a2
+--- /dev/null
++++ b/packages/engine/src/runtime/group/r38_guard.rs
+@@ -0,0 +1,47 @@
++// 只收紧原本会立即成交的做 T 限价。每局固定一个开关。
++pub(crate) fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("R38_GUARD").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        value => panic!("未知 R38_GUARD 配置 {value:?}"),
++    })
++}
++
++pub(crate) fn protect(
++    buy: bool,
++    quote: i64,
++    last: i64,
++    bid: Option<i64>,
++    ask: Option<i64>,
++    adverse_bp: u32,
++) -> i64 {
++    assert!(quote > 0 && last > 0 && adverse_bp > 0);
++    let crosses = if buy {
++        ask.is_some_and(|a| quote >= a)
++    } else {
++        bid.is_some_and(|b| quote <= b)
++    };
++    if !crosses {
++        return quote;
++    }
++    // 以较接近对手的一侧为基准。缺同侧报价时只看本人观察价。
++    let anchor = if buy {
++        bid.map_or(last, |p| p.max(last))
++    } else {
++        ask.map_or(last, |p| p.min(last))
++    };
++    assert!(anchor > 0);
++    // R38 全部试验组沿用 10 bp 一档。另给个人不利变动阈值的 1/200，
++    // 折为 1 至 5 bp。两项分别向下取整到分，非零最小一分。
++    let step = (anchor / 1000).max(1);
++    let personal_bp = (adverse_bp / 200).clamp(1, 5);
++    let extra = i64::try_from(i128::from(anchor) * i128::from(personal_bp) / 10000)
++        .expect("个人让步超出分价范围")
++        .max(1);
++    if buy {
++        quote.min(anchor.saturating_add(step + extra))
++    } else {
++        quote.max(anchor.saturating_sub(step + extra))
++    }
++}
