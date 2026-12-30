@@ -10,7 +10,7 @@
 |---|---|---|
 | main | base | 生产基线 |
 | ask | R29 trial 的 17、317 | R29 单边折价卖一对照 |
-| value | R30_VALUE=matched | 高价档换算机构估值的价格口径 |
+| value | R30_VALUE=matched | 高价档换算个人估值，覆盖机构、散户及依赖估值的保护价 |
 | trend | R30_TREND=split | ActiveTrader 的五日趋势解读偏好与亏损反应分别抽样 |
 | permute | R30_TREND=permute | 按 split 的抽样顺序重新分配每局主线原有的逆向人数 |
 | cross | R30_CROSS=action | Normal 方向计划在符合条件时撤回排队子单，再次观察后重新判断 |
