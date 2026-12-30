@@ -43,6 +43,18 @@ pub(crate) trait SessionOutput: Clone + Send + Sync + 'static {
     const DRAIN_AFTER_BASELINE: bool = false;
     type Batch: Send + 'static;
 
+    // 仅限制发送给本地席位的公开结果，传输宿主仍按各自的订阅方式处理。
+    // 不能修改用于保存或恢复整个市场的 SaveSlot。
+    fn scope_snapshot(_snapshot: &mut engine::Snapshot) {}
+
+    fn civil_reply(mut update: CivilUpdate) -> CivilUpdate {
+        Self::scope_snapshot(&mut update.refresh.snapshot);
+        update
+    }
+
+    #[cfg(feature = "host-parity")]
+    fn scope_step_reply(_update: &mut EngineUpdate) {}
+
     fn trade_times(&mut self) -> Option<&mut PlayerTradeTimes> {
         None
     }

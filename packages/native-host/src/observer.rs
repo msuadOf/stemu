@@ -87,6 +87,15 @@ impl SessionOutput for LocalOutput {
     const DRAIN_AFTER_BASELINE: bool = true;
     type Batch = NativeTickBatch;
 
+    fn scope_snapshot(snapshot: &mut engine::Snapshot) {
+        scope_observer_snapshot(snapshot, Some(AccountId(0)));
+    }
+
+    #[cfg(feature = "host-parity")]
+    fn scope_step_reply(update: &mut engine::session::protocol::EngineUpdate) {
+        publication::scope_observer_update(update, Some(AccountId(0)));
+    }
+
     fn trade_times(&mut self) -> Option<&mut PlayerTradeTimes> {
         Some(&mut self.trade_times)
     }
@@ -157,7 +166,7 @@ impl SessionOutput for LocalOutput {
                 cursor: cursor.ok_or("行情缺少发布序号")?,
             },
             Packet::Civil(mut update) => {
-                scope_observer_snapshot(&mut update.refresh.snapshot, Some(AccountId(0)));
+                Self::scope_snapshot(&mut update.refresh.snapshot);
                 NativeEvent::Civil {
                     update,
                     cursor: cursor.ok_or("日界缺少发布序号")?,
@@ -258,11 +267,10 @@ impl NativeObserver {
                 .expect("观察收件箱锁已中毒")
                 .take()
                 .ok_or("启动时未绑定观察收件箱")?;
-            let mut baseline = handles
+            let baseline = handles
                 .query_baseline(inbox.endpoint.generation)
                 .await
                 .map_err(|e| e.to_string())?;
-            scope_observer_snapshot(&mut baseline.snapshot, Some(AccountId(0)));
             let mut observer = Self {
                 session_id: id.clone(),
                 handles,
@@ -583,7 +591,6 @@ async fn capture(
         match result {
             Ok(()) => {
                 baseline.observer_lease = lease.to_string();
-                scope_observer_snapshot(&mut baseline.snapshot, Some(AccountId(0)));
                 return Ok(Box::new(baseline));
             }
             Err(error) if error.starts_with("OBSERVER_BASELINE_STALE") => continue,

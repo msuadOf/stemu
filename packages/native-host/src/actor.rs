@@ -1761,7 +1761,8 @@ impl<S: SessionOutput> SessionActor<S> {
                 let _ = reply.send(res);
             }
             SessionCommand::Snapshot { reply } => {
-                let snap = self.game.snapshot();
+                let mut snap = self.game.snapshot();
+                S::scope_snapshot(&mut snap);
                 let _ = reply.send(snap);
             }
             SessionCommand::PlayerWorkingOrders { generation, reply } => {
@@ -1879,7 +1880,8 @@ impl<S: SessionOutput> SessionActor<S> {
                 }
             }
             SessionCommand::RuntimeSnapshot { reply } => {
-                let snap = self.game.runtime_snapshot();
+                let mut snap = self.game.runtime_snapshot();
+                S::scope_snapshot(&mut snap);
                 let _ = reply.send(snap);
             }
             SessionCommand::CivilDate { generation, reply } => {
@@ -1937,7 +1939,7 @@ impl<S: SessionOutput> SessionActor<S> {
                     if let Some(failure) = outcome.failure {
                         self.stop_after_host_failure(failure);
                     }
-                    outcome.result
+                    outcome.result.map(S::civil_reply)
                 };
                 let _ = reply.send(result);
             }
@@ -1988,7 +1990,7 @@ impl<S: SessionOutput> SessionActor<S> {
                     if let Some(failure) = outcome.failure {
                         self.stop_after_host_failure(failure);
                     }
-                    outcome.result
+                    outcome.result.map(S::civil_reply)
                 };
                 let _ = reply.send(result);
             }
@@ -2017,7 +2019,10 @@ impl<S: SessionOutput> SessionActor<S> {
                     if let Some(failure) = outcome.failure {
                         self.stop_after_host_failure(failure);
                     }
-                    outcome.result
+                    outcome.result.map(|mut update| {
+                        S::scope_step_reply(&mut update);
+                        update
+                    })
                 };
                 let _ = reply.send(result);
             }
@@ -2257,7 +2262,7 @@ impl<S: SessionOutput> SessionActor<S> {
         operation: &'static str,
         location: &'static str,
     ) -> Result<RestoreResult, BaselineError> {
-        let captured = match engine::session::baseline::CapturedBaseline::with_catalog(
+        let mut captured = match engine::session::baseline::CapturedBaseline::with_catalog(
             &self.game,
             Some(engine::AccountId(0)),
             self.pacing.latest_failure().cloned(),
@@ -2276,6 +2281,7 @@ impl<S: SessionOutput> SessionActor<S> {
                 self.stop_after_host_failure(failure);
             }
         }
+        S::scope_snapshot(&mut captured.snapshot);
         let publication_ordinal = self.delivery.offer_baseline_fence().to_string();
         Ok(RestoreResult {
             snapshot: captured.snapshot,

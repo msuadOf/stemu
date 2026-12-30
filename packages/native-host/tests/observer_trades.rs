@@ -252,8 +252,7 @@ async fn closing_auction_uses_the_last_tick_of_the_day_just_traded() {
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn restored_rows_are_always_scoped_to_the_local_seat() {
+fn two_member_day_end() -> engine::SaveSlot {
     let mut game = GameSession::new(setup(), 42).unwrap();
     let other = game
         .join_market(OpaqueSubjectId::new("seller".into()).unwrap(), false)
@@ -272,6 +271,13 @@ async fn restored_rows_are_always_scoped_to_the_local_seat() {
     game.end_civil_day().unwrap();
     let save = game.save().unwrap();
     assert_eq!(save.personal_trade_confirmations[&other].len(), 1);
+    assert_eq!(save.snapshot.accounts.len(), 2);
+    save
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restored_rows_are_always_scoped_to_the_local_seat() {
+    let save = two_member_day_end();
     let (observer, _) = NativeObserver::connect(&SessionManager::default(), setup(), 42)
         .await
         .unwrap();
@@ -280,6 +286,102 @@ async fn restored_rows_are_always_scoped_to_the_local_seat() {
     assert_eq!(restored.recent_trades[0].confirmation.side, Side::Buy);
     assert_eq!(restored.recent_trades[0].timing, None);
     observer.handles().shutdown().await.unwrap();
+}
+
+fn assert_local(snapshot: &engine::Snapshot) {
+    assert_eq!(
+        snapshot.accounts.keys().copied().collect::<Vec<_>>(),
+        [AccountId(0)],
+        "本地席位的可见账户集不可随读取入口改变"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn all_native_baselines_keep_the_same_seat_after_restore_and_listing() {
+    let slot = two_member_day_end();
+    let (mut observer, opened) =
+        NativeObserver::from_save(&SessionManager::default(), slot.clone())
+            .await
+            .unwrap();
+    assert_local(&opened.snapshot);
+    let host = Arc::clone(observer.handles());
+    let restored = host.restore(1, slot).await.unwrap();
+    assert_local(&restored.snapshot);
+    observer.install_baseline(&restored).await.unwrap();
+    let generation = observer.generation();
+    assert_local(&host.query_baseline(generation).await.unwrap().snapshot);
+    let mut issued = setup().stocks.remove(0);
+    issued.code = StockCode("605902".into());
+    let listed = host.list_stock(generation, issued, vec![]).await.unwrap();
+    assert_local(&listed.snapshot);
+    observer.install_baseline(&listed).await.unwrap();
+    assert_local(&refresh(&mut observer, []).await.snapshot);
+    // 完整日终档由市场持有，公开展示的过滤不可丢失其他成员的持仓或交割。
+    let saved = host.save(generation, None).await.unwrap();
+    assert_eq!(saved.snapshot.accounts.len(), 2);
+    assert_eq!(saved.personal_trade_confirmations.len(), 2);
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_snapshot_and_day_end_reply_match_the_local_observer() {
+    let (mut observer, _) =
+        NativeObserver::from_save(&SessionManager::default(), two_member_day_end())
+            .await
+            .unwrap();
+    let host = Arc::clone(observer.handles());
+    assert_local(&host.snapshot().await.unwrap());
+    assert_local(&host.runtime_snapshot().await.unwrap());
+    let engine::session::protocol::EngineUpdate::TickBatch(tick) = host.step(1).await.unwrap()
+    else {
+        panic!("手动推进首拍应返回 TickBatch")
+    };
+    let delta = tick.runtime_delta.unwrap();
+    assert!(!delta.accounts.is_empty());
+    assert!(delta.accounts.keys().all(|id| *id == AccountId(0)));
+    let close = host.complete_and_advance_civil_day(1).await.unwrap();
+    assert_local(&close.refresh.snapshot);
+    loop {
+        match receive(&mut observer).await {
+            NativeEvent::Tick { cursor, .. } => observer.accept(cursor).unwrap(),
+            NativeEvent::Civil { update, cursor } => {
+                assert_eq!(*update, close);
+                observer.accept(cursor).unwrap();
+                break;
+            }
+            event => panic!("切日时有意外事件 {event:?}"),
+        }
+    }
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_members_resting_order_only_changes_the_public_book() {
+    let (mut observer, initial) =
+        NativeObserver::from_save(&SessionManager::default(), two_member_day_end())
+            .await
+            .unwrap();
+    let host = Arc::clone(observer.handles());
+    host.enqueue_as(1, AccountId(1), order(Side::Buy))
+        .await
+        .unwrap();
+    host.step_once(1).await.unwrap();
+    let NativeEvent::Tick { batch, cursor } = receive(&mut observer).await else {
+        panic!("委托入簿后应收到最新一拍")
+    };
+    let book = &batch.frames[0].timeseries_payload.markets[&StockId(1)];
+    assert_eq!(book.bids, [(Money::from_cents(1000), 100)]);
+    assert_eq!(
+        batch.runtime.account(),
+        &initial.snapshot.accounts[&AccountId(0)]
+    );
+    assert!(batch.runtime.working_orders().is_empty());
+    observer.accept(cursor).unwrap();
+    let refreshed = refresh(&mut observer, []).await;
+    assert_local(&refreshed.snapshot);
+    assert_eq!(&refreshed.snapshot.markets[&StockId(1)], book);
+    assert!(refreshed.working_orders.is_empty());
+    host.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
