@@ -10,5 +10,8 @@ cp "../../../../../$path/wait_cost.rs" "$tmp/$path/"
 cp "$tmp/$path/wait_cost.rs" "$tmp/"
 echo 'mod wait_cost;' >"$tmp/tests.rs"
 cat "$tmp/$path/r35.rs" tests.rs >>"$tmp/tests.rs"
+/usr/bin/python3 -B -m unittest test_compare_retail &
+pid=$!
 rustc --test --edition 2021 -Ccodegen-units=4 "$tmp/tests.rs" -o "$tmp/run"
 R35_RETAIL=1 "$tmp/run" --test-threads=6
+wait "$pid"
