@@ -83,3 +83,9 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(html.count(f'id="{element}"'), 1)
         self.assertNotIn("<!--", html)
         self.assertNotIn("加入开局股数预算", html)
+
+    def test_home_explains_both_source_fields(self):
+        page = view.render({}, [])
+        self.assertIn("Submitted", page)
+        self.assertIn("同拍被拒", page)
+        self.assertIn("不计挂卖余量", page)
