@@ -1,7 +1,7 @@
 //! 每个会话的权威市场状态由一个 actor 独占（ADR-0005 §5）。
 //!
 //! 市场节拍和推进由共享 runner 决定；LibOS 等待控制命令或市场唤醒。
-//! actor 只交接已冻结的输出，独立 Tauri 发送任务负责编码与发送。
+//! actor 只交接已冻结的输出，独立投递任务负责原生交付或传输编码。
 //! Player 与 NPC 共用 ingress，控制命令用邮箱与 oneshot 传递结果。
 //! 本地模式的 Player 意图仍路由给 AccountId(0)。
 
@@ -13,13 +13,14 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use engine::session::checkpoint::{ArchiveAuthority, CheckpointKey, ReceiptOutcome};
+#[cfg(any(test, feature = "host-parity"))]
+use engine::session::protocol::EngineUpdate;
 use engine::session::protocol::{
-    CivilUpdate, EngineUpdate, PausePreferences, PlayerWorkingOrder, ProtocolSession, TickBatch,
-    TickFrame,
+    CivilUpdate, PausePreferences, PlayerWorkingOrder, ProtocolSession, TickBatch, TickFrame,
 };
 #[cfg(test)]
 use engine::session::runner::fixed_tick_duration as fixed_tick_interval;
-use engine::session::runner::{DrivePort, Permit, WakePlan};
+use engine::session::runner::{BatchError, CommittedFrames, DrivePort, Permit, WakePlan};
 pub use engine::session::runner::{SpeedMetrics, BASE_TICK_MS};
 use engine::{
     calendar::CivilDate,
@@ -34,9 +35,9 @@ use native_store::{
 };
 use serde::Serialize;
 
-use crate::{EngineEventPayload, HostEventSink};
-mod delivery;
-use delivery::{AckRoute, Delivery, Packet};
+use crate::HostEventSink;
+pub(crate) mod delivery;
+use delivery::{AckRoute, Delivery, Packet, SessionOutput};
 mod failure;
 pub use failure::HostFailure;
 #[cfg(all(test, feature = "host-parity"))]
@@ -276,6 +277,7 @@ pub enum SessionCommand {
     },
     ResumeObserver {
         generation: u64,
+        timeline_id: Option<Arc<str>>,
         lease: u64,
         ordinal: u64,
         reply: oneshot::Sender<Result<(), String>>,
@@ -340,6 +342,10 @@ pub enum SessionCommand {
     AdvanceCivilDay {
         generation: u64,
         reply: oneshot::Sender<Result<CivilUpdate, SessionError>>,
+    },
+    StepOnce {
+        generation: u64,
+        reply: oneshot::Sender<Result<(), SessionError>>,
     },
     #[cfg(feature = "host-parity")]
     Step {
@@ -716,10 +722,22 @@ impl SessionHandles {
         lease: u64,
         ordinal: u64,
     ) -> Result<(), String> {
+        self.resume_on_timeline(generation, None, lease, ordinal)
+            .await
+    }
+
+    pub(crate) async fn resume_on_timeline(
+        &self,
+        generation: u64,
+        timeline_id: Option<Arc<str>>,
+        lease: u64,
+        ordinal: u64,
+    ) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(SessionCommand::ResumeObserver {
                 generation,
+                timeline_id,
                 lease,
                 ordinal,
                 reply: tx,
@@ -929,6 +947,18 @@ impl SessionHandles {
             .map_err(|error| SendCommandError::Rejected(error.to_string()))
     }
 
+    /// 暂停时提交一拍。命令回执只表示操作结果，市场事实由观察流按序交付。
+    pub async fn step_once(&self, generation: u64) -> Result<(), SendCommandError> {
+        let (reply, result) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::StepOnce { generation, reply })
+            .map_err(|_| SendCommandError::ActorGone)?;
+        result
+            .await
+            .map_err(|_| SendCommandError::ActorGone)?
+            .map_err(|error| SendCommandError::Rejected(error.to_string()))
+    }
+
     #[cfg(feature = "host-parity")]
     pub async fn step(&self, generation: u64) -> Result<EngineUpdate, SendCommandError> {
         let (tx, rx) = oneshot::channel();
@@ -1133,6 +1163,15 @@ impl SessionManager {
         seed: u64,
         sink: S,
     ) -> Result<String, DesktopSessionInitError> {
+        self.start_session(setup, seed, sink).await
+    }
+
+    pub(crate) async fn start_session<S: SessionOutput>(
+        &self,
+        setup: SessionSetup,
+        seed: u64,
+        sink: S,
+    ) -> Result<String, DesktopSessionInitError> {
         let game = ProtocolSession::new(setup, seed)?;
         let archive = if let Some(database) = self.archive_database.get().cloned() {
             // writer 租约的互斥可能被上个会话的事务持有，不阻塞 Tokio executor。
@@ -1232,7 +1271,7 @@ struct StepFailureCapture {
 }
 
 /// actor 独占 `ProtocolSession`；IPC 不在市场执行任务中运行。
-struct SessionActor<S: HostEventSink> {
+struct SessionActor<S: SessionOutput> {
     shutdown_result: Arc<std::sync::Mutex<Option<Result<(), String>>>>,
     #[cfg(feature = "host-parity")]
     contract_catalog_failure: bool,
@@ -1299,7 +1338,7 @@ impl ActorHarness {
             game,
             cmd_rx,
             session_id: Arc::from(session_id),
-            delivery: Delivery::inline_test(sink.clone()),
+            delivery: Delivery::inline_test(sink.clone(), session_id, timeline_id),
             timeline_id: Arc::from(timeline_id),
             generation: 1,
             pause_preferences,
@@ -1344,7 +1383,7 @@ impl ActorHarness {
     }
 }
 
-impl<S: HostEventSink> SessionActor<S> {
+impl<S: SessionOutput> SessionActor<S> {
     fn step_game(&mut self) -> Result<Arc<TickFrame>, engine::session::StepFatal> {
         #[cfg(test)]
         let capture = if let Some((remaining, error, capture)) = &mut self.injected_step_failure {
@@ -1468,14 +1507,6 @@ impl<S: HostEventSink> SessionActor<S> {
         if let Some(permit) = self.pacing.cadence.begin_turn(native_async::now()) {
             self.drive_cycle(permit);
         }
-    }
-
-    fn emit_update(&mut self, update: EngineUpdate) {
-        self.delivery.stage(Packet::Update(EngineEventPayload {
-            session_id: Arc::clone(&self.session_id),
-            timeline_id: Arc::clone(&self.timeline_id),
-            update,
-        }));
     }
 
     fn finish_company_write<T>(
@@ -1823,12 +1854,15 @@ impl<S: HostEventSink> SessionActor<S> {
             }
             SessionCommand::ResumeObserver {
                 generation,
+                timeline_id,
                 lease,
                 ordinal,
                 reply,
             } => {
                 if generation != self.generation {
                     let _ = reply.send(Err("STALE_SESSION_GENERATION".into()));
+                } else if timeline_id.is_some_and(|id| id != self.timeline_id) {
+                    let _ = reply.send(Err("STALE_OBSERVER_TIMELINE".into()));
                 } else {
                     self.delivery.resume_after(lease, ordinal, reply);
                 }
@@ -1945,6 +1979,20 @@ impl<S: HostEventSink> SessionActor<S> {
                 } else {
                     let pause = self.pause_preferences;
                     let outcome = authority::manual_civil(self, pause);
+                    if let Some(failure) = outcome.failure {
+                        self.stop_after_host_failure(failure);
+                    }
+                    outcome.result
+                };
+                let _ = reply.send(result);
+            }
+            SessionCommand::StepOnce { generation, reply } => {
+                let result = if generation != self.generation {
+                    Err(SessionError::InvalidSave(
+                        engine::error::ValidationFault::bare(1290),
+                    ))
+                } else {
+                    let outcome = authority::manual_tick_without_update(self);
                     if let Some(failure) = outcome.failure {
                         self.stop_after_host_failure(failure);
                     }
@@ -2237,7 +2285,7 @@ impl<S: HostEventSink> SessionActor<S> {
     }
 }
 
-impl<S: HostEventSink> DrivePort for SessionActor<S> {
+impl<S: SessionOutput> DrivePort for SessionActor<S> {
     type Error = Box<HostFailure>;
 
     fn session(&self) -> &ProtocolSession {
@@ -2259,8 +2307,17 @@ impl<S: HostEventSink> DrivePort for SessionActor<S> {
         self.step_game()
     }
 
+    fn stage_committed(&mut self, frames: CommittedFrames) -> Result<(), BatchError<Self::Error>> {
+        let batch = S::project(frames, &self.game).map_err(BatchError::Projection)?;
+        self.delivery.stage(Packet::Tick(batch));
+        Ok(())
+    }
+
     fn stage_tick_batch(&mut self, batch: TickBatch) -> Result<(), Self::Error> {
-        self.emit_update(EngineUpdate::TickBatch(Box::new(batch)));
+        // 仅兼容明确申请 EngineUpdate 回执的手动命令。普通单步走 stage_committed。
+        let batch =
+            S::from_wire(batch, &self.game).map_err(|error| Box::new(HostFailure::step(error)))?;
+        self.delivery.stage(Packet::Tick(batch));
         Ok(())
     }
 
@@ -2270,7 +2327,7 @@ impl<S: HostEventSink> DrivePort for SessionActor<S> {
         _barrier_paused: bool,
     ) -> Result<(), Self::Error> {
         let archive = self.stage_day_end(&update);
-        self.emit_update(EngineUpdate::CivilUpdate(Box::new(update)));
+        self.delivery.stage(Packet::Civil(Box::new(update)));
         archive
     }
 
@@ -2344,7 +2401,7 @@ fn compact_fastest_events(
         .collect()
 }
 
-impl<S: HostEventSink> AuthorityPort for SessionActor<S> {
+impl<S: SessionOutput> AuthorityPort for SessionActor<S> {
     fn authority(&mut self) -> &mut DesktopPacing {
         &mut self.pacing
     }

@@ -85,6 +85,12 @@ Web WASM 的 panic 早期死亡通知与有界 tombstone 采用受控 std 构建
 
 恢复分 prepare 与 commit。prepare 拒绝保留旧局，commit 后的失败带新 generation，旧 ingress、writer lease 和观察流失效。同一 generation 内重新挂接观察者也须更新 observer lease，以拒绝迟到旧 ACK/release/cut。传输发送或 flush 与应用 accepted cursor 各自记录；WS、Worker 和 Tauri 不强求同一 ACK 物理时机。
 
+### 原生观察与传输
+
+同一份已提交的行情由 `DrivePort::stage_committed` 选择交付形式。传输端沿用 `TickBatch` 与 `RuntimeDelta`，现有 `HostEventSink` 和 IPC 消息格式保持不变。进程内的 `NativeObserver` 通过有界收件箱接收原有 `Arc<TickFrame>`，从 `PlayerRuntime` 借用该批次末拍的本地账户及在途委托。自动推进和 `step_once` 跳过传输增量构造，显式要求 `EngineUpdate` 回执的兼容命令仍生成增量。
+
+消费端用 `try_recv` 非阻塞取出事件，成功应用后再按序 `accept`。出现 `Gap` 时调用 `request_refresh`，先安装返回的 `Baseline`，再继续取下一条。基线恢复当前快照、在途委托、目录和当日压缩分时，不能替代逐笔成交或交割记录查询。读档或挂牌成功后使用 `install_baseline` 切换时间线，迟到的旧事件和 ACK 不能释放新时间线的额度。
+
 ## 目录和 workspace
 
 ```text
@@ -97,7 +103,8 @@ packages/
   engine/              游戏核心与 runtime
   libos/               跨目标的线程、时钟、等待与 worker 生命周期设施
   engine-gpu/          GPU 探测和实验管线
-  native-store/        server 使用的原生 SQLite 存储
+  native-host/         原生会话 actor、进程内观察与传输投递
+  native-store/        server 和 native-host 使用的原生 SQLite 存储
   std-thread-proto/    runtime 选型原型
 ```
 

@@ -1,0 +1,510 @@
+//! 进程内的本地席位。接收与确认分开，UI 线程不等待 actor，也无需重建传输增量。
+//! 每次恢复或挂牌安装独立收件箱。旧投递任务即使晚到，也只能写入旧收件箱。
+
+use crate::actor::delivery::{AckEndpoint, ControlReply, Packet, SessionOutput, Timeline};
+use crate::actor::{HostFailure, RestoreResult, SessionHandles, SessionManager};
+use engine::session::protocol::{
+    CivilUpdate, NativeTickBatch, ProtocolSession, TickBatch, TickFrame,
+};
+use engine::session::publication::{self, scope_observer_snapshot};
+use engine::session::runner::CommittedFrames;
+use engine::session::StepFatal;
+use engine::{AccountId, SessionSetup};
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::{mpsc, oneshot};
+
+/// 只能确认本收件箱按序交付的事件。挂牌会改变时间线，即使 generation 不变。
+#[derive(Debug, Clone)]
+pub struct NativeCursor {
+    timeline: Arc<str>,
+    lease: u64,
+    ordinal: u64,
+}
+
+impl NativeCursor {
+    pub fn ordinal(&self) -> u64 {
+        self.ordinal
+    }
+    pub fn lease(&self) -> u64 {
+        self.lease
+    }
+}
+
+/// Tick、Civil 和可恢复故障消费成功后需要调用 [NativeObserver::accept]。
+#[derive(Debug)]
+pub enum NativeEvent {
+    Tick {
+        batch: NativeTickBatch,
+        cursor: NativeCursor,
+    },
+    Civil {
+        update: Box<CivilUpdate>,
+        cursor: NativeCursor,
+    },
+    Failure {
+        failure: Box<HostFailure>,
+        cursor: Option<NativeCursor>,
+    },
+    Gap {
+        through: u64,
+    },
+    Baseline(Box<RestoreResult>),
+}
+
+struct Message {
+    lease: u64,
+    event: NativeEvent,
+}
+
+struct Inbox {
+    timeline: Arc<str>,
+    endpoint: AckEndpoint,
+    events: mpsc::Receiver<Message>,
+}
+
+// 只有启动、读档和挂牌会换收件箱。连续换代时保留最新一个，逐拍投递和 ACK 不接触此锁。
+type Replacement = Arc<Mutex<Option<Inbox>>>;
+
+#[derive(Clone, Default)]
+struct LocalOutput {
+    replacement: Replacement,
+    sender: Option<mpsc::Sender<Message>>,
+}
+
+impl LocalOutput {
+    fn send(&self, lease: u64, event: NativeEvent) -> Result<(), String> {
+        self.sender
+            .as_ref()
+            .ok_or("观察端尚未绑定时间线")?
+            .try_send(Message { lease, event })
+            .map_err(|err| format!("原生观察端无法接收事件：{err}"))
+    }
+}
+
+impl SessionOutput for LocalOutput {
+    type Batch = NativeTickBatch;
+
+    fn bind(&self, source: &Timeline, endpoint: &AckEndpoint) -> Self {
+        // 每条时间线的待确认消息受 ObserverPump 限制。另给 gap 和 terminal 各留一个位置。
+        let (sender, events) = mpsc::channel(publication::OBSERVER_IN_FLIGHT_LIMIT.get() + 2);
+        let inbox = Inbox {
+            timeline: Arc::clone(&source.timeline_id),
+            endpoint: endpoint.clone(),
+            events,
+        };
+        let retired = self
+            .replacement
+            .lock()
+            .expect("观察收件箱锁已中毒")
+            .replace(inbox);
+        drop(retired);
+        Self {
+            replacement: Arc::clone(&self.replacement),
+            sender: Some(sender),
+        }
+    }
+
+    fn project(
+        frames: CommittedFrames,
+        session: &ProtocolSession,
+    ) -> Result<Self::Batch, StepFatal> {
+        frames.for_player(session)
+    }
+
+    fn from_wire(batch: TickBatch, session: &ProtocolSession) -> Result<Self::Batch, StepFatal> {
+        // 仅显式要求兼容命令回执时同时有 wire 批次。观察仍复用该发布点的冻结版本。
+        let runtime =
+            session
+                .published_player_runtime()
+                .ok_or_else(|| StepFatal::InvariantViolation {
+                    location: "native_host.observer".into(),
+                    description: "已提交批次缺少对应的公开运行版本".into(),
+                })?;
+        Ok(NativeTickBatch {
+            frames: batch.frames,
+            runtime,
+        })
+    }
+
+    fn frames(batch: &Self::Batch) -> &[Arc<TickFrame>] {
+        &batch.frames
+    }
+
+    fn emit(
+        &self,
+        source: &Timeline,
+        packet: Packet<Self::Batch>,
+        ordinal: Option<u64>,
+        lease: Option<u64>,
+    ) -> Result<(), String> {
+        let lease = lease.ok_or("原生投递缺少观察租约")?;
+        let cursor = ordinal.map(|ordinal| NativeCursor {
+            timeline: Arc::clone(&source.timeline_id),
+            lease,
+            ordinal,
+        });
+        let event = match packet {
+            Packet::Tick(batch) => NativeEvent::Tick {
+                batch,
+                cursor: cursor.ok_or("行情缺少发布序号")?,
+            },
+            Packet::Civil(mut update) => {
+                scope_observer_snapshot(&mut update.refresh.snapshot, Some(AccountId(0)));
+                NativeEvent::Civil {
+                    update,
+                    cursor: cursor.ok_or("日界缺少发布序号")?,
+                }
+            }
+            Packet::Failure(payload) => NativeEvent::Failure {
+                failure: Box::new(payload.failure),
+                cursor,
+            },
+        };
+        self.send(lease, event)
+    }
+
+    fn gap(&self, _source: &Timeline, through: u64, lease: u64) -> Result<(), String> {
+        self.send(lease, NativeEvent::Gap { through })
+    }
+}
+
+struct BaselineCursor {
+    generation: u64,
+    lease: u64,
+    ordinal: u64,
+}
+
+impl BaselineCursor {
+    fn read(baseline: &RestoreResult) -> Result<Self, String> {
+        let parse = |name: &str, value: &str| {
+            value
+                .parse::<u64>()
+                .map_err(|err| format!("基线 {name} 无效：{value}，{err}"))
+        };
+        Ok(Self {
+            generation: parse("generation", &baseline.generation)?,
+            lease: parse("observer_lease", &baseline.observer_lease)?,
+            ordinal: parse("publication_ordinal", &baseline.publication_ordinal)?,
+        })
+    }
+}
+
+type Refresh = oneshot::Receiver<Result<Box<RestoreResult>, String>>;
+
+/// 一个 NativeObserver 与一个会话绑定。运行时只移动事件，冷路径换代时切换收件箱及确认端点。
+pub struct NativeObserver {
+    session_id: String,
+    handles: Arc<SessionHandles>,
+    runtime: tokio::runtime::Handle,
+    replacement: Replacement,
+    inbox: Inbox,
+    lease: u64,
+    received: u64,
+    accepted: u64,
+    ack_error: Arc<OnceLock<String>>,
+    release_pending: bool,
+    release_reply: Option<ControlReply>,
+    refresh: Option<Refresh>,
+    terminal: bool,
+}
+
+impl NativeObserver {
+    /// 创建暂停中的会话，并返回已对齐观察游标的首个公开基线。
+    pub async fn connect(
+        manager: &SessionManager,
+        setup: SessionSetup,
+        seed: u64,
+    ) -> Result<(Self, RestoreResult), String> {
+        let output = LocalOutput::default();
+        let replacement = Arc::clone(&output.replacement);
+        let id = manager
+            .start_session(setup, seed, output)
+            .await
+            .map_err(|e| e.to_string())?;
+        let handles = manager
+            .lookup(&id)
+            .await
+            .ok_or_else(|| format!("找不到新会话 {id}"))?;
+        let open = async {
+            let inbox = replacement
+                .lock()
+                .expect("观察收件箱锁已中毒")
+                .take()
+                .ok_or("启动时未绑定观察收件箱")?;
+            let mut baseline = handles
+                .query_baseline(inbox.endpoint.generation)
+                .await
+                .map_err(|e| e.to_string())?;
+            scope_observer_snapshot(&mut baseline.snapshot, Some(AccountId(0)));
+            let mut observer = Self {
+                session_id: id.clone(),
+                handles,
+                runtime: tokio::runtime::Handle::current(),
+                replacement,
+                inbox,
+                lease: 0,
+                received: 0,
+                accepted: 0,
+                ack_error: Arc::new(OnceLock::new()),
+                release_pending: false,
+                release_reply: None,
+                refresh: None,
+                terminal: false,
+            };
+            observer.install_baseline(&baseline).await?;
+            Ok((observer, baseline))
+        }
+        .await;
+        if let Err(error) = &open {
+            if let Some(handles) = manager.remove(&id).await {
+                if let Err(stop) = handles.shutdown().await {
+                    return Err(format!("{error}；关闭未完成启动的会话失败：{stop}"));
+                }
+            }
+        }
+        open
+    }
+
+    pub fn handles(&self) -> &Arc<SessionHandles> {
+        &self.handles
+    }
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+    pub fn generation(&self) -> u64 {
+        self.inbox.endpoint.generation
+    }
+    pub fn is_refreshing(&self) -> bool {
+        self.refresh.is_some()
+    }
+
+    /// restore 或 list_stock 成功后安装返回的基线。失败只重试观察恢复，切勿重做已提交的市场命令。
+    pub async fn install_baseline(&mut self, baseline: &RestoreResult) -> Result<(), String> {
+        let cursor = BaselineCursor::read(baseline)?;
+        // 只有 authority 已接纳的围栏才能改动本地游标。重复提交旧基线不得回退已确认序号。
+        let switching = self.inbox.timeline.as_ref() != baseline.timeline_id;
+        let timeline = if switching {
+            Arc::from(baseline.timeline_id.as_str())
+        } else {
+            Arc::clone(&self.inbox.timeline)
+        };
+        self.handles
+            .resume_on_timeline(
+                cursor.generation,
+                Some(timeline),
+                cursor.lease,
+                cursor.ordinal,
+            )
+            .await?;
+        if switching {
+            let next = self
+                .replacement
+                .lock()
+                .expect("观察收件箱锁已中毒")
+                .take_if(|inbox| {
+                    inbox.timeline.as_ref() == baseline.timeline_id
+                        && inbox.endpoint.generation == cursor.generation
+                })
+                .ok_or("基线与最新观察收件箱的时间线或世代不符")?;
+            self.inbox = next;
+        }
+        self.refresh = None;
+        self.release_pending = false;
+        self.release_reply = None;
+        self.terminal = false;
+        self.reset_position(&cursor);
+        Ok(())
+    }
+
+    fn reset_position(&mut self, cursor: &BaselineCursor) {
+        self.ack_error = Arc::new(OnceLock::new());
+        self.lease = cursor.lease;
+        self.received = cursor.ordinal;
+        self.accepted = cursor.ordinal;
+    }
+
+    /// 非阻塞按序取走一个事件。Tick、Civil 和可恢复故障应用后显式确认。
+    /// 收到 Baseline 时先安装完整基线，再次调用本方法表示已安装，可以放行后续消息。
+    pub fn try_recv(&mut self) -> Result<Option<NativeEvent>, String> {
+        if self.terminal {
+            return Ok(None);
+        }
+        if self.release_pending {
+            self.release_reply = Some(self.inbox.endpoint.hold(self.lease, false)?);
+            self.release_pending = false;
+        }
+        self.check_replies()?;
+        if let Some(refresh) = &mut self.refresh {
+            let ready = match refresh.try_recv() {
+                Ok(result) => result,
+                Err(oneshot::error::TryRecvError::Empty) => return Ok(None),
+                Err(oneshot::error::TryRecvError::Closed) => Err("观察恢复任务异常结束".into()),
+            };
+            self.refresh = None;
+            let baseline = ready?;
+            let cursor = BaselineCursor::read(&baseline)?;
+            self.reset_position(&cursor);
+            // 此时新租约仍被挂起。清理被新基线覆盖的旧包后再放行，防止新包越过基线。
+            while let Ok(message) = self.inbox.events.try_recv() {
+                if matches!(message.event, NativeEvent::Failure { cursor: None, .. }) {
+                    self.terminal = true;
+                    return Ok(Some(message.event));
+                }
+            }
+            self.release_pending = true;
+            return Ok(Some(NativeEvent::Baseline(baseline)));
+        }
+        loop {
+            let message = match self.inbox.events.try_recv() {
+                Ok(message) => message,
+                Err(mpsc::error::TryRecvError::Empty) => return Ok(None),
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return Err("当前观察通道已断开".into())
+                }
+            };
+            if matches!(message.event, NativeEvent::Failure { cursor: None, .. }) {
+                self.terminal = true;
+                return Ok(Some(message.event));
+            }
+            if message.lease != self.lease {
+                continue;
+            }
+            match &message.event {
+                NativeEvent::Tick { cursor, .. }
+                | NativeEvent::Civil { cursor, .. }
+                | NativeEvent::Failure {
+                    cursor: Some(cursor),
+                    ..
+                } => {
+                    if cursor.ordinal <= self.received {
+                        continue;
+                    }
+                    if self.received.checked_add(1) != Some(cursor.ordinal) {
+                        return Err(format!(
+                            "观察序号不连续：{} 后收到 {}",
+                            self.received, cursor.ordinal
+                        ));
+                    }
+                    self.received = cursor.ordinal;
+                }
+                _ => (),
+            }
+            return Ok(Some(message.event));
+        }
+    }
+
+    /// 只确认调用方已处理的事件。控制队列独立于市场命令，确认结果在下一次 try_recv 检查。
+    pub fn accept(&mut self, cursor: NativeCursor) -> Result<(), String> {
+        if !Arc::ptr_eq(&cursor.timeline, &self.inbox.timeline) || cursor.lease != self.lease {
+            return Err("观察游标不属于当前时间线或租约".into());
+        }
+        if cursor.ordinal != self.accepted.checked_add(1).ok_or("确认游标已耗尽")?
+            || cursor.ordinal > self.received
+        {
+            return Err("只能按顺序确认已经收到的事件".into());
+        }
+        match self
+            .inbox
+            .endpoint
+            .ack(cursor.lease, cursor.ordinal, &self.ack_error)
+        {
+            Ok(()) => (),
+            // terminal 交付后不再有额度等待者，已消费前缀仍可在本地完成确认。
+            Err(error) if error == "OBSERVER_CLOSED" && self.inbox.endpoint.terminated() => (),
+            Err(error) => return Err(error),
+        }
+        self.accepted = cursor.ordinal;
+        Ok(())
+    }
+
+    fn check_replies(&mut self) -> Result<(), String> {
+        if self.refresh.is_none() {
+            if let Some(error) = self.ack_error.get() {
+                return Err(error.clone());
+            }
+        }
+        if let Some(reply) = &mut self.release_reply {
+            let result = match reply.try_recv() {
+                Ok(result) => result,
+                Err(oneshot::error::TryRecvError::Empty) => return Ok(()),
+                Err(oneshot::error::TryRecvError::Closed) if self.inbox.endpoint.terminated() => {
+                    Ok(())
+                }
+                Err(oneshot::error::TryRecvError::Closed) => Err("观察控制回执通道已关闭".into()),
+            };
+            self.release_reply = None;
+            result?;
+        }
+        Ok(())
+    }
+
+    /// 非阻塞请求基线。成功后下一条是 Baseline，与其后的 Tick 使用同一租约。
+    pub fn request_refresh(&mut self) -> Result<(), String> {
+        if self.refresh.is_some() {
+            return Ok(());
+        }
+        if self.terminal {
+            return Err("终止后的观察只能通过换代恢复".into());
+        }
+        let lease = self
+            .inbox
+            .endpoint
+            .lease()
+            .checked_add(1)
+            .ok_or("观察租约已耗尽")?;
+        let held = self.inbox.endpoint.hold(lease, true)?;
+        self.release_pending = false;
+        let generation = self.generation();
+        let handles = Arc::clone(&self.handles);
+        let timeline = Arc::clone(&self.inbox.timeline);
+        let (tx, rx) = oneshot::channel();
+        self.refresh = Some(rx);
+        self.runtime.spawn(async move {
+            let result = capture(&handles, generation, timeline, lease, held).await;
+            // 接收端可能已完成换代，此时无需再安装旧收件箱的基线。
+            let _ = tx.send(result);
+        });
+        Ok(())
+    }
+}
+
+async fn capture(
+    handles: &SessionHandles,
+    generation: u64,
+    timeline: Arc<str>,
+    lease: u64,
+    held: ControlReply,
+) -> Result<Box<RestoreResult>, String> {
+    held.await.map_err(|_| "挂起观察时通道已关闭")??;
+    // 高速时在 capture 与 fence 之间仍可能形成新缺口，只重试已经过期的候选。
+    for _ in 0..16 {
+        let mut baseline = handles
+            .query_baseline(generation)
+            .await
+            .map_err(|e| e.to_string())?;
+        let cursor = BaselineCursor::read(&baseline)?;
+        if cursor.generation != generation
+            || baseline.timeline_id != timeline.as_ref()
+            || cursor.lease != lease
+        {
+            return Err("恢复期间观察身份发生变化".into());
+        }
+        match handles
+            .resume_on_timeline(
+                generation,
+                Some(Arc::clone(&timeline)),
+                lease,
+                cursor.ordinal,
+            )
+            .await
+        {
+            Ok(()) => {
+                scope_observer_snapshot(&mut baseline.snapshot, Some(AccountId(0)));
+                return Ok(Box::new(baseline));
+            }
+            Err(error) if error.starts_with("OBSERVER_BASELINE_STALE") => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err("观察基线连续 16 次过期，请暂停市场后重试".into())
+}

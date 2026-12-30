@@ -185,7 +185,7 @@ async fn renderer_credit_caps_only_observer_delivery() {
         .try_send(Control::Ack(AckRequest {
             lease: 1,
             ordinal: 1,
-            reply
+            reply: AckReply::Command(reply)
         }))
         .is_ok());
     ack_signal.notify();
@@ -205,7 +205,7 @@ async fn renderer_credit_caps_only_observer_delivery() {
         .try_send(Control::Ack(AckRequest {
             lease: 1,
             ordinal: 2,
-            reply
+            reply: AckReply::Command(reply)
         }))
         .is_ok());
     ack_signal.notify();
@@ -407,7 +407,7 @@ async fn old_lease_ack_and_release_cannot_unlock_same_generation_observer() {
         .send(Control::Ack(AckRequest {
             lease: 1,
             ordinal: 0,
-            reply,
+            reply: AckReply::Command(reply),
         }))
         .await
         .unwrap_or_else(|_| panic!("ACK 入队失败"));
@@ -433,7 +433,7 @@ async fn old_lease_ack_and_release_cannot_unlock_same_generation_observer() {
 #[tokio::test]
 async fn delivery_finish_reports_lane_panic() {
     let sink = crate::MemoryEventSink::new();
-    let mut delivery = Delivery::inline_test(sink);
+    let mut delivery = Delivery::inline_test(sink, "test", "test");
     delivery
         .retired
         .push(libos::native_async::spawn_io_lane(async {
