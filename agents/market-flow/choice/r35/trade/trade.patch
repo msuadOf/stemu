@@ -1,0 +1,77 @@
+diff --git a/packages/engine/src/runtime/group/r35_offset.rs b/packages/engine/src/runtime/group/r35_offset.rs
+new file mode 100644
+index 0000000..5f79be9
+--- /dev/null
++++ b/packages/engine/src/runtime/group/r35_offset.rs
+@@ -0,0 +1,19 @@
++// 一局一个开关。仅换算做 T 的等待距离与让价意愿，绝不替代交易所最小价位。
++pub(crate) fn cents(reference: i64, draw: i64) -> i64 {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let active = *ON.get_or_init(|| match std::env::var("R35_T").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        other => panic!("未知 R35_T 配置 {other:?}"),
++    });
++    distance(reference, draw, active)
++}
++
++fn distance(reference: i64, draw: i64, active: bool) -> i64 {
++    assert!(reference > 0 && (0..=3).contains(&draw));
++    if !active || draw == 0 {
++        return draw;
++    }
++    // 每档 1 bp，先以本侧等待起点换算全部偏移量，再向下取整，非零至少一分。
++    ((i128::from(reference) * i128::from(draw) / 10_000) as i64).max(1)
++}
+diff --git a/packages/engine/src/runtime/group/rebound.rs b/packages/engine/src/runtime/group/rebound.rs
+index 3710ee4..a91bf25 100644
+--- a/packages/engine/src/runtime/group/rebound.rs
++++ b/packages/engine/src/runtime/group/rebound.rs
+@@ -3,3 +3,3 @@
+ /// 游戏假设：以首次建仓参照识别后续低吸，以最近实际买价估计这次波段的毛收益。
+-/// 做 T 只要求个人中期止盈目标的一成，且最多让出最新成交价下一分钱。
++/// 做 T 只要求个人中期止盈目标的一成，让价以最新成交价为基准。
+ /// 该判断不改变账户成本核算，也不代表扣除费用后必然盈利。
+@@ -9,3 +9,3 @@ pub(super) fn worth_taking(entry: i64, buy: i64, last: i64, bid: i64, profit_bp:
+         && bid > buy
+-        && bid >= last.saturating_sub(1)
++        && bid >= last.saturating_sub(super::r35_offset::cents(last, 1))
+         && i128::from(bid - buy) * 100_000 >= i128::from(buy) * i128::from(profit_bp)
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 4bf5bad..6fcfa17 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -13,2 +13,3 @@ mod opportunity;
+ mod overnight;
++mod r35_offset;
+ mod rebound;
+@@ -3973,3 +3974,3 @@ impl GroupState {
+             let passive_ask = |offset| {
+-                let price = waiting_ask
++                let reference = waiting_ask
+                     .unwrap_or_else(|| {
+@@ -3978,4 +3979,5 @@ impl GroupState {
+                         })
+-                    })
+-                    .saturating_add(offset)
++                    });
++                let price = reference
++                    .saturating_add(r35_offset::cents(reference, offset))
+                     .max(sell_floor);
+@@ -3985,3 +3987,3 @@ impl GroupState {
+             let passive_bid = |offset| {
+-                let price = waiting_bid
++                let reference = waiting_bid
+                     .unwrap_or_else(|| {
+@@ -3990,4 +3992,9 @@ impl GroupState {
+                         })
+-                    })
+-                    .saturating_sub(offset)
++                    });
++                // 卖一已在最低价时，对手价外一分可能为零，不存在可排队的买价。
++                if reference < buy_floor {
++                    return None;
++                }
++                let price = reference
++                    .saturating_sub(r35_offset::cents(reference, offset))
+                     .min(view.max_buy_price);
