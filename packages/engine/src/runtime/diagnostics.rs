@@ -49,6 +49,8 @@ pub enum OperationSource {
         kind: crate::AccountKind,
         observed_tick: u64,
     },
+    /// 游资调转买卖方向时定向撤掉冲突单，区别于动量追价时撤低买单。
+    HotConflictCancel { observed_tick: u64 },
     InstitutionCancel,
     RetailCancelAll,
     NonPlayerUnresolved,

@@ -46,6 +46,7 @@ impl GroupState {
         );
         let mut pendings: Vec<Pending> = Vec::new();
         let mut momentum_reviews = Vec::new();
+        let mut hot_cancels = std::collections::BTreeSet::new();
         // D3a-3：profiles 借用期内的 next_due 重排待办（undo 入账延后到
         // 借用释放——Sol 二审修复集 5 语义不变）。
         let mut pending_next_due: Vec<(LocalIdx, u64)> = Vec::new();
@@ -302,6 +303,20 @@ impl GroupState {
                                 None
                             };
                             for op in ops {
+                                let op = if profiles[local as usize].strategy.kind == crate::AccountKind::Hot {
+                                    let Some(safe) = coordination::coordinate_hot(
+                                        &self.own_limits,
+                                        &snapshot,
+                                        self.root_projection.as_deref(),
+                                        op,
+                                        &mut hot_cancels,
+                                    )? else {
+                                        continue;
+                                    };
+                                    safe
+                                } else {
+                                    op
+                                };
                                 #[cfg(feature = "simulation-diagnostics")]
                                 if let Some(kind) = observed_kind {
                                     pendings.push(Pending::ObservedNpcOp {
@@ -539,6 +554,20 @@ impl GroupState {
             });
         }
         let mut buffered = 0usize;
+        // 与新单用同一股票的 FIFO，先撤后报，仍按旧单资金和库存尚未返还校验。
+        for (local, stock, serial) in hot_cancels {
+            if self.stock_is_open(stock)? {
+                buffers[stock as usize].push(DeskIn::Cancel {
+                    owner: (group, local),
+                    order: (stock, serial),
+                    #[cfg(feature = "simulation-diagnostics")]
+                    source: crate::runtime::diagnostics::OperationSource::HotConflictCancel {
+                        observed_tick: tick,
+                    },
+                });
+                buffered += 1;
+            }
+        }
         for (local, stock, price) in momentum_reviews {
             if self.stock_is_open(stock)? {
                 buffers[stock as usize].push(DeskIn::CancelBidsBelow {

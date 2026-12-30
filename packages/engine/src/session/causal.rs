@@ -474,6 +474,20 @@ impl GameSession {
                             }
                             Termination::Voluntary
                         }
+                        OperationSource::HotConflictCancel { observed_tick } => {
+                            let valid = observed_tick == tick
+                                && decisions.get(&account).is_some_and(|(_, trace)| {
+                                    trace.kind == AccountKind::Hot
+                                        && matches!(trace.choice, ObservedChoice::Hot(_))
+                                        && trace.record.codes.contains(&code)
+                                });
+                            if !valid {
+                                return Err(fail(format!(
+                                    "游资定向撤单与当拍观察错配：{account:?} {code:?}"
+                                )));
+                            }
+                            Termination::Voluntary
+                        }
                         OperationSource::InstitutionCancel => {
                             if self.account(account).map(|account| account.kind())
                                 != Some(AccountKind::Inst)
@@ -1509,6 +1523,21 @@ mod tests {
                     };
                     assert!(translate(review, &[]).is_err(), "没有本拍真实观察");
                     assert!(translate(review, std::slice::from_ref(&root)).is_err(), "反转观察不得代替动量复核");
+                    let conflict = |observed_tick| DeskCausalFact {
+                        kind: DeskCausalKind::Cancelled {
+                            order: (0, 1),
+                            owner,
+                            qty: 100,
+                            source: OperationSource::HotConflictCancel { observed_tick },
+                        },
+                        ..cancel
+                    };
+                    assert!(translate(conflict(tick), &[]).is_err());
+                    assert!(translate(conflict(tick + 1), std::slice::from_ref(&root)).is_err());
+                    assert!(matches!(
+                        translate(conflict(tick), std::slice::from_ref(&root)).unwrap()[1],
+                        CausalFactKind::Terminated { reason: Termination::Voluntary, .. }
+                    ));
                     let mut momentum = root.clone();
                     momentum.choice = ObservedChoice::Hot(crate::strategy::HotStyle::Momentum);
                     assert!(matches!(
