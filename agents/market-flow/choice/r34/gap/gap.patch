@@ -1,0 +1,112 @@
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -3818,3 +3818,14 @@
+             let held = acct.shares.get(stock_idx).copied().unwrap_or(0);
++            // R34 只读记录本人做 T 的观察、提前退出及实际报价，不额外抽样。
++            let gap = matches!(stock_idx, 2 | 3) && std::env::var("R34_GAP").as_deref() == Ok("1");
++            let who = account_id.0;
++            if gap {
++                eprintln!("T34,{tick},{stock_idx},{who},{held},{observation_price},{remaining_cash},{},{},{}",
++                    view.best_bid.unwrap_or(0), view.best_ask.unwrap_or(0), acct.foreign_active[stock_idx]);
++            }
++            let skip = |why: &str| {
++                if gap { eprintln!("TS34,{tick},{stock_idx},{who},{why}"); }
++            };
+             if held < lot || observation_price <= 0 || view.last_close <= 0 {
++                skip("holding");
+                 continue;
+@@ -3822,2 +3833,3 @@
+             if !self.stock_is_open(stock_idx as StockIdx)? {
++                skip("closed");
+                 continue;
+@@ -3833,2 +3845,3 @@
+             {
++                skip("child");
+                 continue;
+@@ -3984,4 +3997,11 @@
+             //    涨停厚封单时同样受卖飞恐惧制约，不再每拍大额砸向涨停封单。
++            if gap {
++                eprintln!("TD34,{tick},{stock_idx},{who},{dev_bp},{vel_bp},{anchor},{opportunity},{sellable},{},{},{},{},{},{},{}",
++                    u8::from(buy_paused), u8::from(paused.is_some()), u8::from(urgent_side == Some(Side::Sell)),
++                    u8::from(behavior.risk_pressure_pause == Some(true)), u8::from(behavior.adverse_selection_pause),
++                    u8::from(sealed_up), u8::from(sealed_down));
++            }
+             if sellable >= lot && (dev_bp >= 40 || vel_bp >= 35) {
+                 if urgent_side == Some(Side::Buy) {
++                    skip("urgent_buy");
+                     continue;
+@@ -3992,2 +4012,3 @@
+                 {
++                    skip("sealed_up");
+                     continue;
+@@ -4020,2 +4041,3 @@
+                     {
++                        skip("hold");
+                         continue;
+@@ -4069,2 +4091,3 @@
+                         if bid < sell_floor || bid > view.daily_upper_limit {
++                            skip("sell_limit");
+                             continue;
+@@ -4073,2 +4096,3 @@
+                     } else if sealed_up {
++                        skip("sell_seal");
+                         continue;
+@@ -4077,2 +4101,3 @@
+                         let Some(price) = passive_ask(offset) else {
++                            skip("sell_space");
+                             continue;
+@@ -4082,4 +4107,6 @@
+                     if !compatible(Side::Sell, price) {
++                        skip("own_sell");
+                         continue;
+                     }
++                    if gap { eprintln!("TO34,{tick},{stock_idx},{who},rise,{price},{qty},{}", u8::from(active_sell)); }
+                     ops.push(PendingOp {
+@@ -4095,2 +4122,3 @@
+                 if buy_paused {
++                    skip("paused");
+                     continue;
+@@ -4103,2 +4131,3 @@
+                 {
++                    skip("sealed_down");
+                     continue;
+@@ -4115,2 +4144,3 @@
+                     if ask < buy_floor || ask > view.max_buy_price {
++                        skip("buy_limit");
+                         continue;
+@@ -4119,2 +4149,3 @@
+                 } else if sealed_down {
++                    skip("buy_seal");
+                     continue;
+@@ -4123,2 +4154,3 @@
+                     let Some(price) = passive_bid(offset) else {
++                        skip("buy_space");
+                         continue;
+@@ -4128,2 +4160,3 @@
+                 if !compatible(Side::Buy, price) {
++                    skip("own_buy");
+                     continue;
+@@ -4140,2 +4173,3 @@
+                     );
++                    if gap { eprintln!("TO34,{tick},{stock_idx},{who},dip,{price},{qty},{}", u8::from(active_buy)); }
+                     ops.push(PendingOp {
+@@ -4151,2 +4185,3 @@
+                 // 3. 窄幅震荡期：双边近端温和挂单，自然形成厚五档流动性
++                if gap { eprintln!("TW34,{tick},{stock_idx},{who}"); }
+                 let small_qty = (((held as f64 * 0.0015) as u64).clamp(lot, 10_000) / lot) * lot;
+@@ -4161,2 +4196,3 @@
+                 if let Some(ask_p) = own_ask.filter(|&p| compatible(Side::Sell, p)) {
++                    if gap { eprintln!("TO34,{tick},{stock_idx},{who},ask,{ask_p},{small_qty},{}", u8::from(false)); }
+                     ops.push(PendingOp {
+@@ -4175,2 +4211,3 @@
+                     else {
++                        skip("wait_space");
+                         continue;
+@@ -4178,2 +4215,3 @@
+                     if !compatible(Side::Buy, bid_p) {
++                        skip("own_wait");
+                         continue;
+@@ -4189,2 +4227,3 @@
+                         );
++                        if gap { eprintln!("TO34,{tick},{stock_idx},{who},bid,{bid_p},{bq},{}", u8::from(false)); }
+                         ops.push(PendingOp {
