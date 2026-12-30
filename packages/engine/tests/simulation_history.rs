@@ -180,3 +180,23 @@ fn a_second_members_sell_is_absent_from_both_local_history_views() {
     assert_eq!(closes, 1);
     market.shutdown().unwrap();
 }
+
+#[test]
+fn listing_must_not_import_the_next_days_queued_buy_into_the_sealed_save() {
+    let mut market = crossed();
+    market.advance_day(&mut |_| {}).unwrap();
+    let live = market.input().submit(order(Side::Buy)).unwrap();
+    market.list_stock(issue("605902"), 50_000).unwrap();
+    let key = market.baseline().unwrap().latest_checkpoint.unwrap();
+    let slot = market.save_candidate(&key).unwrap();
+    let opened = Simulation::from_save((*slot).clone()).expect("挂牌后的日终档必须仍可打开");
+    assert!(slot.pending_player.is_empty());
+    assert_eq!(opened.baseline().unwrap().stock_catalog.len(), 3);
+    assert_eq!(opened.recent_trades().len(), 2);
+    assert!(!market.processed_inputs().includes(&live));
+    market.step(&mut |_| {}).unwrap();
+    assert!(market.processed_inputs().includes(&live));
+    assert_eq!(market.baseline().unwrap().working_orders.len(), 1);
+    market.shutdown().unwrap();
+    opened.shutdown().unwrap();
+}
