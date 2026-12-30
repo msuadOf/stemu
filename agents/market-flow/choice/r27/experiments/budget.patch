@@ -1,0 +1,122 @@
+diff --git a/agents/market-flow/choice/r20/probe/probe.rs b/agents/market-flow/choice/r20/probe/probe.rs
+index 2c4e147dd..0dcbfe959 100644
+--- a/agents/market-flow/choice/r20/probe/probe.rs
++++ b/agents/market-flow/choice/r20/probe/probe.rs
+@@ -171,2 +171,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     let mut session = GameSession::new(setup.clone(), seed)?;
++    let mut opening = BTreeMap::new();
++    for owner in session.account_roster() {
++        let account = session.account(owner).expect("账户必须存在");
++        if account.kind() == engine::AccountKind::Inst {
++            for spec in &setup.stocks {
++                let id = session.stock_id(&spec.code.0).expect("开局证券");
++                let shares = account.position(&id).map_or(0, |p| p.qty());
++                assert!(opening.insert((u64::from(owner.0), id.0 as usize), shares).is_none());
++                eprintln!("J27,{},{},{shares}", owner.0, id.0);
++            }
++        }
++    }
++    engine::dip_size::install(opening);
+     let profiles = session.account_strategy_profiles();
+diff --git a/packages/engine/src/dip_size.rs b/packages/engine/src/dip_size.rs
+new file mode 100644
+index 000000000..47ca2eb27
+--- /dev/null
++++ b/packages/engine/src/dip_size.rs
+@@ -0,0 +1,72 @@
++//! R27 连续局专用。每进程只跑一局，在第一拍前登记各户自己的开局股数。
++use std::collections::BTreeMap;
++use std::sync::OnceLock;
++
++type Opening = BTreeMap<(u64, usize), u64>;
++static OPENING: OnceLock<Opening> = OnceLock::new();
++
++pub fn install(values: Opening) {
++    assert!(!values.is_empty(), "未提供开局股数");
++    assert!(OPENING.set(values).is_ok(), "同一进程重复登记开局");
++}
++
++fn mode(name: Option<&str>) -> bool {
++    match name {
++        None | Some("current") => false,
++        Some("opening") => true,
++        other => panic!("未知低吸实验 {other:?}"),
++    }
++}
++
++pub(crate) fn fixed() -> bool {
++    static FIXED: OnceLock<bool> = OnceLock::new();
++    *FIXED.get_or_init(|| match std::env::var("R27_SIZE") {
++        Ok(name) => mode(Some(&name)),
++        Err(std::env::VarError::NotPresent) => mode(None),
++        Err(err) => panic!("低吸实验配置异常 {err}"),
++    })
++}
++
++pub(crate) fn opening(owner: u64, stock: usize) -> u64 {
++    *OPENING
++        .get()
++        .expect("低吸预算未初始化")
++        .get(&(owner, stock))
++        .expect("缺少本人本股开局预算")
++}
++
++pub(crate) fn raw(fixed: bool, initial: u64, held: u64, intensity: f64) -> u64 {
++    let basis = if fixed { initial } else { held };
++    ((basis as f64) * (0.002 + 0.008 * intensity)) as u64
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn accumulation_never_increases_the_base() {
++        for held in [100, 300000, 1400000, 2400000] {
++            assert_eq!(raw(true, 300000, held, 1.0), 3000);
++            assert_eq!(raw(false, 300000, held, 1.0), held / 100);
++        }
++    }
++    #[test]
++    fn own_opening_allocation_and_signal_are_preserved() {
++        assert_eq!(raw(true, 500000, 300000, 0.15), 1599); // 保留旧公式浮点乘法后向下截断的边界。
++        assert_eq!(raw(true, 700000, 300000, 1.0), 7000);
++        assert_eq!(raw(true, 0, 500000, 1.0), 0);
++    }
++    #[test]
++    fn same_initial_quantity_keeps_truncation() {
++        for basis in [1, 99, 123456, 9999999] {
++            for strength in [0.15, 0.4, 0.57, 1.0] {
++                let old = ((basis as f64) * (0.002 + 0.008 * strength)) as u64;
++                assert_eq!(raw(true, basis, basis, strength), old);
++            }
++        }
++    }
++    #[test]
++    #[should_panic(expected = "未知低吸实验")]
++    fn unknown_mode_fails() {
++        mode(Some("other"));
++    }
++}
+diff --git a/packages/engine/src/lib.rs b/packages/engine/src/lib.rs
+index f29c69931..26983fe78 100644
+--- a/packages/engine/src/lib.rs
++++ b/packages/engine/src/lib.rs
+@@ -157,2 +157,3 @@ pub mod setup_schema;
+
++pub mod dip_size;
+ /// std-thread 所有权转移模型运行时原语（身份/实体/事实/批次协议类型，批 1 类型先行）。
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index a29d38c5b..53e5c3fd4 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -4091,3 +4091,10 @@ impl GroupState {
+                     ((i128::from(cash_budget) / unit_cost).min(40_000) as u64 / lot) * lot;
+-                let raw_qty = ((held as f64) * (0.002 + 0.008 * intensity)) as u64;
++                let raw_qty = if crate::dip_size::fixed() {
++                    let initial = crate::dip_size::opening(u64::from(account_id.0), stock_idx);
++                    let raw = crate::dip_size::raw(true, initial, held, intensity);
++                    eprintln!("Z,{tick},{stock_idx},{},{initial},{held},{intensity},{max_affordable},{raw}", account_id.0);
++                    raw
++                } else {
++                    crate::dip_size::raw(false, 0, held, intensity)
++                };
+                 let qty = ((raw_qty.clamp(lot, 40_000).min(max_affordable)) / lot) * lot;

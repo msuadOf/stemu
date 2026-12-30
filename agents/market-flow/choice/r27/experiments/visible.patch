@@ -1,0 +1,110 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index a29d38c5b..6c1a2fc95 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -3797,2 +3797,13 @@ impl GroupState {
+             });
++            // R27 只用于直接对照，禁用时严格沿用 main 的观察价。
++            static VISIBLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++            let buy_risk_price = if *VISIBLE.get_or_init(|| match std::env::var("R27_RISK").as_deref() {
++                Ok("visible") => true,
++                Ok("original") => false,
++                other => panic!("未知首笔前风控实验 {other:?}"),
++            }) {
++                opportunity::buy_risk_price(observation_price, view.daily_active_trade_count, view.best_ask)
++            } else {
++                observation_price
++            };
+             let behavior = institution_behavior_at_price(
+@@ -3803,3 +3814,3 @@ impl GroupState {
+                 paused,
+-                Money::from_cents(observation_price),
++                Money::from_cents(buy_risk_price),
+             );
+@@ -3837,3 +3848,3 @@ impl GroupState {
+             let anchor = ((i128::from(view.last_close) + i128::from(recent_avg)) / 2).max(1) as i64;
+-            // 首笔前仅用真实可执行的对手价复核底仓机会。成本、行情、速度和母单仍用原观察。
++            // 首笔前仅用真实可执行的对手价复核底仓机会。行情、速度和母单仍用原观察。
+             let opportunity = if view.daily_active_trade_count == 0 {
+diff --git a/packages/engine/src/runtime/group/intraday_review_tests.rs b/packages/engine/src/runtime/group/intraday_review_tests.rs
+index d7871e231..13adc6497 100644
+--- a/packages/engine/src/runtime/group/intraday_review_tests.rs
++++ b/packages/engine/src/runtime/group/intraday_review_tests.rs
+@@ -1307 +1307,45 @@ fn hot_noncontinuous_quote_stays_short_of_own_price_within_daily_limits() {
+ }
++
++#[test]
++fn intraday_before_first_trade_lower_ask_blocks_only_the_buy_leg() {
++    let (mut state, mut snapshot) = intraday_fixture(1000);
++    state.plan_book = crate::plans::PlanBook::default();
++    state.belief_states[0]
++        .as_mut()
++        .unwrap()
++        .belief
++        .experience_mut()
++        .stocks
++        .insert(
++            crate::StockId(0),
++            crate::experience::RetailStockExperience {
++                last_buy_order_id: Some(42),
++                last_buy_price: Some(Money::from_cents(1030)),
++                ..Default::default()
++            },
++        );
++    // 昨收相对本人买价仅跌 291 bp，卖一则低了 1068 bp。覆盖单边与双边盘口。
++    let mut legs = |trades, bid, ask| {
++        let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
++        stock.daily_active_trade_count = trades;
++        stock.best_bid = bid;
++        stock.best_ask = ask;
++        assert_eq!(stock.observation_price(), 1000);
++        state.snapshot = Some(Arc::clone(&snapshot));
++        // 窄幅做 T 只在部分观察拍报价，覆盖真实的出手和等待选择。
++        let orders: Vec<_> = (12..76)
++            .flat_map(|tick| {
++                state
++                    .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
++                    .unwrap()
++            })
++            .collect();
++        let emitted = |side| orders.iter().any(|op| op.stock == 0 && op.side == side);
++        (emitted(Side::Buy), emitted(Side::Sell))
++    };
++    assert_eq!(legs(0, None, Some(920)), (false, true));
++    assert!(!legs(0, Some(918), Some(920)).0);
++    assert!(legs(0, None, None).0, "空簿保留昨收");
++    assert!(legs(0, Some(918), None).0, "只有买一，无法据此买入");
++    assert!(legs(1, None, Some(920)).0, "已有实成时仍按真实成交复核");
++}
+diff --git a/packages/engine/src/runtime/group/opportunity.rs b/packages/engine/src/runtime/group/opportunity.rs
+index 6beb76af0..858639918 100644
+--- a/packages/engine/src/runtime/group/opportunity.rs
++++ b/packages/engine/src/runtime/group/opportunity.rs
+@@ -1,5 +1,14 @@
+-//! 首笔成交前，判断双边盘口是否已经给出可操作的价差。
++//! 首笔成交前，按可见报价分别判断买入风险和双边交易机会。
+ #[cfg(test)]
+ mod tests {
+-    use super::executable_reference;
++    use super::{buy_risk_price, executable_reference};
++
++    #[test]
++    fn pretrade_risk_uses_a_lower_ask_and_preserves_the_reference_without_one() {
++        // 000812 第 31 日第 17 拍，昨收 23.06 元，首笔成交前卖一已经是 20.80 元。
++        assert_eq!(buy_risk_price(2306, 0, Some(2080)), 2080);
++        assert_eq!(buy_risk_price(2306, 0, None), 2306);
++        assert_eq!(buy_risk_price(2306, 0, Some(2400)), 2306);
++        assert_eq!(buy_risk_price(2306, 1, Some(2080)), 2306);
++    }
+
+@@ -62 +71,10 @@ pub(super) fn executable_reference(
+ }
++
++/// 首笔前，较低的卖一表明买方可能在低位接货。仅收紧买入风险，
++/// 不用高挂卖单解除暂停，也不把本方买一当成可买价。空卖盘保留原观察价。
++pub(super) fn buy_risk_price(observed: i64, trades: u64, ask: Option<i64>) -> i64 {
++    match ask {
++        Some(price) if trades == 0 => observed.min(price),
++        _ => observed,
++    }
++}
