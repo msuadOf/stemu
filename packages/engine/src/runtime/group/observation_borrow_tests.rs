@@ -29,6 +29,7 @@ fn source() -> Arc<crate::session::market_calendar_context::MarketCalendarSource
 
 fn stock(minutes: Vec<(u64, i64)>) -> super::super::protocol::StockPublic {
     super::super::protocol::StockPublic {
+        opening_indicative: None,
         daily_active_turnover_cents: 0,
         daily_active_trade_count: 0,
         last_price: 100,

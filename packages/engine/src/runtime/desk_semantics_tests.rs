@@ -2761,3 +2761,27 @@ fn opening_indicative_uses_completed_round_and_never_exposes_the_book() {
     assert_eq!(world.public_views()[0].opening_indicative, None);
     world.shutdown().unwrap();
 }
+
+#[test]
+fn opening_indicative_simple_keeps_previously_hidden_crosses_private() {
+    let script = |_g: GroupIdx| -> GroupScript {
+        Box::new(|tick, _| match tick {
+            1 => place_at(tick, vec![buy(0, 0, 950, 200), sell(1, 0, 950, 100)]),
+            _ => TickPlan::default(),
+        })
+    };
+    let mut spec = auction_spec(1, 1, 2, Box::new(script));
+    std::sync::Arc::make_mut(&mut spec.config).strategy_mode = crate::StrategyMode::Simple;
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .unwrap();
+    world.run_ticks(3).unwrap();
+    let view = &world.public_views()[0];
+    assert_eq!(view.opening_indicative, None);
+    assert_eq!((view.best_bid, view.best_ask), (None, None));
+    world.run_ticks(1).unwrap();
+    assert_eq!(world.public_views()[0].volume_today, 100);
+    world.shutdown().unwrap();
+}

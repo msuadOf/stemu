@@ -430,6 +430,8 @@ mod u128_decimal {
 /// 单股上一收束点公共态（协调者广播快照元素；字段对齐 `strategy::StockView`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct StockPublic {
+    /// 已收束的申报窗虚拟参考价（分）和虚拟匹配量（股）。无价不合成。
+    pub opening_indicative: Option<(i64, u64)>,
     /// 最新价（分）。
     pub last_price: i64,
     /// 交易部权威参考收盘价（分）。

@@ -528,6 +528,7 @@ mod transport_layout_tests {
         use std::sync::Arc;
 
         let stocks = Arc::new(vec![StockPublic {
+            opening_indicative: None,
             last_price: 1_000,
             last_close: 1_000,
             best_bid: None,

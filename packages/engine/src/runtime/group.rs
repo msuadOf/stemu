@@ -9,6 +9,7 @@
 //! - **Abort**：逆序回放 + 清 staging + 回到 `committed_tick`（失败后可继续重跑）。
 
 mod coordination;
+mod opening;
 mod opportunity;
 mod overnight;
 mod rebound;
@@ -3770,10 +3771,14 @@ impl GroupState {
         let lot = u64::from(self.lot.max(1));
         let mut ops = Vec::new();
         let mut remaining_cash = acct.cash.max(0);
+        let opening = snapshot.calendar.phase_before() == crate::TradingPhase::CallAuction;
         for (stock_idx, view) in snapshot.stocks.iter().enumerate() {
             let observation_price = view.observation_price();
             let held = acct.shares.get(stock_idx).copied().unwrap_or(0);
             if held < lot || observation_price <= 0 || view.last_close <= 0 {
+                continue;
+            }
+            if opening && (view.opening_indicative.is_none() || acct.foreign_active[stock_idx] != 0) {
                 continue;
             }
             if !self.stock_is_open(stock_idx as StockIdx)? {
@@ -3868,6 +3873,42 @@ impl GroupState {
             };
             let sell_floor = view.min_sell_price.max(1);
             let buy_floor = view.daily_lower_limit.max(1);
+            if opening {
+                let (indicative, matched) = view.opening_indicative.expect("已核对开盘量价");
+                let risk_bp = belief
+                    .institution_policy()
+                    .expect("已校验机构策略")
+                    .adverse_move_threshold_bp();
+                let Some((side, price, proposed)) =
+                    opening::offer(indicative, matched, anchor, risk_bp, held, lot)
+                else {
+                    continue;
+                };
+                if (side == Side::Buy && buy_paused)
+                    || (side == Side::Sell && urgent_side == Some(Side::Buy))
+                    || !(buy_floor..=view.daily_upper_limit).contains(&price)
+                    || !compatible(side, price)
+                {
+                    continue;
+                }
+                let qty = match side {
+                    Side::Buy => {
+                        opening::buy_qty(&self.config, price, proposed, lot, &mut remaining_cash)?
+                    }
+                    Side::Sell => proposed.min(sellable) / lot * lot,
+                };
+                if qty >= lot {
+                    ops.push(PendingOp {
+                        local,
+                        stock: stock_idx as StockIdx,
+                        side,
+                        routed: RoutedPrice::Fixed(price),
+                        purse_reference: if side == Side::Buy { price } else { 0 },
+                        qty,
+                    });
+                }
+                continue;
+            }
             let (waiting_bid, waiting_ask) = reservation::reference(
                 view.best_bid,
                 view.best_ask,

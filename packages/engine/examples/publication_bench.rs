@@ -20,6 +20,7 @@ use std::sync::Arc;
 /// turnover/trade_count 双字段）——bench 保持合成占位（非业务语义）。
 fn synthetic_view(tick: u64) -> StockPublic {
     StockPublic {
+        opening_indicative: None,
         last_price: 1000 + (tick as i64 % 50),
         last_close: 1000,
         best_bid: Some(999),
