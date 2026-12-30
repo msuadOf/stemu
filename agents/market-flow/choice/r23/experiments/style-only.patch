@@ -1,0 +1,9 @@
+--- a/packages/engine/src/runtime/group/plan_execution.rs
++++ b/packages/engine/src/runtime/group/plan_execution.rs
+@@ -683,5 +683,5 @@
+                             let base = execution_memory::base(*style);
+                             let e = outcomes[usize::from(buy)];
+-                            let patience = e.multiplier(base);
++                            let patience = base + 1250;
+                             if is_continuous {
+                                 eprintln!("Y,S,{},{},{},{},{style:?},{},{},{base},{patience}",
