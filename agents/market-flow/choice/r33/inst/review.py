@@ -12,7 +12,15 @@ import exit_audit as a  # noqa: E402
 from exit_audit import check  # noqa: E402
 
 
-ARMS = ("base", "exit_noval", "trim_step", "stale_plan", "exit_fixed")
+ARMS = (
+    "base",
+    "exit_noval",
+    "trim_step",
+    "stale_plan",
+    "exit_fixed",
+    "withdraw_stress",
+    "risk_stress",
+)
 
 
 def quantity(held, score, step):
@@ -49,8 +57,8 @@ def reopened(starts, t):
 def inspect(job):
     root, v, arm, seed = job
     trim = v in ("trim_step", "exit_fixed")
-    stale = v in ("stale_plan", "exit_fixed")
-    # R32 只接受 base 和 exit_noval 两个名字。三个增量臂都开启 R32_EXIT，
+    stale = v in ("stale_plan", "exit_fixed", "withdraw_stress", "risk_stress")
+    # R32 只接受 base 和 exit_noval 两个名字。五个增量臂都开启 R32_EXIT，
     # 在每个进程的独立临时目录下只读映射同一份数据，复用原有全部断言。
     with TemporaryDirectory() as tmp:
         name = "base" if v == "base" else "exit_noval"
@@ -153,6 +161,7 @@ def inspect(job):
         check(
             old == initial
             and valid_signal(old, score, cut, delta)
+            and (v not in ("withdraw_stress", "risk_stress") or score >= 0)
             and details[t, i, o] == score,
             t,
             i,
@@ -213,7 +222,7 @@ def main(root, out):
     jobs = [(root, v, arm, s) for v in ARMS for arm in (16, 316) for s in a.SEEDS]
     rows = []
     examples = []
-    print("14 路复核 70 局信号、开仓、逐笔、撤余与交割", flush=True)
+    print("14 路复核 98 局信号、开仓、逐笔、撤余与交割", flush=True)
     with ProcessPoolExecutor(14) as pool:
         for result, cases in pool.map(inspect, jobs):
             rows.extend(result)
