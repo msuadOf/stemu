@@ -1,5 +1,6 @@
 """从 R24 图廊生成独立的 R25 对照页，按原始买腿另计做 T 的受理和成交。"""
 
+import csv
 import json
 import shutil
 import subprocess
@@ -259,6 +260,65 @@ def landing(groups, dots):
     )
 
 
+def timeline(rows):
+    fields = "close volume touch raw blocked accepted filled".split()
+    data = {}
+    for row in rows:
+        key = row["mode"], int(row["day"]), int(row["owner"])
+        if key in data:
+            raise ValueError(f"重复账户日 {key}")
+        data[key] = {k: int(row[k]) for k in fields}
+    versions = {"uniform": "R22 统一", **NAMES}
+    days = range(21, 41)
+    if set(data) != {
+        (v, d, o) for v in versions for d in range(1, 41) for o in (0, 512)
+    }:
+        raise ValueError("四版机构时钟必须含市场与 512 完整 40 日")
+    blocks = []
+    for variant, name in versions.items():
+        cells = []
+        vetoes = risks = 0
+        for d in days:
+            all_t = data[variant, d, 0]
+            one = data[variant, d, 512]
+            if (
+                any(one[k] != all_t[k] for k in ("close", "volume", "touch"))
+                or any(not 0 <= one[k] <= all_t[k] for k in fields)
+                or any(
+                    v["filled"] > min(v["accepted"], v["volume"])
+                    or v["blocked"] > v["raw"]
+                    for v in (all_t, one)
+                )
+                or one["touch"] not in (0, 1)
+                or (one["touch"] and not one["volume"])
+                or not one["close"]
+            ):
+                raise ValueError(f"成交、暂停或价格不一致 {variant} {d}")
+            vetoes += one["blocked"]
+            risks += one["raw"]
+            state = (
+                "filled"
+                if all_t["filled"]
+                else "waiting"
+                if all_t["accepted"]
+                else "empty"
+            )
+            if all_t["touch"]:
+                state += " touch"
+            label = f"{name}　第 {d} 日　收盘 {one['close'] / 100:.2f} 元"
+            if all_t["touch"]:
+                label += " · 触跌"
+            label += f"　做 T 买入受理 / 实成（股）　全部机构 {all_t['accepted']:,} / {all_t['filled']:,}　512 户 {one['accepted']:,} / {one['filled']:,}　该户逆向暂停 {one['blocked']} / {one['raw']} 次"
+            cells.append(
+                f'<td><button class="{state}" data-day="{d}" aria-label="{label}">{one["close"] / 100:.2f}</button></td>'
+            )
+        blocks.append(
+            f'<tr><th scope="row">{name}<small>512 户　{vetoes:,} / {risks:,}</small></th>{"".join(cells)}</tr>'
+        )
+    headings = "".join(f"<th>{d}</th>" for d in days)
+    return f"<thead><tr><th>交易日</th>{headings}</tr></thead><tbody>{''.join(blocks)}</tbody>"
+
+
 def publish(root):
     out = root / "gallery"
     groups = {}
@@ -273,7 +333,10 @@ def publish(root):
             job[1]: result
             for job, result in zip(jobs, pool.map(focus, jobs), strict=True)
         }
-    text = landing(groups, dots)
+    with (root / "clock.csv").open() as clocks:
+        text = gallery.patch(
+            landing(groups, dots), "<!--HISTORY-->", timeline(csv.DictReader(clocks))
+        )
     with (out / "index.html").open("x") as f:
         f.write(text)
 

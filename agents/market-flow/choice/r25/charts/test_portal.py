@@ -108,3 +108,58 @@ class MinuteDots(unittest.TestCase):
         for buys in [{17: 100}, {19: 100}, {18: 99}]:
             with self.assertRaises(ValueError):
                 points(self.r, buys, self.row)
+
+
+class TimelineTests(unittest.TestCase):
+    def rows(self):
+        from portal import NAMES
+
+        return [
+            dict(
+                mode=key,
+                day=d,
+                owner=o,
+                close=4300,
+                volume=1400,
+                touch=int(d == 23),
+                raw=4,
+                blocked=4 if key in ("uniform", "pace") else 2,
+                accepted=1000 if d > 32 else 0,
+                filled=100 if d > 33 else 0,
+            )
+            for key in ("uniform", *NAMES)
+            for d in range(1, 41)
+            for o in (0, 512)
+        ]
+
+    def test_real_pause_and_owner_volume(self):
+        from portal import timeline
+
+        panel = timeline(self.rows())
+        self.assertEqual(panel.count("<button "), 80)
+        self.assertIn("80 / 80", panel)
+        self.assertIn("40 / 80", panel)
+        self.assertEqual(panel.count('data-day="40"'), 4)
+
+    def test_missing_account_and_mismatched_sales(self):
+        from portal import timeline
+
+        rows = self.rows()
+        for bad in [
+            rows[:-1],
+            rows + [rows[-1]],
+            rows[:-1] + [dict(rows[-1], filled=1100)],
+            rows[:-1] + [dict(rows[-1], blocked=5)],
+        ]:
+            with self.assertRaises(ValueError):
+                timeline(bad)
+
+    def test_no_touch_without_exchange_trade(self):
+        from portal import timeline
+
+        rows = self.rows()
+        for r in rows:
+            if r["day"] == 23:
+                r["volume"] = 0
+        with self.assertRaises(ValueError):
+            timeline(rows)

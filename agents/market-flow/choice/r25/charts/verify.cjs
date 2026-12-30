@@ -94,6 +94,15 @@ async function home(browser) {
       assert.deepEqual(await cell.locator("i").allTextContents(),lower?["触跌"]:qty?[]:["无成交"]);
     }
   }
+  const history=page.locator("#history button");
+  assert.equal(await history.count(),80);
+  for (const i of [0,19,38,55,79]) {
+    const cell=history.nth(i);
+    await cell.click();
+    assert.equal(await cell.getAttribute("data-day"),String(21+i%20));
+    assert.equal(await cell.getAttribute("aria-pressed"),"true");
+    assert.equal(await page.locator("#detail").textContent(), await cell.getAttribute("aria-label"));
+  }
   await page.screenshot({path:path.join(root,"overview.png"),fullPage:true});
   await page.setViewportSize({width:410,height:900});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
