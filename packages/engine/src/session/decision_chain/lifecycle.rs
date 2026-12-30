@@ -399,6 +399,27 @@ impl<'a> PlanLifecycleReview<'a> {
                     ratio_to_bp(path.thirty_minute.return_ratio),
                     ratio_to_bp(path.one_minute.return_ratio),
                 );
+                // 本人已有分析但当前无法估值时，非负综合分足以撤回原卖出意愿。
+                // 只处理已有计划，不能因此取得反向开仓资格或提前释放在途股份。
+                if plan.direction() == Side::Sell
+                    && urgency.reason != crate::plans::UrgencyReason::RiskReductionDrawdown
+                    && !fundamental_ready
+                    && belief.entry(code).is_some()
+                    && host.belief_style().is_some()
+                    && score.is_some_and(|s| s.value() >= 0)
+                {
+                    let child_order_id = plan.active_child_order_id();
+                    if child_order_id.is_none() || host.child_cancellable_now() {
+                        actions.push(PlanLifecycleAction::Terminate {
+                            plan_id,
+                            code: *code,
+                            child_order_id,
+                            reason: TerminationReason::Cancelled,
+                            trading_day,
+                        });
+                    }
+                    return actions;
+                }
                 let reversing_to_sell = plan.direction() == Side::Buy
                     && direction == Some(Side::Sell)
                     && score.is_some_and(|score| {
