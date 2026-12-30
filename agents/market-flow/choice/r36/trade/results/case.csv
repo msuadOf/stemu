@@ -1,0 +1,7 @@
+version,arm,seed,orders,filled,full,aborted,expired,voluntary,first15,residual,residual15,residual60,partially_filled,better,same,worse,quiet15,quiet15_buy,quiet15_sell,quiet15_residual,quiet15_repeat,quiet15_filled,candidates,sent,improved_top,changed_buy,changed_sell,changed_filled,changed_carry,changed_matched,changed_immediate,changed_aligned,changed_expired,changed_quiet15,changed_better,changed_same,changed_worse,blocked,changed_arrival_cross,zero_orders,zero_filled,changed_no_trade,changed_taker
+wide10,316,2004,486,0,0,0,486,0,0,458,367,152,0,61,87,310,432,177,255,416,359,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,486,0,0,0
+t_open,316,2004,483,3,1,0,480,0,3,455,370,204,16,63,90,302,370,155,215,354,297,3,297,297,6,95,202,1,9,1,0,59,296,227,28,1,268,0,0,472,3,290,0
+cage_wide10,316,2004,474,0,0,0,474,0,0,446,374,243,0,39,108,299,420,173,247,404,368,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,474,0,0,0
+t_adapt,316,2004,452,1,1,0,451,0,1,425,354,209,2,54,89,282,356,132,224,342,293,1,297,297,7,95,202,1,1,1,0,59,296,233,29,2,266,0,0,440,1,286,0
+t_queue,316,2004,458,2,0,0,456,0,0,431,358,226,19,65,94,272,276,101,175,266,231,1,44,44,7,23,21,2,0,1,1,2,42,27,44,0,0,0,0,441,1,43,0
+combined,316,2004,499,50,50,0,449,0,21,471,362,204,16,85,87,299,197,84,113,183,138,17,301,301,7,101,200,1,8,1,0,63,300,118,38,2,261,0,0,412,42,242,0

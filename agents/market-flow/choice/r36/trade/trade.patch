@@ -1,0 +1,109 @@
+diff --git a/packages/engine/src/runtime/group/r36_wait.rs b/packages/engine/src/runtime/group/r36_wait.rs
+new file mode 100644
+index 0000000..590fdb2
+--- /dev/null
++++ b/packages/engine/src/runtime/group/r36_wait.rs
+@@ -0,0 +1,36 @@
++// 实验只重估本人下一笔做 T 被动报价，旧单保留价格和时间优先权。
++pub(crate) fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("R36_T").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        invalid => panic!("未知 R36_T 设置 {invalid:?}"),
++    })
++}
++
++// 实验假设：个人越要求保留不利波动余量，排队让价越慢。
++// 每 100 bp 对应一个等待拍，同方向执行计划使单位等待代价加倍。
++pub(crate) fn improve(
++    buy: bool,
++    price: i64,
++    top: i64,
++    fair: i64,
++    age: u64,
++    risk: u32,
++    aligned: bool,
++) -> i64 {
++    assert!(price > 0 && top > 0 && fair > 0 && risk > 0);
++    if age == 0
++        || (if buy {
++            price > top || price >= fair
++        } else {
++            price < top || price <= fair
++        })
++    {
++        return price;
++    }
++    let elapsed = i128::from(age) * if aligned { 200 } else { 100 };
++    let edge = i128::from(fair) - i128::from(price);
++    let shift = edge * elapsed / (elapsed + i128::from(risk));
++    price + i64::try_from(shift).expect("让价超出本人保留区间")
++}
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 6fcfa17..2318260 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -14,2 +14,3 @@ mod overnight;
+ mod r35_offset;
++mod r36_wait;
+ mod rebound;
+@@ -2579,3 +2580,3 @@ impl GroupState {
+         self.config.strategy_mode == crate::StrategyMode::Real && self.decision.as_ref().is_some_and(|(profiles,_)|
+-            matches!(profiles[local as usize].strategy.kind,crate::AccountKind::Hot | crate::AccountKind::Retail))
++            matches!(profiles[local as usize].strategy.kind,crate::AccountKind::Hot | crate::AccountKind::Retail) || (profiles[local as usize].strategy.kind == crate::AccountKind::Inst && r36_wait::enabled()))
+     }
+@@ -4228,2 +4229,44 @@ impl GroupState {
+                 let small_qty = (((held as f64 * 0.0015) as u64).clamp(lot, 10_000) / lot) * lot;
++                // 只重估原本就会发送的窄幅被动单。本人仍挂在簿上的做 T 余单
++                // 代表尚未完成的交易意愿，部分成交后按余单原受理时刻保留排队年龄。
++                let compete = |side: Side, original: i64| {
++                    if !r36_wait::enabled() || acct.foreign_active[stock_idx] == 0 {
++                        return original;
++                    }
++                    let (Some(bid), Some(ask)) = (view.best_bid, view.best_ask) else {
++                        return original;
++                    };
++                    let active = plan.filter(|p| p.status() == crate::plans::PlanStatus::Active);
++                    if active.is_some_and(|p| p.direction() != side) {
++                        return original;
++                    }
++                    let stock = stock_idx as StockIdx;
++                    let Some((_, &(_, _, left, accepted))) = self.r33_orders
++                        .range((local, stock, 0)..=(local, stock, u64::MAX))
++                        .filter(|(key, quote)| quote.0 == side && quote.2 > 0
++                            && self.non_plan_orders.contains(&key.2))
++                        .max_by_key(|(_, quote)| (
++                            if side == Side::Buy {quote.1} else {-quote.1},
++                            std::cmp::Reverse(quote.3)))
++                    else {
++                        return original;
++                    };
++                    let age = tick.checked_sub(accepted).expect("做 T 受理时刻晚于当前观察");
++                    let risk = belief.institution_policy().expect("已校验机构策略")
++                        .adverse_move_threshold_bp();
++                    let buy = side == Side::Buy;
++                    let (top, fair) = if buy {
++                        (bid, anchor.min(observation_price).min(ask.saturating_sub(1)).min(view.max_buy_price))
++                    } else {
++                        (ask, anchor.max(observation_price).max(bid.saturating_add(1)).max(sell_floor))
++                    };
++                    if fair <= 0 {
++                        return original;
++                    }
++                    let new = r36_wait::improve(buy, original, top, fair, age, risk, active.is_some());
++                    if new != original {
++                        eprintln!("T36,{tick},{stock_idx},{who},{side:?},{accepted},{left},{original},{new},{bid},{ask},{fair},{risk},{}", u8::from(active.is_some()));
++                    }
++                    new
++                };
+                 let own_ask = if urgent_side != Some(Side::Buy)
+@@ -4233,2 +4276,3 @@ impl GroupState {
+                     passive_ask((qrng.next_f64() * 4.0).floor() as i64)
++                        .map(|price| compete(Side::Sell, price))
+                 } else {
+@@ -4250,3 +4294,3 @@ impl GroupState {
+                     let Some(bid_p) =
+-                        passive_bid(bid_offset).filter(|bid| own_ask.is_none_or(|ask| *bid < ask))
++                        passive_bid(bid_offset).map(|price| compete(Side::Buy, price)).filter(|bid| own_ask.is_none_or(|ask| *bid < ask))
+                     else {
