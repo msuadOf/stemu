@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R28 · 机构低吸预算与盘口缺档</title>
+<!--STYLE-->
+<style>
+#stocks td,#stocks th{padding:4px 7px}
+#stocks td.cell{padding:1px;min-width:31px;text-align:center;font-size:12px}
+#stocks .cell>*{display:block;border-radius:3px;line-height:26px;color:#f5f8ff}
+#stocks .cell a:hover,#stocks .cell a:focus-visible{outline:2px solid var(--a)}
+#stocks th:first-child{position:sticky;left:0;background:#132938}
+#stocks .odd th{color:var(--a)}#stocks .even th{color:var(--b)}
+#stocks thead td.cell{color:var(--dim);font-size:11px;border:0}
+#stocks tr.even td,#stocks tr.even th{border-color:transparent}
+#stocks td.touch>*{box-shadow:inset 0 -3px #56dec5}
+#stocks td.empty>*{box-shadow:inset 0 -3px #ffca73}
+#stocks td.cell a{text-decoration:none}
+#totals{margin:8px 0 12px}
+#totals span{white-space:normal;padding:5px 0;flex:1 1 420px}
+#totals b{font-size:1.1em}
+@media(max-width:450px){#totals span{font-size:13px}}
+#choice{margin:22px 0 10px}
+#stocks{font-size:13px}
+</style>
+<header><b>R28</b><h1>机构低吸预算与盘口缺档</h1><span>Real　·　27 个种子　·　原价与 200 元　·　5 只股票</span></header>
+<p>两组均沿用 R26 退出学习，各含 6,750 对股票日。A 的低吸基数取开局与当前在手股数的较小值，当前在手不计挂卖余量，B 在 A 上增加独立做 T 风险预算。</p>
+<p>子页中的做 T 买入「受理」按 O 记录的 Submitted 统计，可能包含同拍被拒的申报，不能据此认定已入簿。异户实成另计。</p>
+<nav>
+<a href="a/index.html"><strong>R27 开局持仓　→　A 持仓取小</strong><span>查看分时 ↗</span></a>
+<a href="b/index.html"><strong>A 持仓取小　→　B 做 T 风险预算</strong><span>查看分时 ↗</span></a>
+</nav>
+<!--MATRIX_TABLE-->
+<h2>种子 2001　·　五股前 25 日缺买一</h2>
+<p>600610 初价 200 元。每格为当日 237 个连续竞价分钟中拍末缺买一的分钟数，底色越亮表示缺档越久。<b class="lower">绿线为触跌</b>，<b class="b">金线为全天无成交</b>。切换对照会同步更新下方 40 日复盘。</p>
+<div class="tabs" aria-label="切换对照">
+<button data-pair="history">R26 → R27</button><button data-pair="a">R27 → A</button><button data-pair="b">A → B</button>
+</div>
+<div class="row" id="totals"></div>
+<div class="scroller"><table id="stocks">
+<thead><tr><th>股票 · 版本</th><th>缺买一</th><th>触跌</th><th>零量</th></tr></thead>
+<tbody></tbody>
+</table></div>
+<p id="guide"></p>
+<h2 id="choice">000812　·　机构 512 的 40 日持仓</h2>
+<!--CHARTS-->
+<script>
+const arms=<!--ARMS-->;
+const pairs=<!--PAIRS-->;
+const matrix=<!--MATRIX-->;
+const data=Object.fromEntries(Object.entries(pairs).map(([k,v])=>[k,v.map(name=>arms[name])]));
+const $=id=>document.getElementById(id);
+const num=n=>n.toLocaleString("en-US"), price=n=>n===null?"—":(n/100).toFixed(2);
+const colors=["#84c9ff","#ffca73"];
+document.querySelector("#matrix tbody").innerHTML=matrix.map((r,i)=>{
+  const label=data[i<4?"a":"b"][i%2].label;
+  const values=[i%4<2?"原价":"200 元",num(r.two),num(r.missing_bid),num(r.bid60),num(r.frozen60),num(r.touch),num(r.no_trade),num(r.next_sold),r.sold_pct.toFixed(2)+"%",num(r.unsold),r.open_bp===null?"—":r.open_bp.toFixed(2),r.total_bp.toFixed(2)];
+  return '<tr><th scope="row">'+label+'</th>'+values.map(v=>'<td>'+v+'</td>').join("")+'</tr>';
+}).join("");
+let day=31,group="a";
+document.querySelector("#stocks thead tr").insertAdjacentHTML("beforeend",
+  Array.from({length:25},(_,i)=>'<td class="cell">'+(i+1)+'</td>').join(""));
+function drawStocks(){
+  const linked=group!=="history";
+  $("guide").textContent=(linked?"点击任意日格，打开对应股票当天的双版本分时。":"R26 与 R27 仅展示历史对照。")+"窄屏可横向滑动。";
+  $("totals").innerHTML=data[group].map(({label,total:r},i)=>
+    '<span class="'+(i?"b":"a")+'">'+label+'　缺买一 <b>'+num(r.missing_bid)+'</b> 分　触跌 <b>'+r.touch+'</b> 日　零量 <b>'+r.no_trade+'</b> 日</span>').join("");
+  const rows=[];
+  for(const code of Object.keys(arms.current.stocks).sort()){
+    for(const [i,arm] of data[group].entries()){
+      const days=arm.stocks[code];
+      const sum=k=>num(days.reduce((a,r)=>a+r[k],0));
+      const cells=days.map((r,d)=>{
+        const state=r.touch?"touch":r.no_trade?"empty":"";
+        const title=code+" · "+arm.label+" · 第 "+(d+1)+" 日，缺买一 "+r.missing_bid+" 分，双向 "+r.two+" 分"+(r.touch?"，触跌":r.no_trade?"，全天无成交":"");
+        const attrs=' title="'+title+'" aria-label="'+title+'" style="background:rgba(193,74,124,'+(r.missing_bid/237*.82)+')"';
+        const tag=linked?"a":"span";
+        const href=linked?' href="'+group+'/index.html?price=200&seed=2001&code='+code+'&day='+(d+1)+'"':"";
+        return '<td class="cell '+state+'"><'+tag+href+attrs+'>'+(r.missing_bid||"·")+'</'+tag+'></td>';
+      });
+      rows.push('<tr class="'+(i?"even":"odd")+'"><th scope="row">'+code+' · '+arm.label.split(" ")[0]+'</th><td>'+sum("missing_bid")+'</td><td>'+sum("touch")+'</td><td>'+sum("no_trade")+'</td>'+cells.join("")+'</tr>');
+    }
+  }
+  document.querySelector("#stocks tbody").innerHTML=rows.join("");
+  document.querySelectorAll(".legend strong").forEach((el,i)=>el.textContent="● "+data[group][i].label);
+}
+<!--SCRIPT-->
+</script>
+</html>
