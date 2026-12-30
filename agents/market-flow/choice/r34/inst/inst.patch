@@ -1,0 +1,124 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 37e4ec7..2098933 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -17,2 +17,3 @@ mod sale_impact;
+ mod r33_quantity;
++mod r34_sale;
+
+@@ -756,2 +757,3 @@ pub(crate) fn desk_order_serial(id: u64) -> u64 {
+ enum GroupUndo {
++    SaleMemory { key: (crate::AccountId, crate::StockId), prev: Option<r34_sale::Memory> },
+     OwnLeft { key: coordination::QuoteKey, prev: Option<(Side,i64,u64,u64)> },
+@@ -1121,2 +1123,3 @@ pub struct GroupState {
+     child_in_flight: std::collections::BTreeMap<(crate::AccountId, crate::StockId), ChildTicket>,
++    sale_memory: std::collections::BTreeMap<(crate::AccountId, crate::StockId), r34_sale::Memory>,
+     /// 非计划链委托（如机构日内做 T 挂单）的在途订单号集合：
+@@ -1464,2 +1467,3 @@ impl GroupState {
+             child_in_flight: Default::default(),
++            sale_memory: Default::default(),
+             non_plan_orders: Default::default(),
+@@ -1694,2 +1698,6 @@ impl GroupState {
+             match entry {
++                GroupUndo::SaleMemory { key, prev } => match prev {
++                    Some(memory) => { self.sale_memory.insert(key, memory); }
++                    None => { self.sale_memory.remove(&key); }
++                },
+                 GroupUndo::OwnLeft { key, prev } => match prev {
+@@ -1866,3 +1874,4 @@ impl GroupState {
+             }
+-            GroupUndo::OwnLeft { .. }
++            GroupUndo::SaleMemory { .. }
++            | GroupUndo::OwnLeft { .. }
+             | GroupUndo::OwnLimit { .. }
+@@ -2428,2 +2437,4 @@ impl GroupState {
+         };
++        let filled_plan = self.plan_book.active_investor_plan(account, &code)
++            .expect("已核对计划归属").plan_id();
+         let pushed = self
+@@ -2441,2 +2452,20 @@ impl GroupState {
+         }
++        // 计划完成必须由本人计划对应的真实子单成交触发，撤停和做 T 均不可替代。
++        let key = (account, code);
++        if let Some(mut memory) = self.sale_memory.get(&key).copied() {
++            if let Some((sequence, target)) = memory.pending {
++                if sequence == filled_plan.sequence {
++                    let plan = self.plan_book.plan(filled_plan).expect("刚成交的计划应存在");
++                    if plan.status() == crate::plans::PlanStatus::Completed {
++                        memory.done = Some(r34_sale::Done {
++                            sequence, day, target, score: plan.opinion().signal_score_bp,
++                            delta: plan.review().min_signal_delta_bp,
++                        });
++                        memory.pending = None;
++                        let prev = self.sale_memory.insert(key, memory);
++                        self.push_undo(GroupUndo::SaleMemory { key, prev });
++                    }
++                }
++            }
++        }
+         // Sol 二审修复集 2：票的实时余量随 fill 推进（组读面三面统一）；
+diff --git a/packages/engine/src/runtime/group/chain_decision.rs b/packages/engine/src/runtime/group/chain_decision.rs
+index 0fb3f23..244d87b 100644
+--- a/packages/engine/src/runtime/group/chain_decision.rs
++++ b/packages/engine/src/runtime/group/chain_decision.rs
+@@ -402,2 +402,22 @@ impl GroupState {
+             if let Some(open) = open {
++                if sale_only {
++                    let crate::plans::PlanTarget::ShareCount(qty) = open.target else {
++                        panic!("减仓目标必须按股");
++                    };
++                    if let Some(done) = self.sale_memory.get(&(account, *code)).and_then(|m| m.done) {
++                        let score = open.opinion.signal_score_bp;
++                        let defer = done.defer(trading_day, held_qty, qty, score);
++                        let enabled = match std::env::var("R34_INST").as_deref() {
++                            Ok("0") => false,
++                            Ok("1") => true,
++                            other => panic!("未知 R34_INST 配置 {other:?}"),
++                        };
++                        eprintln!("M34,{tick},{},{},{},{},{},{},{},{trading_day},{held_qty},{qty},{score},{},{}",
++                            code.0, account.0, done.sequence, done.day, done.target, done.score, done.delta,
++                            u8::from(defer), u8::from(enabled));
++                        if enabled && defer {
++                            continue;
++                        }
++                    }
++                }
+                 self.save_plan_book_undo();
+@@ -412,2 +432,7 @@ impl GroupState {
+                     assert!(qty > 0 && qty <= held_qty, "无估值减仓目标超出本人持仓");
++                    let key = (account, *code);
++                    let mut memory = self.sale_memory.get(&key).copied().unwrap_or_default();
++                    memory.pending = Some((plan_id.sequence, held_qty - qty));
++                    let prev = self.sale_memory.insert(key, memory);
++                    self.push_undo(GroupUndo::SaleMemory { key, prev });
+                     eprintln!("T33,{tick},{},{},{},{}", code.0, account.0, plan_id.sequence, params.position_step_bp);
+diff --git a/packages/engine/src/runtime/group/r34_sale.rs b/packages/engine/src/runtime/group/r34_sale.rs
+new file mode 100644
+index 0000000..66fa284
+--- /dev/null
++++ b/packages/engine/src/runtime/group/r34_sale.rs
+@@ -0,0 +1,24 @@
++// 仅保存本人的无估值方向性减仓决策，做 T 不产生完成标记。
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct Done {
++    pub(crate) sequence: u64,
++    pub(crate) day: u64,
++    pub(crate) target: u64,
++    pub(crate) score: i32,
++    pub(crate) delta: i32,
++}
++
++impl Done {
++    pub(crate) fn defer(self, day: u64, held: u64, next: u64, score: i32) -> bool {
++        assert!(day >= self.day && next > 0 && next <= held && self.delta > 0);
++        // 同股同交易日内，若证据没有显著变差，原目标仍有效。
++        // 新意图若仅消化期间补回的库存，仍准许完整提出。
++        day == self.day && self.score - score < self.delta && held - next < self.target
++    }
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++pub(crate) struct Memory {
++    pub(crate) pending: Option<(u64, u64)>,
++    pub(crate) done: Option<Done>,
++}
