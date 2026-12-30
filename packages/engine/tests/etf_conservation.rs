@@ -988,7 +988,7 @@ fn odd_lot_discount_sell_below_one_basket_is_absorbed_without_deadlock() {
     let odd_lot_qty = basket_unit - 100;
     assert!(odd_lot_qty < basket_unit && odd_lot_qty % 100 == 0);
 
-    // 第 1 日先买进 1 个最小篮子，完成 T+1 解冻后第 2 日抛售零头
+    // 先买两篮。部分份额由盘口卖单提供后，余量仍够申购整篮，次日只卖不足一篮的零头。
     for _ in 0..=setup.auction_ticks {
         session.step().expect("推进至连续竞价必须成功");
     }
@@ -1001,10 +1001,10 @@ fn odd_lot_discount_sell_below_one_basket_is_absorbed_without_deadlock() {
                 code: etf_id,
                 side: engine::Side::Buy,
                 price: engine::LimitPrice::Fixed(limit_up_d1),
-                qty: basket_unit,
+                qty: basket_unit * 2,
             },
         )
-        .expect("第 1 日买入 1 最小篮子 ETF 必须受理");
+        .expect("第 1 日买入两篮 ETF 必须受理");
     for _ in (setup.auction_ticks + 1)..setup.ticks_per_day {
         session.step().expect("第 1 日推进必须成功");
     }
@@ -1021,8 +1021,11 @@ fn odd_lot_discount_sell_below_one_basket_is_absorbed_without_deadlock() {
         .map_or(0, |p| p.sellable());
     assert!(qty_before >= odd_lot_qty, "第 2 日可卖持仓 {qty_before} 不足 {odd_lot_qty}");
 
-    let last_close_d2 = session.snapshot().markets[&etf_id].last_close.cents();
+    let open = session.snapshot();
+    let last_close_d2 = open.markets[&etf_id].last_close.cents();
     let limit_down_d2 = Money::from_cents((last_close_d2 * 90 + 50) / 100);
+    let iopv = open.etf_market.expect("必须有 ETF 估值").iopv;
+    assert!(limit_down_d2 < iopv, "卖价 {limit_down_d2:?} 必须低于 IOPV {iopv:?}");
     session
         .enqueue_player_intent(
             AccountId(0),
