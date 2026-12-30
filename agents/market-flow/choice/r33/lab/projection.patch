@@ -1,0 +1,201 @@
+diff --git a/packages/engine/src/runtime/bridge_tests.rs b/packages/engine/src/runtime/bridge_tests.rs
+index c6094c9fb..45bb55b23 100644
+--- a/packages/engine/src/runtime/bridge_tests.rs
++++ b/packages/engine/src/runtime/bridge_tests.rs
+@@ -287,3 +287,2 @@ fn timeseries_mappers_project_runtime_views_to_engine_shapes() {
+         public_cutoff_serial: 0,
+-        r32_visible: Default::default(),
+         depth_bids: vec![(1000, 500), (990, 300)],
+diff --git a/packages/engine/src/runtime/coordinator.rs b/packages/engine/src/runtime/coordinator.rs
+index fba8039b0..061430754 100644
+--- a/packages/engine/src/runtime/coordinator.rs
++++ b/packages/engine/src/runtime/coordinator.rs
+@@ -550,3 +550,2 @@ mod transport_layout_tests {
+             public_cutoff_serial: 0,
+-            r32_visible: Default::default(),
+             depth_bids: Vec::new(),
+diff --git a/packages/engine/src/runtime/decision_tests.rs b/packages/engine/src/runtime/decision_tests.rs
+index 8bfed06d2..f6a127a06 100644
+--- a/packages/engine/src/runtime/decision_tests.rs
++++ b/packages/engine/src/runtime/decision_tests.rs
+@@ -57,3 +57,2 @@ fn snapshot_one_stock(last: i64, upper: i64, lower: i64) -> TickSnapshot {
+             public_cutoff_serial: 0,
+-            r32_visible: Default::default(),
+             depth_bids: Vec::new(),
+diff --git a/packages/engine/src/runtime/desk.rs b/packages/engine/src/runtime/desk.rs
+index cb2acf183..3923bc777 100644
+--- a/packages/engine/src/runtime/desk.rs
++++ b/packages/engine/src/runtime/desk.rs
+@@ -3184,6 +3184,2 @@ impl DeskState {
+             public_cutoff_serial: self.public_cutoff_serial,
+-            r32_visible: std::sync::Arc::new(public_orders.iter()
+-                .filter(|o| o.side == Side::Buy && pub_bids.keys().rev().take(5).any(|&p| p == o.price))
+-                .map(|o| (super::group::desk_order_id(o.order_ref.0, o.order_ref.1), o.qty))
+-                .collect()),
+             depth_bids: pub_bids
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index acca71225..e165c34ed 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -16,2 +16,3 @@ mod reservation;
+ mod sale_impact;
++mod r33_quantity;
+
+@@ -755,2 +756,3 @@ pub(crate) fn desk_order_serial(id: u64) -> u64 {
+ enum GroupUndo {
++    OwnLeft { key: coordination::QuoteKey, prev: Option<(Side,i64,u64,u64)> },
+     OwnLimit { key: coordination::QuoteKey, prev: Option<(Side, i64)> },
+@@ -1121,2 +1123,3 @@ pub struct GroupState {
+     non_plan_orders: std::collections::HashSet<u64>,
++    pub(super) r33_orders: std::collections::BTreeMap<coordination::QuoteKey,(Side,i64,u64,u64)>,
+     own_limits: coordination::OwnLimits,
+@@ -1459,2 +1462,3 @@ impl GroupState {
+             non_plan_orders: Default::default(),
++            r33_orders: Default::default(),
+             own_limits: Default::default(),
+@@ -1687,2 +1691,6 @@ impl GroupState {
+             match entry {
++                GroupUndo::OwnLeft { key, prev } => match prev {
++                    Some(value) => { self.r33_orders.insert(key, value); }
++                    None => { self.r33_orders.remove(&key); }
++                },
+                 GroupUndo::OwnLimit { key, prev } => match prev {
+@@ -1855,3 +1863,4 @@ impl GroupState {
+             }
+-            GroupUndo::OwnLimit { .. }
++            GroupUndo::OwnLeft { .. }
++            | GroupUndo::OwnLimit { .. }
+             | GroupUndo::NextDue { .. }
+@@ -2085,2 +2094,9 @@ impl GroupState {
+         for fill in &deferred.fills {
++            let key = (fill.owner.1, stock, order_id_of(&fill.order).0);
++            // 从未入簿的立即全成单没有待复核的余单。
++            if let Some(old) = self.r33_orders.get_mut(&key) {
++                let prev = Some(*old);
++                *old = r33_quantity::filled(*old,fill.side,fill.qty);
++                self.push_undo(GroupUndo::OwnLeft { key,prev });
++            }
+             self.apply_fill_plan_progress(stock, fill)?;
+@@ -2523,2 +2539,23 @@ impl GroupState {
+
++    fn tracks_r33(&self, local: LocalIdx) -> bool {
++        self.config.strategy_mode == crate::StrategyMode::Real && self.decision.as_ref().is_some_and(|(profiles,_)|
++            matches!(profiles[local as usize].strategy.kind,crate::AccountKind::Hot | crate::AccountKind::Retail))
++    }
++
++    // 研究局从空簿开始。若存在初始化委托，只知道装入时刻，不推测此前排队时间。
++    pub(super) fn seed_r33_order(&mut self,local:LocalIdx,stock:StockIdx,id:u64,side:Side,price:i64,qty:u64) {
++        if self.tracks_r33(local) {
++            assert!(qty>0 && self.r33_orders.insert((local,stock,id),(side,price,qty,self.cur_tick)).is_none(),
++                "组内受理数量或身份错误 {id}");
++        }
++    }
++
++    fn note_r33(&mut self, fact:&super::protocol::DeskLifecycleFact,qty:u64) {
++        if self.tracks_r33(fact.owner.1) {
++            let key=(fact.owner.1,fact.stock,fact.order_serial);
++            self.seed_r33_order(key.0,key.1,key.2,fact.side,fact.price,qty);
++            self.push_undo(GroupUndo::OwnLeft {key,prev:None});
++        }
++    }
++
+     /// Sol 整改受理通道：受理事实的票身份登记（Accepted lifecycle 下行
+@@ -2606,2 +2643,5 @@ impl GroupState {
+         let key = (local, stock, order_serial);
++        if let Some(prev) = self.r33_orders.remove(&key) {
++            self.push_undo(GroupUndo::OwnLeft { key,prev:Some(prev) });
++        }
+         if let Some(prev) = self.own_limits.remove(&key) {
+@@ -5135,5 +5175,6 @@ pub(crate) fn group_main(
+                 // 原序；任一条失败即整轮失败（不静默跳过）。
+-                for fact in entries {
++                for (fact, qty) in entries {
+                     let (stock, owner, order_serial) = (fact.stock, fact.owner, fact.order_serial);
+                     if owner.0 == state.group {
++                        state.note_r33(&fact,qty);
+                         state.note_quote(owner.1, stock, order_serial, fact.side, fact.price);
+@@ -5721,5 +5762,6 @@ pub(crate) fn group_main(
+                         Ok(GroupIn::AcceptedBatch { entries }) => {
+-                            for fact in entries {
++                            for (fact, qty) in entries {
+                                 let (stock, owner, order_serial) = (fact.stock, fact.owner, fact.order_serial);
+                                 if owner.0 == state.group {
++                                    state.note_r33(&fact,qty);
+                                     state.note_quote(owner.1, stock, order_serial, fact.side, fact.price);
+diff --git a/packages/engine/src/runtime/group/intraday_review_tests.rs b/packages/engine/src/runtime/group/intraday_review_tests.rs
+index 6e5a6e18a..d7871e231 100644
+--- a/packages/engine/src/runtime/group/intraday_review_tests.rs
++++ b/packages/engine/src/runtime/group/intraday_review_tests.rs
+@@ -119,3 +119,2 @@ fn snapshot_arc() -> std::sync::Arc<TickSnapshot> {
+         public_cutoff_serial: 0,
+-        r32_visible: Default::default(),
+         depth_bids: Vec::new(),
+diff --git a/packages/engine/src/runtime/group/observation_borrow_tests.rs b/packages/engine/src/runtime/group/observation_borrow_tests.rs
+index 1b4e79cb8..34d086ecc 100644
+--- a/packages/engine/src/runtime/group/observation_borrow_tests.rs
++++ b/packages/engine/src/runtime/group/observation_borrow_tests.rs
+@@ -51,3 +51,2 @@ fn stock(minutes: Vec<(u64, i64)>) -> super::super::protocol::StockPublic {
+         public_cutoff_serial: 0,
+-        r32_visible: Default::default(),
+         depth_bids: Vec::new(),
+diff --git a/packages/engine/src/runtime/group/round.rs b/packages/engine/src/runtime/group/round.rs
+index 35300a21b..c649a6592 100644
+--- a/packages/engine/src/runtime/group/round.rs
++++ b/packages/engine/src/runtime/group/round.rs
+@@ -244,5 +244,5 @@ impl GroupState {
+                                     let stock = code.0 as StockIdx;
+-                                    let mine = self.own_limits
++                                    let mine = self.r33_orders
+                                         .range((local, stock, 0)..=(local, stock, u64::MAX))
+-                                        .filter_map(|(&(_, _, id), &(side, price))| {
++                                        .filter_map(|(_, &(side, price, qty, _))| {
+                                             if side != Side::Buy || !book.depth_bids.iter().any(|&(p, _)| p == price) {
+@@ -250,3 +250,3 @@ impl GroupState {
+                                             }
+-                                            Some((price, *book.r32_visible.get(&id).expect("可见买单缺余量")))
++                                            Some((price, qty))
+                                         });
+diff --git a/packages/engine/src/runtime/protocol.rs b/packages/engine/src/runtime/protocol.rs
+index 01b902073..b817fcc59 100644
+--- a/packages/engine/src/runtime/protocol.rs
++++ b/packages/engine/src/runtime/protocol.rs
+@@ -481,4 +481,2 @@ pub struct StockPublic {
+     pub depth_bids: Vec<(i64, u64)>,
+-    /// 研究限定。由 runtime 按本人订单号配对同一快照，策略不获得逐单表。
+-    pub(crate) r32_visible: std::sync::Arc<std::collections::BTreeMap<u64, u64>>,
+     /// 卖盘深度前五档（价低→高）。
+@@ -1160,3 +1158,4 @@ pub(crate) enum GroupIn {
+         /// 本组真实入簿回报，保留委托方向和限价供本人复核。
+-        entries: Vec<DeskLifecycleFact>,
++        // 附本人原始申报量，不能对首次入簿余量再扣一次先前的主动实成。
++        entries: Vec<(DeskLifecycleFact, u64)>,
+     },
+diff --git a/packages/engine/src/runtime/world.rs b/packages/engine/src/runtime/world.rs
+index bccf569bc..837587bbd 100644
+--- a/packages/engine/src/runtime/world.rs
++++ b/packages/engine/src/runtime/world.rs
+@@ -1388,2 +1388,4 @@ impl World {
+             for &(stock, order) in &initial_quotes[g as usize] {
++                state.seed_r33_order(order.owner.1, stock, super::group::desk_order_id(stock, order.serial),
++                    order.side, order.price, order.qty);
+                 state.seed_own_quote(order.owner.1, stock,
+@@ -3217,3 +3219,11 @@ impl World {
+                 //（先于 Continue）与内容不变。
+-                let mut batches: Vec<Vec<super::protocol::DeskLifecycleFact>> =
++                // 仅把受理单的原始申报量交还账户组，保持公共行情接口和撮合事实不变。
++                let mut submitted = std::collections::BTreeMap::new();
++                for event in &evidence.retail {
++                    if let super::retail_lifecycle::FactKind::Submitted {order,owner,side,qty} = event.kind {
++                        let id = super::group::desk_order_id(order.0,order.1);
++                        assert!(submitted.insert(id,(owner,side,qty)).is_none(),"重复申报号 {id}");
++                    }
++                }
++                let mut batches: Vec<Vec<(super::protocol::DeskLifecycleFact,u64)>> =
+                     vec![Vec::new(); self.group_txs.len()];
+@@ -3225,3 +3235,5 @@ impl World {
+                     if let Some(slot) = batches.get_mut(bucket) {
+-                        slot.push(*fact);
++                        let (owner, side, qty) = submitted.remove(&fact.order_serial).expect("真实受理缺少本轮申报");
++                        assert!(fact.owner==owner && fact.side==side && qty>=fact.remaining, "受理与申报错位");
++                        slot.push((*fact,qty));
+                     }
