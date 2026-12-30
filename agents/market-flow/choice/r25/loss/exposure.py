@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 
 
-def accounts(lines):
+def accounts(lines, days=25):
     """动机来自成交买腿，逐户逐股逐日核对双腿现金流。"""
     ledger = defaultdict(Counter)
     confirmed = {}
@@ -17,7 +17,7 @@ def accounts(lines):
             day, stock, qty, price = map(
                 int, (fields[1], fields[3], fields[7], fields[12])
             )
-            if not (1 <= day <= 25 and 0 <= stock < 5 and min(qty, price) > 0):
+            if not (1 <= day <= days and 0 <= stock < 5 and min(qty, price) > 0):
                 raise ValueError(f"非预期逐笔量价或日序 {line}")
             for side in (0, 1):
                 kind = fields[5 + side]

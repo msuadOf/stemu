@@ -31,3 +31,16 @@ flock "$R/lock" timeout -k1 294 python3 -B audit.py "$R"
 ```
 
 四组完整核验启动 24 个 worker，结果写入 R 下的 loss 目录。无新增依赖。
+
+## 延长组
+
+[延长核验](follow.py)另外读取 long/{uniform,decay,pace,both}/2001 各自独立的 40 日日线和逐笔。只展示 200 元组的 000812。四个进程并行，前 25 日保留用于更新余额和原有批次，单独跟踪第 26–39 日买入的新增批次。第 40 日买入不纳入新增批次，只反映在实际总持仓中。不得把延长结果与 27 种子矩阵合并。
+
+- long.csv 逐户及全体对比。holding25、holding40 是账户该股第 25、40 日实际收盘数量，包含旧仓。按首日收盘名册倒推开局、逐日核对卖出未超过隔夜持仓。次日退出每个批次只计一次。open_bp 按各自不同的次日收盘价计未售部分的浮动收益。
+- sold_final、sold_basis、net_final 累积窗口批次至第 40 日的实际冲销。每次部分冲销沿用同样的按股分摊和取整。end_qty、end_cost 为第 40 日仍未售的这部分新增仓位和剩余含费成本。end_pnl 以期末收盘价估算其浮动损益。lifetime_pnl 还计入此前售出这些批次的实际净收入与成本之差，lifetime_bp 为这组损益对窗口批次全部含费成本之比。它只衡量这段时间的新增仓位，未包括旧仓市值变化。
+- long_days.csv 分列第 26–39 日全体和 512 户的逐日批次。holding、day_sell 是当日总持仓和全部卖出股数，不能把卖出旧仓算作新增仓位的退出。所有价格、成本、损益均用分，股数保留零股。
+
+```bash
+timeout -k1 9 python3 -B -m unittest test_long
+flock "$R/lock" timeout -k1 294 python3 -B follow.py "$R"
+```
