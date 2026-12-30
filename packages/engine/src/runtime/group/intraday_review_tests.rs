@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "dedupe_tests.rs"]
+mod dedupe_tests;
+
 /// 双买计划预算竞争 fixture：两股同价 1000（涨停 1100）、各余 100 股
 /// （order_size=100）、现金恰够一条腿（约 11.1 万）——预算分类的
 /// 优先级决定谁挂出子单（NewOpportunity=2 让位 ExistingPlan=1，
