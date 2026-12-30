@@ -30,6 +30,15 @@ pub struct PcfComponent {
     pub shares_per_basket: u64,
 }
 
+impl PcfComponent {
+    fn quote(&self, price: Option<Money>) -> Result<(u64, i64), CustodyError> {
+        let price = price
+            .filter(|p| p.cents() > 0)
+            .ok_or_else(|| CustodyError::MissingConstituent(self.code.clone()))?;
+        Ok((self.shares_per_basket, price.cents()))
+    }
+}
+
 /// ETF 基金托管专户状态（持久化至存档）。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]
@@ -287,16 +296,25 @@ pub fn derive_min_basket_unit_shares(
         .ok_or(CustodyError::InsufficientShares)
 }
 
-/// 无堆分配的纯整数 PCF-IOPV 计算核（生产 `calculate_pcf_iopv` 与 Kani 源码级证明共用同一函数）。
+/// 按每篮子股数与价格（分）计算 IOPV，保留 Kani 验证使用的切片入口。
 pub fn calculate_pcf_iopv_slice(
     shares_and_prices: &[(u64, i64)],
+    basket_unit_shares: u64,
+) -> Result<Money, CustodyError> {
+    pcf_iopv(shares_and_prices.iter().copied().map(Ok), basket_unit_shares)
+}
+
+/// 实时查价与切片共用同一个整数计算核，不收集临时价格表。
+fn pcf_iopv(
+    shares_and_prices: impl Iterator<Item = Result<(u64, i64), CustodyError>>,
     basket_unit_shares: u64,
 ) -> Result<Money, CustodyError> {
     if basket_unit_shares == 0 {
         return Err(CustodyError::InvalidBasketUnit(basket_unit_shares));
     }
     let mut total_cents: i128 = 0;
-    for &(shares, price_cents) in shares_and_prices {
+    for quote in shares_and_prices {
+        let (shares, price_cents) = quote?;
         if price_cents <= 0 {
             return Err(CustodyError::Overflow);
         }
@@ -406,19 +424,24 @@ pub fn calculate_pcf_iopv(
     basket_unit_shares: u64,
     current_prices: &BTreeMap<StockCode, Money>,
 ) -> Result<Money, CustodyError> {
+    // 公开入口先校验全部价格，保留缺价优先于篮子单位及算术错误的顺序。
     let mut pairs = Vec::with_capacity(pcf.len());
     for comp in pcf {
-        let price = current_prices
-            .get(&comp.code)
-            .copied()
-            .filter(|p| p.cents() > 0)
-            .ok_or_else(|| CustodyError::MissingConstituent(comp.code.clone()))?;
-        pairs.push((comp.shares_per_basket, price.cents()));
+        pairs.push(comp.quote(current_prices.get(&comp.code).copied())?);
     }
     calculate_pcf_iopv_slice(&pairs, basket_unit_shares)
 }
 
 impl EtfCustodyVault {
+    /// 按托管篮子顺序向已提交市场借用查价，成功时不克隆证券代码。
+    pub(crate) fn iopv_by(
+        &self,
+        price_of: impl Fn(&StockCode) -> Option<Money>,
+    ) -> Result<Money, CustodyError> {
+        let quotes = self.pcf.iter().map(|comp| comp.quote(price_of(&comp.code)));
+        pcf_iopv(quotes, self.basket_unit_shares)
+    }
+
     /// 构造开局初始托管专户：锁定 `initial_baskets` 篮子成份股，铸造 `initial_baskets * basket_unit_shares` 份 ETF。
     pub fn from_initial_baskets(
         etf_code: StockCode,

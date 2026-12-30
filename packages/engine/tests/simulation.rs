@@ -261,3 +261,51 @@ fn a_listing_keeps_the_settled_day_and_rotates_input_before_trading_resumes() {
     assert_eq!(market.status().tick, listed.snapshot.tick + 3);
     market.shutdown().unwrap();
 }
+
+#[test]
+fn etf_status_uses_committed_prices_through_day_end() {
+    let mut config = with_etf();
+    config.stocks[0].code = StockCode("002156".into());
+    config.stocks[0].exchange = engine::StockExchange::Shenzhen;
+    config.etf_market.as_mut().unwrap().constituents[0].code = config.stocks[0].code.clone();
+    config.npcs.retail_count = 64;
+    config.ticks_per_day = 8;
+    let stock = config.stock_catalog().unwrap().id("002156").unwrap();
+    let mut market = Simulation::new(config, 42).unwrap();
+    let opening = check_status(&mut market).etf_market.unwrap();
+    market
+        .input()
+        .submit(Intent::PlaceLimit {
+            code: stock,
+            side: Side::Buy,
+            price: LimitPrice::Fixed(Money::from_cents(1100)),
+            qty: 1000,
+        })
+        .unwrap();
+    let mut changed = false;
+    let mut commits = Vec::new();
+    for _ in 1..8 {
+        market.step(&mut |c| commits.push(c)).unwrap();
+        let Some(MarketCommit::Ticks(batch)) = commits.last() else {
+            panic!("缺少连续竞价提交")
+        };
+        let quote = &batch.frames.last().unwrap().timeseries_payload.markets[&stock];
+        let etf = check_status(&mut market).etf_market.unwrap();
+        // 单成份股篮子每 500 份 ETF 对应 200 股，按本拍成交价四舍五入到分。
+        let expected = (quote.last_price.cents() * 200 + 250) / 500;
+        assert_eq!(etf.iopv.cents(), expected);
+        changed |= etf.iopv != opening.iopv;
+    }
+    assert!(changed, "样本必须有成份股价格变动");
+    market.advance_day(&mut |c| commits.push(c)).unwrap();
+    let next = check_status(&mut market);
+    let Some(MarketCommit::Civil(civil)) = commits.last() else {
+        panic!("缺少自然日界")
+    };
+    assert_eq!(civil.refresh.snapshot.etf_market, next.etf_market);
+    assert_eq!(
+        civil.refresh.snapshot.stabilization_fund,
+        next.stabilization_fund
+    );
+    market.shutdown().unwrap();
+}
