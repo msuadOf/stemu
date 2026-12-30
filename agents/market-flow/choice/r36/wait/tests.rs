@@ -33,3 +33,21 @@ mod tests {
         pressure(3, 0.5, 0, 0, None);
     }
 }
+
+#[cfg(test)]
+mod split {
+    use super::*;
+    #[test]
+    fn isolate_cancel_and_requote() {
+        assert_eq!(arms("0"), (false, false));
+        assert_eq!(arms("1"), (true, true));
+        assert_eq!(arms("2"), (true, false));
+        assert_eq!(arms("3"), (false, true));
+        assert_eq!(enabled(), (true, true));
+    }
+    #[test]
+    #[should_panic]
+    fn reject_bad_arm() {
+        arms("invalid");
+    }
+}

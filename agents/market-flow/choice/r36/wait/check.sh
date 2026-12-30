@@ -5,6 +5,7 @@ d=$(mktemp -d "${TMPDIR:?}/wait36-XXXXXXXX")
 trap 'rm -rf -- "$d"' EXIT
 src=packages/engine/src/runtime/group/r36_wait.rs
 (cd "$d" && GIT_CEILING_DIRECTORIES="$TMPDIR" git apply --include="$src" -) < wait.patch
+(cd "$d" && GIT_CEILING_DIRECTORIES="$TMPDIR" git apply --include="$src" -) < split.patch
 cat "$d/$src" tests.rs > "$d/all.rs"
 rustc --edition=2021 --test -Ccodegen-units=4 "$d/all.rs" -o "$d/test"
-"$d/test" --test-threads=4
+R36_WAIT=1 "$d/test" --test-threads=4

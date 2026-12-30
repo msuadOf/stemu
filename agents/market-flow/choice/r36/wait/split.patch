@@ -1,0 +1,44 @@
+diff --git a/packages/engine/src/runtime/group/r36_wait.rs b/packages/engine/src/runtime/group/r36_wait.rs
+index 145ecbf..0aba702 100644
+--- a/packages/engine/src/runtime/group/r36_wait.rs
++++ b/packages/engine/src/runtime/group/r36_wait.rs
+@@ -29,9 +29,16 @@ pub(crate) fn pressure(age: u64, chase: f64, behind: i64, spread: i64, since: Op
+
+-pub(crate) fn enabled() -> bool {
+-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    *ON.get_or_init(|| match std::env::var("R36_WAIT").as_deref() {
+-        Ok("0") => false,
+-        Ok("1") => true,
++// 分别隔离同向撤单重估与目标消失后的放弃。
++fn arms(value: &str) -> (bool, bool) {
++    match value {
++        "0" => (false, false),
++        "1" => (true, true),
++        "2" => (true, false),
++        "3" => (false, true),
+         v => panic!("未知散户等待配置 {v:?}"),
+-    })
++    }
++}
++
++pub(crate) fn enabled() -> (bool, bool) {
++    static ON: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| arms(&std::env::var("R36_WAIT").expect("缺少散户等待配置")))
+ }
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index ba3506e..dfc0d4f 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -456,3 +456,4 @@ impl GroupState {
+         let mut wait_key = None;
+-        if continuous && r36_wait::enabled() {
++        let (adaptive,drop_idle) = r36_wait::enabled();
++        if continuous && (adaptive || drop_idle) {
+             assert_eq!(self.ticks_per_day,255,"等待试验仅限分钟夹具");
+@@ -482,4 +483,4 @@ impl GroupState {
+                             // 需求消失，且本人已掉出最优档，才考虑放弃旧单。
+-                            wait_release = behind>0 && u > 1.-data.chase_prob;
+-                        } else if (delta>0)==buy {
++                            wait_release = drop_idle && behind>0 && u > 1.-data.chase_prob;
++                        } else if adaptive && (delta>0)==buy {
+                             wait_urge = u;
