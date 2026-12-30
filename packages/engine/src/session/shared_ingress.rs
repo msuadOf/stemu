@@ -109,20 +109,40 @@ impl SharedSessionIngress {
         account: AccountId,
         intent: Intent,
     ) -> Result<(), SessionError> {
-        self.register(account, intent).map(|_| ())
+        self.register(account, intent, None).map(|_| ())
     }
 
     /// 直接在实际接收点登记，回执沿用同一把入口锁内分配的输入位置。
     pub fn submit(&self, account: AccountId, intent: Intent) -> Result<InputReceipt, SessionError> {
-        let input = self.register(account, intent)?;
+        self.submit_in(account, intent, None)
+    }
+
+    pub(super) fn submit_in(
+        &self,
+        account: AccountId,
+        intent: Intent,
+        timeline: Option<&Weak<()>>,
+    ) -> Result<InputReceipt, SessionError> {
+        let input = self.register(account, intent, timeline)?;
         Ok(InputReceipt {
             source: Arc::downgrade(&self.inner),
             input,
         })
     }
 
-    fn register(&self, account: AccountId, intent: Intent) -> Result<u64, SessionError> {
+    fn register(
+        &self,
+        account: AccountId,
+        intent: Intent,
+        timeline: Option<&Weak<()>>,
+    ) -> Result<u64, SessionError> {
         let mut state = self.lock()?;
+        // 在真实接收位置校验本地时间线。挂牌或读档成功时旧输入能力失效。
+        if timeline.is_some_and(|key| key.strong_count() == 0) {
+            return Err(SessionError::InvalidSave(
+                crate::error::ValidationFault::bare(1290),
+            ));
+        }
         state.require_player_policy()?;
         if state.suspended && !state.closed {
             // 1291：权威当前拒绝业务写入；可恢复阻塞不永久关闭 generation。

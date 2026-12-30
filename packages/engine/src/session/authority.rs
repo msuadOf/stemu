@@ -694,6 +694,19 @@ fn complete_and_advance_civil_day_with_batch_limit<P: AuthorityPort>(
 where
     P::Error: Into<HostFailure>,
 {
+    complete_day(port, pause, max_batch_ticks, Clone::clone)
+}
+
+/// 远程命令需要完整回执。本地调用只取日界标识，原始快照直接移交给参与者。
+pub(super) fn complete_day<P: AuthorityPort, T>(
+    port: &mut P,
+    pause: super::protocol::PausePreferences,
+    max_batch_ticks: usize,
+    receipt: impl FnOnce(&super::protocol::CivilUpdate) -> T,
+) -> ManualOutcome<T>
+where
+    P::Error: Into<HostFailure>,
+{
     use runner::manual::ManualCivilError;
     assert!(max_batch_ticks > 0, "单批 tick 上限必须为正");
     if let Err(error) = require_port(port) {
@@ -792,12 +805,10 @@ where
             let now = port.now();
             port.authority().civil_committed();
             port.authority().pause_at_civil_boundary(tick, now);
-            let failure = port
-                .stage_civil(update.clone(), true)
-                .err()
-                .map(Into::into);
+            let result = receipt(&update);
+            let failure = port.stage_civil(update, true).err().map(Into::into);
             ManualOutcome {
-                result: Ok(update),
+                result: Ok(result),
                 failure,
             }
         }

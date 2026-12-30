@@ -158,6 +158,7 @@ pub mod authority;
 #[cfg(feature = "verification-harness")]
 pub mod authority_contract;
 pub mod baseline;
+pub mod simulation;
 pub mod checkpoint;
 pub(crate) mod information_anchor;
 mod initial_allocation;
