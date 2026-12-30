@@ -312,6 +312,14 @@ impl HostFailure {
 /// 运行控制、故障锁存与节拍属于同一个权威，传输任务仅消费其输出。
 pub const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// 与同一版市场配套的节拍、日界偏好及测速。保留已有远程字段。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct PacingStatus {
+    pub running: bool,
+    pub pause_preferences: super::protocol::PausePreferences,
+    pub speed_metrics: runner::SpeedMetrics,
+}
+
 pub struct Authority {
     pacing: Pacing,
     fatal: Option<HostFailure>,
@@ -336,6 +344,19 @@ impl Authority {
             recovery: None,
         }
     }
+    pub fn pacing_status(
+        &mut self,
+        tick: u64,
+        pause_preferences: super::protocol::PausePreferences,
+        now: Instant,
+    ) -> PacingStatus {
+        PacingStatus {
+            running: self.is_running(),
+            pause_preferences,
+            speed_metrics: self.refresh_metrics(tick, now),
+        }
+    }
+
     pub fn fatal_failure(&self) -> Option<&HostFailure> {
         self.fatal.as_ref()
     }
