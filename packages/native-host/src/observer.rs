@@ -320,8 +320,8 @@ impl NativeObserver {
         let cursor = BaselineCursor::read(baseline)?;
         // 只有 authority 已接纳的围栏才能改动本地游标。重复提交旧基线不得回退已确认序号。
         let switching = self.inbox.timeline.as_ref() != baseline.timeline_id;
-        if !switching
-            && self.lease != 0
+        let reinstalling = !switching && self.lease != 0;
+        if reinstalling
             && (cursor.lease != self.lease
                 || cursor.ordinal != self.accepted
                 || self.received != self.accepted)
@@ -341,6 +341,10 @@ impl NativeObserver {
                 cursor.ordinal,
             )
             .await?;
+        // 同一切点已经安装。保留刷新控制状态，让下一次 try_recv 按约放行当前租约。
+        if reinstalling {
+            return Ok(());
+        }
         if switching {
             let next = self
                 .replacement

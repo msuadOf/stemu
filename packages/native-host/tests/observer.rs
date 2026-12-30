@@ -83,6 +83,25 @@ async fn refresh_recovers_orders_and_intraday_before_returning_to_live_ticks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinstalling_a_refresh_cut_does_not_block_the_next_tick() {
+    let manager = SessionManager::default();
+    let (mut observer, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
+    let handles = Arc::clone(observer.handles());
+    observer.request_refresh().unwrap();
+    let NativeEvent::Baseline(baseline) = receive(&mut observer).await else {
+        panic!("应收到主动刷新基线")
+    };
+    observer.install_baseline(&baseline).await.unwrap();
+    handles.step_once(1).await.unwrap();
+    let NativeEvent::Tick { batch, cursor } = receive(&mut observer).await else {
+        panic!("重复安装同一切点后，仍应按序收到后续行情")
+    };
+    assert_eq!(batch.runtime.tick(), baseline.snapshot.tick + 1);
+    observer.accept(cursor).unwrap();
+    handles.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_client_consumes_the_whole_prefix_then_the_civil_boundary() {
     let manager = SessionManager::default();
     let (mut observer, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
