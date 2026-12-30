@@ -1,0 +1,46 @@
+diff --git a/packages/engine/src/strategy/zi_noise.rs b/packages/engine/src/strategy/zi_noise.rs
+index 749fef8..5b267b9 100644
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -8,2 +8,3 @@ mod r36_budget;
+ mod r37_shock;
++mod r38_auction;
+
+@@ -788,2 +789,9 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
+         }
++        let slice_cap = r38_auction::cap(
++            slice_cap,
++            lot,
++            strategy.chase_prob,
++            opening.is_some(),
++            decision.reason == crate::behavior::DecisionReason::PositionRisk,
++        );
+         let desired = total_desired.min(slice_cap);
+diff --git a/packages/engine/src/strategy/zi_noise/r38_auction.rs b/packages/engine/src/strategy/zi_noise/r38_auction.rs
+new file mode 100644
+index 0000000..ddc20ee
+--- /dev/null
++++ b/packages/engine/src/strategy/zi_noise/r38_auction.rs
+@@ -0,0 +1,22 @@
++pub(crate) fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("R38_AUCTION").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        unknown => panic!("未知开盘承诺配置 {unknown:?}"),
++    })
++}
++
++// 开盘时个人看不到申报簿。以已有追价倾向衡量本人愿预先承诺的份额。
++// 限额不超过原单，零股、总目标、T+1 可卖量仍由原申报流程判断。
++pub(crate) fn cap(base: u64, lot: u64, chase: f64, open: bool, risk: bool) -> u64 {
++    if !open || !risk || !enabled() {
++        return base;
++    }
++    assert!(lot > 0 && (0.0..=1.0).contains(&chase));
++    if base < lot || chase == 1.0 {
++        return base;
++    }
++    let shares = (base as f64 * chase).floor() as u64;
++    base.min((shares / lot).max(1) * lot)
++}
