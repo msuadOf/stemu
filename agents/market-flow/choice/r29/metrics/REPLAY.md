@@ -14,7 +14,7 @@ export R=/data2/home/baiyifan/.cache/stock_market_game/astra-r29
 export TMPDIR="$R/metric-tmp"
 mkdir -p "$TMPDIR"
 timeout -k1 9 bash -ec '
-    /usr/bin/python3 -B -m unittest test_market & a=$!
+    /usr/bin/python3 -B -m unittest test_market test_idle & a=$!
     ruff check --no-cache . & b=$!
     ruff format --check --no-cache . & c=$!
     wait "$a"
@@ -22,6 +22,7 @@ timeout -k1 9 bash -ec '
     wait "$c"
 '
 flock "$R/lock" timeout -k1 294 /usr/bin/python3 -B market.py "$R/trial" "$TMPDIR/replay"
+flock "$R/lock" timeout -k1 294 /usr/bin/python3 -B idle.py "$R/trial" "$TMPDIR/replay/alerts.csv" "$TMPDIR/replay/idle.csv"
 diff -r results "$TMPDIR/replay"
 ```
 
@@ -32,3 +33,4 @@ diff -r results "$TMPDIR/replay"
 - 跨股 CV 对 5 只股票各自的双向分钟合计计算总体标准差与均值之比。整档先按股汇总所有 27 种子再计算，另给出每个种子内五股的 CV。零均值记为缺值，单股无跨股 CV。低 CV 可能源于五股都缺少交易，且不同种子的偏离可能互相抵消，必须结合双向总量和逐种子分布解读。
 - [paired.csv](results/paired.csv) 按同价同种子计算候选减主线，less、same、more 是减、平、增的个数，na 是缺少可比值的个数。median_delta 是先配对再求中位数。median_main 与 median_ask 分别在两个版本内求中位数。
 - [transitions.csv](results/transitions.csv) 按同种子、同股、同日同时检查冻结、零成交、全天缺买与触跌。new、lost、kept 分别为仅候选、仅主线、两版都出现的股票日数。[alerts.csv](results/alerts.csv) 给出两版任一命中上述情形的股票日。各类可重叠，不能直接相加。版本间路径独立演化，新增和消失只描述相同日期、证券和种子的状态变化。
+- [idle.csv](results/idle.csv) 覆盖所有零成交股票日。minutes、both、one 依次为连续竞价拍数、拍末同时有买卖一、拍末价差恰好一分的拍数。gap_sum 为双边拍价差合计，单位分。B、S 为全天买卖申报笔数，B_qty、S_qty 是对应股数，continuous_B、continuous_S 仅计连续竞价。T、P、R、H 开头的字段分别按机构做 T、机构计划、散户、游资区分连续竞价申报笔数。申报取探针的 O/Submitted，可能包含同拍拒单，无法据此证明某笔成功入簿或保留至拍末。逐日校验 O 无成交，分钟表齐备且与 alerts 对应的缺买次数一致。
