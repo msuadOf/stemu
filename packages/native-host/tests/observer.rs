@@ -195,14 +195,8 @@ async fn a_real_gap_can_resume_without_replaying_the_dropped_prefix() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_is_delivered_once_after_the_successful_prefix() {
-    let manager = SessionManager::default();
-    let directory = std::env::temp_dir().join(format!("native-prefix-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&directory).unwrap();
-    manager
-        .initialize_archive(
-            native_store::NativeDatabase::open(&directory.join("session.db")).unwrap(),
-        )
-        .unwrap();
+    let fixture = ArchiveFixture::default();
+    let manager = fixture.open();
     let (mut observer, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
     let handles = Arc::clone(observer.handles());
     handles
@@ -231,10 +225,6 @@ async fn terminal_is_delivered_once_after_the_successful_prefix() {
         .unwrap();
     assert!(observer.try_recv().unwrap().is_none());
     handles.shutdown().await.unwrap();
-    drop(observer);
-    drop(handles);
-    drop(manager);
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -244,6 +234,11 @@ async fn baseline_delivery_does_not_acknowledge_the_reader_before_installation()
     let handles = Arc::clone(observer.handles());
     handles.step_once(1).await.unwrap();
     observer.request_refresh().unwrap();
+    let NativeEvent::Tick { cursor, .. } = receive(&mut observer).await else {
+        panic!("已提交的首拍必须在刷新基线之前交付")
+    };
+    assert!(observer.try_recv().unwrap().is_none());
+    observer.accept(cursor).unwrap();
     let NativeEvent::Baseline(baseline) = receive(&mut observer).await else {
         panic!("应收到恢复基线")
     };
@@ -397,5 +392,282 @@ async fn fastest_and_explicit_wire_step_share_the_same_frame_sequence() {
     }
     assert_eq!(ticks, [1, 2, 3, 4]);
     assert!(!handles.pacing_status().await.unwrap().running);
+    handles.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refresh_never_skips_a_rejection_or_an_unaccepted_civil_boundary() {
+    let manager = SessionManager::default();
+    let (mut observer, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
+    let handles = Arc::clone(observer.handles());
+    handles
+        .enqueue(
+            1,
+            Intent::PlaceLimit {
+                code: StockId(0),
+                side: Side::Sell,
+                price: LimitPrice::Fixed(Money::from_cents(1_000)),
+                qty: 100,
+            },
+        )
+        .await
+        .unwrap();
+    let boundary = handles.complete_and_advance_civil_day(1).await.unwrap();
+    observer.request_refresh().unwrap();
+    let NativeEvent::Tick {
+        batch,
+        cursor: ticks,
+    } = receive(&mut observer).await
+    else {
+        panic!("主动刷新不得越过玩家拒单")
+    };
+    assert!(batch
+        .frames
+        .iter()
+        .flat_map(|frame| frame.events())
+        .any(|event| matches!(
+            event,
+            engine::Event::IntentRejected {
+                account: AccountId(0),
+                ..
+            }
+        )));
+    let NativeEvent::Civil {
+        update,
+        cursor: civil,
+    } = receive(&mut observer).await
+    else {
+        panic!("主动刷新不得越过已提交的日界")
+    };
+    assert_eq!(*update, boundary);
+    assert!(observer.try_recv().unwrap().is_none());
+    let before = handles
+        .authority_contract_snapshot(1, "manual".into())
+        .await
+        .unwrap();
+    assert_eq!(before["observer"]["accepted"], "0");
+    observer.accept(ticks).unwrap();
+    observer.accept(civil).unwrap();
+    let NativeEvent::Baseline(snapshot) = receive(&mut observer).await else {
+        panic!("缺少日界后的基线")
+    };
+    assert_eq!(
+        (snapshot.snapshot.tick, snapshot.snapshot.seq),
+        (boundary.tick, boundary.seq_to)
+    );
+    handles.shutdown().await.unwrap();
+}
+
+struct ArchiveFixture(std::path::PathBuf);
+impl ArchiveFixture {
+    fn open(&self) -> SessionManager {
+        std::fs::create_dir(&self.0).unwrap();
+        let manager = SessionManager::default();
+        manager
+            .initialize_archive(
+                native_store::NativeDatabase::open(&self.0.join("session.db")).unwrap(),
+            )
+            .unwrap();
+        manager
+    }
+}
+impl Default for ArchiveFixture {
+    fn default() -> Self {
+        Self(std::env::temp_dir().join(format!("native-refresh-{}", uuid::Uuid::new_v4())))
+    }
+}
+impl Drop for ArchiveFixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refresh_waits_for_the_archiving_failure_after_the_committed_close() {
+    let fixture = ArchiveFixture::default();
+    let manager = fixture.open();
+    let (mut observer, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
+    let handles = Arc::clone(observer.handles());
+    handles
+        .authority_contract_step(1, "archive-full".into(), None)
+        .await
+        .unwrap();
+    observer.request_refresh().unwrap();
+    for tick in 1..=4 {
+        let NativeEvent::Tick { batch, cursor } = receive(&mut observer).await else {
+            panic!("已提交交易前缀丢失")
+        };
+        assert_eq!(batch.runtime.tick(), tick);
+        observer.accept(cursor).unwrap();
+    }
+    let NativeEvent::Civil { update, cursor } = receive(&mut observer).await else {
+        panic!("应收到归档前已提交的日界")
+    };
+    observer.accept(cursor).unwrap();
+    let NativeEvent::Failure {
+        failure,
+        cursor: Some(cursor),
+    } = receive(&mut observer).await
+    else {
+        panic!("刷新不得覆盖归档故障")
+    };
+    assert!(failure.recoverable);
+    assert_eq!(failure.code, "DAY_END_ARCHIVE_FAILED");
+    assert!(observer.try_recv().unwrap().is_none());
+    observer.accept(cursor).unwrap();
+    let NativeEvent::Baseline(snapshot) = receive(&mut observer).await else {
+        panic!("应收到故障后的基线")
+    };
+    assert_eq!(snapshot.snapshot.seq, update.seq_to);
+    assert_eq!(snapshot.failure.unwrap().code, failure.code);
+    assert!(
+        handles.shutdown().await.is_err(),
+        "已阻塞的归档不能当作关闭成功"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_after_a_refresh_cut_keeps_the_successful_prefix_and_first_failure() {
+    let fixture = ArchiveFixture::default();
+    let manager = fixture.open();
+    let (mut observer, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
+    let handles = Arc::clone(observer.handles());
+    observer.request_refresh().unwrap();
+    assert!(matches!(
+        receive(&mut observer).await,
+        NativeEvent::Baseline(_)
+    ));
+    handles
+        .authority_contract_step(1, "prefix-failure".into(), None)
+        .await
+        .unwrap();
+    let NativeEvent::Tick { batch, cursor } = receive(&mut observer).await else {
+        panic!("基线放行前提交的一拍不可丢失")
+    };
+    assert_eq!(batch.runtime.tick(), 1);
+    observer.accept(cursor).unwrap();
+    let NativeEvent::Failure {
+        failure,
+        cursor: None,
+    } = receive(&mut observer).await
+    else {
+        panic!("应收到原始终止错误")
+    };
+    assert_eq!(failure.code, "STEP_FATAL");
+    assert_eq!(failure.context.seq, Some(batch.runtime.seq()));
+    assert!(observer.try_recv().unwrap().is_none());
+    handles.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_during_refresh_is_not_hidden_by_a_closed_control_channel() {
+    let fixture = ArchiveFixture::default();
+    let manager = fixture.open();
+    let (mut observer, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
+    let handles = Arc::clone(observer.handles());
+    handles.step_once(1).await.unwrap();
+    observer.request_refresh().unwrap();
+    handles
+        .authority_contract_step(1, "prefix-failure".into(), None)
+        .await
+        .unwrap();
+    for tick in 1..=2 {
+        let NativeEvent::Tick { batch, cursor } = receive(&mut observer).await else {
+            panic!("终止前的成功提交缺失")
+        };
+        assert_eq!(batch.runtime.tick(), tick);
+        observer.accept(cursor).unwrap();
+    }
+    let NativeEvent::Failure {
+        failure,
+        cursor: None,
+    } = receive(&mut observer).await
+    else {
+        panic!("刷新回执不可覆盖真实故障")
+    };
+    assert_eq!(failure.code, "STEP_FATAL");
+    assert_eq!(failure.context.tick, Some(2));
+    assert!(observer.try_recv().unwrap().is_none());
+    handles.shutdown().await.unwrap();
+}
+
+async fn overflow_while_holding_first_tick(
+    manager: &SessionManager,
+) -> (NativeObserver, Vec<native_host::observer::NativeCursor>) {
+    let limit = engine::session::publication::OBSERVER_PACKET_LIMIT.get()
+        + engine::session::publication::OBSERVER_IN_FLIGHT_LIMIT.get()
+        + 1;
+    let mut market = setup();
+    market.ticks_per_day = (limit + 10) as u64;
+    let (mut observer, _) = NativeObserver::connect(manager, market, 7).await.unwrap();
+    let handles = Arc::clone(observer.handles());
+    handles.step_once(1).await.unwrap();
+    let NativeEvent::Tick { cursor, .. } = receive(&mut observer).await else {
+        panic!("缺少首拍")
+    };
+    let mut unaccepted = vec![cursor];
+    for _ in 1..limit {
+        handles.step_once(1).await.unwrap();
+    }
+    loop {
+        match receive(&mut observer).await {
+            NativeEvent::Tick { cursor, .. } => unaccepted.push(cursor),
+            NativeEvent::Gap { .. } => return (observer, unaccepted),
+            event => panic!("出现缺口前不应收到 {event:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gap_does_not_accept_the_observations_the_client_still_holds() {
+    let manager = SessionManager::default();
+    let (mut observer, unaccepted) = overflow_while_holding_first_tick(&manager).await;
+    assert!(
+        observer.request_refresh().is_err(),
+        "已交付但未接纳的前缀仍需调用方主动接纳"
+    );
+    for cursor in unaccepted {
+        observer.accept(cursor).unwrap();
+    }
+    observer.request_refresh().unwrap();
+    assert!(matches!(
+        receive(&mut observer).await,
+        NativeEvent::Baseline(_)
+    ));
+    observer.handles().shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gap_cannot_hide_a_later_successful_prefix_while_releasing_the_baseline() {
+    let fixture = ArchiveFixture::default();
+    let manager = fixture.open();
+    let (mut observer, unaccepted) = overflow_while_holding_first_tick(&manager).await;
+    let handles = Arc::clone(observer.handles());
+    for cursor in unaccepted {
+        observer.accept(cursor).unwrap();
+    }
+    observer.request_refresh().unwrap();
+    let NativeEvent::Baseline(baseline) = receive(&mut observer).await else {
+        panic!("缺口恢复应拿到权威基线")
+    };
+    handles
+        .authority_contract_step(1, "prefix-failure".into(), None)
+        .await
+        .unwrap();
+    let NativeEvent::Tick { batch, cursor } = receive(&mut observer).await else {
+        panic!("缺口后的新提交不能被跨过")
+    };
+    assert_eq!(batch.runtime.tick(), baseline.snapshot.tick + 1);
+    observer.accept(cursor).unwrap();
+    let NativeEvent::Failure {
+        failure,
+        cursor: None,
+    } = receive(&mut observer).await
+    else {
+        panic!("缺少真实终止通知")
+    };
+    assert_eq!(failure.code, "STEP_FATAL");
+    assert_eq!(failure.context.tick, Some(batch.runtime.tick()));
+    assert!(!observer.is_refreshing());
     handles.shutdown().await.unwrap();
 }

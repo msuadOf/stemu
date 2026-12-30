@@ -84,6 +84,7 @@ impl LocalOutput {
 }
 
 impl SessionOutput for LocalOutput {
+    const DRAIN_AFTER_BASELINE: bool = true;
     type Batch = NativeTickBatch;
 
     fn trade_times(&mut self) -> Option<&mut PlayerTradeTimes> {
@@ -212,6 +213,7 @@ pub struct NativeObserver {
     release_pending: bool,
     release_reply: Option<ControlReply>,
     refresh: Option<Refresh>,
+    gap: bool,
     terminal: bool,
 }
 
@@ -256,6 +258,7 @@ impl NativeObserver {
                 release_pending: false,
                 release_reply: None,
                 refresh: None,
+                gap: false,
                 terminal: false,
             };
             observer.install_baseline(&baseline).await?;
@@ -290,6 +293,14 @@ impl NativeObserver {
         let cursor = BaselineCursor::read(baseline)?;
         // 只有 authority 已接纳的围栏才能改动本地游标。重复提交旧基线不得回退已确认序号。
         let switching = self.inbox.timeline.as_ref() != baseline.timeline_id;
+        if !switching
+            && self.lease != 0
+            && (cursor.lease != self.lease
+                || cursor.ordinal != self.accepted
+                || self.received != self.accepted)
+        {
+            return Err("同一时间线不能跳过未接纳的事件，请使用 request_refresh".into());
+        }
         let timeline = if switching {
             Arc::from(baseline.timeline_id.as_str())
         } else {
@@ -328,6 +339,19 @@ impl NativeObserver {
         self.lease = cursor.lease;
         self.received = cursor.ordinal;
         self.accepted = cursor.ordinal;
+        self.gap = false;
+    }
+
+    fn release_baseline(&mut self) -> Result<(), String> {
+        if self.release_pending {
+            match self.inbox.endpoint.hold(self.lease, false) {
+                Ok(reply) => self.release_reply = Some(reply),
+                Err(_) if self.inbox.endpoint.terminated() => (),
+                Err(error) => return Err(error),
+            }
+            self.release_pending = false;
+        }
+        Ok(())
     }
 
     /// 非阻塞按序取走一个事件。Tick、Civil 和可恢复故障应用后显式确认。
@@ -336,30 +360,33 @@ impl NativeObserver {
         if self.terminal {
             return Ok(None);
         }
-        if self.release_pending {
-            self.release_reply = Some(self.inbox.endpoint.hold(self.lease, false)?);
-            self.release_pending = false;
-        }
+        self.release_baseline()?;
         self.check_replies()?;
         if let Some(refresh) = &mut self.refresh {
             let ready = match refresh.try_recv() {
-                Ok(result) => result,
-                Err(oneshot::error::TryRecvError::Empty) => return Ok(None),
-                Err(oneshot::error::TryRecvError::Closed) => Err("观察恢复任务异常结束".into()),
+                Ok(result) => Some(result),
+                Err(oneshot::error::TryRecvError::Empty) => None,
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    Some(Err("观察恢复任务异常结束".into()))
+                }
             };
-            self.refresh = None;
-            let baseline = ready?;
-            let cursor = BaselineCursor::read(&baseline)?;
-            self.reset_position(&cursor);
-            // 此时新租约仍被挂起。清理被新基线覆盖的旧包后再放行，防止新包越过基线。
-            while let Ok(message) = self.inbox.events.try_recv() {
-                if matches!(message.event, NativeEvent::Failure { cursor: None, .. }) {
-                    self.terminal = true;
-                    return Ok(Some(message.event));
+            if let Some(result) = ready {
+                self.refresh = None;
+                match result {
+                    Ok(baseline) => {
+                        let cursor = BaselineCursor::read(&baseline)?;
+                        if !self.gap && cursor.ordinal != self.accepted {
+                            return Err("主动刷新切点与已接纳的事件不一致".into());
+                        }
+                        self.reset_position(&cursor);
+                        self.release_pending = true;
+                        return Ok(Some(NativeEvent::Baseline(baseline)));
+                    }
+                    // Gap 和 terminal 仍在原收件箱中，先交付成功前缀再报告对应事件。
+                    Err(error) if error == "OBSERVER_GAP" || self.inbox.endpoint.terminated() => (),
+                    Err(error) => return Err(error),
                 }
             }
-            self.release_pending = true;
-            return Ok(Some(NativeEvent::Baseline(baseline)));
         }
         loop {
             let message = match self.inbox.events.try_recv() {
@@ -371,6 +398,7 @@ impl NativeObserver {
             };
             if matches!(message.event, NativeEvent::Failure { cursor: None, .. }) {
                 self.terminal = true;
+                self.refresh = None;
                 return Ok(Some(message.event));
             }
             if message.lease != self.lease {
@@ -393,6 +421,10 @@ impl NativeObserver {
                         ));
                     }
                     self.received = cursor.ordinal;
+                }
+                NativeEvent::Gap { .. } => {
+                    self.refresh = None;
+                    self.gap = true;
                 }
                 _ => (),
             }
@@ -425,7 +457,7 @@ impl NativeObserver {
     }
 
     fn check_replies(&mut self) -> Result<(), String> {
-        if self.refresh.is_none() {
+        if !self.gap && !self.inbox.endpoint.terminated() {
             if let Some(error) = self.ack_error.get() {
                 return Err(error.clone());
             }
@@ -445,7 +477,8 @@ impl NativeObserver {
         Ok(())
     }
 
-    /// 非阻塞请求基线。成功后下一条是 Baseline，与其后的 Tick 使用同一租约。
+    /// 主动刷新时继续取出并接纳切点前的所有事件，随后收到 Baseline。
+    /// 仅在已经交付 Gap 后才跳到缺口后的权威快照，不用快照代替可读的成功前缀。
     pub fn request_refresh(&mut self) -> Result<(), String> {
         if self.refresh.is_some() {
             return Ok(());
@@ -453,21 +486,33 @@ impl NativeObserver {
         if self.terminal {
             return Err("终止后的观察只能通过换代恢复".into());
         }
+        if self.inbox.endpoint.terminated() {
+            // 已有终止首错等待交付，不能让刷新回执覆盖它。
+            return Ok(());
+        }
+        if self.gap && self.received != self.accepted {
+            return Err("恢复缺口前，需要先接纳已经收到的事件".into());
+        }
+        self.release_baseline()?;
         let lease = self
             .inbox
             .endpoint
             .lease()
             .checked_add(1)
             .ok_or("观察租约已耗尽")?;
-        let held = self.inbox.endpoint.hold(lease, true)?;
-        self.release_pending = false;
+        let endpoint = self.inbox.endpoint.clone();
+        let held = if self.gap {
+            Some(endpoint.hold(lease, true)?)
+        } else {
+            None
+        };
         let generation = self.generation();
         let handles = Arc::clone(&self.handles);
         let timeline = Arc::clone(&self.inbox.timeline);
         let (tx, rx) = oneshot::channel();
         self.refresh = Some(rx);
         self.runtime.spawn(async move {
-            let result = capture(&handles, generation, timeline, lease, held).await;
+            let result = capture(&handles, generation, timeline, lease, &endpoint, held).await;
             // 接收端可能已完成换代，此时无需再安装旧收件箱的基线。
             let _ = tx.send(result);
         });
@@ -480,32 +525,45 @@ async fn capture(
     generation: u64,
     timeline: Arc<str>,
     lease: u64,
-    held: ControlReply,
+    endpoint: &AckEndpoint,
+    held: Option<ControlReply>,
 ) -> Result<Box<RestoreResult>, String> {
-    held.await.map_err(|_| "挂起观察时通道已关闭")??;
-    // 高速时在 capture 与 fence 之间仍可能形成新缺口，只重试已经过期的候选。
+    let gap = held.is_some();
+    if let Some(held) = held {
+        held.await.map_err(|_| "挂起观察时通道已关闭")??;
+    }
+    // 捕获与安装之间市场仍在推进。若旧租约已经送出更晚的数据，换一个切点再试。
     for _ in 0..16 {
         let mut baseline = handles
             .query_baseline(generation)
             .await
             .map_err(|e| e.to_string())?;
         let cursor = BaselineCursor::read(&baseline)?;
+        let expected = if gap { lease } else { lease - 1 };
         if cursor.generation != generation
             || baseline.timeline_id != timeline.as_ref()
-            || cursor.lease != lease
+            || cursor.lease != expected
         {
             return Err("恢复期间观察身份发生变化".into());
         }
-        match handles
-            .resume_on_timeline(
-                generation,
-                Some(Arc::clone(&timeline)),
-                lease,
-                cursor.ordinal,
-            )
-            .await
-        {
+        let result = if gap {
+            handles
+                .resume_on_timeline(
+                    generation,
+                    Some(Arc::clone(&timeline)),
+                    lease,
+                    cursor.ordinal,
+                )
+                .await
+        } else {
+            endpoint
+                .pause_after(lease, cursor.ordinal)?
+                .await
+                .map_err(|_| "等待观察切点时通道已关闭")?
+        };
+        match result {
             Ok(()) => {
+                baseline.observer_lease = lease.to_string();
                 scope_observer_snapshot(&mut baseline.snapshot, Some(AccountId(0)));
                 return Ok(Box::new(baseline));
             }

@@ -39,6 +39,8 @@ pub(crate) struct Timeline {
 
 /// 每代投递任务持有自己的时间线。同一条观察管线按消费端静态选择批次表示。
 pub(crate) trait SessionOutput: Clone + Send + Sync + 'static {
+    /// 进程内读者安装基线时会继续轮询，能在终止前按序取完新切点之后的提交。
+    const DRAIN_AFTER_BASELINE: bool = false;
     type Batch: Send + 'static;
 
     fn trade_times(&mut self) -> Option<&mut PlayerTradeTimes> {
@@ -107,6 +109,8 @@ enum Control {
     #[cfg(feature = "host-parity")]
     Inspect(oneshot::Sender<publication::lifecycle::ObserverEvidence>),
     Resume(ResumeRequest),
+    /// 主动刷新不能跳过已提交的事件。旧租约排空到此切点，再挂起新租约。
+    PauseAfter(ResumeRequest),
     Ack(AckRequest),
     Hold {
         lease: u64,
@@ -166,6 +170,16 @@ impl AckEndpoint {
             ordinal,
             reply: AckReply::Local(Arc::clone(error)),
         }))
+    }
+
+    pub(crate) fn pause_after(&self, lease: u64, ordinal: u64) -> Result<ControlReply, String> {
+        self.submit(|reply| {
+            Control::PauseAfter(ResumeRequest {
+                lease,
+                ordinal,
+                reply,
+            })
+        })
     }
 
     pub(crate) fn hold(&self, lease: u64, held: bool) -> Result<ControlReply, String> {
@@ -235,6 +249,7 @@ struct ConsumeContext {
     controlled: mpsc::Receiver<Control>,
     window: NonZeroUsize,
     terminal_record: Arc<OnceLock<Terminal>>,
+    drain_after_baseline: bool,
 }
 
 async fn consume<T, F>(observer: Observer<T>, mut send: F, context: ConsumeContext)
@@ -249,8 +264,10 @@ where
         mut controlled,
         window,
         terminal_record,
+        drain_after_baseline,
     } = context;
     let mut announced_gap = false;
+    let mut pause_after: Option<ResumeRequest> = None;
     let mut lifecycle = ObserverLifecycle::default();
     let initial = lifecycle.hold(generation);
     lease_counter.store(initial.lease, Ordering::Release);
@@ -273,6 +290,22 @@ where
                 #[cfg(feature = "host-parity")]
                 Control::Inspect(reply) => {
                     let _ = reply.send(lifecycle.snapshot());
+                }
+                Control::PauseAfter(request) => {
+                    if announced_gap {
+                        let _ = request.reply.send(Err("OBSERVER_GAP".into()));
+                    } else if sent_through > request.ordinal {
+                        // 捕获完成前，旧租约可能已交付更晚一拍。保留全部待确认事件，改取新切点。
+                        let _ = request.reply.send(Err("OBSERVER_BASELINE_STALE".into()));
+                    } else if pause_after.is_some()
+                        || lifecycle.is_held()
+                        || lifecycle.current().and_then(|old| old.lease.checked_add(1))
+                            != Some(request.lease)
+                    {
+                        let _ = request.reply.send(Err("STALE_OBSERVER_LEASE".into()));
+                    } else {
+                        pause_after = Some(request);
+                    }
                 }
                 Control::Resume(request) => {
                     let lease = ObserverLease {
@@ -354,9 +387,14 @@ where
                 send(DeliveryAction::Terminal(Box::new(failure)), lease);
             };
         if let Some(terminal) = terminal {
+            // 终止时仍由旧租约交付能连续读到的前缀。已签发给本地读者的有序切点
+            // 只等待该读者安装基线；若宿主关闭，则改为显式报告尚未送出的范围。
+            if let Some(request) = pause_after.take() {
+                let _ = request.reply.send(Err("OBSERVER_TERMINATED".into()));
+            }
             if let Some(missing) = terminal_delivery.take(
                 pump.terminal_readiness(terminal.after),
-                lifecycle.is_held(),
+                lifecycle.is_held() && (!drain_after_baseline || producer_closed),
                 sent_through,
                 terminal.after,
             ) {
@@ -368,6 +406,24 @@ where
                 );
                 break;
             }
+        }
+        if !producer_closed
+            && pause_after
+                .as_ref()
+                .is_some_and(|cut| cut.ordinal == sent_through)
+        {
+            if lifecycle.evidence().accepted != sent_through {
+                signal.wait_for_change(observed).await;
+                continue;
+            }
+            let cut = pause_after.take().expect("已检查刷新切点");
+            let lease = lifecycle.hold(generation);
+            assert!(
+                lifecycle.fence(lease, cut.ordinal),
+                "已确认的切点必须能安装"
+            );
+            lease_counter.store(lease.lease, Ordering::Release);
+            let _ = cut.reply.send(Ok(()));
         }
         if lifecycle.is_held() {
             if producer_closed {
@@ -393,6 +449,9 @@ where
                 sent_through = ordinal;
             }
             PumpRead::Ready(Read::NeedsBaseline { through }) => {
+                if let Some(request) = pause_after.take() {
+                    let _ = request.reply.send(Err("OBSERVER_GAP".into()));
+                }
                 if !announced_gap {
                     announced_gap = true;
                     if !send(
@@ -636,6 +695,7 @@ impl<S: SessionOutput> Delivery<S> {
                 controlled: requests,
                 window: publication::OBSERVER_IN_FLIGHT_LIMIT,
                 terminal_record: terminal,
+                drain_after_baseline: S::DRAIN_AFTER_BASELINE,
             },
         )));
         self.producer = Some(producer);

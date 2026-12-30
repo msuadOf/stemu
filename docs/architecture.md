@@ -87,6 +87,8 @@ Web WASM 的 panic 早期死亡通知与有界 tombstone 采用受控 std 构建
 
 ### 原生观察与传输
 
+在线主动调用 `request_refresh` 时，消费端仍须继续取出并接纳切点前的全部事件，不能跳过成交、拒单、日界或可恢复故障。只有收到真实 `Gap` 并接纳已交付的前缀，才会跳到缺口后的权威基线。刷新中的终止故障通过原观察流交付，可用的成功前缀仍在它之前。
+
 同一份已提交的行情由 `DrivePort::stage_committed` 选择交付形式。传输端沿用 `TickBatch` 与 `RuntimeDelta`，现有 `HostEventSink` 和 IPC 消息格式保持不变。进程内的 `NativeObserver` 通过有界收件箱接收原有 `Arc<TickFrame>`，从 `PlayerRuntime` 借用该批次末拍的本地账户及在途委托。自动推进和 `step_once` 跳过传输增量构造，显式要求 `EngineUpdate` 回执的兼容命令仍生成增量。
 
 消费端用 `try_recv` 非阻塞取出事件，成功应用后再按序 `accept`。出现 `Gap` 时调用 `request_refresh`，先安装返回的 `Baseline`，再继续取下一条。基线恢复当前快照、在途委托、目录和当日压缩分时。读档或挂牌成功后使用 `install_baseline` 切换时间线，迟到的旧事件和 ACK 不能释放新时间线的额度。

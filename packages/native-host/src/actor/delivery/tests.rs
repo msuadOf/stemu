@@ -22,6 +22,7 @@ async fn consume_without_terminal<T, F>(
             controlled,
             window,
             terminal_record: Arc::new(OnceLock::new()),
+            drain_after_baseline: false,
         },
     )
     .await;
@@ -336,6 +337,7 @@ async fn terminal_survives_queue_overflow_closed_credit_and_fenced_hold() {
                 controlled: requests,
                 window: NonZeroUsize::MIN,
                 terminal_record: record,
+                drain_after_baseline: false,
             },
         )
         .await;
