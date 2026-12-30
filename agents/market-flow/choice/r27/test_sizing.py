@@ -40,3 +40,27 @@ class Sizing(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 check(signals, k, True, 1)
+
+    def test_after_reduction_use_identical_learning_draws(self):
+        signals = [
+            "Z,17,0,512,300000,50000,1,40000,3000",
+            "Y,17,0,512,dip,3000,2500,0,0,1500",
+            "O,1,17,0,N,T,B,1500,512",
+            "O,1,30,0,S,T,P,400,512,519,17,25,7550,1,2",
+        ]
+        row = check(signals, {(0, 512): 300000}, True, 1)[1, 0, 512]
+        self.assertEqual(row["limited"], 300)
+        self.assertEqual(row["over"], 100)
+        self.assertEqual(row["changed"], 1)
+        self.assertEqual(row["affected_fills"], 400)
+
+    def test_more_room_does_not_imply_extra_fills(self):
+        signals = [
+            "Z,17,0,512,300000,50000,1,40000,3000",
+            "O,1,17,0,N,T,B,3000,512",
+            "O,1,30,0,S,T,P,400,512,519,17,25,7550,1,2",
+        ]
+        row = check(signals, {(0, 512): 300000}, False, 1)[1, 0, 512]
+        self.assertEqual(row["limited"], 500)
+        self.assertEqual(row["over"], 0)
+        self.assertEqual(row["affected_fills"], 400)

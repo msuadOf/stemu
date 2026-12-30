@@ -83,7 +83,7 @@ def check(lines, anchors, learn, days):
             q, r, a, b, n = map(int, v[5:])
             if not learn or key in y or size(q, r, a, b) != n:
                 raise ValueError(f"折减异常 {line}")
-            y[key] = q, n
+            y[key] = q, n, r, a, b
         elif line.startswith("O,"):
             v = line.strip().split(",")
             if v[5] != "T":
@@ -103,12 +103,15 @@ def check(lines, anchors, learn, days):
     for k, (new, shadow) in z.items():
         t, i, o = k
         adjusted = new
+        # 同一拍保持个人回款、抽样与现金不变，只对减仓后的放大部分设上限。
+        limited = min(new, shadow)
         if learn and new > 0:
-            before, adjusted = y[k]
+            before, adjusted, r, a, b = y[k]
+            limited = size(limited, r, a, b)
             if new != before:
                 raise ValueError(f"学习前已改变基数 {k}")
         q = orders.get(k, 0)
-        if q > adjusted or fills[k] > q:
+        if limited > adjusted or q > adjusted or fills[k] > q:
             raise ValueError(f"受理或成交超量 {k}")
         result[(t - 1) // 255 + 1, i, o].update(
             decisions=1,
@@ -123,6 +126,10 @@ def check(lines, anchors, learn, days):
             tickets=int(q > 0),
             accepted=q,
             filled=fills[k],
+            limited=limited,
+            changed=int(limited < adjusted),
+            affected_fills=fills[k] if limited < adjusted else 0,
+            over=max(0, fills[k] - limited),
         )
     return result
 
