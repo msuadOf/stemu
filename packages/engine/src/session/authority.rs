@@ -779,8 +779,12 @@ where
             }
             match port.step_frame() {
                 Ok(frame) => {
+                    let finish = port.finish_batch(&frame);
                     frames.push(frame);
                     step_budget -= 1;
+                    if finish {
+                        break;
+                    }
                 }
                 Err(fatal) => {
                     return fail_with_committed_prefix(port, SessionError::Step(fatal), frames);

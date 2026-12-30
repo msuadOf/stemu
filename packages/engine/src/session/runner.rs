@@ -274,6 +274,10 @@ pub trait DrivePort {
     fn session(&self) -> &ProtocolSession;
     fn session_mut(&mut self) -> &mut ProtocolSession;
     fn command_pending(&self) -> bool;
+    /// 需要同拍账户做决策时在本帧收束。普通远端批次仍按时间预算合并。
+    fn finish_batch(&self, _frame: &TickFrame) -> bool {
+        false
+    }
     /// 日终归档暂时没有空位时，等待收据后再提交下一自然日。
     fn archive_backpressured(&self) -> bool {
         false
@@ -328,7 +332,13 @@ pub fn run_cycle<P: DrivePort>(
             Err(source) => return Err(fault_with_prefix(port, source, frames)),
         }
         match port.step_frame() {
-            Ok(frame) => frames.push(frame),
+            Ok(frame) => {
+                let finish = port.finish_batch(&frame);
+                frames.push(frame);
+                if finish {
+                    break;
+                }
+            }
             Err(error) => return Err(fault_with_prefix(port, error.into(), frames)),
         }
         // 最少提交一个不可分割的 tick，然后才比较时间预算。

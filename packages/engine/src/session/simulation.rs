@@ -1,11 +1,13 @@
 //! 单进程市场调用。调用方安排线程和唤醒，节拍、成交顺序与故障策略由共享权威决定。
 //! 只给本席提供输入能力和已提交的只读结果，远程入口继续在自己的发布点投影增量。
 use super::{
-    authority::{self, Authority, AuthorityPort, HostFailure, ManualOutcome, PacingStatus},
+    authority::{
+        self, Authority, AuthorityPort, FailureContext, HostFailure, ManualOutcome, PacingStatus,
+    },
     baseline::CapturedBaseline,
     protocol::{
         CivilBoundary, CivilUpdate, NativeTickBatch, NativeTrade, PausePreferences,
-        PlayerTradeTimes, ProtocolSession, SaveCandidateKey, TickBatch,
+        PlayerTradeTimes, ProtocolSession, SaveCandidateKey, TickBatch, TickFrame,
     },
     publication::scope_observer_snapshot,
     replacement::{ReplacementPlan, RestoreSettings},
@@ -53,12 +55,43 @@ pub enum MarketCommit {
     Civil(Box<CivilUpdate>),
 }
 
+/// 同进程的模拟参与者。准备阶段只校验和构造未公开的结果，失败时不能留下业务副作用。
+/// 应用阶段接收原始提交并安装已准备好的结果，不再执行可失败的运算或外部 I/O。
+/// 受信任的本地管理员可在日界显式取得存档候选，不能把存档当作本席公开视图。
+pub trait MarketParticipant {
+    type Prepared;
+
+    /// 为需要立即观察持仓或下单的时点保留精确的批末账户。
+    fn finish_batch(&self, _frame: &TickFrame) -> bool {
+        false
+    }
+
+    fn prepare(&self, market: &Simulation, change: &MarketCommit)
+        -> Result<Self::Prepared, String>;
+    fn apply(&mut self, change: MarketCommit, prepared: Self::Prepared);
+}
+
+/// 不需要失败重试的只读用户只提供一个闭包。
+impl<F: FnMut(MarketCommit)> MarketParticipant for F {
+    type Prepared = ();
+
+    fn prepare(&self, _: &Simulation, _: &MarketCommit) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn apply(&mut self, change: MarketCommit, (): ()) {
+        self(change);
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SimulationError {
     #[error(transparent)]
     Rejected(#[from] SessionError),
     #[error("市场推进失败 [{}] {}（{}）", .0.code, .0.message, .0.r#where)]
     Failed(Box<HostFailure>),
+    #[error("市场已提交至第 {day} 日第 {tick} 步，参与者尚未完成：{reason}")]
+    Pending { day: u32, tick: u64, reason: String },
     #[error("已切换到第 {generation} 代，旧会话关闭失败：{detail}")]
     Replaced { generation: u64, detail: String },
 }
@@ -70,6 +103,8 @@ pub struct Simulation {
     generation: u64,
     timeline: Arc<()>,
     times: PlayerTradeTimes,
+    // 最多保留一个已提交且未接纳的变化，失败期间不再向前推进。
+    pending: Option<MarketCommit>,
 }
 
 impl Simulation {
@@ -89,6 +124,7 @@ impl Simulation {
             pause: PausePreferences::default(),
             timeline: Arc::new(()),
             times: PlayerTradeTimes::default(),
+            pending: None,
         }
     }
 
@@ -151,17 +187,27 @@ impl Simulation {
         self.session.take_save_candidate(key)
     }
 
+    fn require_ready(&self) -> Result<(), SessionError> {
+        self.authority
+            .require_control(self.pending.as_ref().map(|_| "待完成的市场提交"))
+    }
+
     pub fn set_running(&mut self, running: bool) -> Result<(), SessionError> {
+        if running {
+            self.require_ready()?;
+        }
         self.authority
             .control_running(running, self.session.tick(), Instant::now(), None)
     }
 
     pub fn set_speed(&mut self, speed: f64) -> Result<(), SessionError> {
+        self.require_ready()?;
         self.authority
             .control_speed(speed, self.session.tick(), Instant::now(), None)
     }
 
     pub fn set_pause_preferences(&mut self, pause: PausePreferences) -> Result<(), SessionError> {
+        self.require_ready()?;
         self.pause = self.authority.control_pause(pause)?;
         Ok(())
     }
@@ -171,10 +217,8 @@ impl Simulation {
     }
 
     /// 只运行到期的一轮。固定倍速跳过已错过的时隙，MAX 继续沿用共享时间预算。
-    pub fn drive(
-        &mut self,
-        accept: &mut impl FnMut(MarketCommit),
-    ) -> Result<bool, SimulationError> {
+    pub fn drive(&mut self, accept: &mut impl MarketParticipant) -> Result<bool, SimulationError> {
+        self.require_ready()?;
         let Some(permit) = self.authority.cadence.begin_turn(Instant::now()) else {
             return Ok(false);
         };
@@ -193,7 +237,8 @@ impl Simulation {
         Ok(true)
     }
 
-    pub fn step(&mut self, accept: &mut impl FnMut(MarketCommit)) -> Result<(), SimulationError> {
+    pub fn step(&mut self, accept: &mut impl MarketParticipant) -> Result<(), SimulationError> {
+        self.require_ready()?;
         let outcome = authority::manual_tick_without_update(&mut Turn {
             market: self,
             accept,
@@ -203,8 +248,9 @@ impl Simulation {
 
     pub fn advance_day(
         &mut self,
-        accept: &mut impl FnMut(MarketCommit),
+        accept: &mut impl MarketParticipant,
     ) -> Result<CivilBoundary, SimulationError> {
+        self.require_ready()?;
         let pause = self.pause;
         let outcome = authority::complete_day(
             &mut Turn {
@@ -225,7 +271,36 @@ impl Simulation {
         outcome.result.map_err(SimulationError::Rejected)
     }
 
+    /// 只重做参与者的准备与应用。市场和日结在第一次交接前已经提交。
+    pub fn retry(&mut self, accept: &mut impl MarketParticipant) -> Result<bool, SimulationError> {
+        let Some(change) = &self.pending else {
+            return Ok(false);
+        };
+        self.authority.require_control(None)?;
+        let prepared = accept
+            .prepare(self, change)
+            .map_err(|reason| self.pending_error(reason))?;
+        let change = self.pending.take().expect("准备期间市场提交保持不变");
+        accept.apply(change, prepared);
+        if let Err(error) = self.session.shared_ingress().resume() {
+            return Err(self.stop(HostFailure::civil(error)));
+        }
+        Ok(true)
+    }
+
+    fn pending_error(&self, reason: String) -> SimulationError {
+        SimulationError::Pending {
+            tick: self.session.tick(),
+            day: self.session.day(),
+            reason,
+        }
+    }
+
     fn stop(&mut self, failure: HostFailure) -> SimulationError {
+        if failure.recoverable && self.pending.is_some() {
+            self.authority.stop_after_failure(Instant::now());
+            return self.pending_error(failure.message);
+        }
         let failure = self
             .authority
             .fail(&self.session, self.generation, failure, Instant::now())
@@ -244,7 +319,7 @@ impl Simulation {
         spec: StockSpec,
         founder_shares: u64,
     ) -> Result<StockId, SessionError> {
-        self.authority.require_control(None)?;
+        self.require_ready()?;
         self.set_running(false)?;
         let id = self.session.list_stock(spec, &[(PLAYER, founder_shares)])?;
         self.timeline = Arc::new(());
@@ -265,6 +340,7 @@ impl Simulation {
         let retired = plan.commit(&mut self.session, &mut self.generation, next)?;
         self.authority = pacing;
         self.times = PlayerTradeTimes::default();
+        self.pending = None;
         self.timeline = Arc::new(());
         retired
             .shutdown()
@@ -288,7 +364,35 @@ struct Turn<'a, F> {
     accept: &'a mut F,
 }
 
-impl<F: FnMut(MarketCommit)> DrivePort for Turn<'_, F> {
+impl<F: MarketParticipant> Turn<'_, F> {
+    fn deliver(&mut self, change: MarketCommit) -> Result<(), Box<HostFailure>> {
+        match self.accept.prepare(self.market, &change) {
+            Ok(prepared) => {
+                self.accept.apply(change, prepared);
+                Ok(())
+            }
+            Err(message) => {
+                self.market.pending = Some(change);
+                if let Err(error) = self.market.session.shared_ingress().suspend() {
+                    let mut failure = HostFailure::civil(error);
+                    failure.message = format!("{message}；暂停输入失败：{}", failure.message);
+                    return Err(Box::new(failure));
+                }
+                Err(Box::new(HostFailure {
+                    code: "PARTICIPANT_PENDING",
+                    message,
+                    r#where: "session.simulation".into(),
+                    cause: None,
+                    context: FailureContext::new("prepare"),
+                    recoverable: true,
+                    recovery_actions: vec!["重试本次提交，或恢复已保存的完整会话"],
+                }))
+            }
+        }
+    }
+}
+
+impl<F: MarketParticipant> DrivePort for Turn<'_, F> {
     type Error = Box<HostFailure>;
 
     fn session(&self) -> &ProtocolSession {
@@ -300,13 +404,16 @@ impl<F: FnMut(MarketCommit)> DrivePort for Turn<'_, F> {
     fn command_pending(&self) -> bool {
         false
     }
+    fn finish_batch(&self, frame: &TickFrame) -> bool {
+        self.accept.finish_batch(frame)
+    }
 
     fn stage_committed(&mut self, frames: CommittedFrames) -> Result<(), BatchError<Self::Error>> {
         let batch = frames
             .for_player(self.session())
             .map_err(BatchError::Projection)?;
-        (self.accept)(MarketCommit::Ticks(batch));
-        Ok(())
+        self.deliver(MarketCommit::Ticks(batch))
+            .map_err(BatchError::Stage)
     }
 
     fn stage_tick_batch(&mut self, _: TickBatch) -> Result<(), Self::Error> {
@@ -316,12 +423,11 @@ impl<F: FnMut(MarketCommit)> DrivePort for Turn<'_, F> {
     fn stage_civil(&mut self, mut update: CivilUpdate, _: bool) -> Result<(), Self::Error> {
         self.market.times.record_day(&self.market.session, &update);
         scope_observer_snapshot(&mut update.refresh.snapshot, Some(PLAYER));
-        (self.accept)(MarketCommit::Civil(Box::new(update)));
-        Ok(())
+        self.deliver(MarketCommit::Civil(Box::new(update)))
     }
 }
 
-impl<F: FnMut(MarketCommit)> AuthorityPort for Turn<'_, F> {
+impl<F: MarketParticipant> AuthorityPort for Turn<'_, F> {
     fn authority(&mut self) -> &mut Authority {
         &mut self.market.authority
     }
