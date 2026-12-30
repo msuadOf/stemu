@@ -1,0 +1,174 @@
+diff --git a/packages/engine/src/behavior/heuristics.rs b/packages/engine/src/behavior/heuristics.rs
+index 04880a7..0467346 100644
+--- a/packages/engine/src/behavior/heuristics.rs
++++ b/packages/engine/src/behavior/heuristics.rs
+@@ -98,2 +98,31 @@ pub(crate) fn apply_personal_analysis(
+     );
++    if keep::enabled() {
++        let code = original.code.expect("非风险目标必须先选股");
++        let lookup = match assessments.get(&code) {
++            Some(crate::plans::CandidateAssessment::Scored { score, .. }) => Some(score.value()),
++            _ => None,
++        };
++        let (_, amount) = keep::review(original.desired_delta_shares, lookup);
++        if amount == original.desired_delta_shares {
++            return original;
++        }
++        let context = RetailPositionDecisionContext::from_observations(&code, own, market, risk);
++        if amount == 0 {
++            return context.target_for(
++                if context.current_qty > 0 { PositionAction::Hold } else { PositionAction::Watch },
++                original.reason,
++                step_fraction,
++            );
++        }
++        let target = context.current_qty.checked_add_signed(amount).expect("缩量不能超过原仓位目标");
++        let price = market.stocks[&code].last_price.cents();
++        let equity = risk.equity.cents();
++        assert!(price > 0 && equity > 0, "缩量目标需要正股价与正权益");
++        return context.decision_for_target_qty(
++            original.action,
++            original.reason,
++            target,
++            target as f64 * price as f64 / equity as f64,
++        );
++    }
+     let selected = assessments
+diff --git a/packages/engine/src/behavior/keep.rs b/packages/engine/src/behavior/keep.rs
+new file mode 100644
+index 0000000..316a2b9
+--- /dev/null
++++ b/packages/engine/src/behavior/keep.rs
+@@ -0,0 +1,67 @@
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn opposite_evidence_never_reverses_or_invents_a_position() {
++        for sign in [-1, 1] {
++            assert_eq!(
++                review(sign * 600, Some(-1999 * sign as i32)),
++                ("trim", sign * 300)
++            );
++            assert_eq!(review(sign * 600, Some(-2000 * sign as i32)), ("veto", 0));
++            assert_eq!(review(sign * 100, Some(-1 * sign as i32)), ("wait", 0));
++            assert_eq!(review(0, Some(500 * sign as i32)), ("idle", 0));
++        }
++    }
++    #[test]
++    fn preserve_independent_reasons_and_round_lots() {
++        assert_eq!(review(600, None), ("unrated", 600));
++        assert_eq!(review(-500, Some(0)), ("neutral", -500));
++        assert_eq!(review(100, Some(1234)), ("confirm", 100));
++        assert_eq!(review(-555, Some(1)), ("trim", -200));
++    }
++    #[test]
++    fn defer_only_stronger_other_stock() {
++        assert_eq!(defer(2, 600, [(1, -601), (2, 600), (3, 601)]), Some(1));
++        assert_eq!(defer(2, -600, [(1, 600), (2, -600)]), None);
++        assert_eq!(defer(2, 0, [(1, 0)]), None);
++    }
++}
++
++// 独立研究进程的机制开关。未指定时保持原算法，非法值明确报错。
++pub(crate) fn enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| match std::env::var("R32_KEEP") {
++        Err(std::env::VarError::NotPresent) => false,
++        Ok(x) if x == "0" => false,
++        Ok(x) if x == "1" => true,
++        other => panic!("不支持的 R32_KEEP 配置 {other:?}"),
++    })
++}
++
++// 对立的弱证据让本人减半试单，整手不足则等。强证据只否决，无权替本人反手。
++// 2000 bp 和折半都是策略实验假设，原目标已经经过到达、风控、信心和 T+1 判断。
++pub(crate) fn review(delta: i64, score: Option<i32>) -> (&'static str, i64) {
++    match score {
++        _ if delta == 0 => ("idle", 0),
++        None => ("unrated", delta),
++        Some(0) => ("neutral", delta),
++        Some(s) if i64::from(s.signum()) == delta.signum() => ("confirm", delta),
++        Some(s) if s.unsigned_abs() >= 2000 => ("veto", 0),
++        Some(_) if delta.unsigned_abs() < 200 => ("wait", 0),
++        Some(_) => ("trim", delta / 200 * 100),
++    }
++}
++
++// 仅记录确实观察过、绝对分更高的股票，沿用本人已有关注列表的抽样概率。
++pub(crate) fn defer(
++    code: u32,
++    score: i32,
++    others: impl IntoIterator<Item = (u32, i32)>,
++) -> Option<u32> {
++    others
++        .into_iter()
++        .filter(|(i, s)| *i != code && s.unsigned_abs() > score.unsigned_abs())
++        .max_by_key(|(i, s)| (s.unsigned_abs(), std::cmp::Reverse(*i)))
++        .map(|(i, _)| i)
++}
+diff --git a/packages/engine/src/behavior/mod.rs b/packages/engine/src/behavior/mod.rs
+index b654292..a461c15 100644
+--- a/packages/engine/src/behavior/mod.rs
++++ b/packages/engine/src/behavior/mod.rs
+@@ -125,2 +125,3 @@ pub fn decide_retail_position_with_experience(
+
++pub(crate) mod keep;
+ mod decision;
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index 386b411..d7af1db 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -330,2 +330,35 @@ impl GroupState {
+         let continuous = snapshot.calendar.phase_before() == crate::TradingPhase::Continuous;
++        // 保留初选理由供真实记录。个人分析复核过的目标仍按原耐心预算报价，
++        // 防止仅因不再覆盖理由就悄悄把基础需求变成追价、放大委托切片。
++        let mut quote_position = position.clone();
++        let mut deferred = None;
++        if crate::behavior::keep::enabled() && data.arrival_rate != 0.0 {
++            use crate::behavior::DecisionReason::*;
++            if matches!(before.reason, BaselinePositioning | InsufficientHistory | Momentum
++                | RangeBreakout | RangeBreakdown | Pullback | PersonalAnalysis)
++            {
++                let code = before.code.expect("复核须有初选股");
++                let points = |a: &crate::plans::CandidateAssessment| match a {
++                    crate::plans::CandidateAssessment::Scored { score, .. } => Some(score.value()),
++                    _ => None,
++                };
++                let score = assessments.get(&code).and_then(points);
++                let (verdict, delta) = crate::behavior::keep::review(before.desired_delta_shares, score);
++                assert_eq!((position.code, position.desired_delta_shares), (Some(code), delta));
++                if !matches!(before.reason, BaselinePositioning | InsufficientHistory)
++                    || score.is_some_and(|s| s != 0)
++                {
++                    quote_position.reason = PersonalAnalysis;
++                }
++                deferred = crate::behavior::keep::defer(
++                    code.0, score.unwrap_or(0),
++                    assessments.iter().filter_map(|(i,a)| Some((i.0,points(a)?))),
++                ).map(crate::StockId);
++                eprintln!("RK32,{tick},{},{verdict},{:?},{},{},{}",
++                    account.0, quote_position.reason,
++                    deferred.map_or(-1, |i| i64::from(i.0)),
++                    deferred.map_or(0, |i| points(&assessments[&i]).expect("候选必须有分数")),
++                    acct.pending_sell_qty[code.0 as usize]);
++            }
++        }
+         let estimate = position
+@@ -335,3 +368,3 @@ impl GroupState {
+                     || (continuous
+-                        && position.reason == crate::behavior::DecisionReason::PersonalAnalysis
++                        && quote_position.reason == crate::behavior::DecisionReason::PersonalAnalysis
+                         && position.desired_delta_shares != 0
+@@ -381,3 +414,3 @@ impl GroupState {
+             &data,
+-            &position,
++            &quote_position,
+             market,
+@@ -418,2 +451,6 @@ impl GroupState {
+         }
++        if let Some(other) = deferred {
++            // 留在本人的下次关注候选中，不承诺一定选中，不增加到达抽样。
++            experience.observe_stock(&other, minute);
++        }
+         experience.prune_watchlist(&held);
