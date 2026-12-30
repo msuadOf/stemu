@@ -1,0 +1,111 @@
+diff --git a/packages/engine/src/session.rs b/packages/engine/src/session.rs
+index b1a3e209d..8f2e13f9a 100644
+--- a/packages/engine/src/session.rs
++++ b/packages/engine/src/session.rs
+@@ -4313,2 +4313,4 @@ impl GameSession {
+         })?;
++        let r30_permute = std::env::var("R30_TREND").as_deref() == Ok("permute");
++        let mut r30_roster = Vec::new();
+         for (ordinal, next_id) in (first_id..end_id).enumerate() {
+@@ -4421,3 +4423,3 @@ impl GameSession {
+                         let active = style == crate::strategy::InstitutionStyle::ActiveTrader;
+-                        let split = trend30::mode(std::env::var("R30_TREND"));
++                        let split = !r30_permute && trend30::mode(std::env::var("R30_TREND"));
+                         let draw = SplitMix64::new(decision_chain::derived_stream(
+@@ -4428,13 +4430,5 @@ impl GameSession {
+                         belief.r30_reverse = trend30::new_preference(split, active, draw);
+-                        if std::env::var("R30_ROSTER").as_deref() == Ok("1") {
+-                            let policy = belief.institution_policy().expect("机构须有经历策略");
+-                            let response = policy.loss_response();
+-                            let normal = active && response == crate::strategy::InstitutionLossResponse::HoldOrAdd;
+-                            let reverse = belief.r30_reverse.unwrap_or(normal);
+-                            eprintln!("B30,{},{},{style:?},{response:?},{},{},{},{},{},{},{draw},{},{},{}",
+-                                self.state.seed, id.0, policy.cost_loss_threshold_bp(), policy.cost_profit_threshold_bp(),
+-                                policy.risk_pause_drawdown_bp(), policy.risk_resume_drawdown_bp(),
+-                                policy.risk_pause_failed_buys(), policy.adverse_move_threshold_bp(),
+-                                u8::from(normal), u8::from(reverse), u8::from(split));
+-                        }
++                        let response = belief.institution_policy().expect("机构须有经历策略").loss_response();
++                        let normal = active && response == crate::strategy::InstitutionLossResponse::HoldOrAdd;
++                        r30_roster.push((id, style, active, normal, draw, split));
+                     }
+@@ -4484,2 +4478,29 @@ impl GameSession {
+         }
++        let reversed = if r30_permute {
++            let active: Vec<_> = r30_roster.iter()
++                .filter(|r| r.2)
++                .map(|r| (r.4, r.0.0, r.3))
++                .collect();
++            trend30::permute(&active)
++        } else {
++            std::collections::BTreeSet::new()
++        };
++        for (id, style, active, normal, draw, split) in r30_roster {
++            let belief = self.state.belief_participants.get_mut(&id)
++                .expect("名册中的机构缺失").belief_mut();
++            if r30_permute && active {
++                belief.r30_reverse = Some(reversed.contains(&id.0));
++            }
++            if std::env::var("R30_ROSTER").as_deref() == Ok("1") {
++                let policy = belief.institution_policy().expect("机构须有经历策略");
++                let response = policy.loss_response();
++                let reverse = belief.r30_reverse.unwrap_or(normal);
++                let mode = if r30_permute { 2 } else { u8::from(split) };
++                eprintln!("B30,{},{},{style:?},{response:?},{},{},{},{},{},{},{draw},{},{},{mode}",
++                    self.state.seed, id.0, policy.cost_loss_threshold_bp(), policy.cost_profit_threshold_bp(),
++                    policy.risk_pause_drawdown_bp(), policy.risk_resume_drawdown_bp(),
++                    policy.risk_pause_failed_buys(), policy.adverse_move_threshold_bp(),
++                    u8::from(normal), u8::from(reverse));
++            }
++        }
+         Ok(())
+diff --git a/packages/engine/src/session/trend30.rs b/packages/engine/src/session/trend30.rs
+index ef45ac3b4..a2b213317 100644
+--- a/packages/engine/src/session/trend30.rs
++++ b/packages/engine/src/session/trend30.rs
+@@ -59 +59,45 @@ pub(super) fn outlook(reverse: bool, five: Option<i32>) -> Option<i32> {
+ }
++
++#[cfg(test)]
++mod permute_tests {
++    use super::*;
++
++    #[test]
++    fn preserve_population_not_identity() {
++        let rows = [(50, 1, true), (25, 2, false), (20, 3, false), (80, 4, true), (90, 5, false)];
++        assert_eq!(permute(&rows), [2, 3].into_iter().collect());
++        let mut shuffled = rows;
++        shuffled.reverse();
++        assert_eq!(permute(&rows), permute(&shuffled));
++    }
++
++    #[test]
++    fn unanimous_sets_are_unchanged() {
++        let rows = [(100, 1, false), (101, 2, false)];
++        assert!(permute(&rows).is_empty());
++        let rows = [(100, 1, true), (101, 2, true)];
++        assert_eq!(permute(&rows), [1, 2].into_iter().collect());
++        assert!(permute(&[]).is_empty());
++    }
++
++    #[test]
++    fn break_ties_by_account() {
++        assert_eq!(permute(&[(1, 7, true), (1, 5, false)]), [5].into_iter().collect());
++    }
++
++    #[test]
++    #[should_panic(expected = "重复账户")]
++    fn rejects_duplicate_participants() {
++        permute(&[(1, 7, true), (20, 7, false)]);
++    }
++}
++
++// 灵敏度复核：只在开局随机重排五日偏好，不按后续行情或持仓挑选机构。
++pub(super) fn permute(rows: &[(u64, u64, bool)]) -> std::collections::BTreeSet<u64> {
++    let owners: std::collections::BTreeSet<_> = rows.iter().map(|r| r.1).collect();
++    assert_eq!(owners.len(), rows.len(), "重复账户");
++    let count = rows.iter().filter(|r| r.2).count();
++    let mut order: Vec<_> = rows.iter().map(|r| (r.0, r.1)).collect();
++    order.sort_unstable();
++    order.into_iter().take(count).map(|r| r.1).collect()
++}
