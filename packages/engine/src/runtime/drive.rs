@@ -914,11 +914,7 @@ impl RuntimeDriver {
             plan_owners,
             plan_policy,
             pending_hold_inits: Vec::new(),
-            // 只有本局生命周期内真实公开过，才把恢复档当前 library 版本
-            // 视作已投递基线；纯前史播种不能冒充本驱动已完成版本投递。
-            last_library_version: session
-                .has_session_lifetime_disclosure()
-                .then(|| session.runtime_library_handle().0),
+            last_library_version: Self::information_baseline_for(session),
             resting_echo_prev: None,
             // Sol 终审四审 A2 修正：initial 记**净预置史**（构造时长度−
             // 构造时 session.day）——restore 场景构造期长度已含已归档日
@@ -2521,6 +2517,19 @@ impl RuntimeDriver {
 
     pub(crate) fn set_information_due_after_prepare(&mut self, due: bool) {
         self.information_due_after_prepare = due;
+    }
+
+    // 日结和读档共用同一条件，纯前史播种不能冒充本局已投递的公开信息。
+    fn information_baseline_for(session: &GameSession) -> Option<u32> {
+        session
+            .has_session_lifetime_disclosure()
+            .then(|| session.runtime_library_handle().0)
+    }
+
+    pub(crate) fn install_civil_information_baseline(&mut self, session: &mut GameSession) {
+        self.last_library_version = Self::information_baseline_for(session);
+        // 日结可能首次披露或推进个人检查时间，次日必须按已提交的个人态重算。
+        session.set_information_check_floor(None);
     }
 
     pub(crate) fn has_information_delivery_baseline(&self) -> bool {
