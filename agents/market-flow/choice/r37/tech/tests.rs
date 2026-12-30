@@ -92,3 +92,48 @@ fn insufficient_history_does_not_manufacture_an_observation() {
     );
     assert!(weighted_technical_signal(&short, &average(60, 0), &rsi(70), (9, 1)).is_err());
 }
+
+#[test]
+fn personal_rsi_interpretation_respects_preference_and_direction() {
+    let short = average(20, 1000);
+    let long = average(60, 1000);
+    for (weights, index, expected) in [
+        ((3, 2), 70, 4000),
+        ((3, 2), 30, -4000),
+        ((3, 2), 50, 0),
+        ((2, 3), 70, -6000),
+        ((2, 3), 30, 6000),
+        ((2, 2), 70, -5000),
+    ] {
+        let lens =
+            signals::style_technical_signal(&short, &long, &rsi(index), weights, true).unwrap();
+        assert_eq!(lens.score().unwrap().value(), expected);
+        let off =
+            signals::style_technical_signal(&short, &long, &rsi(index), weights, false).unwrap();
+        assert_eq!(
+            off,
+            weighted_technical_signal(&short, &long, &rsi(index), weights).unwrap()
+        );
+    }
+}
+
+#[test]
+fn interpretation_does_not_invert_the_average() {
+    let missing = Err(TechnicalError::InsufficientHistory {
+        available: 1,
+        required: 15,
+    });
+    let out = signals::style_technical_signal(
+        &average(20, 950),
+        &average(60, 1000),
+        &missing,
+        (3, 2),
+        true,
+    )
+    .unwrap();
+    assert_eq!(out.score().unwrap().value(), -10000);
+    assert_eq!(
+        out.unavailable_atoms(),
+        &[types::SignalUnavailableReason::MissingRsi14]
+    );
+}
