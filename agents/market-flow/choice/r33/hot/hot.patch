@@ -1,0 +1,114 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index acca712..ee5f354 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -1110,2 +1110,4 @@ pub struct GroupState {
+     observation_inputs: Vec<ObservationInputs>,
++    // 探针内按人、股记录上次自救信号拍和是否主动退出。
++    r33_rescue: std::collections::BTreeMap<(LocalIdx, StockIdx), (u64, bool)>,
+     /// D3a-2c 件2：决策链根组装投影（None=无会话来源——observe 直调
+@@ -1445,2 +1447,3 @@ impl GroupState {
+             observation_inputs: vec![ObservationInputs::default(); n_stocks],
++            r33_rescue: Default::default(),
+             belief_states: belief_states_seed,
+diff --git a/packages/engine/src/runtime/group/round.rs b/packages/engine/src/runtime/group/round.rs
+index 35300a2..f530ab1 100644
+--- a/packages/engine/src/runtime/group/round.rs
++++ b/packages/engine/src/runtime/group/round.rs
+@@ -28,2 +28,3 @@ enum Pending {
+ mod simple;
++mod rescue;
+
+@@ -264,2 +265,65 @@ impl GroupState {
+                             );
++                            let mut ops = ops;
++                            let strategy = &profiles[local as usize].strategy;
++                            if strategy.kind == crate::AccountKind::Hot
++                                && strategy.hot_style == crate::strategy::HotStyle::Momentum
++                                && snapshot.calendar.phase_before() == crate::TradingPhase::Continuous
++                            {
++                                let enabled = match std::env::var("R33_HOT").as_deref() {
++                                    Ok("0") => false,
++                                    Ok("1") => true,
++                                    x => panic!("R33_HOT 开关错误 {x:?}"),
++                                };
++                                let owner = self.root_projection.as_ref().expect("R33 缺名册")
++                                    .account_ids[self.roster_offset + local as usize].0;
++                                for (code, sv) in &shared_market.stocks {
++                                    let stock = code.0 as StockIdx;
++                                    let key = (local, stock);
++                                    let p = &sv.recent_market_minute_prices;
++                                    let moves = &p[p.len().saturating_sub(strategy.lookback)..];
++                                    let down = moves.len() >= 2 && moves[0].cents() > 0
++                                        && (moves.last().expect("已知完整分钟").cents() - moves[0].cents()) as f64
++                                            / (moves[0].cents() as f64) < -strategy.trend_threshold;
++                                    // Momentum 下跌窗口里的买入只有自救分支，且每股最多一张。
++                                    let rescue_buy = down && ops.iter().any(|o| o.stock == stock && o.side == Side::Buy);
++                                    let mut suppress = false;
++                                    if let Some(&(at, paused)) = self.r33_rescue.get(&key) {
++                                        let orders = self.r33_orders.range((local, stock, 0)..=(local, stock, u64::MAX));
++                                        let old = orders.clone().find(|(_, &(side, _, _, born))| side == Side::Buy && born == at);
++                                        if let Some((&(_, _, id), &(_, price, remaining, _))) = old {
++                                            let book = &snapshot.stocks[stock as usize];
++                                            let outside = book.depth_bids.iter().find_map(|&(level,q)| {
++                                                let mine: u64 = orders.clone()
++                                                    .filter_map(|(_, &(side, px, n, _))| (side == Side::Buy && level == px).then_some(n))
++                                                    .sum();
++                                                assert!(q >= mine, "自有买量超过可见档量");
++                                                (q > mine).then_some(level)
++                                            });
++                                            let reason = rescue::stop(tick - at, strategy.lookback, price, outside);
++                                            eprintln!("Y33,{tick},{owner},{stock},{id},{at},{price},{remaining},{},{},{}",
++                                                outside.unwrap_or(0), reason.unwrap_or("stay"), u8::from(enabled));
++                                            if enabled && reason.is_some() {
++                                                hot_cancels.insert((local,stock,desk_order_serial(id)));
++                                                self.r33_rescue.insert(key,(at,true));
++                                            }
++                                            suppress = rescue::blocked(down, true, true, outside.is_some());
++                                        } else {
++                                            let today = (tick - 1) / self.ticks_per_day == (at - 1) / self.ticks_per_day;
++                                            suppress = rescue::blocked(down, paused && today, false, sv.best_bid.is_some());
++                                            if !suppress {
++                                                self.r33_rescue.remove(&key);
++                                            }
++                                        }
++                                    }
++                                    if rescue_buy {
++                                        if enabled && suppress {
++                                            eprintln!("Z33,{tick},{owner},{stock}");
++                                            ops.retain(|o| o.stock != stock || o.side != Side::Buy);
++                                        } else {
++                                            self.r33_rescue.insert(key,(tick,false));
++                                            eprintln!("A33,{tick},{owner},{stock}");
++                                        }
++                                    }
++                                }
++                            }
+                             // R31 记录游资在协调冲突委托前已生成的真实动作与观察快照。
+diff --git a/packages/engine/src/runtime/group/round/rescue.rs b/packages/engine/src/runtime/group/round/rescue.rs
+new file mode 100644
+index 0000000..e06cb80
+--- /dev/null
++++ b/packages/engine/src/runtime/group/round/rescue.rs
+@@ -0,0 +1,21 @@
++// 研究夹具一个连续拍等于一分钟。个人趋势窗口耗尽时，原先救援的理由必须重估。
++// 有外部更高买价接手时，至少观察两拍才主动退出，避免刚挂就撤。
++pub(super) fn stop(
++    age: u64,
++    lookback: usize,
++    price: i64,
++    outside: Option<i64>,
++) -> Option<&'static str> {
++    if age >= lookback as u64 {
++        Some("expired")
++    } else if age >= 2 && outside.is_some_and(|p| p > price) {
++        Some("outbid")
++    } else {
++        None
++    }
++}
++
++// 在途不得重复救援。主动退出后，仅在同一轮下跌缺承接时抑制重复救援。
++pub(super) fn blocked(down: bool, tracked: bool, live: bool, has_buyer: bool) -> bool {
++    down && tracked && (live || !has_buyer)
++}
