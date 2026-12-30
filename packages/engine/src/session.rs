@@ -215,7 +215,7 @@ pub use market_monitor::{
 pub use memberships::{
     AdmissionFunding, MarketMembership, MarketMembershipState, MembershipError, OpaqueSubjectId,
 };
-pub use personal_trade_history::PersonalTradeConfirmation;
+pub use personal_trade_history::{PersonalTradeConfirmation, PlayerTradeLeg};
 pub use personal_trade_history::{
     PersonalTradeHistoryPage, PersonalTradeHistoryRequest, TradeHistoryReceiptCursor,
 };

@@ -87,10 +87,13 @@ Web WASM 的 panic 早期死亡通知与有界 tombstone 采用受控 std 构建
 
 ### 同进程调用与三端交付
 
-同进程程序直接依赖 `engine`。[Simulation](../packages/engine/src/session/simulation.rs) 组合 `ProtocolSession`、`Authority` 与 `DrivePort`。新局用 `Simulation::new(setup, seed)`，日终档用 `from_save(slot)`。两者均从暂停开始。调用方自行安排执行线程，根据 `wake_plan()` 唤醒并调用 `drive`。手动 `step` 与 `advance_day` 同样经过共享调度。后者只返回 `CivilBoundary`，把原日界提交交给参与者。
+同进程程序从 [`engine` 根路径](../packages/engine/src/lib.rs) 导入模拟和数据类型，例如 `use engine::{Simulation, MarketCommit, MarketParticipant, TickFrame, PlayerInput, OrderPreview, SaveCandidateKey};`。节拍使用 `PacingStatus`、`RequestedSpeed` 和 `WakePlan`，读取使用 `CapturedBaseline`、`NativeTickBatch`、`PlayerRuntime`、`PlayerWorkingOrder` 和 `CivilUpdate`。这些导出保留原类型和借用关系，调用方无需跟随内部模块调整导入路径。
+
+[Simulation](../packages/engine/src/session/simulation.rs) 组合 `ProtocolSession`、`Authority` 与 `DrivePort`。新局用 `Simulation::new(setup, seed)`，日终档用 `from_save(slot)`。两者均从暂停开始。调用方自行安排执行线程，根据 `wake_plan()` 唤醒并调用 `drive`。手动 `step` 与 `advance_day` 同样经过共享调度。后者只返回 `CivilBoundary`，把原日界提交交给参与者。
 
 - **输入。** [PlayerInput](../packages/engine/src/session/simulation.rs) 只能为本席 `AccountId(0)` 向共同的 [SharedSessionIngress](../packages/engine/src/session/shared_ingress.rs) 登记指令。入队取得 `InputReceipt`，按市场与 NPC 的实际接收顺序竞争。成功提交的 `ProcessedInputs::includes` 才确认输入已被处理，拒单也会得到确认。传输 ACK、行情 tick 和入队均不能替代处理进度。失败保留未提交的输入。换局或成功挂牌后须重新取得输入句柄。
 - **数据范围。** `baseline()` 提供公开行情、证券和公司目录、当日分时及本席账户和在途单。普通批次通过 `MarketCommit::Ticks` 交出原有 `Arc<TickFrame>` 与批末 `PlayerRuntime`。需要本拍账户时，参与者在 `finish_batch` 要求当拍收束。行情、账户和日界按提交顺序接纳，不依赖绘制或传输队列。完整 `SaveSlot` 属于受信任的存档管理端，包含全市场，不能当成公开行情或远程用户视图。
+- **本席成交。** `frame.player_trades()` 按 `frame.events()` 的实际顺序迭代，不分配集合，也不按 `seq` 排序。已在处理逐笔事件时可直接用 `event.player_trades(frame.tick)`。两者只给出本地席位的 `PlayerTradeLeg`，自成交先卖后买，沿用 [ADR-0042](decisions/0042-trade-maker-taker-leg-semantics.md)。`tick` 取原帧，收盘成交仍归入批次推进前的交易日。价与未扣费成交额用分，数量用股或份。按需调用 `leg.gross_cents()`，金额溢出返回 `MoneyError`。费用以交割单为准，当前 runtime 的交割单用 `trade_seq()` 关联成交，不能据此推断旧档缺失的时点。
 - **接纳与失败。** 不会失败的调用者可用闭包。需要重试时实现 `MarketParticipant`，先由 `prepare` 校验并准备变化，再由无失败返回的 `apply` 安装。准备失败会暂停、封住输入并保留一次已提交结果。显式 `retry` 只重新接纳这份结果。调用方应在成功后再展示，不重跑撮合。恢复新局先完成校验，提交切代后旧输入失效，旧局清理错误明确返回新代号。
 - **挂牌与历史。** `list_stock` 要求已到可挂牌的开盘前边界。验证证券、初始持仓、监控和已有日结档成功后才提交新目录。已入队的次日委托留在原局，不混入日终档。成功后重新取得基线，不重复发行。`recent_trades()` 按回执倒序返回本席最近至多 200 条交割，逐笔保留买卖两腿。同局挂牌保留时间索引，读档后旧记录缺失的成交时点为 `None`。更早记录通过 `player_trade_history` 分页读取。
 

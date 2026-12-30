@@ -92,7 +92,7 @@ fn locate<'a>(
     day: u32,
     frames: &mut Peekable<impl Iterator<Item = &'a TickFrame>>,
 ) -> Option<NativeTradeTime> {
-    let seq = row.receipt_id / 2;
+    let seq = row.trade_seq();
     while frames.next_if(|frame| seq <= frame.seq_from).is_some() {}
     let frame = *frames.peek()?;
     let index = usize::try_from(seq - frame.seq_from - 1).ok()?;
