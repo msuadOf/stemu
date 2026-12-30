@@ -1,0 +1,80 @@
+diff --git a/packages/engine/src/plans/candidates.rs b/packages/engine/src/plans/candidates.rs
+index b57bd28..6f7d28b 100644
+--- a/packages/engine/src/plans/candidates.rs
++++ b/packages/engine/src/plans/candidates.rs
+@@ -6,2 +6,3 @@ mod types;
+
++pub(crate) use signals::weighted_technical_signal;
+ pub use signals::{
+diff --git a/packages/engine/src/plans/candidates/signals.rs b/packages/engine/src/plans/candidates/signals.rs
+index d08a2aa..63d01c6 100644
+--- a/packages/engine/src/plans/candidates/signals.rs
++++ b/packages/engine/src/plans/candidates/signals.rs
+@@ -126,2 +126,11 @@ pub fn technical_signal(
+     rsi14: &Result<RelativeStrengthIndex, TechnicalError>,
++) -> Result<SignalContribution, CandidateError> {
++    weighted_technical_signal(sma20, sma60, rsi14, (7, 3))
++}
++
++pub(crate) fn weighted_technical_signal(
++    sma20: &Result<SimpleMovingAverage, TechnicalError>,
++    sma60: &Result<SimpleMovingAverage, TechnicalError>,
++    rsi14: &Result<RelativeStrengthIndex, TechnicalError>,
++    weights: (u32, u32),
+ ) -> Result<SignalContribution, CandidateError> {
+@@ -153,4 +162,4 @@ pub fn technical_signal(
+     weighted_atoms(&[
+-        (sma_score, 7, sma_reason),
+-        (rsi_score, 3, SignalUnavailableReason::MissingRsi14),
++        (sma_score, weights.0, sma_reason),
++        (rsi_score, weights.1, SignalUnavailableReason::MissingRsi14),
+     ])
+diff --git a/packages/engine/src/plans/mod.rs b/packages/engine/src/plans/mod.rs
+index 12c01c6..292540c 100644
+--- a/packages/engine/src/plans/mod.rs
++++ b/packages/engine/src/plans/mod.rs
+@@ -24,2 +24,3 @@ pub use allocation::{
+ };
++pub(crate) use candidates::weighted_technical_signal;
+ pub use candidates::{
+diff --git a/packages/engine/src/session/decision_chain/retail_analysis.rs b/packages/engine/src/session/decision_chain/retail_analysis.rs
+index 14436fe..5b65b7a 100644
+--- a/packages/engine/src/session/decision_chain/retail_analysis.rs
++++ b/packages/engine/src/session/decision_chain/retail_analysis.rs
+@@ -1,2 +1,3 @@
+ mod outlook;
++mod personal;
+
+@@ -554,4 +555,17 @@ impl GameSession {
+             Some(technical) => {
+-                technical_signal(&technical.sma20, &technical.sma60, &technical.rsi14)
+-                    .map_err(|error| error.to_string())?
++                let pair = personal::atom_weights(weights.trend_bp(), weights.technical_bp());
++                let signal = match std::env::var("R37_TECH").as_deref() {
++                    Ok("0") => technical_signal(&technical.sma20, &technical.sma60, &technical.rsi14),
++                    Ok("1") => crate::plans::weighted_technical_signal(
++                        &technical.sma20, &technical.sma60, &technical.rsi14, pair,
++                    ),
++                    other => return Err(format!("未知 R37_TECH 配置 {other:?}")),
++                }.map_err(|error| error.to_string())?;
++                if ctx.tick % 60 == 0 && technical.sma20.is_ok()
++                    && technical.sma60.is_ok() && technical.rsi14.is_ok() && weights.technical_bp() > 0
++                {
++                    eprintln!("T37,{},{},{},{:?},{},{},{}", ctx.tick, ctx.account.0, code.0,
++                        ctx.retail.style, pair.0, pair.1, signal.score().expect("两项技术指标均可用").value());
++                }
++                signal
+             }
+diff --git a/packages/engine/src/session/decision_chain/retail_analysis/personal.rs b/packages/engine/src/session/decision_chain/retail_analysis/personal.rs
+new file mode 100644
+index 0000000..f31263b
+--- /dev/null
++++ b/packages/engine/src/session/decision_chain/retail_analysis/personal.rs
+@@ -0,0 +1,7 @@
++// 沿用本人既有风格和分析权重。两者皆零时技术分本身不参与综合判断，保持原诊断值。
++pub(super) fn atom_weights(trend: u32, technical: u32) -> (u32, u32) {
++    match (trend, technical) {
++        (0, 0) => (7, 3),
++        pair => pair,
++    }
++}
