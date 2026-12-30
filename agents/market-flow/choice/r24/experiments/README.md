@@ -33,10 +33,11 @@ timeout -k1 294 cargo build --locked --offline -j16 -p engine --lib --profile sm
 git apply -R "$H/experiments/sell.patch"
 bash "$H/experiments/run.sh" sell impact pace uniform
 cd "$H"
-timeout -k1 9 python3 -B -m unittest test_sales test_review test_matrix
+timeout -k1 9 python3 -B -m unittest test_sales test_review test_matrix test_replay
 timeout -k1 9 python3 -B matrix.py "$R" "$B"
 flock "$R/lock" timeout -k1 294 python3 -B sales.py "$R" "$B" uniform impact pace sell
 flock "$R/lock" timeout -k1 294 python3 -B review.py "$R"
+flock "$R/lock" timeout -k1 294 python3 -B replay.py "$R" "$B"
 export D="$R/sell"
 (cd orders && flock "$R/lock" timeout -k1 294 python3 -B first.py "$D" "$R/first")
 cd charts
