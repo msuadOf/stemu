@@ -1,0 +1,51 @@
+--- a/packages/engine/src/runtime/group/round.rs
++++ b/packages/engine/src/runtime/group/round.rs
+@@ -239,2 +239,48 @@
+                             );
++                            // R31 记录游资在协调冲突委托前已生成的真实动作与观察快照。
++                            #[cfg(feature = "simulation-diagnostics")]
++                            if profiles[local as usize].strategy.kind == crate::AccountKind::Hot {
++                                let owner = self.root_projection.as_ref().expect("R31 缺账户名册")
++                                    .account_ids[self.roster_offset + local as usize].0;
++                                let s = &profiles[local as usize].strategy;
++                                let own = crate::runtime::decision::build_self_view(account);
++                                eprintln!("HP31,{tick},{owner},{:?},{},{},{},{},{},{},{}",
++                                    s.hot_style, s.lookback, s.trend_threshold, s.volume_confirmation,
++                                    s.order_size, account.cash, account.buy_purse_held_cents, ops.len());
++                                for (code, sv) in &shared_market.stocks {
++                                    let i = code.0 as usize;
++                                    let position = &own.positions[code];
++                                    let book = &snapshot.stocks[i];
++                                    let p = &sv.recent_market_minute_prices;
++                                    let prices = &p[p.len().saturating_sub(s.lookback)..];
++                                    let mut high = 0;
++                                    let mut highs = 0;
++                                    for (j, px) in prices.iter().enumerate() {
++                                        if px.cents() > high {
++                                            high = px.cents();
++                                            highs += usize::from(j != 0);
++                                        }
++                                    }
++                                    let cost = position.cost_price.map(|px| px.cents().to_string()).unwrap_or_default();
++                                    let first = prices.first().map_or(0, |px| px.cents());
++                                    let last = prices.last().map_or(0, |px| px.cents());
++                                    let previous = prices.iter().rev().nth(1).map_or(0, |px| px.cents());
++                                    let bid = sv.best_bid.map_or(0, |px| px.cents());
++                                    let ask = sv.best_ask.map_or(0, |px| px.cents());
++                                    let bq = book.depth_bids.first().map_or(0, |(_, q)| *q);
++                                    let aq = book.depth_asks.first().map_or(0, |(_, q)| *q);
++                                    eprintln!("H31,{tick},{owner},{i},{},{first},{previous},{last},{highs},{bid},{ask},{bq},{aq},{},{},{},{},{},{},{},{},{},{},{cost},{},{},{}",
++                                        prices.len(), sv.last_price.cents(), sv.daily_upper_limit.cents(),
++                                        sv.daily_lower_limit.cents(), sv.max_buy_price.cents(), sv.min_sell_price.cents(),
++                                        sv.relative_volume, sv.order_book_imbalance, sv.limit_seal_ratio,
++                                        position.qty, position.sellable_qty, account.frozen_today[i],
++                                        account.pending_sell_qty[i], account.foreign_active[i]);
++                                }
++                                for op in &ops {
++                                    eprintln!("HO31,{tick},{owner},{},{:?},{},{}", op.stock, op.side, op.purse_reference, op.qty);
++                                }
++                                for (stock, price) in &reviews {
++                                    eprintln!("HR31,{tick},{owner},{stock},{price}");
++                                }
++                            }
+                             for (stock, price) in reviews {
