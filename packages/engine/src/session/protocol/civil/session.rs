@@ -22,6 +22,7 @@ struct ProtocolState {
     fact_cursor: crate::session::protocol::SessionFactCursor,
     day_end_save: Option<Arc<crate::SaveSlot>>,
     archived_day_end: Option<super::super::SaveCandidateKey>,
+    processed_inputs: crate::session::ProcessedInputs,
     committed_runtime: Option<super::super::PublicRuntimeState>,
     published_runtime: RefCell<Option<super::super::PublicRuntimeState>>,
     pending_save_candidates: RefCell<BTreeMap<u64, Arc<crate::SaveSlot>>>,
@@ -47,6 +48,7 @@ impl ProtocolState {
             fact_cursor: self.fact_cursor.clone(),
             day_end_save: self.day_end_save.clone(),
             archived_day_end: self.archived_day_end.clone(),
+            processed_inputs: self.processed_inputs.clone(),
             committed_runtime: self.committed_runtime.clone(),
             published_runtime: RefCell::new(self.published_runtime.borrow().clone()),
             pending_save_candidates: RefCell::new(self.pending_save_candidates.borrow().clone()),
@@ -413,6 +415,7 @@ impl ProtocolSession {
                 fact_cursor,
                 day_end_save,
                 archived_day_end: None,
+                processed_inputs: Default::default(),
                 committed_runtime: None,
                 published_runtime: RefCell::new(None),
                 pending_save_candidates: RefCell::new(BTreeMap::new()),
@@ -434,6 +437,11 @@ impl ProtocolSession {
     #[cfg(test)]
     pub(crate) fn game_mut(&mut self) -> &mut GameSession {
         &mut self.state.game
+    }
+
+    /// 与当前已提交账户同版。未处理的挂起输入不随日界或刷新获得确认。
+    pub fn processed_inputs(&self) -> &crate::session::ProcessedInputs {
+        &self.state.processed_inputs
     }
 
     pub fn shared_ingress(&self) -> crate::SharedSessionIngress {
@@ -470,17 +478,32 @@ impl ProtocolSession {
         spec: crate::StockSpec,
         initial_holders: &[(crate::AccountId, u64)],
     ) -> Result<crate::StockId, SessionError> {
-        let stock_id = self.state.game.list_stock(spec, initial_holders)?;
+        let refresh_save = self.state.day_end_save.is_some();
+        if refresh_save {
+            self.state.game.require_savable()?;
+        }
+        let (stock_id, (baseline, refreshed)) =
+            self.state.game.list_stock_with(spec, initial_holders, |candidate| {
+                let baseline = candidate.compute_market_monitor(
+                    None,
+                    crate::session::MarketMonitorPhase::InitialBaseline,
+                )?;
+                // 仅刷新已结算的证券目录。下一日未处理的外部委托留在原局入口。
+                let save = refresh_save
+                    .then(|| candidate.save_committed_projection())
+                    .transpose()?;
+                Ok((baseline, save))
+            })?;
         self.state.committed_runtime = None;
         *self.state.published_runtime.borrow_mut() = None;
-        if self.state.day_end_save.is_some() {
-            let refreshed = self.state.game.save()?;
+        if let Some(refreshed) = refreshed {
+            // 同一 seq 的旧候选没有新证券，后续读取必须使用新日结档。
+            self.state
+                .pending_save_candidates
+                .borrow_mut()
+                .remove(&refreshed.snapshot.seq);
             self.state.day_end_save = Some(Arc::new(refreshed));
         }
-        let baseline = self
-            .state
-            .game
-            .compute_market_monitor(None, crate::session::MarketMonitorPhase::InitialBaseline)?;
         self.state.market_monitor = Arc::new(crate::session::MarketMonitorSnapshot {
             initial_total_cash: self.state.initial_total_cash,
             ..baseline
@@ -492,11 +515,12 @@ impl ProtocolSession {
     pub fn flush_now(&mut self) -> Result<crate::Snapshot, StepFatal> {
         self.state.game.flush_now()?;
         let snapshot = self.state.game.runtime_snapshot();
-        let current = self
+        let mut current = self
             .state
             .game
             .public_runtime_state()
             .map_err(|fatal| self.state.game.poison_runtime_step(fatal))?;
+        current.processed_inputs = self.state.processed_inputs.clone();
         self.state.committed_runtime = Some(current);
         // 显式同步后的宿主可能重建基线；下一批须携带完整委托而非增量。
         *self.state.published_runtime.borrow_mut() = None;
@@ -834,7 +858,7 @@ impl ProtocolSession {
         // 只复制数值游标；frame、runtime 和游标检查都在同版 candidate 的 precommit
         // callback 中完成。失败时从未安装 authority，不靠 install→rollback 修复。
         let mut cursor = self.state.fact_cursor.clone();
-        let ((frame, runtime), evidence) = self.state.game.step_frame_and_commit(
+        let ((frame, mut runtime), evidence) = self.state.game.step_frame_and_commit(
             capture_commit_evidence,
             |mut projection, facts| {
                 let (frame, runtime) = projection.project_frame_and_runtime(facts)?;
@@ -851,6 +875,15 @@ impl ProtocolSession {
         // 全部可失败工作已结束：只安装已验证记录与同版 runtime，intraday 与返回值共享同一 Arc<TickFrame>（零深拷贝）。
         self.state.install_fact_cursor(cursor);
         self.state.intraday.push(Arc::clone(&frame));
+        // 交易已通过校验，所有截止前的委托（含拒单和撤单）均已处理。
+        self.state.processed_inputs = self
+            .state
+            .game
+            .ingress
+            .as_ref()
+            .expect("ProtocolSession 初始化共享入口")
+            .committed_prefix();
+        runtime.processed_inputs = self.state.processed_inputs.clone();
         self.state.committed_runtime = Some(runtime);
         Ok((frame, evidence))
     }
@@ -3111,6 +3144,33 @@ mod rollback_tests {
             day_before + 1,
             "重试成功推进 day 恰一次"
         );
+    }
+
+    #[test]
+    fn failed_candidate_does_not_acknowledge_its_frozen_inputs() {
+        #[cfg(all(test, libos_native))]
+        if crate::runtime::step_runtime_enabled() {
+            ProtocolSession::run_serial_checkpoint_probe_for_test();
+        }
+        let mut setup = crate::session::protocol::civil::publication_tests::setup();
+        setup.start_date = crate::CivilDate::from_iso("2030-01-02").unwrap();
+        let mut session = ProtocolSession::new(setup, 40).unwrap();
+        let receipt = session.shared_ingress().submit(
+            crate::AccountId(0),
+            crate::Intent::PlaceLimit {
+                code: crate::StockId(0),
+                price: crate::LimitPrice::Fixed(crate::Money::from_cents(1000)),
+                side: crate::Side::Buy,
+                qty: 100,
+            },
+        ).unwrap();
+        session.malformed_frame = true;
+        session.step_frame().unwrap_err();
+        assert!(!session.processed_inputs().includes(&receipt));
+        if session.require_healthy().is_ok() {
+            session.step_frame().unwrap();
+            assert!(session.processed_inputs().includes(&receipt));
+        }
     }
 
     #[test]

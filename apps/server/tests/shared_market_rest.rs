@@ -55,7 +55,9 @@ async fn public_guests_join_one_market_and_cannot_control_or_read_another_accoun
     let creator = identities.guest().unwrap();
     let visitor = identities.guest().unwrap();
     let application = server::app_router_with_manager(manager.clone());
-    let setup = fixture::civil_setup(engine::CivilDate::from_iso("2030-01-02").unwrap());
+    let mut setup = fixture::civil_setup(engine::CivilDate::from_iso("2030-01-02").unwrap());
+    // 自动验证请求携带旧档开关时，返回的是公共会话实际生效的完整配置。
+    setup.config.price_cage_enabled = true;
     let payload = json!({"setup":setup,"seed":"7"});
     assert_eq!(
         request(
@@ -79,6 +81,8 @@ async fn public_guests_join_one_market_and_cannot_control_or_read_another_accoun
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(created.get("session_token").is_none());
+    assert_eq!(payload["setup"]["config"]["price_cage_enabled"], true);
+    setup.config.price_cage_enabled = false;
     assert_eq!(created["setup"], serde_json::to_value(setup).unwrap());
     let id = created["session_id"].as_str().unwrap();
     assert_eq!(

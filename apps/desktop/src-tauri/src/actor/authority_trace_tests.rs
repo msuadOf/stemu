@@ -38,14 +38,7 @@ impl DesktopTrace {
         ));
         std::fs::create_dir(&directory).unwrap();
         let database = NativeDatabase::open(&directory.join("archive.sqlite")).unwrap();
-        let writer = ArchiveWriter::activate(database.clone(), "current").unwrap();
-        let completion = harness.cmd_tx.clone();
-        harness.actor.archive_lane = Some(ArchiveLane::spawn(move |key, result| {
-            completion
-                .send(SessionCommand::ArchiveWriteCompleted { key, result })
-                .expect("合同 actor 必须存活到归档排空");
-        }));
-        harness.actor.archive = Some((writer, database.clone()));
+        harness.attach_archive(&database);
         let ack = AckRoute::default();
         harness.actor.delivery = Delivery::start(
             harness.sink.clone(),
@@ -110,23 +103,6 @@ impl DesktopTrace {
         }
         Ok(())
     }
-    async fn flush_archive(&mut self) -> Result<(), String> {
-        self.harness
-            .actor
-            .archive_lane
-            .as_ref()
-            .ok_or("归档 lane 缺失")?
-            .execute(|| Ok(()))
-            .await
-            .map_err(|error| error.to_string())?;
-        while let Ok(command) = self.harness.actor.cmd_rx.try_recv() {
-            if !matches!(&command, SessionCommand::ArchiveWriteCompleted { .. }) {
-                return Err("归档 barrier 出现非收据命令".into());
-            }
-            self.harness.actor.handle_command(command).await;
-        }
-        Ok(())
-    }
     fn read_persisted_slot(&self) -> Result<SaveSlot, String> {
         // 独立只读 SQLite 连接不申请第二个 writer lease，仍读取真实文件的已提交事务。
         let connection = native_store::rusqlite::Connection::open_with_flags(
@@ -141,7 +117,7 @@ impl DesktopTrace {
     async fn finish_day_durable(&mut self) -> Result<(), String> {
         self.reach_boundary().await?;
         self.civil().await?;
-        self.flush_archive().await?;
+        self.harness.flush_archive().await?;
         let stored = self.read_persisted_slot()?;
         let active = self
             .database
@@ -266,7 +242,7 @@ impl ContractPort for DesktopTrace {
                     .await
                     .map_err(|error| error.to_string())?
                     .map_err(|error| error.to_string())?;
-                self.flush_archive().await?;
+                self.harness.flush_archive().await?;
                 if failed.is_err() || !self.harness.actor.archive_order.is_blocked() {
                     return Err("已提交日界应保留成功响应，同时归档进入 blocked".into());
                 }
@@ -425,7 +401,7 @@ impl ContractPort for DesktopTrace {
                 {
                     self.civil().await?;
                 }
-                self.flush_archive().await?;
+                self.harness.flush_archive().await?;
                 self.step().await?;
                 let failure = HostFailure::step(engine::session::StepFatal::InvariantViolation {
                     location: "authority.contract".into(),
@@ -466,7 +442,8 @@ impl ContractPort for DesktopTrace {
                 let (index, terminal) = terminals[0];
                 let prefix_seen = wire[..index].iter().any(|value| {
                     value["event"] == crate::ENGINE_EVENT_NAME
-                        && value["payload"]["timeline_id"] == self.harness.actor.timeline_id.as_ref()
+                        && value["payload"]["timeline_id"]
+                            == self.harness.actor.timeline_id.as_ref()
                 });
                 let missing = terminal["payload"]["message"]
                     .as_str()

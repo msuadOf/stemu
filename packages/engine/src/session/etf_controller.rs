@@ -158,20 +158,19 @@ impl GameSession {
             .stocks
             .iter()
             .find(|s| s.code == etf_cfg.etf_code)?;
-        let etf_market = self.state.markets.get(&etf_id)?;
+        let price = |id: StockId| {
+            let market = self.state.markets.get(&id)?;
+            Some(if market.last_price().cents() > 0 {
+                market.last_price()
+            } else {
+                market.last_close()
+            })
+        };
+        let market_price = price(etf_id)?;
         let iopv = if let Some(vault) = &self.state.etf_custody {
-            let mut prices = BTreeMap::new();
-            for comp in &vault.pcf {
-                let cid = self.state.stocks.id(&comp.code.0)?;
-                let cmarket = self.state.markets.get(&cid)?;
-                let px = if cmarket.last_price().cents() > 0 {
-                    cmarket.last_price()
-                } else {
-                    cmarket.last_close()
-                };
-                prices.insert(comp.code.clone(), px);
-            }
-            calculate_pcf_iopv(&vault.pcf, vault.basket_unit_shares, &prices).ok()?
+            vault
+                .iopv_by(|code| price(self.state.stocks.id(&code.0)?))
+                .ok()?
         } else {
             let mut inputs = Vec::with_capacity(etf_cfg.constituents.len());
             for item in &etf_cfg.constituents {
@@ -182,24 +181,13 @@ impl GameSession {
                     .stocks
                     .iter()
                     .find(|s| s.code == item.code)?;
-                let cmarket = self.state.markets.get(&cid)?;
-                let current_price = if cmarket.last_price().cents() > 0 {
-                    cmarket.last_price()
-                } else {
-                    cmarket.last_close()
-                };
                 inputs.push(IopvConstituentInput {
                     weight_bp: item.weight_bp,
                     base_price: cspec.initial_price,
-                    current_price,
+                    current_price: price(cid)?,
                 });
             }
             calculate_iopv(etf_spec.initial_price, &inputs).ok()?
-        };
-        let market_price = if etf_market.last_price().cents() > 0 {
-            etf_market.last_price()
-        } else {
-            etf_market.last_close()
         };
         Some((etf_id, iopv, market_price))
     }

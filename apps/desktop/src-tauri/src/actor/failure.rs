@@ -32,7 +32,7 @@ impl EngineFailurePayload {
     }
 }
 
-impl<S: super::SessionOutput> SessionActor<S> {
+impl<S: super::HostEventSink> SessionActor<S> {
     pub(super) fn stop_after_step_failure(&mut self, error: StepFatal) {
         self.stop_after_host_failure(HostFailure::step(error));
     }

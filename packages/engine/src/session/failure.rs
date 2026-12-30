@@ -2436,6 +2436,13 @@ impl GameSession {
 
     /// pending 更正尚未形成可持久的完成事实；先日终提交或取消，再生成当前状态存档。
     pub fn save(&self) -> Result<SaveSlot, SessionError> {
+        self.require_savable()?;
+        let mut save = self.save_committed_projection()?;
+        self.project_shared_ingress_save(&mut save)?;
+        Ok(save)
+    }
+
+    pub(in crate::session) fn require_savable(&self) -> Result<(), SessionError> {
         self.require_healthy()?;
         if self.has_pending_report_corrections() {
             return Err(SessionError::PendingReportCorrections);
@@ -2448,9 +2455,7 @@ impl GameSession {
         {
             return Err(SessionError::PendingRightsSubscriptions);
         }
-        let mut save = self.save_committed_projection()?;
-        self.project_shared_ingress_save(&mut save)?;
-        Ok(save)
+        Ok(())
     }
 
     pub(in crate::session) fn save_committed_projection(&self) -> Result<SaveSlot, StepFatal> {

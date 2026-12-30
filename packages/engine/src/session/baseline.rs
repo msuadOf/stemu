@@ -21,6 +21,19 @@ pub struct CapturedBaseline {
 }
 
 impl CapturedBaseline {
+    /// 本地席位只能读取本人的账户和在途单，公开盘口仍保留其他成员的报价。
+    pub fn for_player(
+        session: &ProtocolSession,
+        failure: Option<HostFailure>,
+    ) -> Result<Self, CompanyCatalogViewError> {
+        let seat = Some(AccountId(0));
+        let mut baseline = Self::capture(session, seat, failure)?;
+        super::publication::scope_observer_snapshot(&mut baseline.snapshot, seat);
+        Ok(baseline)
+    }
+
+    /// 供掌握授权的宿主捕获完整快照。此处的 account 只决定是否附上在途单。
+    /// 本地游戏入口使用 [Self::for_player]。
     pub fn capture(
         session: &ProtocolSession,
         account: Option<AccountId>,

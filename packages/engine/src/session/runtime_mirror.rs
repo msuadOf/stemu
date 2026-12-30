@@ -1047,6 +1047,22 @@ impl GameSession {
         let mut candle_book = self.state.candle_book.clone();
         candle_book.replace_active(active.clone());
         let day = day_end.as_ref().map_or(self.day(), |data| data.market_day);
+        // 手动日结可由调用方先推进交易日。只有末拍且计数已跨日才重置起点，盘中 Drain 保留原起点。
+        let day_start_tick = if installed_market_close
+            || (manual_day_end
+                && self.is_day_end_tick(tick)
+                && input
+                    .calendar
+                    .day()
+                    .day_model()
+                    .shared_sessions_before_date()
+                    .checked_add(1)
+                    == Some(u64::from(day)))
+        {
+            tick
+        } else {
+            self.state.day_start_tick
+        };
         let retained = if let Some(data) = &day_end {
             for (code, candle) in &data.candles {
                 active.insert(*code, candle.clone());

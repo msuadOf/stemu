@@ -135,7 +135,10 @@ async fn assert_auto_step_fatal(fastest: bool, successful_steps: usize) {
     assert_eq!(value["recoverable"], false);
     assert_eq!(
         value["recoveryActions"],
-        serde_json::json!(["停止当前会话；重新打开上一份有效日终存档或新局", "复制错误详情反馈"])
+        serde_json::json!([
+            "停止当前会话；重新打开上一份有效日终存档或新局",
+            "复制错误详情反馈"
+        ])
     );
     assert!(!actor.pacing.is_running());
     assert!(

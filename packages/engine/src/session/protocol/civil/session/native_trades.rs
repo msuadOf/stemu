@@ -40,7 +40,7 @@ fn recent(session: &ProtocolSession) -> impl Iterator<Item = &PersonalTradeConfi
 }
 
 impl PlayerTradeTimes {
-    /// 日结提交后、观察队列入队前调用。未成交的交易日和休市日均无分配。
+    /// 日结提交后、释放当日逐笔帧前调用。未成交的交易日和休市日均无分配。
     pub fn record_day(&mut self, session: &ProtocolSession, update: &CivilUpdate) {
         let Some(day) = update.refresh.snapshot.day.checked_sub(1) else {
             return;

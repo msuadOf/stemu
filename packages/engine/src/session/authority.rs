@@ -88,6 +88,15 @@ pub fn failure_description(
             )
         };
     }
+    // 两层域内 Display 都含申请人的原始更正理由。保留原错误码及下一层会计诊断。
+    if let Some(crate::company::report_correction::DisclosureCorrectionPrepareError::Owner(_)) =
+        error.downcast_ref()
+    {
+        return ("UNKNOWN_ERROR", "公司更正候选准备失败".to_owned());
+    }
+    if error.is::<crate::company::CompanyCorrectionError>() {
+        return ("UNKNOWN_ERROR", "公司更正处理失败".to_owned());
+    }
     if error.is::<crate::session::CivilInformationError>() {
         return (
             "CIVIL_INFORMATION_FAILED",
@@ -312,6 +321,14 @@ impl HostFailure {
 /// 运行控制、故障锁存与节拍属于同一个权威，传输任务仅消费其输出。
 pub const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// 与同一版市场配套的节拍、日界偏好及测速。保留已有远程字段。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct PacingStatus {
+    pub running: bool,
+    pub pause_preferences: super::protocol::PausePreferences,
+    pub speed_metrics: runner::SpeedMetrics,
+}
+
 pub struct Authority {
     pacing: Pacing,
     fatal: Option<HostFailure>,
@@ -336,6 +353,19 @@ impl Authority {
             recovery: None,
         }
     }
+    pub fn pacing_status(
+        &mut self,
+        tick: u64,
+        pause_preferences: super::protocol::PausePreferences,
+        now: Instant,
+    ) -> PacingStatus {
+        PacingStatus {
+            running: self.is_running(),
+            pause_preferences,
+            speed_metrics: self.refresh_metrics(tick, now),
+        }
+    }
+
     pub fn fatal_failure(&self) -> Option<&HostFailure> {
         self.fatal.as_ref()
     }
@@ -410,7 +440,12 @@ pub fn classify_cycle<E: Into<HostFailure>>(failure: CycleError<E>) -> HostFailu
         CycleError::Batch {
             source,
             unpublished,
-        } => (HostFailure::step(source), Some(unpublished)),
+        } => {
+            // 投影详情可能含尚未交付的私有事实，只公开原位置和下方的已提交范围。
+            let mut failure = HostFailure::step(source);
+            failure.message = "引擎不变量校验失败：无法生成已提交批次的公开视图".to_owned();
+            (failure, Some(unpublished))
+        }
         CycleError::Civil { source, retryable } => {
             let error = source.into_error();
             (
@@ -673,6 +708,19 @@ fn complete_and_advance_civil_day_with_batch_limit<P: AuthorityPort>(
 where
     P::Error: Into<HostFailure>,
 {
+    complete_day(port, pause, max_batch_ticks, Clone::clone)
+}
+
+/// 远程命令需要完整回执。本地调用只取日界标识，原始快照直接移交给参与者。
+pub(super) fn complete_day<P: AuthorityPort, T>(
+    port: &mut P,
+    pause: super::protocol::PausePreferences,
+    max_batch_ticks: usize,
+    receipt: impl FnOnce(&super::protocol::CivilUpdate) -> T,
+) -> ManualOutcome<T>
+where
+    P::Error: Into<HostFailure>,
+{
     use runner::manual::ManualCivilError;
     assert!(max_batch_ticks > 0, "单批 tick 上限必须为正");
     if let Err(error) = require_port(port) {
@@ -731,8 +779,12 @@ where
             }
             match port.step_frame() {
                 Ok(frame) => {
+                    let finish = port.finish_batch(&frame);
                     frames.push(frame);
                     step_budget -= 1;
+                    if finish {
+                        break;
+                    }
                 }
                 Err(fatal) => {
                     return fail_with_committed_prefix(port, SessionError::Step(fatal), frames);
@@ -771,12 +823,10 @@ where
             let now = port.now();
             port.authority().civil_committed();
             port.authority().pause_at_civil_boundary(tick, now);
-            let failure = port
-                .stage_civil(update.clone(), true)
-                .err()
-                .map(Into::into);
+            let result = receipt(&update);
+            let failure = port.stage_civil(update, true).err().map(Into::into);
             ManualOutcome {
-                result: Ok(update),
+                result: Ok(result),
                 failure,
             }
         }

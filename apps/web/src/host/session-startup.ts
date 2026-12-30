@@ -1,4 +1,5 @@
-import { readDesktopStartupSave, readQuickStart, startupArchive } from "./startup-save-storage.ts";
+import { readDesktopStartupSave, readQuickStart } from "./startup-save-storage.ts";
+import { startupArchive } from "./startup-archive-menu.ts";
 import { createSessionHostAdapter } from "./session-host-adapter.ts";
 import { getDocumentWasmMemoryOwner, type WasmMemoryAdmissionTicket } from "./wasm-document-memory-owner.ts";
 import { createTauriHost } from "./tauri-host.ts";

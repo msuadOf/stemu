@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 import { createSessionHost, createSessionStartup } from "./session-startup.ts";
 import { readDesktopStartupSave } from "./startup-save-storage.ts";
+import { QUICK_SAVE_KEY } from "../save/save-storage-keys.ts";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
 import { commandHostFixture } from "../app/command-host-test-fixture.ts";
 
@@ -58,3 +59,18 @@ for (const controlled of [false, true]) {
     assert.equal(desktop.mock.calls.length + remote.mock.calls.length, 0);
   });
 }
+
+test("启动菜单检查旧快速槽时保持原值，显式删除后才移除", async () => {
+  vi.stubGlobal("indexedDB", { databases: async () => [] });
+  try {
+    const { archive } = createSessionStartup(false);
+    window.localStorage.setItem(QUICK_SAVE_KEY, "旧档已损坏");
+    assert.equal(await archive.has(), true);
+    assert.equal(window.localStorage.getItem(QUICK_SAVE_KEY), "旧档已损坏");
+    await archive.remove();
+    assert.equal(await archive.has(), false);
+  } finally {
+    window.localStorage.removeItem(QUICK_SAVE_KEY);
+    vi.unstubAllGlobals();
+  }
+});

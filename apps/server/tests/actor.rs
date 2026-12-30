@@ -384,6 +384,9 @@ fn public_baseline_serializes_only_the_player_account() {
         accounts,
         daily_candles: BTreeMap::new(),
         active_daily_candles: BTreeMap::new(),
+        day_timing: None,
+        etf_market: None,
+        stabilization_fund: None,
     };
 
     // When: the server creates a public baseline projection.
@@ -803,7 +806,10 @@ async fn actor_set_speed_applied_without_error() {
 #[tokio::test]
 async fn idempotent_running_command_preserves_the_completed_speed_sample() {
     let mgr = SessionManager::with_base_ms(20);
-    let id = mgr.new_session(sample_setup(), 42).expect("创建 session");
+    // 保证 500 ms 测速窗口完全落在一个交易日内。日结会按协议重新锚定采样起点。
+    let mut setup = sample_setup();
+    setup.ticks_per_day = 100;
+    let id = mgr.new_session(setup, 42).expect("创建 session");
     let handles = mgr.lookup(&id).expect("lookup 命中");
 
     handles.set_running(true).await.expect("应能启动会话");

@@ -37,6 +37,7 @@ pub struct RuntimeDelta {
 
 #[derive(Clone)]
 pub struct PublicRuntimeState {
+    pub(super) processed_inputs: crate::session::ProcessedInputs,
     tick: u64,
     seq: u64,
     day: u32,
@@ -58,6 +59,10 @@ pub struct NativeTickBatch {
 pub struct PlayerRuntime(PublicRuntimeState);
 
 impl PlayerRuntime {
+    pub fn processed_inputs(&self) -> &crate::session::ProcessedInputs {
+        &self.0.processed_inputs
+    }
+
     pub fn account(&self) -> &AccountSnap {
         // public_runtime_from_parts 已验证本地席位存在，外部无法构造或替换账户表。
         &self.0.accounts[&AccountId(0)]
@@ -295,6 +300,7 @@ impl GameSession {
             }
         }
         Ok(PublicRuntimeState {
+            processed_inputs: Default::default(),
             tick,
             seq,
             day,
