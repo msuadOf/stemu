@@ -1,0 +1,52 @@
+diff --git a/agents/market-flow/choice/r20/probe/probe.rs b/agents/market-flow/choice/r20/probe/probe.rs
+index 2c4e147dd..344934929 100644
+--- a/agents/market-flow/choice/r20/probe/probe.rs
++++ b/agents/market-flow/choice/r20/probe/probe.rs
+@@ -48,2 +48,9 @@ fn setup(arm: u32) -> SessionSetup {
+     assert_eq!(s.config.strategy_mode, engine::StrategyMode::Real);
++    // 只切换已有交易规则配置，保留 A 股交易边界和原始夹具初值。
++    assert!(!s.config.price_cage_enabled);
++    s.config.price_cage_enabled = match std::env::var("R35_CAGE").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        other => panic!("未知价格笼子实验配置 {other:?}"),
++    };
+     if arm >= 300 {
+diff --git a/packages/engine/src/lib.rs b/packages/engine/src/lib.rs
+index f29c69931..23c8ca3e2 100644
+--- a/packages/engine/src/lib.rs
++++ b/packages/engine/src/lib.rs
+@@ -20,2 +20,3 @@ pub(crate) mod u64_decimal;
+ pub mod indicators;
++mod r35_distance;
+ pub mod money;
+diff --git a/packages/engine/src/runtime/group/r35_offset.rs b/packages/engine/src/runtime/group/r35_offset.rs
+index 5f79be987..b93096789 100644
+--- a/packages/engine/src/runtime/group/r35_offset.rs
++++ b/packages/engine/src/runtime/group/r35_offset.rs
+@@ -17,3 +17,3 @@ fn distance(reference: i64, draw: i64, active: bool) -> i64 {
+     // 每档 1 bp，先以本侧等待起点换算全部偏移量，再向下取整，非零至少一分。
+-    ((i128::from(reference) * i128::from(draw) / 10_000) as i64).max(1)
++    crate::r35_distance::distance(reference,draw)
+ }
+diff --git a/packages/engine/src/strategy/hot/r35_offset.rs b/packages/engine/src/strategy/hot/r35_offset.rs
+index 75c41c735..6dbf87e29 100644
+--- a/packages/engine/src/strategy/hot/r35_offset.rs
++++ b/packages/engine/src/strategy/hot/r35_offset.rs
+@@ -17,4 +17,4 @@ fn shift(anchor: i64, steps: i64, relative: bool) -> i64 {
+     // 总偏移按 bp 换算后舍去不足一分的余数，非零距离至少一分。
+-    let cents = (i128::from(anchor) * i128::from(steps.abs()) / 10_000).max(1);
+-    anchor.saturating_add(steps.signum() * cents as i64)
++    let cents=crate::r35_distance::distance(anchor,steps.abs());
++    anchor.saturating_add(steps.signum()*cents)
+ }
+diff --git a/packages/engine/src/strategy/zi_noise/r35.rs b/packages/engine/src/strategy/zi_noise/r35.rs
+index 47dd29e37..b40fe0b67 100644
+--- a/packages/engine/src/strategy/zi_noise/r35.rs
++++ b/packages/engine/src/strategy/zi_noise/r35.rs
+@@ -16,4 +16,3 @@ pub(crate) fn offset(price: i64, units: i64, relative: bool) -> i64 {
+     }
+-    i64::try_from((i128::from(price) * i128::from(units) / 10_000).max(1))
+-        .expect("散户价差超出分价范围")
++    crate::r35_distance::distance(price,units)
+ }

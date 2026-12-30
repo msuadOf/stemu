@@ -11,6 +11,7 @@ enum Pending {
     },
     RetailOp(PendingOp, Option<OpeningMotive>),
     InstitutionOp(crate::PlanId, PendingOp),
+    InventoryOp(PendingOp, Option<OpeningMotive>),
     #[cfg(feature = "simulation-diagnostics")]
     ObservedNpcOp {
         kind: crate::AccountKind,
@@ -374,9 +375,10 @@ impl GroupState {
                     }
                     new_plan_stocks.extend(cancels.iter().map(|&(_, stock, _)| stock));
                     chain_cancels.extend(cancels);
-                    // 所有持有底仓的机构在连续竞价期均可自然开展日内做 T 降成本（即使该股同时有长期方向性 Plan），
-                    // 本拍计划发单或申请撤单的证券先等待回报，避免归因错配或立即补回冲突单。
-                    if snapshot.calendar.phase_before() == crate::TradingPhase::Continuous {
+                    // 开盘按上一拍指示量价考虑底仓试单，连续竞价沿用日内做 T。
+                    // 本拍计划发单或申请撤单的证券先等待回报，避免立即补回冲突单。
+                    let opening = snapshot.calendar.phase_before() == crate::TradingPhase::CallAuction;
+                    if opening || snapshot.calendar.phase_before() == crate::TradingPhase::Continuous {
                         for op in self.emit_institution_intraday_t0_ops(
                             local,
                             tick,
@@ -398,14 +400,24 @@ impl GroupState {
                                 if let Err(index) = codes.binary_search(&code) {
                                     codes.insert(index, code);
                                 }
-                                pendings.push(Pending::ObservedNpcOp {
-                                    kind: crate::AccountKind::Inst,
-                                    observed_tick: tick,
-                                    op,
-                                });
                             }
-                            #[cfg(not(feature = "simulation-diagnostics"))]
-                            pendings.push(Pending::Op(op));
+                            let motive = opening.then(|| {
+                                let account = self.belief_states[local as usize]
+                                    .as_ref()
+                                    .expect("底仓报价已核对信念簿")
+                                    .belief
+                                    .npc();
+                                let (indicative, matched) = snapshot.stocks[op.stock as usize]
+                                    .opening_indicative
+                                    .expect("开盘底仓报价已核对虚拟量价");
+                                OpeningMotive::Inventory {
+                                    account,
+                                    side: op.side,
+                                    indicative,
+                                    matched,
+                                }
+                            });
+                            pendings.push(Pending::InventoryOp(op, motive));
                         }
                     }
                 }
@@ -633,6 +645,7 @@ impl GroupState {
             let p = match pending {
                 Pending::Op(op)
                 | Pending::SimpleOp(op)
+                | Pending::InventoryOp(op, _)
                 | Pending::RetailOp(op, _)
                 | Pending::InstitutionOp(_, op) => *op,
                 Pending::ExternalOp(op) => *op,
@@ -643,6 +656,10 @@ impl GroupState {
             #[cfg(feature = "simulation-diagnostics")]
             let source = match pending {
                 Pending::SimpleOp(op) => self.simple_source(op.local, tick),
+                Pending::InventoryOp(..) => crate::runtime::diagnostics::OperationSource::ObservedNpc {
+                    kind: crate::AccountKind::Inst,
+                    observed_tick: tick,
+                },
                 Pending::RetailOp(..) => crate::runtime::diagnostics::OperationSource::ObservedNpc {
                     kind: crate::AccountKind::Retail,
                     observed_tick: tick,
@@ -665,7 +682,7 @@ impl GroupState {
                 _ => crate::runtime::diagnostics::OperationSource::NonPlayerUnresolved,
             };
             let motive = match pending {
-                Pending::RetailOp(_, motive) => *motive,
+                Pending::RetailOp(_, motive) | Pending::InventoryOp(_, motive) => *motive,
                 Pending::InstitutionOp(id, _)
                     if self.snapshot.as_ref().is_some_and(|s| {
                         s.calendar.phase_before() == crate::TradingPhase::CallAuction

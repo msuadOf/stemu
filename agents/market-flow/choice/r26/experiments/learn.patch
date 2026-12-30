@@ -1,0 +1,269 @@
+diff --git a/packages/engine/src/experience.rs b/packages/engine/src/experience.rs
+index 1793a1c1e..a82025d0c 100644
+--- a/packages/engine/src/experience.rs
++++ b/packages/engine/src/experience.rs
+@@ -9,2 +9,3 @@
+
++pub(crate) mod exit_learning;
+ mod feedback;
+diff --git a/packages/engine/src/experience/feedback.rs b/packages/engine/src/experience/feedback.rs
+index e33211d7e..65797add2 100644
+--- a/packages/engine/src/experience/feedback.rs
++++ b/packages/engine/src/experience/feedback.rs
+@@ -77,2 +77,6 @@ pub struct OwnObservation {
+ pub struct HoldingEpoch {
++    /// 仅 R26 连续研究局使用。实际卖出与回款只在成交归集处更新。
++    #[serde(skip)]
++    #[ts(skip)]
++    pub exit_book: crate::experience::exit_learning::ExitBook,
+     /// R25 仅运行连续研究局。每笔机构真实买入刷新，卖光随持仓周期移除。
+diff --git a/packages/engine/src/experience/feedback/lifecycle.rs b/packages/engine/src/experience/feedback/lifecycle.rs
+index 156a513de..09dec6713 100644
+--- a/packages/engine/src/experience/feedback/lifecycle.rs
++++ b/packages/engine/src/experience/feedback/lifecycle.rs
+@@ -153,2 +153,3 @@ impl RetailExperienceState {
+                 HoldingEpoch {
++                    exit_book: Default::default(),
+                     institution_buy_minute: None,
+@@ -287,2 +288,3 @@ impl RetailExperienceState {
+                 HoldingEpoch {
++                    exit_book: Default::default(),
+                     institution_buy_minute: None,
+diff --git a/packages/engine/src/experience/position_transition.rs b/packages/engine/src/experience/position_transition.rs
+index 93ae5615b..feca1378a 100644
+--- a/packages/engine/src/experience/position_transition.rs
++++ b/packages/engine/src/experience/position_transition.rs
+@@ -45,2 +45,3 @@ impl<'a> PositionExperienceTransition<'a> {
+         HoldingEpoch {
++            exit_book: Default::default(),
+             institution_buy_minute: None,
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 9e9004803..1831df128 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -2243,6 +2243,12 @@ impl GroupState {
+                 };
+-                experience.record_institutional_fill_dated(
++                let result = experience.record_institutional_fill_dated(
+                     &code, side, price, *running, after, Money::from_cents(fees),
+                     profit, order_id, moment,
+-                )
++                );
++                if result.is_ok() && after > 0 && crate::experience::exit_learning::enabled() {
++                    experience.feedback.stocks.get_mut(&code)
++                        .expect("机构持仓缺经历").exit_book
++                        .fill(moment.trading_day, side == Side::Buy, qty, gross, fees);
++                }
++                result
+             };
+@@ -3863,2 +3869,17 @@ impl GroupState {
+             let buy_paused = other_pause || adverse;
++            // 自己已成交的隔夜批次才进入学习，不改变卖出、保护价和原有暂停。
++            let reconsider = |qty: u64, branch: &str| {
++                use crate::experience::exit_learning::{enabled, scale};
++                if !enabled() || qty == 0 { return qty; }
++                let ratio = belief.experience().feedback.stocks.get(&code)
++                    .expect("有底仓的机构缺经历").exit_book.ratio(moment.trading_day);
++                let mut draws = crate::session::SplitMix64::new(
++                    personal_seed ^ 0xc14f_39bc_9fe4_211b ^ (stock_idx as u64).wrapping_mul(0x94D0_49BB_1331_11EB)
++                );
++                let intent = (draws.next_f64() * 10000.0) as u32;
++                let round = (draws.next_f64() * 10000.0) as u32;
++                let revised = scale(qty, lot, ratio, intent, round);
++                eprintln!("Y,{tick},{stock_idx},{},{branch},{qty},{ratio},{intent},{round},{revised}",account_id.0);
++                revised
++            };
+             // 游戏假设：与本人正在执行的方向相反时，信心越强越愿意等待更好的报价。
+@@ -4140,2 +4161,3 @@ impl GroupState {
+                 let qty = ((raw_qty.clamp(lot, 40_000).min(max_affordable)) / lot) * lot;
++                let qty = reconsider(qty, "dip");
+                 if qty >= lot {
+@@ -4188,3 +4210,3 @@ impl GroupState {
+                             * lot;
+-                    let bq = small_qty.min(max_aff);
++                    let bq = reconsider(small_qty.min(max_aff), "narrow");
+                     if bq >= lot {
+diff --git a/packages/engine/src/session/institutional_behavior.rs b/packages/engine/src/session/institutional_behavior.rs
+index 178e9710a..8f57bf263 100644
+--- a/packages/engine/src/session/institutional_behavior.rs
++++ b/packages/engine/src/session/institutional_behavior.rs
+@@ -376,2 +376,3 @@ mod tests {
+             crate::experience::HoldingEpoch {
++                exit_book: Default::default(),
+                 institution_buy_minute: None,
+diff --git a/packages/engine/tests/money.rs b/packages/engine/tests/money.rs
+index 87b50bd47..d51d939ce 100644
+--- a/packages/engine/tests/money.rs
++++ b/packages/engine/tests/money.rs
+@@ -342,2 +342,3 @@ fn institutional_fee_money_has_string_types_and_nonnull_exact_roundtrip() {
+     let epoch = HoldingEpoch {
++        exit_book: Default::default(),
+         institution_buy_minute: None,
+diff --git a/packages/engine/src/experience/exit_learning.rs b/packages/engine/src/experience/exit_learning.rs
+new file mode 100644
+index 000000000..f60332135
+--- /dev/null
++++ b/packages/engine/src/experience/exit_learning.rs
+@@ -0,0 +1,162 @@
++//! R26 连续局研究。按真实成交更新个人隔夜批次，金额均为分。
++use std::collections::VecDeque;
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct ExitBook {
++    older: u64,
++    recent: VecDeque<Lot>,
++}
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++struct Lot {
++    day: u64,
++    quantity: u64,
++    open: u64,
++    cost: i128,
++    net: i128,
++    timely: i128,
++}
++
++impl ExitBook {
++    pub(crate) fn fill(&mut self, day: u64, buy: bool, qty: u64, gross: i64, fees: i64) {
++        assert!(qty > 0 && gross > 0 && fees >= 0);
++        assert!(
++            self.recent.back().is_none_or(|b| day >= b.day),
++            "退出学习时钟倒退"
++        );
++        while self.recent.front().is_some_and(|b| day - b.day > 5) {
++            let lot = self.recent.pop_front().expect("已确认历史批次");
++            self.older = self.older.checked_add(lot.open).expect("累计库存溢出");
++        }
++        if buy {
++            if self.recent.back().is_none_or(|r| r.day != day) {
++                self.recent.push_back(Lot {
++                    day,
++                    ..Lot::default()
++                });
++            }
++            let r = self.recent.back_mut().expect("真实买入批次已创建");
++            r.quantity = r.quantity.checked_add(qty).expect("单日买入溢出");
++            r.open = r.quantity;
++            r.cost += i128::from(gross) + i128::from(fees);
++            return;
++        }
++        let old = qty.min(self.older);
++        self.older -= old;
++        let mut left = qty - old;
++        let net = i128::from(gross) - i128::from(fees);
++        for r in &mut self.recent {
++            if left == 0 || r.day == day {
++                break;
++            }
++            let sold = r.open.min(left);
++            if sold == 0 {
++                continue;
++            }
++            // 一笔卖出只能消费一次。未分配的部分属于真实底仓，不预存未来退出额度。
++            let value = (net * i128::from(sold)).div_euclid(i128::from(qty));
++            r.net += value;
++            r.timely += value.max(0) / i128::from(day - r.day);
++            r.open -= sold;
++            left -= sold;
++        }
++    }
++
++    pub(crate) fn ratio(&self, day: u64) -> u32 {
++        let (mut support, mut pressure) = (0i128, 0i128);
++        for r in &self.recent {
++            let age = day.checked_sub(r.day).expect("退出学习时钟倒退");
++            if !(1..=5).contains(&age) {
++                continue;
++            }
++            // 只承认实际卖出股数对应的回款。一次小额高价卖出不能抹掉大笔库存。
++            let basis = r.cost * i128::from(r.quantity - r.open) / i128::from(r.quantity);
++            let recovered = r.net.clamp(0, basis);
++            support += 2 * r.cost + r.timely.min(recovered);
++            pressure += (r.cost - recovered) * i128::from(age);
++        }
++        if pressure == 0 {
++            return 10000;
++        }
++        (support * 10000 / (support + pressure)) as u32
++    }
++}
++
++/// 把预期保留比例分摊给意愿和规模，尾数按整手随机取整。无风险折减时逐单等同原策略。
++pub(crate) fn scale(qty: u64, lot: u64, ratio: u32, intent: u32, round: u32) -> u64 {
++    assert!(lot > 0 && qty % lot == 0 && ratio <= 10000 && intent < 10000 && round < 10000);
++    let p = (ratio * 10000).isqrt();
++    if intent >= p {
++        return 0;
++    }
++    let units = u128::from(qty / lot) * u128::from(p);
++    let count = units / 10000 + u128::from(u128::from(round) < units % 10000);
++    u64::try_from(count).expect("不超过原委托手数") * lot
++}
++
++pub(crate) fn enabled() -> bool {
++    static RUN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *RUN.get_or_init(|| match std::env::var("R26_EXIT").as_deref() {
++        Ok("learn") => true,
++        Ok("control") | Err(std::env::VarError::NotPresent) => false,
++        other => panic!("未知 R26 组别 {other:?}"),
++    })
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn only_real_overnight_opportunities_change_size() {
++        let mut book = ExitBook::default();
++        assert_eq!(book.ratio(0), 10000);
++        book.fill(0, false, 100, 10000, 1);
++        book.fill(0, true, 100, 10000, 3);
++        book.fill(0, false, 100, 10000, 1);
++        assert_eq!(book.ratio(0), 10000);
++        assert!(book.ratio(1) < 10000);
++        assert!(book.ratio(3) < book.ratio(1));
++        assert_eq!(book.ratio(6), 10000);
++    }
++    #[test]
++    fn sales_restore_confidence_by_quantity_net_cash_and_speed() {
++        let mut book = ExitBook::default();
++        book.fill(3, true, 1000, 100000, 50);
++        let mut slow = book.clone();
++        let mut loss = book.clone();
++        book.fill(4, false, 500, 50000, 30);
++        slow.fill(5, false, 500, 50000, 30);
++        loss.fill(4, false, 500, 40000, 30);
++        assert!(book.ratio(5) > slow.ratio(5));
++        assert!(book.ratio(5) > loss.ratio(5));
++        book.fill(5, false, 500, 51000, 30);
++        assert_eq!(book.ratio(5), 10000);
++        loss.fill(5, false, 500, 1, 3);
++        assert!(loss.ratio(5) < book.ratio(5));
++    }
++    #[test]
++    fn expired_lots_still_absorb_sales_before_recent_purchases() {
++        let mut a = ExitBook::default();
++        a.fill(0, true, 100, 1000, 0);
++        a.fill(6, true, 100, 1000, 0);
++        let r = a.ratio(7);
++        a.fill(7, false, 100, 2000, 0);
++        assert_eq!(a.ratio(7), r);
++        a.fill(7, false, 100, 1100, 0);
++        assert_eq!(a.ratio(7), 10000);
++    }
++    #[test]
++    fn confidence_changes_intent_and_lots_without_forcing_a_minimum() {
++        assert_eq!(scale(900, 100, 10000, 9999, 9999), 900);
++        assert_eq!(scale(900, 100, 2500, 9000, 0), 0);
++        assert_eq!(scale(900, 100, 2500, 0, 0), 500);
++        assert_eq!(scale(900, 100, 2500, 0, 9999), 400);
++        assert_eq!(scale(100, 100, 2500, 0, 9999), 0);
++        assert_eq!(scale(0, 100, 2500, 0, 0), 0);
++    }
++    #[test]
++    #[should_panic(expected = "时钟")]
++    fn future_evidence_is_rejected() {
++        let mut book = ExitBook::default();
++        book.fill(3, true, 200, 100, 1);
++        book.ratio(2);
++    }
++}

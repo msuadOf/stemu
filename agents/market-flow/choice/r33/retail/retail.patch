@@ -1,0 +1,100 @@
+diff --git a/packages/engine/src/runtime/group/old_retail.rs b/packages/engine/src/runtime/group/old_retail.rs
+new file mode 100644
+index 0000000..f6ddc67
+--- /dev/null
++++ b/packages/engine/src/runtime/group/old_retail.rs
+@@ -0,0 +1,27 @@
++// 仅处理复核阶段的反向证据。沿用原有同股整批撤单与下一次复看才可重报。
++// 买卖一和本人受理年龄只表示仍在最优价排队，不能据此推断队前股数。
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn review(
++    verdict: &str,
++    delta: i64,
++    want: i64,
++    buy: bool,
++    remaining: u64,
++    price: i64,
++    best: Option<(i64, u64)>,
++    age: u64,
++) -> &'static str {
++    assert!(remaining > 0 && delta != 0 && price > 0);
++    if (delta > 0) != buy {
++        return "other";
++    }
++    match verdict {
++        "veto" => "revoke",
++        "trim" if remaining > want.unsigned_abs() => "excess",
++        "trim" => "fit",
++        "wait" if remaining > delta.unsigned_abs() => "excess",
++        "wait" if age > 0 && best.is_some_and(|(p, q)| p == price && q >= remaining) => "queue",
++        "wait" => "release",
++        _ => panic!("未识别的反证类型 {verdict}"),
++    }
++}
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index d7af1db..64101e8 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -2,2 +2,6 @@ use super::*;
+
++#[path = "old_retail.rs"]
++mod old_retail;
++
++
+ impl GroupState {
+@@ -334,2 +338,3 @@ impl GroupState {
+         let mut deferred = None;
++        let mut old_review = None;
+         if crate::behavior::keep::enabled() && data.arrival_rate != 0.0 {
+@@ -347,2 +352,11 @@ impl GroupState {
+                 assert_eq!((position.code, position.desired_delta_shares), (Some(code), delta));
++                if continuous && acct.foreign_active[code.0 as usize] != 0
++                    && matches!(verdict, "veto" | "wait" | "trim")
++                {
++                    match std::env::var("R33_RETAIL").as_deref() {
++                        Ok("0") => (),
++                        Ok("1") => old_review = Some((code, verdict)),
++                        other => panic!("未识别的散户复核配置 {other:?}"),
++                    }
++                }
+                 if !matches!(before.reason, BaselinePositioning | InsufficientHistory)
+@@ -410,3 +424,3 @@ impl GroupState {
+         crate::behavior::R31_QUOTE.set((false, 0, 0, 0, 0));
+-        let (intents, cancel) = submit_or_review_retail_quote(
++        let (intents, mut cancel) = submit_or_review_retail_quote(
+             acct,
+@@ -421,2 +435,34 @@ impl GroupState {
+         );
++        if let Some((code, verdict)) = old_review {
++            let stock = StockIdx::try_from(code.0).expect("已观察股票应有交易部");
++            let book = &snapshot.stocks[stock as usize];
++            let buy = acct.pending_sell_qty[stock as usize] == 0;
++            let best = if buy { &book.depth_bids } else { &book.depth_asks }.first().copied();
++            let mut count = 0;
++            let mut total = 0u64;
++            let mut best_old = None;
++            for (_, &(side, price, left, accepted)) in self.r33_orders
++                .range((local, stock, 0)..=(local, stock, u64::MAX))
++            {
++                assert_eq!(side == Side::Buy, buy, "同股在途方向不一致");
++                count += 1;
++                total = total.checked_add(left).expect("同股在途余量溢出");
++                // 多单同向时以最有竞争力、同价最早受理的委托代表已取得的排队位置。
++                let priority = (if buy { price } else { -price }, std::cmp::Reverse(accepted));
++                best_old = Some(best_old.map_or(priority, |old| priority.max(old)));
++            }
++            assert_eq!(count, acct.foreign_active[stock as usize], "散户旧单笔数不匹配");
++            let (price, std::cmp::Reverse(accepted)) = best_old.expect("散户应有旧单");
++            let price = price.abs();
++            let age = tick.checked_sub(accepted).expect("不能早于委托受理时点");
++            let why = old_retail::review(verdict, before.desired_delta_shares,
++                position.desired_delta_shares, buy, total, price, best, age);
++            let previous = cancel.is_some();
++            if matches!(why, "revoke" | "excess" | "release") {
++                cancel = Some(stock);
++            }
++            let (top, depth) = best.unwrap_or((0,0));
++            eprintln!("RR33,{tick},{},{},{verdict},{why},{},{total},{price},{top},{depth},{age},{count},{},{}",
++                account.0, stock, u8::from(buy), u8::from(previous), u8::from(cancel.is_some()));
++        }
+         if let Some(code) = position.code {

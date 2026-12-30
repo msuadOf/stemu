@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R22 · 机构委托与执行记忆</title>
+<style>
+:root{color-scheme:dark;--ground:#07131f;--card:#0e1e2e;--line:#283c50;--muted:#a2b9cc;--ink:#eaf2fb;--blue:#76d9ff;--gold:#ffdb75;--buy:#ff8588;--sell:#48d8ad}
+*{box-sizing:border-box}
+body{max-width:1880px;margin:auto;padding:18px 2vw;background:var(--ground);color:var(--ink);font:14px/1.5 "Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.row,.metrics,.snap,.rail,footer{display:flex;align-items:center;flex-wrap:wrap;gap:9px 14px}
+h1,h2,p,figure{margin:0}
+h1{font-size:22px}h2{font-size:18px}
+header>b{letter-spacing:1px;font:700 16px monospace;color:var(--blue);padding:3px 8px;border:1px solid #375878;border-radius:5px}
+header aside{margin-left:auto;color:var(--muted)}
+button,select{padding:6px 9px;border-radius:6px;border:1px solid #36516a;background:#102539;color:var(--ink);font:inherit;cursor:pointer;max-width:100%}button:hover,select:hover{border-color:var(--blue)}
+nav{padding:13px 0 10px;gap:8px}
+#sample{max-width:min(355px,100%)}
+.rail{margin:0 0 11px;color:var(--muted)}.rail b{color:var(--ink)}input{flex:1;min-width:120px;accent-color:var(--blue)}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+article{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.row{padding:8px 13px 3px;color:var(--muted)}.row h2{color:var(--ink)}.row strong{margin-left:auto;font-size:17px}
+.metrics,.snap{padding:4px 13px;color:var(--muted);font-size:13px;justify-content:space-between;gap:3px 10px}
+.metrics b,.snap b{color:#e2f0ff}
+.snap{background:#11273b;border-top:1px solid var(--line);padding:6px 13px}
+figure{position:relative;cursor:crosshair;touch-action:pan-y}
+figure i{pointer-events:none;position:absolute;top:4%;bottom:11%;border-left:1px dashed #e6f4ffb8}
+svg{width:100%;height:auto;display:block}
+footer{font-size:13px;color:var(--muted);margin:10px 0}
+@media(max-width:1050px){main{grid-template-columns:1fr} header aside{margin-left:0} h1{font-size:18px} .row strong{font-size:15px}}
+#summary{margin-left:auto;font-size:14px;color:var(--blue)}
+#info{padding:10px 14px;background:var(--card);border-left:3px solid var(--blue);margin:4px 0 12px;display:flex;gap:20px;flex-wrap:wrap;color:var(--muted)}
+#info strong{color:var(--ink)}
+#info em{font-style:normal;color:var(--gold)}
+#orders{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#orders section{min-width:0;overflow:auto;max-height:250px;background:var(--card);border:1px solid var(--line);border-radius:9px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:13px}
+td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right}
+th{position:sticky;top:0;z-index:1;background:#182d40;color:#bfd3e6}
+td button{padding:2px 5px;font-size:12px}
+td:first-child,th:first-child{text-align:left}
+tr:hover{background:#203952}
+.buy{color:var(--buy)}.sell{color:var(--sell)}
+#error{color:var(--buy);font-size:16px}
+label{display:flex;align-items:center;gap:6px;color:var(--muted)}
+body[data-ready="busy"] :is(main,#orders,#info){opacity:.4;pointer-events:none}
+@media(max-width:1050px){#orders{grid-template-columns:1fr} table{font-size:12px}}
+</style>
+<header><b>R22</b><h1>机构委托与执行记忆</h1><select id="price" aria-label="价格组"><option value="original">原价</option><option value="200">600610 初价 200 元</option></select><aside>Real · 逐分钟模拟行情 · 同股同日同种子</aside></header>
+<nav>
+<button id="before" aria-label="上一精选样本">←</button>
+<select id="sample" aria-label="精选样本"></select>
+<button id="next" aria-label="下一精选样本">→</button>
+<label>种子<select id="seed"></select></label>
+<label>股票<select id="code"></select></label>
+<label>交易日<select id="day"></select></label>
+<span id="summary" aria-live="polite"></span>
+</nav>
+<p role="alert" id="error"></p>
+<div id="info"></div>
+<div class="rail">
+<select id="range" aria-label="时间区间"><option value="day">全日</option><option value="pulse">13:49–14:12</option><option value="peak">基线峰量附近</option><option value="memory">执行记忆峰量附近</option></select>
+<select id="axis" aria-label="价格轴"><option value="bp">共用昨收 bp 轴</option><option value="zoom">各图局部放大</option></select>
+<select id="size" aria-label="成交量轴"><option value="common">共用量轴</option><option value="local">各图放大量轴</option></select>
+<span style="color:var(--blue)">━ 分钟末价</span><span style="color:var(--gold)">━ 累计 VWAP</span><span class="buy">▮ 主动买</span><span class="sell">▮ 主动卖</span><span>▮ 其余成交</span><span style="color:#c0a1ff">━ 计划受理</span><span style="color:#6ee8ed">━ 跨拍成交</span>
+<input id="slider" type="range" min="0" aria-label="逐拍查看"><b id="clock"></b><button id="lock">锁定指针</button></div>
+<main id="panels"></main>
+<nav><h2>方向计划子单</h2>
+<select id="sort" aria-label="委托排序"><option value="delay">最长成交间隔优先</option><option value="start">按受理时间</option><option value="active">主动成交量优先</option><option value="miss">未成交股数优先</option></select>
+<label>方向<select id="side"><option value="">全部</option><option value="B">买入</option><option value="S">卖出</option></select></label>
+<label>账户<select id="account"></select></label>
+<span>点受理或成交时间，定位两图同一分钟</span></nav>
+<div id="orders"></div>
+<footer>上图柱形计市场成交股数，净主买为异户主动买量减主动卖量。买一和卖一为拍末可见价。灰底为零量分钟，首笔前留白，之后沿用最近成交价。午休断开。双向要求同分钟有异户主动买和卖。</footer>
+<footer>表格限连续竞价受理的机构方向计划，只计连续期异户成交，不含做 T 及集合竞价。每笔成交按原单匹配，间隔按交易拍计，午休不计时。未成交包括可能撤单、收盘集合成交及无成交，不据此推断撤单时间或个人动机。</footer>
+<footer>每张委托可有多笔成交。受理时刻的对手价取前一连续交易拍末卖一或买一，不等同于该单限价。各图局部放大时不可直接比较线高。精选极值用于排查，请结合完整配对统计。</footer>
+<script id="payload" type="application/json"><!--DATA--></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const {days,seeds,codes,data}=JSON.parse($("payload").textContent);
+$("payload").remove();
+const params=new URLSearchParams(location.search);
+const names=["基线","执行记忆"];
+const indices=[0,1];
+let chart,frames,zoom,peak,commonBp,commonVol,locked=false,windowTicks,focus,revision=0;
+const num=v=>v.toLocaleString("en-US"), yuan=(p,n=2)=>p===null?"—":(p/100).toFixed(n);
+const pad=v=>String(v).padStart(2,"0");
+function time(t) {
+  if (t===10 || t===255) return t===10?"开盘集合":"收盘集合";
+  const minutes=t<=135?570+t-16:780+t-136;
+  return pad(Math.floor(minutes/60))+":"+pad(minutes%60);
+}
+const C={line:"#2b4054",text:"#a4bdd2",blue:"#76d9ff",gold:"#ffdb75",buy:"#ff8588",sell:"#48d8ad",rest:"#cad8e7"};
+const line=(x,y,u,v,c=C.line,w=1)=>`<line x1="${x}" y1="${y}" x2="${u}" y2="${v}" stroke="${c}" stroke-width="${w}"/>`;
+const label=(x,y,s,c=C.text,anchor="middle")=>`<text x="${x}" y="${y}" font-size="17" fill="${c}" text-anchor="${anchor}">${s}</text>`;
+function setOptions(id,items){
+  $(id).replaceChildren(...items.map(([value,label])=>new Option(label,value)));
+}
+function loadSamples(){
+  setOptions("sample",[["","自选股票日"],...data[$("price").value].samples.map(r=>[r.id,pad(r.id)+"　"+r.code+"　"+r.labels])]);
+}
+function pick(id){
+  const row=data[$("price").value].samples[id-1];
+  if(!row)throw new Error("不存在的精选样本 "+id);
+  for(const key of ["seed","day","code"])$(key).value=row[key];
+}
+function summarize(orders){
+  const minutes={};
+  const mark=t=>(minutes[t]??={accepted:0,active:0,passive:0,late:0});
+  for(const [start,,,size,fills] of orders){
+    mark(start).accepted+=size;
+    for(const [t,q,,role] of fills){
+      mark(t)[role==="A"?"active":"passive"]+=q;
+      if(t>start)mark(t).late+=q;
+    }
+  }
+  return minutes;
+}
+function failure(e){
+  document.body.dataset.ready="error";
+  $("error").textContent="无法读取配对分时。请检查样本参数，使用支持 DecompressionStream 的浏览器或重新生成图廊。"+String(e);
+  for(const id of ["panels","orders","info","summary"])$(id).replaceChildren();
+  chart=null;
+}
+async function load(first=false){
+  const token=++revision;
+  document.body.dataset.ready="busy";
+  try{
+    $("error").textContent="";
+    const group=data[$("price").value];
+    const [seed,day,code]=["seed","day","code"].map(id=>$(id).value);
+    const block=group.blocks[[seed,day,code].join("/")];
+    if(!block)throw new Error("未找到种子、日期、代码对应的数据");
+    const bytes=Uint8Array.from(atob(block),v=>v.charCodeAt(0));
+    const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const pair=await new Response(stream).json();
+    if(token!==revision)return;
+    const chosen=group.samples.find(r=>String(r.seed)===seed&&String(r.day)===day&&r.code===code);
+    $("sample").value=chosen?chosen.id:"";
+    $("summary").textContent=code+"　"+pair[0].date+"　种子 "+seed+"　第 "+day+" 日";
+    chart={charts:pair};
+    for(const side of pair)side.marks=summarize(side.orders);
+    const owners=new Set(pair.flatMap(r=>r.orders.map(o=>o[1])));
+    setOptions("account",[["","全部"],...[...owners].sort((a,b)=>a-b).map(n=>[n,n])]);
+    const delta=(f)=>{const n=pair[1][f]-pair[0][f];return (n>0?"+":"")+num(n)};
+    $("info").innerHTML='<strong>执行记忆相对基线</strong>'+[["zero","零量分钟"],["two","双向分钟"],["active","计划主动股数"],["delayed","跨拍成交股数"]].map(([k,label])=>'<span>'+label+' <b>'+delta(k)+'</b></span>').join("")+'<em>'+(chosen?chosen.labels:"自选股票日")+'</em>';
+    $("range").value=first&&params.has("range")?params.get("range"):"day";
+    if(!$("range").value)throw new Error("未知时间区间");
+    locked=false;$("lock").textContent="锁定指针";
+    draw();ledger();
+    document.body.dataset.ready="yes";
+  }catch(e){if(token===revision)failure(e)}
+}
+function span(){
+  if ($("range").value==="pulse") return [185,208,194,202];
+  if ($("range").value!=="day"&&peak!==null) {
+    const lo=peak<=135?16:136,hi=peak<=135?135:252,start=Math.max(lo,Math.min(hi-20,peak-12));
+    return [start,start+20,peak-4,peak];
+  }
+  return [10,255,0,0];
+}
+function step(t) {
+  return windowTicks.length===239?(t===10?0:t===255?250:t-16+4+(t>=136?6:0)):t-windowTicks[0];
+}
+function x(t){return 107+820*(step(t)+.5)/(step(windowTicks.at(-1))+1)}
+function priceValues(pts){return pts.flatMap(p=>p.slice(1,3)).filter(v=>v!==null)}
+function panel(id){
+  const r=chart.charts[id],pts=frames[id],all=priceValues(pts);
+  const center=zoom&&all.length?(Math.max(...all)+Math.min(...all))/2:r.prev;
+  const delta=zoom&&all.length?Math.max(1,.56*(Math.max(...all)-Math.min(...all))):r.prev*commonBp/10000;
+  const toY=p=>117-(p-center)*98/delta;
+  const volume=$("size").value==="local"?Math.max(...pts.map(p=>p[3])):commonVol;
+  const width=820/(step(windowTicks.at(-1))+1);
+  const ticks=pts.length===239?[10,16,46,76,106,135,136,166,196,226,252,255]:pts.filter((p,i)=>i%4===0).map(p=>p[0]);
+  let svg='<svg viewBox="0 0 1010 336" role="img" aria-label="分时、累计 VWAP、分方向成交量，右轴相对昨收基点">';
+  for(const [t,,,q] of pts){
+    const m=r.marks[t];
+    if(m){
+      if(m.accepted)svg+=line(x(t),220,x(t),224,"#c0a1ff",width);
+      if(m.late)svg+=line(x(t),226,x(t),230,"#6ee8ed",width);
+    }
+    if(!q)svg+=line(x(t),19,x(t),215,"#1a2d40",width);
+    if(t>=focus[0]&&t<=focus[1])svg+=line(x(t),19,x(t),307,"#20405988",width);
+  }
+  for(const t of ticks){
+    svg+=line(x(t),19,x(t),215)+line(x(t),236,x(t),307);
+    if(pts.length===239&&[10,136,255].includes(t))continue;
+    svg+=label(x(t),329,t===135?"11:30 / 13:00":t===252?"14:57":time(t));
+  }
+  for(let i=-2;i<=2;i++){
+    const v=center+i*delta/2,yy=toY(v),rate=(v/r.prev-1)*10000;
+    const color=rate>0?C.buy:rate<0?C.sell:C.text;
+    svg+=line(103,yy,930,yy,i===0?"#446077":C.line)+label(98,yy+5,yuan(v,delta<2?3:2),color,"end")+label(1005,yy+5,rate===0?"昨收":rate.toFixed(1),color,"end");
+  }
+  for (const [field,color] of [[2,C.gold],[1,C.blue]]){
+    for(const [start,end] of [[10,10],[16,135],[136,252],[255,255]]){
+      const path=pts.filter(p=>p[0]>=start&&p[0]<=end&&p[field]!==null&&(start!==end||p[3])).map(p=>[x(p[0]),toY(p[field])]);
+      if(path.length>1)svg+=`<polyline fill="none" stroke="${color}" stroke-width="2.3" points="${path.map(p=>p.join(",")).join(" ")}"/>`;
+      if(path.length===1)svg+=`<circle fill="${color}" cx="${path[0][0]}" cy="${path[0][1]}" r="3"/>`;
+    }
+  }
+  svg+=label(98,244,num(volume),C.text,"end")+label(98,302,"成交股数",C.text,"end")+line(103,307,930,307)+line(103,236,930,236);
+  for(const [t,,,q,,,buy,sell] of pts){
+    let y=307;
+    for(const [size,color] of [[buy,C.buy],[sell,C.sell],[q-buy-sell,C.rest]]){
+      if(size>0){
+        const target=y-71*size/volume;
+        svg+=line(x(t),y,x(t),target,color,width*.78);
+        y=target;
+      }
+    }
+  }
+  const change=(r.close/r.prev-1)*100;
+  return `<article><div class="row"><h2>${names[id]}</h2><span>昨收 ${yuan(r.prev)}　全天 ${num(r.qty)} 股</span><strong class="${change>0?"buy":change<0?"sell":""}">${yuan(r.close)}　${change>0?"+":""}${change.toFixed(2)}%</strong></div>
+  <div class="metrics"><span>零量 <b>${r.zero} 分</b></span><span>双向 <b>${r.two} 分</b></span><span>最长同价 <b>${r.flat} 分</b></span><span>净主买 <b>${num(r.buy-r.sell)} 股</b></span><span>右轴 bp</span></div>
+  <div class="metrics"><span>计划受理 <b>${num(r.accepted)}</b></span><span>主动 / 被动 <b>${num(r.active)} / ${num(r.passive)}</b></span><span>跨拍成交 <b>${num(r.delayed)}</b></span><span>最长间隔 <b>${r.max_delay} 拍</b></span></div>
+  <figure>${svg}</svg><i></i></figure><div class="snap" id="snap${id}"></div></article>`;
+}
+function track(index){
+  $("slider").value=index;
+  const t=windowTicks[index];$("clock").textContent=time(t);
+  document.querySelectorAll("figure i").forEach(el=>el.style.left=x(t)/10.1+"%");
+  for(const id of indices){
+    const [,price,vwap,q,bid,ask,buy,sell]=frames[id][index],m=chart.charts[id].marks[t];
+    const parts=[["成交",q?yuan(price):"无"],["VWAP",yuan(vwap,3)],["量",num(q)],["主买 / 主卖",[10,255].includes(t)?"—":num(buy)+" / "+num(sell)],["买一 / 卖一",yuan(bid)+" / "+yuan(ask)],["计划受理",m?num(m.accepted):"0"],["计划主动 / 被动",m?num(m.active)+" / "+num(m.passive):"0 / 0"]];
+    $("snap"+id).innerHTML=parts.map(([k,v])=>'<span>'+k+' <b>'+v+'</b></span>').join("");
+  }
+}
+function draw(){
+  if(!chart)return;
+  const ends={peak:chart.charts[0].peak5_tick,memory:chart.charts[1].peak5_tick};
+  for(const o of $("range").options)o.disabled=ends[o.value]===null;
+  peak=ends[$("range").value];
+  if(peak===null)$("range").value="day";
+  const [first,last,start,end]=span();focus=[start,end];
+  frames=chart.charts.map(r=>r.pts.filter(p=>p[0]>=first&&p[0]<=last));
+  windowTicks=frames[0].map(p=>p[0]);
+  commonBp=Math.max(1,Math.ceil(1.05*Math.max(0,...indices.flatMap(id=>priceValues(frames[id]).map(v=>Math.abs(v/chart.charts[id].prev-1)*10000)))));
+  commonVol=Math.max(...indices.flatMap(id=>frames[id].map(p=>p[3])));
+  zoom=$("axis").value==="zoom";
+  $("panels").innerHTML=indices.map(panel).join("");
+  $("slider").max=windowTicks.length-1;
+  document.querySelectorAll("figure").forEach(el=>{
+    const seek=e=>{
+      const box=el.getBoundingClientRect(),pos=(e.clientX-box.left)*1010/box.width;
+      let best=0;
+      windowTicks.forEach((t,i)=>{if(Math.abs(x(t)-pos)<Math.abs(x(windowTicks[best])-pos))best=i});
+      track(best);
+    };
+    el.onpointermove=e=>{if(!locked)seek(e)};
+    el.onclick=e=>{seek(e);toggle()};
+  });
+  track(windowTicks.indexOf(start===end&&start?start:start===194&&windowTicks.includes(195)?195:windowTicks[Math.floor(windowTicks.length/2)]));
+}
+function toggle(){locked=!locked;$("lock").textContent=locked?"解除锁定":"锁定指针"}
+function jump(t){
+  if(!windowTicks.includes(t)){$("range").value="day";draw()}
+  track(windowTicks.indexOf(t));
+  if(!locked)toggle();
+}
+function ledger(){
+  if(!chart)return;
+  $("orders").innerHTML=chart.charts.map((r,id)=>{
+    const points=new Map(r.pts.map(p=>[p[0],p]));
+    const orders=r.orders.filter(([,owner,side])=>
+      (!$("side").value||$("side").value===side)&&(!$("account").value||$("account").value===String(owner)));
+    const button=t=>'<button data-time="'+t+'">'+time(t)+'</button>';
+    const entries=orders.map(([start,owner,side,qty,fills])=>{
+      let active=0,passive=0,delay=0;
+      for(const [t,q,,role] of fills){
+        if(role==="A")active+=q;else passive+=q;
+        delay=Math.max(delay,t-start);
+      }
+      const reference=start===16?null:points.get(start-1)[side==="B"?5:4];
+      return {start,owner,side,qty,fills,active,passive,delay,reference,miss:qty-active-passive};
+    });
+    const sort=$("sort").value;
+    entries.sort((a,b)=>sort==="start"?a.start-b.start:b[sort]-a[sort]||a.start-b.start);
+    const lines=entries.map(o=>{
+      const legs=o.fills.map(([t,q,p,role])=>button(t)+" "+(role==="A"?"主":"被")+" "+num(q)+" 股 × "+yuan(p)+" 元").join("<br>");
+      return `<tr><td>${button(o.start)}　${o.owner} <b class="${o.side==="B"?"buy":"sell"}">${o.side==="B"?"买":"卖"}</b></td><td>${yuan(o.reference)}</td><td>${num(o.qty)}</td><td>${num(o.active)} / ${num(o.passive)}</td><td>${o.fills.length?o.delay:"—"}</td><td>${legs||"无连续期异户成交"}</td></tr>`;
+    });
+    return `<section><table><thead><tr><th>${names[id]} · ${entries.length} 笔</th><th>前拍对手</th><th>受理股数</th><th>主动 / 被动</th><th>最长拍数</th><th>逐笔成交</th></tr></thead><tbody>${lines.join("")}</tbody></table></section>`;
+  }).join("");
+  for(const el of $("orders").querySelectorAll("button"))el.onclick=()=>jump(Number(el.dataset.time));
+}
+for(const id of ["side","sort","account"])$(id).onchange=ledger;
+for(const id of ["seed","day","code"])$(id).onchange=()=>load();
+$("price").onchange=()=>{loadSamples();load()};
+$("sample").onchange=()=>{if($("sample").value)pick(Number($("sample").value));load()};
+for(const [id,dir] of [["before",-1],["next",1]])$(id).onclick=()=>{
+  const n=$("sample").options.length-1;
+  pick((Number($("sample").value||1)-1+dir+n)%n+1);load();
+};
+$("lock").onclick=toggle;
+$("slider").oninput=e=>{if(chart)track(Number(e.target.value))};
+for(const id of ["axis","size","range"])$(id).onchange=draw;
+try{
+  setOptions("seed",seeds.map(n=>[n,n]));
+  setOptions("code",codes.map(c=>[c,c]));
+  setOptions("day",Array.from({length:days},(_,i)=>[i+1,i+1]));
+  for(const id of ["price","axis","size"])if(params.has(id)){
+    $(id).value=params.get(id);
+    if(!$(id).value)throw new Error("未知选项 "+id);
+  }
+  loadSamples();
+  pick(Number(params.get("sample")||1));
+  for(const id of ["seed","code","day"])if(params.has(id))$(id).value=params.get(id);
+  load(true);
+}catch(e){failure(e)}
+</script>
+</html>

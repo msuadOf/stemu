@@ -1,3 +1,8 @@
+mod native_trades;
+pub use native_trades::{
+    NativeTrade, NativeTradeTime, PlayerTradeTimes, RECENT_PLAYER_TRADES_LIMIT,
+};
+
 use super::{CivilUpdate, TickBatch, TickFrame};
 use crate::error::{ymd_context, ValidationFault};
 use crate::session::{GameSession, SessionError, SessionSetup, StepFatal};
@@ -256,14 +261,25 @@ impl ProtocolSession {
         Self::restore_with_topology(slot, crate::session::HostRuntimeTopology::Standard)
     }
 
+    /// 接管调用方移交的日终档。通过与借用入口相同的校验后，原档直接成为最近的冻结候选。
+    pub fn restore_owned(slot: crate::SaveSlot) -> Result<Self, SessionError> {
+        Self::restore_owned_with_topology(slot, crate::session::HostRuntimeTopology::Standard)
+    }
+
     pub fn restore_with_topology(
         slot: &crate::SaveSlot,
         topology: crate::session::HostRuntimeTopology,
     ) -> Result<Self, SessionError> {
+        Self::restore_owned_with_topology(slot.clone(), topology)
+    }
+
+    fn restore_owned_with_topology(
+        mut slot: crate::SaveSlot,
+        topology: crate::session::HostRuntimeTopology,
+    ) -> Result<Self, SessionError> {
         // 批 9 A5（with_compute 注入面退役）：wasm 与生产统一走
         // shared_default 内部构造。
-        // 兼容旧档的开关。复用日终快照所需的副本，让恢复后的盘口和存档使用同一规则。
-        let mut slot = slot.clone();
+        // 兼容旧档的开关，让恢复后的盘口和存档使用同一规则。
         slot.setup.config.price_cage_enabled = false;
         let mut game =
             GameSession::restore_with_compute(&slot, crate::ComputeContext::shared_default()?)?;
@@ -976,13 +992,42 @@ impl ProtocolSession {
         &self,
         frames: Vec<Arc<TickFrame>>,
     ) -> Result<TickBatch, StepFatal> {
+        self.freeze_batch(frames, super::super::PublicRuntimeState::tick_batch_delta)
+    }
+
+    /// 最近一次成功发布的本地席位视图。日界、重置和首批发布前均无已发布版本。
+    pub fn published_player_runtime(&self) -> Option<super::super::PlayerRuntime> {
+        self.state
+            .published_runtime
+            .borrow()
+            .as_ref()
+            .map(super::super::PublicRuntimeState::player_view)
+    }
+
+    /// 批次内最后一拍决定可见的账户与委托，成功校验后才推进共同发布游标。
+    pub(in crate::session) fn freeze_native_frames(
+        &self,
+        frames: Vec<Arc<TickFrame>>,
+    ) -> Result<super::super::NativeTickBatch, StepFatal> {
+        self.freeze_batch(frames, super::super::PublicRuntimeState::native_batch)
+    }
+
+    fn freeze_batch<T>(
+        &self,
+        frames: Vec<Arc<TickFrame>>,
+        project: impl FnOnce(
+            &super::super::PublicRuntimeState,
+            Vec<Arc<TickFrame>>,
+            Option<&super::super::PublicRuntimeState>,
+        ) -> Result<T, StepFatal>,
+    ) -> Result<T, StepFatal> {
         let mut previous = self.state.published_runtime.borrow_mut();
         let current = self
             .state
             .committed_runtime
             .as_ref()
             .ok_or_else(|| protocol_fatal(super::super::ProtocolError::RuntimeDeltaMismatch))?;
-        let batch = current.tick_batch_delta(frames, previous.as_ref())?;
+        let batch = project(current, frames, previous.as_ref())?;
         *previous = Some(current.clone());
         Ok(batch)
     }

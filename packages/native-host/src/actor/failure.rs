@@ -1,5 +1,5 @@
 use super::{delivery::Packet, SessionActor};
-use crate::{EngineFailurePayload, HostEventSink};
+use crate::EngineFailurePayload;
 use engine::session::StepFatal;
 
 #[cfg(test)]
@@ -32,7 +32,7 @@ impl EngineFailurePayload {
     }
 }
 
-impl<S: HostEventSink> SessionActor<S> {
+impl<S: super::SessionOutput> SessionActor<S> {
     pub(super) fn stop_after_step_failure(&mut self, error: StepFatal) {
         self.stop_after_host_failure(HostFailure::step(error));
     }

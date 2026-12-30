@@ -1,0 +1,60 @@
+diff --git a/packages/engine/src/plans/candidates.rs b/packages/engine/src/plans/candidates.rs
+index 6f7d28b..abcb3e2 100644
+--- a/packages/engine/src/plans/candidates.rs
++++ b/packages/engine/src/plans/candidates.rs
+@@ -6,3 +6,3 @@ mod types;
+
+-pub(crate) use signals::weighted_technical_signal;
++pub(crate) use signals::style_technical_signal;
+ pub use signals::{
+diff --git a/packages/engine/src/plans/candidates/signals.rs b/packages/engine/src/plans/candidates/signals.rs
+index 63d01c6..597a49e 100644
+--- a/packages/engine/src/plans/candidates/signals.rs
++++ b/packages/engine/src/plans/candidates/signals.rs
+@@ -135,2 +135,12 @@ pub(crate) fn weighted_technical_signal(
+     weights: (u32, u32),
++) -> Result<SignalContribution, CandidateError> {
++    style_technical_signal(sma20, sma60, rsi14, weights, false)
++}
++
++pub(crate) fn style_technical_signal(
++    sma20: &Result<SimpleMovingAverage, TechnicalError>,
++    sma60: &Result<SimpleMovingAverage, TechnicalError>,
++    rsi14: &Result<RelativeStrengthIndex, TechnicalError>,
++    weights: (u32, u32),
++    personal_lens: bool,
+ ) -> Result<SignalContribution, CandidateError> {
+@@ -159,3 +169,8 @@ pub(crate) fn weighted_technical_signal(
+         .ok()
+-        .map(|rsi| normalized_score(i64::from(50 - i32::from(rsi.value)), 20))
++        .map(|rsi| {
++            // 趋势偏好更强的本人把相对强势解读为延续，否则仍将超买视为回撤风险。
++            let strength = i64::from(rsi.value) - 50;
++            let momentum = personal_lens && weights.0 > weights.1;
++            normalized_score(if momentum { strength } else { -strength }, 20)
++        })
+         .transpose()?;
+diff --git a/packages/engine/src/plans/mod.rs b/packages/engine/src/plans/mod.rs
+index 292540c..5fcd6ae 100644
+--- a/packages/engine/src/plans/mod.rs
++++ b/packages/engine/src/plans/mod.rs
+@@ -24,3 +24,3 @@ pub use allocation::{
+ };
+-pub(crate) use candidates::weighted_technical_signal;
++pub(crate) use candidates::style_technical_signal;
+ pub use candidates::{
+diff --git a/packages/engine/src/session/decision_chain/retail_analysis.rs b/packages/engine/src/session/decision_chain/retail_analysis.rs
+index 5b65b7a..1fadd4b 100644
+--- a/packages/engine/src/session/decision_chain/retail_analysis.rs
++++ b/packages/engine/src/session/decision_chain/retail_analysis.rs
+@@ -558,4 +558,9 @@ impl GameSession {
+                     Ok("0") => technical_signal(&technical.sma20, &technical.sma60, &technical.rsi14),
+-                    Ok("1") => crate::plans::weighted_technical_signal(
++                    Ok("1") => crate::plans::style_technical_signal(
+                         &technical.sma20, &technical.sma60, &technical.rsi14, pair,
++                        match std::env::var("R37_STYLE").as_deref() {
++                            Ok("0") => false,
++                            Ok("1") => true,
++                            other => return Err(format!("未知 R37_STYLE 配置 {other:?}")),
++                        },
+                     ),

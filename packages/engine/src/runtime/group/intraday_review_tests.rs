@@ -97,6 +97,7 @@ fn competing_plans_state() -> GroupState {
 
 fn snapshot_arc() -> std::sync::Arc<TickSnapshot> {
     let stock = |last: i64| super::super::protocol::StockPublic {
+        opening_indicative: None,
         daily_active_turnover_cents: 0,
         daily_active_trade_count: 0,
         last_price: last,
@@ -1304,4 +1305,110 @@ fn hot_noncontinuous_quote_stays_short_of_own_price_within_daily_limits() {
         }));
     }
     assert!(cancels.is_empty());
+}
+
+fn opening_ops(
+    state: &mut GroupState,
+    indicative: Option<(i64, u64)>,
+    blocked: &[StockIdx],
+) -> Vec<PendingOp> {
+    let mut snapshot = snapshot_arc();
+    let input = Arc::make_mut(&mut snapshot);
+    input.tick = 2;
+    input.calendar =
+        super::super::calendar_test_support::open_tick(2, 255, 15, 3, 2, input.civil_date);
+    Arc::make_mut(&mut input.stocks)[0].opening_indicative = indicative;
+    state.snapshot = Some(Arc::clone(&snapshot));
+    state
+        .emit_institution_intraday_t0_ops(0, 2, &snapshot, blocked)
+        .unwrap()
+}
+
+#[test]
+fn opening_indicative_must_support_personal_price_and_round_lot() {
+    let (mut state, _) = intraday_fixture(1000);
+    for no_offer in [None, Some((999, 1_000)), Some((1_001, 1_000)), Some((900, 99))] {
+        assert!(opening_ops(&mut state, no_offer, &[]).is_empty());
+    }
+    let buy = opening_ops(&mut state, Some((900, 299)), &[]);
+    let sell = opening_ops(&mut state, Some((1100, 4_000)), &[]);
+    assert_eq!(buy.len(), 1);
+    assert_eq!(sell.len(), 1);
+    assert_eq!((buy[0].side, buy[0].qty), (Side::Buy, 200));
+    assert_eq!((sell[0].side, sell[0].qty), (Side::Sell, 1_000));
+    let (RoutedPrice::Fixed(bid), RoutedPrice::Fixed(ask)) = (buy[0].routed, sell[0].routed) else {
+        panic!("集合竞价必须限价申报");
+    };
+    assert!((900..1000).contains(&bid) && (1001..=1100).contains(&ask));
+    assert_eq!(1000 - bid, ask - 1000);
+    assert_eq!((buy[0].purse_reference, sell[0].purse_reference), (bid, 0));
+}
+
+#[test]
+fn opening_indicative_respects_cash_t1_pending_and_plan_ownership() {
+    let (mut state, _) = intraday_fixture(1000);
+    let cheap = Some((900, 2_000));
+    let expensive = Some((1100, 2_000));
+    assert!(opening_ops(&mut state, cheap, &[0]).is_empty());
+    Arc::make_mut(&mut state.accounts[0]).foreign_active[0] = 1;
+    assert!(opening_ops(&mut state, cheap, &[]).is_empty());
+    assert!(opening_ops(&mut state, expensive, &[]).is_empty());
+    let account = Arc::make_mut(&mut state.accounts[0]);
+    account.foreign_active[0] = 0;
+    account.cash = 0;
+    account.frozen_today[0] = 99_950;
+    assert!(opening_ops(&mut state, cheap, &[]).is_empty());
+    assert!(opening_ops(&mut state, expensive, &[]).is_empty());
+    Arc::make_mut(&mut state.accounts[0]).frozen_today[0] = 99_850;
+    assert_eq!(opening_ops(&mut state, expensive, &[])[0].qty, 100);
+    Arc::make_mut(&mut state.accounts[0]).shares[0] = 0;
+    Arc::make_mut(&mut state.accounts[0]).frozen_today[0] = 0;
+    assert!(opening_ops(&mut state, cheap, &[]).is_empty());
+}
+
+#[test]
+fn opening_indicative_minimum_commission_fits_personal_budget() {
+    let (state, _) = intraday_fixture(1000);
+    let price = Money::from_cents(10);
+    let cost = buy_purse_limit(&state.config, price, 100, Money::ZERO).unwrap().cents();
+    assert!(cost > 1100, "低价最小佣金必须高于简单比例估算");
+    for (available, expected) in [(cost - 1, 0), (cost, 100)] {
+        let mut cash = available * 25;
+        let qty = opening::buy_qty(&state.config, 10, 100, 100, &mut cash).unwrap();
+        assert_eq!(qty, expected);
+        assert_eq!(cash, available * 25 - if expected == 0 { 0 } else { cost });
+    }
+}
+
+#[test]
+fn opening_indicative_yields_to_urgent_paused_and_crossing_orders() {
+    let (mut state, _) = intraday_fixture(1000);
+    let cheap = Some((900, 2_000));
+    let expensive = Some((1100, 2_000));
+    intraday_plan(&mut state, Side::Buy, 3000, crate::plans::Urgency::Urgent);
+    assert!(opening_ops(&mut state, expensive, &[]).is_empty());
+    assert_eq!(opening_ops(&mut state, cheap, &[])[0].side, Side::Buy);
+    intraday_plan(&mut state, Side::Sell, 3000, crate::plans::Urgency::Urgent);
+    assert!(opening_ops(&mut state, cheap, &[]).is_empty());
+    assert_eq!(opening_ops(&mut state, expensive, &[])[0].side, Side::Sell);
+    intraday_plan(&mut state, Side::Buy, 3000, crate::plans::Urgency::Normal);
+    let id = state
+        .plan_book
+        .active_investor_plan(crate::AccountId(9), &crate::StockId(0))
+        .unwrap()
+        .plan_id();
+    state
+        .plan_book
+        .apply(
+            id,
+            crate::plans::PlanEvent::Paused {
+                reason: crate::plans::PauseReason::RiskPressure,
+                trading_day: 0,
+            },
+        )
+        .unwrap();
+    assert!(opening_ops(&mut state, cheap, &[]).is_empty());
+    state.plan_book = crate::plans::PlanBook::default();
+    state.seed_own_quote(0, 0, 1, Side::Sell, 900);
+    assert!(opening_ops(&mut state, cheap, &[]).is_empty());
 }

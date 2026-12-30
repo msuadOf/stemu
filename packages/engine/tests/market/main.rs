@@ -66,7 +66,7 @@ fn market_new_rejects_invalid() {
 
 use engine::orderbook::{AccountId, Order, OrderId, Side};
 
-fn buy(id: u64, price_cents: i64, qty: u32) -> Order {
+fn buy(id: u64, price_cents: i64, qty: u64) -> Order {
     Order {
         id: OrderId(id),
         side: Side::Buy,
@@ -79,7 +79,7 @@ fn buy(id: u64, price_cents: i64, qty: u32) -> Order {
         seq: 0,
     }
 }
-fn sell(id: u64, price_cents: i64, qty: u32) -> Order {
+fn sell(id: u64, price_cents: i64, qty: u64) -> Order {
     Order {
         id: OrderId(id),
         side: Side::Sell,

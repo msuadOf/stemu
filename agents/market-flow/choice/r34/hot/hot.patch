@@ -1,0 +1,155 @@
+diff --git a/packages/engine/src/runtime/group/personal_rescue.rs b/packages/engine/src/runtime/group/personal_rescue.rs
+new file mode 100644
+index 0000000..5d5d0cc
+--- /dev/null
++++ b/packages/engine/src/runtime/group/personal_rescue.rs
+@@ -0,0 +1,84 @@
++// 仅记本人观察。相同价位跨观察仍有足够外量，不能推断这批买家身份相同。
++#[derive(Debug, Clone, Copy)]
++pub(super) struct Watch {
++    born: u64,
++    last_progress: u64,
++    remaining: u64,
++    bid: i64,
++    support: u64,
++}
++
++pub(super) struct Review {
++    pub(super) budget: u64,
++    pub(super) idle: u64,
++    pub(super) support: u64,
++    pub(super) required: u64,
++    pub(super) ready: bool,
++    pub(super) stop: Option<&'static str>,
++}
++
++impl Watch {
++    pub(super) fn new(born: u64, qty: u64) -> Self {
++        Self {
++            born,
++            last_progress: born,
++            remaining: qty,
++            bid: 0,
++            support: 0,
++        }
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(super) fn assess(
++        &mut self,
++        tick: u64,
++        remaining: u64,
++        bid: i64,
++        depth: u64,
++        price: i64,
++        size: u32,
++        confirmation: f64,
++        horizon: usize,
++    ) -> Review {
++        assert!(size > 0 && confirmation.is_finite() && confirmation > 0.0 && horizon > 0);
++        assert!(remaining > 0 && remaining <= self.remaining && tick > self.born);
++        if remaining < self.remaining {
++            // 本人上次观察以来有实成，只记本次知悉时点。
++            self.last_progress = tick;
++            self.remaining = remaining;
++        }
++        let idle = tick - self.last_progress;
++        let size = u64::from(size);
++        // 一个常规出货切片约为本人基准量的四分之一，成交确认要求高者更慎重。
++        let enough = bid > 0 && depth >= size.div_ceil(4);
++        self.support = if !enough {
++            0
++        } else if self.bid == bid {
++            self.support + 1
++        } else {
++            1
++        };
++        self.bid = bid;
++        let required = (1.0 + 2.0 * confirmation).ceil() as u64;
++        let ready = self.support >= required;
++        // 未成量占用越多笔本人常规单，等待预算越小。实成只减免此前一半等待成本。
++        let budget = (horizon as f64 * (1.0 + confirmation)
++            / (1.0 + remaining as f64 / size as f64))
++            .ceil() as u64;
++        let stop = if ready && bid > price {
++            Some("outbid")
++        } else if tick - self.born + idle >= 2 * budget {
++            Some("cost")
++        } else {
++            None
++        };
++        Review {
++            budget,
++            idle,
++            support: self.support,
++            required,
++            ready,
++            stop,
++        }
++    }
++}
+diff --git a/packages/engine/src/runtime/group/round.rs b/packages/engine/src/runtime/group/round.rs
+index 3f94f39..f2e74e7 100644
+--- a/packages/engine/src/runtime/group/round.rs
++++ b/packages/engine/src/runtime/group/round.rs
+@@ -276,2 +276,7 @@ impl GroupState {
+                                 };
++                                let personal = match std::env::var("R34_HOT").as_deref() {
++                                    Ok("0") => false,
++                                    Ok("1") if enabled => true,
++                                    x => panic!("R34_HOT 配置冲突 {x:?}"),
++                                };
+                                 let owner = self.root_projection.as_ref().expect("R33 缺名册")
+@@ -294,3 +299,3 @@ impl GroupState {
+                                             let book = &snapshot.stocks[stock as usize];
+-                                            let outside = book.depth_bids.iter().find_map(|&(level,q)| {
++                                            let level = book.depth_bids.iter().find_map(|&(level,q)| {
+                                                 let mine: u64 = orders.clone()
+@@ -299,5 +304,21 @@ impl GroupState {
+                                                 assert!(q >= mine, "自有买量超过可见档量");
+-                                                (q > mine).then_some(level)
++                                                (q > mine).then_some((level, q - mine))
+                                             });
+-                                            let reason = rescue::stop(tick - at, strategy.lookback, price, outside);
++                                            let outside = level.map(|(p,_)| p);
++                                            let reason = if personal {
++                                                let (bid, depth) = level.unwrap_or((0, 0));
++                                                let state = self.r34_watch.get_mut(&key).expect("自救单缺少本人观察");
++                                                let w = state.assess(tick, remaining, bid, depth, price, strategy.order_size,
++                                                    strategy.volume_confirmation, strategy.lookback);
++                                                // 在途自救与新卖出共用同一承接判断，避免卖单绕过复核触发冲突撤单。
++                                                let sell = down && ops.iter().any(|o| o.stock == stock && o.side == Side::Sell);
++                                                if sell && !w.ready {
++                                                    ops.retain(|o| o.stock != stock || o.side != Side::Sell);
++                                                }
++                                                eprintln!("Y34,{tick},{owner},{stock},{id},{depth},{},{},{},{},{},{}",
++                                                    w.budget,w.idle,w.support,w.required,u8::from(sell),u8::from(w.ready));
++                                                w.stop
++                                            } else {
++                                                rescue::stop(tick - at, strategy.lookback, price, outside)
++                                            };
+                                             eprintln!("Y33,{tick},{owner},{stock},{id},{at},{price},{remaining},{},{},{}",
+@@ -322,2 +343,7 @@ impl GroupState {
+                                         } else {
++                                            if personal {
++                                                let qty = ops.iter().find(|o| o.stock == stock && o.side == Side::Buy)
++                                                    .expect("自救买入应有真实意图").qty;
++                                                self.r34_watch.insert(key,personal_rescue::Watch::new(tick,qty));
++                                            }
+                                             self.r33_rescue.insert(key,(tick,false));
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 37e4ec7..ae38712 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -17,2 +17,3 @@ mod sale_impact;
+ mod r33_quantity;
++mod personal_rescue;
+
+@@ -1113,2 +1114,3 @@ pub struct GroupState {
+     // 探针内按人、股记录上次自救信号拍和是否主动退出。
++    r34_watch: std::collections::BTreeMap<(LocalIdx, StockIdx), personal_rescue::Watch>,
+     r33_rescue: std::collections::BTreeMap<(LocalIdx, StockIdx), (u64, bool)>,
+@@ -1450,2 +1452,3 @@ impl GroupState {
+             observation_inputs: vec![ObservationInputs::default(); n_stocks],
++            r34_watch: Default::default(),
+             r33_rescue: Default::default(),

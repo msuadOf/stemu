@@ -1,0 +1,30 @@
+diff --git a/packages/engine/src/session/decision_chain/roots.rs b/packages/engine/src/session/decision_chain/roots.rs
+index 5e121dc02..f28e936e9 100644
+--- a/packages/engine/src/session/decision_chain/roots.rs
++++ b/packages/engine/src/session/decision_chain/roots.rs
+@@ -185,4 +185,15 @@ impl RootReadContext {
+             }
+             let assessment = blend_candidate(&effective_weights, &signals);
++            if std::env::var("R29_TRACE").as_deref() == Ok("1") {
++                let values = [signals.fundamental.score(), signals.trend.score(),
++                    signals.price_volume.score(), signals.technical.score(), signals.experience.score()]
++                    .map(|v| v.map(|s| s.value().to_string()).unwrap_or_default());
++                let w = effective_weights;
++                eprintln!("D29,{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
++                    market_view.tick, code.0, id.0, values.join(","), w.fundamental_bp(),
++                    w.trend_bp(), w.price_volume_bp(), w.technical_bp(), w.experience_cost_bp(),
++                    weights.fundamental_bp(), weights.trend_bp(), weights.price_volume_bp(),
++                    weights.technical_bp(), weights.experience_cost_bp(), view.last_price.cents());
++            }
+             out.insert(*code, assessment);
+         }
+@@ -230,4 +241,9 @@ impl RootReadContext {
+         let thirty_bp = ratio_to_bp(path.thirty_minute.return_ratio);
+         let five_day_bp = ratio_to_bp(path.five_day.return_ratio);
++        if std::env::var("R29_TRACE").as_deref() == Ok("1") {
++            let val = |v: Option<i32>| v.map(|x| x.to_string()).unwrap_or_default();
++            eprintln!("G29,{},{},{},{},{},{},{}", market_view.tick, code.0, id.0,
++                val(thirty_bp), val(five_day_bp), view.relative_volume, view.order_book_imbalance);
++        }
+         let trend = contrarian::personal_trend(
+             belief.profile(),

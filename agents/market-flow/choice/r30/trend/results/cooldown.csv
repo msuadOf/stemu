@@ -1,0 +1,3 @@
+first_day,last_day,initial_cents,buy_cents,sell_cents,fees_cents,net_cents,cooldown_days,exit_tick,waits,first_wait,last_wait,sent,entry
+1,4,1039307220,182955400,1290328230,1046010,67019600,1,860,16,902,925,1038,1038
+5,22,0,446090900,453306800,519178,6696722,1,5378,2,5380,5382,5627,5629

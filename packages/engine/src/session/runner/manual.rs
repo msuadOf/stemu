@@ -42,6 +42,14 @@ pub fn manual_tick(
     session: &mut ProtocolSession,
     running: bool,
 ) -> Result<TickBatch, ManualStepError> {
+    let frames = commit_one_tick(session, running)?;
+    frames.for_transport(session).map_err(ManualStepError::Step)
+}
+
+pub(in crate::session) fn commit_one_tick(
+    session: &mut ProtocolSession,
+    running: bool,
+) -> Result<super::CommittedFrames, ManualStepError> {
     session
         .game()
         .require_healthy()
@@ -55,7 +63,12 @@ pub fn manual_tick(
     {
         return Err(ManualStepError::BarrierPending);
     }
-    freeze_one_tick(session)
+    let frame = session.step_frame().map_err(ManualStepError::Step)?;
+    session
+        .game()
+        .require_healthy()
+        .map_err(ManualStepError::Step)?;
+    Ok(super::CommittedFrames(vec![frame]))
 }
 
 #[derive(Debug)]

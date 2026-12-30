@@ -1,0 +1,54 @@
+diff --git a/packages/engine/src/runtime/group/r36_wait.rs b/packages/engine/src/runtime/group/r36_wait.rs
+index 0aba702..146675a 100644
+--- a/packages/engine/src/runtime/group/r36_wait.rs
++++ b/packages/engine/src/runtime/group/r36_wait.rs
+@@ -33,3 +33,3 @@ fn arms(value: &str) -> (bool, bool) {
+         "0" => (false, false),
+-        "1" => (true, true),
++        "1" | "4" => (true, true),
+         "2" => (true, false),
+diff --git a/packages/engine/src/strategy/zi_noise.rs b/packages/engine/src/strategy/zi_noise.rs
+index 38b543a..1bd77ac 100644
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -6,2 +6,3 @@ mod reprice;
+ mod r35;
++mod r36_budget;
+
+@@ -386,5 +387,14 @@ fn retail_price_choice(
+         let mut qrng = crate::session::SplitMix64::new(ctx.dispersion_seed);
++        let urgency = if ctx.wait_urge > 0. && r36_budget::limited() {
++            // 此次复核或重报只能用当前可见价差，不记住旧盘口可成交的假象。
++            let bid = stock.best_bid.expect("等待经历需有买一").cents();
++            let ask = stock.best_ask.expect("等待经历需有卖一").cents();
++            let allowance = guard::allowance(reference(), strategy.chase_prob, true);
++            r36_budget::discount(ctx.wait_urge, allowance, ask - bid)
++        } else {
++            ctx.wait_urge
++        };
+         // 紧迫性平滑提高接受对手价的概率，未接受时缩短本人的挂价距离。
+-        let tier = qrng.next_f64() * (1. - ctx.wait_urge);
+-        let spread_u = qrng.next_f64() * (1. - ctx.wait_urge);
++        let tier = qrng.next_f64() * (1. - urgency);
++        let spread_u = qrng.next_f64() * (1. - urgency);
+         let last = stock.last_price.cents();
+diff --git a/packages/engine/src/strategy/zi_noise/r36_budget.rs b/packages/engine/src/strategy/zi_noise/r36_budget.rs
+new file mode 100644
+index 0000000..8a67727
+--- /dev/null
++++ b/packages/engine/src/strategy/zi_noise/r36_budget.rs
+@@ -0,0 +1,14 @@
++// 只折减排队新增的紧迫性，不影响本人原先愿意接受对手价的概率。
++pub(crate) fn discount(urge: f64, allowance: i64, spread: i64) -> f64 {
++    assert!((0.0..1.0).contains(&urge) && allowance > 0 && spread > 0);
++    urge * (allowance as f64 / spread as f64).min(1.)
++}
++
++pub(crate) fn limited() -> bool {
++    static LIMITED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *LIMITED.get_or_init(|| match std::env::var("R36_WAIT").as_deref() {
++        Ok("4") => true,
++        Ok("1" | "2") => false,
++        other => panic!("此配置不应产生排队紧迫性 {other:?}"),
++    })
++}

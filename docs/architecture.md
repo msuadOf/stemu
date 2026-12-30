@@ -85,6 +85,20 @@ Web WASM 的 panic 早期死亡通知与有界 tombstone 采用受控 std 构建
 
 恢复分 prepare 与 commit。prepare 拒绝保留旧局，commit 后的失败带新 generation，旧 ingress、writer lease 和观察流失效。同一 generation 内重新挂接观察者也须更新 observer lease，以拒绝迟到旧 ACK/release/cut。传输发送或 flush 与应用 accepted cursor 各自记录；WS、Worker 和 Tauri 不强求同一 ACK 物理时机。
 
+### 原生观察与传输
+
+`NativeObserver::connect` 新建市场，`NativeObserver::from_save` 接管日终档并启动独立会话。两者都从暂停状态和新的观察时间线开始。开档复用 `ProtocolSession` 的日终校验，保留最近的日结候选，校验成功后才创建宿主和启用存档写入租约。若在启用 SQLite 的同一管理器下打开有效存档，仍遵循当前快槽单写者规则。
+
+在线主动调用 `request_refresh` 时，消费端仍须继续取出并接纳切点前的全部事件，不能跳过成交、拒单、日界或可恢复故障。只有收到真实 `Gap` 并接纳已交付的前缀，才会跳到缺口后的权威基线。刷新中的终止故障通过原观察流交付，可用的成功前缀仍在它之前。
+
+同一份已提交的行情由 `DrivePort::stage_committed` 选择交付形式。传输端沿用 `TickBatch` 与 `RuntimeDelta`，现有 `HostEventSink` 和 IPC 消息格式保持不变。进程内的 `NativeObserver` 通过有界收件箱接收原有 `Arc<TickFrame>`，从 `PlayerRuntime` 借用该批次末拍的本地账户及在途委托。自动推进和 `step_once` 跳过传输增量构造，显式要求 `EngineUpdate` 回执的兼容命令仍生成增量。
+
+本地观察的基线、快照、日界回执、在途委托与最近交割只展示本地席位 `AccountId(0)` 的账户信息，公开盘口仍包含其他成员的挂单。完整 `SaveSlot` 保留全市场状态。`SessionHandles` 具有市场管理权限，不能用来替代远程用户的身份校验。
+
+消费端用 `try_recv` 非阻塞取出事件，成功应用后再按序 `accept`。出现 `Gap` 时调用 `request_refresh`，先安装返回的 `Baseline`，再继续取下一条。基线恢复当前快照、在途委托、目录和当日压缩分时。在原会话内读档或挂牌成功后使用 `install_baseline` 切换时间线，迟到的旧事件和 ACK 不能释放新时间线的额度。若挂牌已提交而安装围栏过期，保持市场暂停，按提交回执中的 `generation` 重新 `query_baseline`，核对 `timeline_id` 和证券目录后用原观察者重试安装，不重复挂牌。
+
+本地基线的 `recent_trades` 按 `receipt_id` 倒序提供本人最近 200 条交割，逐笔买卖腿各自保留。盘中恢复直接借用当日原帧核对成交时间，日结提交时只保留这些回执对应的 `seq`、交易日序号和 `tick`。同局挂牌保留时间索引，读档后旧交割的 `timing` 为 `None`。恢复仅替换展示，不能重发成交或补做业务动作。完整交割仍通过历史分页读取。传输端不构造这批数据，存档与 IPC 格式不变。
+
 ## 目录和 workspace
 
 ```text
@@ -97,7 +111,8 @@ packages/
   engine/              游戏核心与 runtime
   libos/               跨目标的线程、时钟、等待与 worker 生命周期设施
   engine-gpu/          GPU 探测和实验管线
-  native-store/        server 使用的原生 SQLite 存储
+  native-host/         原生会话 actor、进程内观察与传输投递
+  native-store/        server 和 native-host 使用的原生 SQLite 存储
   std-thread-proto/    runtime 选型原型
 ```
 

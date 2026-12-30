@@ -1,0 +1,9 @@
+version,arm,seed,event,tick,owner,style,orig,motive,initial,delta,code,action,reason,want,eligible,score,verdict,quote,deferred,pending,cancel,orders,sent,active,passive,auction,rest,next_tick,next_orig,revisit,revisit_want,old_buy_fill,old_sell_fill
+keep,16,13,veto,209,279,Panic,2,BaselinePositioning,Add,700,2,Hold,BaselinePositioning,0,0,-2961,veto,PersonalAnalysis,-1,100,0,,0,0,0,0,0,223,0,228,0,100,0
+keep,16,2018,veto,784,147,Momentum,2,InsufficientHistory,Reduce,-11900,2,Hold,InsufficientHistory,0,0,2350,veto,PersonalAnalysis,4,-400,0,,0,0,0,0,0,787,3,801,5600,0,400
+keep,16,503,veto,507,340,Noise,1,BaselinePositioning,Reduce,-284700,1,Hold,BaselinePositioning,0,0,2096,veto,PersonalAnalysis,-1,-600,0,,0,0,0,0,0,524,2,554,0,0,600
+keep,16,89,veto,198,37,Noise,1,BaselinePositioning,Add,5600,1,Hold,BaselinePositioning,0,0,-5201,veto,PersonalAnalysis,-1,500,0,,0,0,0,0,0,199,3,220,-1300,500,0
+keep,316,13,veto,103,445,Noise,4,BaselinePositioning,Add,8800,4,Hold,BaselinePositioning,0,0,-3061,veto,PersonalAnalysis,-1,600,0,,0,0,0,0,0,125,2,180,4400,600,0
+keep,316,2018,veto,160,104,Noise,3,BaselinePositioning,Add,27700,3,Hold,BaselinePositioning,0,0,-4103,veto,PersonalAnalysis,-1,600,0,,0,0,0,0,0,182,3,182,13800,600,0
+keep,316,503,veto,139,2,DipBuyer,4,RangeBreakdown,TryBuy,4300,4,Watch,RangeBreakdown,0,0,-3215,veto,PersonalAnalysis,-1,300,0,,0,0,0,0,0,163,4,163,2700,300,0
+keep,316,89,veto,5126,365,Momentum,1,InsufficientHistory,Reduce,-1200,1,Hold,InsufficientHistory,0,0,2248,veto,PersonalAnalysis,0,-100,0,,0,0,0,0,0,5150,3,5161,0,0,100

@@ -1,0 +1,110 @@
+diff --git a/agents/market-flow/choice/r20/probe/probe.rs b/agents/market-flow/choice/r20/probe/probe.rs
+index 2c4e147dd..c5c2da687 100644
+--- a/agents/market-flow/choice/r20/probe/probe.rs
++++ b/agents/market-flow/choice/r20/probe/probe.rs
+@@ -175,2 +175,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+         let day = u32::try_from(d)?;
++        if d == 1 && std::env::var("R29_TRACE").as_deref() == Ok("1") {
++            let mut funds = Vec::new();
++            for owner in session.account_roster() {
++                let a = session.account(owner).expect("散户名册");
++                if a.kind() == engine::AccountKind::Retail {
++                    funds.push((std::cmp::Reverse(a.cash().cents()), owner.0));
++                }
++            }
++            funds.sort_unstable();
++            assert_eq!(funds.len(), 500);
++            for (rank, &(std::cmp::Reverse(cash), id)) in funds.iter().enumerate() {
++                eprintln!("R29C,{id},{cash},{}",rank+1);
++            }
++            engine::strategy::r29_retail(funds.iter().take(50).map(|x|x.1).collect());
++        }
+         let mut origins = origin::Origins::default();
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index 95fb86ea3..d6a940620 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -375,2 +375,3 @@ impl GroupState {
+         });
++        crate::strategy::R29_QUOTE.set("none");
+         let (intents, cancel) = submit_or_review_retail_quote(
+@@ -386,2 +387,18 @@ impl GroupState {
+         );
++        if crate::strategy::r29_large(account.0) {
++            let selected = position.code.map_or(-1,|c| i64::from(c.0));
++            let active = position.code.is_some_and(|c| acct.foreign_active[c.0 as usize]!=0);
++            let mut scores = String::new();
++            for i in 0..snapshot.stocks.len() {
++                scores.push(',');
++                match assessments.get(&crate::StockId(i as u32)) {
++                    Some(crate::plans::CandidateAssessment::Scored { score,.. }) => scores.push_str(&score.value().to_string()),
++                    Some(crate::plans::CandidateAssessment::InsufficientInformation{..}) => scores.push('I'),
++                    None => scores.push('X'),
++                }
++            }
++            eprintln!("R29R,{tick},{},{selected},{:?},{:?},{},{},{},{},{},{},{}{scores}",
++                account.0,position.action,position.reason,position.desired_delta_shares,position.executable_delta_shares,
++                acct.cash,u8::from(active),u8::from(cancel.is_some()),intents.len(),crate::strategy::R29_QUOTE.get());
++        }
+         let reviewed_stocks: std::collections::BTreeSet<crate::StockId> =
+diff --git a/packages/engine/src/runtime/group/round.rs b/packages/engine/src/runtime/group/round.rs
+index 3f5bbbb0b..d2558f8ba 100644
+--- a/packages/engine/src/runtime/group/round.rs
++++ b/packages/engine/src/runtime/group/round.rs
+@@ -99,2 +99,12 @@ impl GroupState {
+                 let mut retail_due: Vec<LocalIdx> = Vec::new();
++                if let Some(root) = &self.root_projection {
++                    for (i, p) in profiles.iter().enumerate() {
++                        if p.retail_style.is_some() {
++                            let id = root.account_ids[self.roster_offset + i].0;
++                            if crate::strategy::r29_large(id) {
++                                eprintln!("R29D,{tick},{id},{},{:?}",p.next_due,p.retail_style.unwrap());
++                            }
++                        }
++                    }
++                }
+                 {
+@@ -193,2 +203,8 @@ impl GroupState {
+                             )));
++                            if retail_local {
++                                let id = self.root_projection.as_ref().expect("零售投影").account_ids[self.roster_offset + local as usize].0;
++                                if crate::strategy::r29_large(id) {
++                                    eprintln!("R29A,{tick},{id},{}",u8::from(observes));
++                                }
++                            }
+                             // P2-3e：evaluate 消费过 RNG/重排 next_due——
+diff --git a/packages/engine/src/strategy/mod.rs b/packages/engine/src/strategy/mod.rs
+index 287eee097..f7315441e 100644
+--- a/packages/engine/src/strategy/mod.rs
++++ b/packages/engine/src/strategy/mod.rs
+@@ -378 +378,14 @@ pub enum StrategyError {
+ }
++
++// 仅研究探针首拍前登记，一进程一局。
++static R29_LARGE: std::sync::OnceLock<std::collections::BTreeSet<u64>> = std::sync::OnceLock::new();
++pub fn r29_retail(ids:std::collections::BTreeSet<u64>) {
++    assert_eq!(ids.len(),50);
++    R29_LARGE.set(ids).expect("重复安装大散户名册");
++}
++pub(crate) fn r29_large(id:u64)->bool {
++    R29_LARGE.get().is_some_and(|set|set.contains(&id))
++}
++std::thread_local! {
++    pub(crate) static R29_QUOTE: std::cell::Cell<&'static str> = const { std::cell::Cell::new("none") };
++}
+diff --git a/packages/engine/src/strategy/zi_noise.rs b/packages/engine/src/strategy/zi_noise.rs
+index aaba970ee..747a58ef9 100644
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -461,2 +461,3 @@ fn retail_price_choice(
+                 {
++                    super::R29_QUOTE.set(if price < stock.effective_lower_limit() {"floor"} else {"cross"});
+                     return None;
+@@ -510,2 +511,3 @@ fn retail_price_choice(
+                 if ceiling < stock.effective_lower_limit() {
++                    super::R29_QUOTE.set("ceiling");
+                     return None;
+@@ -645,2 +647,3 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
+         let Some(qty) = affordable_buy_qty(desired, limit, own.cash, config) else {
++            super::R29_QUOTE.set(if desired < lot {"lot"} else {"funds"});
+             return Vec::new();

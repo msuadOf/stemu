@@ -1,0 +1,64 @@
+diff --git a/packages/engine/src/strategy/hot/r35_offset.rs b/packages/engine/src/strategy/hot/r35_offset.rs
+new file mode 100644
+index 0000000..75c41c7
+--- /dev/null
++++ b/packages/engine/src/strategy/hot/r35_offset.rs
+@@ -0,0 +1,20 @@
++// 交易者心理距离，不能用于撮合价位、价格笼子或封板定义。
++pub(super) fn price(anchor: i64, steps: i64) -> i64 {
++    static RELATIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let enabled = RELATIVE.get_or_init(|| match std::env::var("R35_HOT").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        value => panic!("未知 R35_HOT 配置 {value:?}"),
++    });
++    shift(anchor, steps, *enabled)
++}
++
++fn shift(anchor: i64, steps: i64, relative: bool) -> i64 {
++    assert!(anchor >= 0 && (-2..=2).contains(&steps));
++    if !relative || steps == 0 {
++        return anchor.saturating_add(steps);
++    }
++    // 总偏移按 bp 换算后舍去不足一分的余数，非零距离至少一分。
++    let cents = (i128::from(anchor) * i128::from(steps.abs()) / 10_000).max(1);
++    anchor.saturating_add(steps.signum() * cents as i64)
++}
+diff --git a/packages/engine/src/strategy/hot.rs b/packages/engine/src/strategy/hot.rs
+index 478a07e..8ac57b4 100644
+--- a/packages/engine/src/strategy/hot.rs
++++ b/packages/engine/src/strategy/hot.rs
+@@ -5,2 +5,3 @@ pub(crate) mod external;
+ mod queue;
++mod r35_offset;
+ mod reversal;
+@@ -100,3 +101,3 @@ pub(super) fn decide_hot_external(
+             if sv.best_ask.is_none()
+-                && sv.last_price.cents() >= sv.daily_upper_limit.cents().saturating_sub(1)
++                && sv.last_price.cents() >= r35_offset::price(sv.daily_upper_limit.cents(), -1)
+             {
+@@ -109,3 +110,3 @@ pub(super) fn decide_hot_external(
+             let (pulse_price, desired_primary) = if strong_impulse {
+-                let lifted = Money::from_cents(base_ask.cents().saturating_add(2)).min(buy_limit);
++                let lifted = Money::from_cents(r35_offset::price(base_ask.cents(), 2)).min(buy_limit);
+                 let qty =
+@@ -134,3 +135,3 @@ pub(super) fn decide_hot_external(
+                     let target_pad =
+-                        base_ask.min(Money::from_cents(pulse_price.cents().saturating_sub(1)));
++                        base_ask.min(Money::from_cents(r35_offset::price(pulse_price.cents(), -1)));
+                     let floor = sv
+@@ -211,3 +212,3 @@ pub(super) fn decide_hot_external(
+             let base_bid = sv.best_bid.unwrap_or(sv.last_price).max(sv.min_sell_price);
+-            if base_bid.cents() <= sv.min_sell_price.cents().saturating_add(2) {
++            if base_bid.cents() <= r35_offset::price(sv.min_sell_price.cents(), 2) {
+                 continue;
+@@ -243,3 +244,3 @@ pub(super) fn decide_hot_external(
+                     let target_cap =
+-                        base_bid.max(Money::from_cents(dump_price.cents().saturating_add(1)));
++                        base_bid.max(Money::from_cents(r35_offset::price(dump_price.cents(), 1)));
+                     let ceiling = sv
+@@ -400,3 +401,3 @@ fn try_trapped_hot_self_rescue(
+     let ask = sv.best_ask?;
+-    let rescue_price = Money::from_cents(ask.cents().saturating_add(1)).min(sv.max_buy_price);
++    let rescue_price = Money::from_cents(r35_offset::price(ask.cents(), 1)).min(sv.max_buy_price);
+     let desired = a_share_scaled_buy_qty(order_size, 3, 2, config.lot_size).unwrap_or(order_size);

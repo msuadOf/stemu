@@ -1,0 +1,11 @@
+N31,1574,12884907275,Continuous,Fixed(1013),Buy,300,1171,1172
+F31,7,44,{"Submitted":{"motive":{"Retail":{"style":"Panic","action":"Add","reason":"PersonalAnalysis"}},"order":12884907275,"account":"78","code":3,"company":3,"plan":null,"decision":"302729","side":"Buy","qty":"300"}}
+N31,1597,12884907347,Continuous,Fixed(1167),Sell,100,1167,1172
+F31,7,67,{"Submitted":{"motive":{"InstitutionPlan":{"opinion":{"signal_score_bp":-1725,"source":"Blended"}}},"order":12884907347,"account":"515","code":3,"company":3,"plan":{"owner":"515","sequence":"22"},"decision":"305910","side":"Sell","qty":"100"}}
+F31,7,67,{"Execution":{"code":3,"maker":12884907347,"taker":12884907270,"side":"Sell","qty":"100","price_cents":"1167","before":{"code":3,"bid_cents":"1167","ask_cents":"1172","bid_depth":"400","ask_depth":"2589600"}}}
+O,7,67,3,S,R,P,100,131,515,43,67,1167,12884907270,12884907347
+N31,1607,12884907394,Continuous,Fixed(1013),Sell,5300,1013,1160
+F31,7,77,{"Submitted":{"motive":"InstitutionIntraday","order":12884907394,"account":"525","code":3,"company":3,"plan":null,"decision":"307256","side":"Sell","qty":"5300"}}
+F31,7,77,{"Execution":{"code":3,"maker":12884907394,"taker":12884907275,"side":"Sell","qty":"300","price_cents":"1013","before":{"code":3,"bid_cents":"1013","ask_cents":"1160","bid_depth":"700","ask_depth":"3167900"}}}
+O,7,77,3,S,R,T,300,78,525,44,77,1013,12884907275,12884907394
+F31,7,255,{"Terminated":{"order":12884907394,"account":"525","code":3,"qty":"5000","reason":"DayEnd"}}

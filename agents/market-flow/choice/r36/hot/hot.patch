@@ -1,0 +1,155 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 6fcfa17..6c3745e 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -1116,4 +1116,5 @@ pub struct GroupState {
+     observation_inputs: Vec<ObservationInputs>,
+     // 探针内按人、股记录上次自救信号拍和是否主动退出。
++    r36_sales: std::collections::BTreeMap<(LocalIdx, StockIdx), personal_rescue::Sales>,
+     r34_watch: std::collections::BTreeMap<(LocalIdx, StockIdx), personal_rescue::Watch>,
+     r33_rescue: std::collections::BTreeMap<(LocalIdx, StockIdx), (u64, bool)>,
+@@ -1456,4 +1457,5 @@ impl GroupState {
+             external_cancels: Vec::new(),
+             observation_inputs: vec![ObservationInputs::default(); n_stocks],
++            r36_sales: Default::default(),
+             r34_watch: Default::default(),
+             r33_rescue: Default::default(),
+@@ -2021,4 +2023,9 @@ impl GroupState {
+             }
+             self.apply_fill_cost_basis(stock, fill)?;
++            if fill.side == Side::Sell {
++                if let Some(sales) = self.r36_sales.get_mut(&(fill.owner.1, stock)) {
++                    sales.fill((self.cur_tick - 1) / self.ticks_per_day, fill.qty);
++                }
++            }
+             if !touched.contains(&(fill.owner.1, stock)) {
+                 touched.push((fill.owner.1, stock));
+diff --git a/packages/engine/src/runtime/group/personal_rescue.rs b/packages/engine/src/runtime/group/personal_rescue.rs
+index 5d5d0cc..5bc2ec8 100644
+--- a/packages/engine/src/runtime/group/personal_rescue.rs
++++ b/packages/engine/src/runtime/group/personal_rescue.rs
+@@ -7,4 +7,5 @@ pub(super) struct Watch {
+     bid: i64,
+     support: u64,
++    low: u64,
+ }
+
+@@ -26,4 +27,5 @@ impl Watch {
+             bid: 0,
+             support: 0,
++            low: 0,
+         }
+     }
+@@ -59,4 +61,9 @@ impl Watch {
+             1
+         };
++        self.low = match self.support {
++            0 => 0,
++            1 => depth,
++            _ => self.low.min(depth),
++        };
+         self.bid = bid;
+         let required = (1.0 + 2.0 * confirmation).ceil() as u64;
+@@ -83,2 +90,66 @@ impl Watch {
+     }
+ }
++
++// 仅跟踪本人本股当日已送达撮合通道的卖出数量，以及已知的卖腿实成。
++// 不把撤销、拒收或其他人的撤单当成成交。
++#[derive(Debug, Default, Clone, Copy)]
++pub(super) struct Sales {
++    day: u64,
++    sent: u64,
++    done: u64,
++}
++impl Sales {
++    pub(super) fn send(&mut self, day: u64, qty: u64) {
++        assert!(day >= self.day && qty > 0);
++        if day != self.day {
++            *self = Self {
++                day,
++                ..Self::default()
++            };
++        }
++        self.sent = self.sent.checked_add(qty).expect("卖出申报量溢出");
++    }
++    pub(super) fn fill(&mut self, day: u64, qty: u64) {
++        assert!(day == self.day && qty > 0);
++        self.done = self.done.checked_add(qty).expect("卖出实成量溢出");
++        assert!(self.done <= self.sent);
++    }
++}
++
++impl Watch {
++    // 连续观察同一档，取最小外量作为稳定可见部分。不假定挂量来自同一批人。
++    // 拟卖切片相对外量较大或本人卖出难成交时，多等几个观察。保留成本期限。
++    pub(super) fn evidence(
++        &self,
++        need: u64,
++        slice: u64,
++        sales: &Sales,
++        day: u64,
++    ) -> (u64, u64, u64, u64) {
++        assert!(slice > 0 && need > 0);
++        let (sent, done) = if sales.day == day {
++            (sales.sent, sales.done)
++        } else {
++            (0, 0)
++        };
++        let low = self.low;
++        let required = if low == 0 {
++            need
++        } else {
++            let size = slice as f64;
++            let missed = (sent - done) as f64 / (sent as f64 + size);
++            let exposed = size / (low as f64 + size);
++            (need as f64 * (1.0 + exposed) * (1.0 + missed)).ceil() as u64
++        };
++        (required, sent, done, low)
++    }
++}
++
++pub(super) fn update_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| match std::env::var("R36_HOT").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        other => panic!("R36_HOT 配置错误 {other:?}"),
++    })
++}
+diff --git a/packages/engine/src/runtime/group/round.rs b/packages/engine/src/runtime/group/round.rs
+index f2e74e7..1ac491f 100644
+--- a/packages/engine/src/runtime/group/round.rs
++++ b/packages/engine/src/runtime/group/round.rs
+@@ -309,8 +309,18 @@ impl GroupState {
+                                                 let (bid, depth) = level.unwrap_or((0, 0));
+                                                 let state = self.r34_watch.get_mut(&key).expect("自救单缺少本人观察");
+-                                                let w = state.assess(tick, remaining, bid, depth, price, strategy.order_size,
++                                                let mut w = state.assess(tick, remaining, bid, depth, price, strategy.order_size,
+                                                     strategy.volume_confirmation, strategy.lookback);
+                                                 // 在途自救与新卖出共用同一承接判断，避免卖单绕过复核触发冲突撤单。
+                                                 let sell = down && ops.iter().any(|o| o.stock == stock && o.side == Side::Sell);
++                                                // 仅调整由在途自救转为卖出的确信度，保留原成本到期与更高价退出。
++                                                if sell && personal_rescue::update_enabled() {
++                                                    let slice: u64 = ops.iter().filter(|o| o.stock == stock && o.side == Side::Sell)
++                                                        .map(|o| o.qty).sum();
++                                                    let recent = self.r36_sales.get(&key).copied().unwrap_or_default();
++                                                    let (need, sent, done, low) = state.evidence(w.required, slice, &recent, (tick - 1) / self.ticks_per_day);
++                                                    eprintln!("Y36,{tick},{owner},{stock},{id},{slice},{sent},{done},{low},{},{need}", w.required);
++                                                    w.required = need;
++                                                    w.ready = w.support >= need;
++                                                }
+                                                 if sell && !w.ready {
+                                                     ops.retain(|o| o.stock != stock || o.side != Side::Sell);
+@@ -1000,4 +1010,11 @@ impl GroupState {
+                         });
+                     }
++                    if personal_rescue::update_enabled() && self.decision.as_ref().is_some_and(|(profiles, _)| {
++                        let strategy = &profiles[p.local as usize].strategy;
++                        strategy.kind == crate::AccountKind::Hot && strategy.hot_style == crate::strategy::HotStyle::Momentum
++                    }) {
++                        self.r36_sales.entry((p.local, p.stock)).or_default()
++                            .send((tick - 1) / self.ticks_per_day, p.qty);
++                    }
+                     buffers[p.stock as usize].push(DeskIn::Place {
+                         player_order: matches!(pending, Pending::ExternalOp(_)),

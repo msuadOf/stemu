@@ -1,0 +1,82 @@
+diff --git a/agents/market-flow/choice/r20/probe/origin.rs b/agents/market-flow/choice/r20/probe/origin.rs
+index c6ac3e483..963e87ad2 100644
+--- a/agents/market-flow/choice/r20/probe/origin.rs
++++ b/agents/market-flow/choice/r20/probe/origin.rs
+@@ -74,2 +74,5 @@ impl Origins {
+         {
++            if matches!(&fact.kind, F::Submitted(_) | F::Terminated { .. } | F::Execution { .. }) {
++                writeln!(out, "F31,{day},{tick},{}", serde_json::to_string(&fact.kind).expect("逐笔序列化")).unwrap();
++            }
+             match &fact.kind {
+diff --git a/packages/engine/src/runtime/desk.rs b/packages/engine/src/runtime/desk.rs
+index 99cabf83c..3923bc777 100644
+--- a/packages/engine/src/runtime/desk.rs
++++ b/packages/engine/src/runtime/desk.rs
+@@ -1357,2 +1357,6 @@ impl DeskState {
+         let is_market = matches!(rp, RoutedPrice::Market);
++        eprintln!("N31,{tick},{},{phase:?},{rp:?},{side:?},{qty},{},{}",
++            super::group::desk_order_id(self.setup.stock, self.next_serial),
++            self.bids.keys().next_back().copied().unwrap_or(0),
++            self.asks.keys().next().copied().unwrap_or(0));
+         // 相位门禁：盘前拒收；竞价阶段只收限价。
+@@ -1502,2 +1506,3 @@ impl DeskState {
+         let order_ref = (self.setup.stock, self.next_serial);
++        eprintln!("K31,{},{price},{down},{up}", super::group::desk_order_id(order_ref.0, order_ref.1));
+         // Sol 六审收官复核阻断 1：place 取号同守 2^32 checked（v6 方案 A
+@@ -2465,2 +2470,3 @@ impl DeskState {
+         let order = (self.setup.stock, self.next_serial);
++        eprintln!("J31,{},{kind:?}", super::group::desk_order_id(order.0, order.1));
+         let g = owner.0 as usize;
+diff --git a/packages/engine/src/strategy/fundamental/facts.rs b/packages/engine/src/strategy/fundamental/facts.rs
+index a27a026c9..48176bb32 100644
+--- a/packages/engine/src/strategy/fundamental/facts.rs
++++ b/packages/engine/src/strategy/fundamental/facts.rs
+@@ -20,2 +20,22 @@ use super::ValuationUnavailable;
+
++#[path = "r31_scale.rs"]
++mod scale;
++
++fn quoted(amount: AccountingAmount) -> Result<AccountingAmount, ValuationUnavailable> {
++    let high = match std::env::var("R20").as_deref() {
++        Ok("16") => false,
++        Ok("316") => true,
++        other => panic!("R31 需要明确的报价档位 {other:?}"),
++    };
++    scale::quote(amount.cents(), high).map(AccountingAmount::from_cents)
++        .ok_or_else(|| ValuationUnavailable::Overflow { step: "R31 财报金额换算".into() })
++}
++
++fn comparative(revenue: PriorRevenue) -> Result<PriorRevenue, ValuationUnavailable> {
++    Ok(match revenue {
++        PriorRevenue::Comparative(v) => PriorRevenue::Comparative(quoted(v)?),
++        PriorRevenue::NoHistory => PriorRevenue::NoHistory,
++    })
++}
++
+ pub(super) fn extract_interim_growth(
+@@ -65,3 +85,3 @@ pub(super) fn extract_interim_growth(
+     };
+-    Ok(super::forecast::observe_revenue_growth(revenue, prior))
++    Ok(super::forecast::observe_revenue_growth(quoted(revenue)?, comparative(prior)?))
+ }
+@@ -165,11 +185,11 @@ pub fn extract_annual_facts(
+         published_at: report.published_at,
+-        revenue,
+-        prior_revenue,
+-        net_income_to_parent,
+-        equity_to_parent: report.reports.balance_sheet.equity_to_parent,
+-        opening_equity_to_parent: report.reports.equity.opening_parent,
+-        operating_cf: cash_flow.operating,
+-        investing_cf: cash_flow.investing,
+-        financing_cf: cash_flow.financing,
+-        net_new_borrowings,
++        revenue: quoted(revenue)?,
++        prior_revenue: comparative(prior_revenue)?,
++        net_income_to_parent: quoted(net_income_to_parent)?,
++        equity_to_parent: quoted(report.reports.balance_sheet.equity_to_parent)?,
++        opening_equity_to_parent: quoted(report.reports.equity.opening_parent)?,
++        operating_cf: quoted(cash_flow.operating)?,
++        investing_cf: quoted(cash_flow.investing)?,
++        financing_cf: quoted(cash_flow.financing)?,
++        net_new_borrowings: quoted(net_new_borrowings)?,
+     })

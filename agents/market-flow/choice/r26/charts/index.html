@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R26 · 买入风控与退出能力</title>
+<style>
+:root {color-scheme:dark;--bg:#07131f;--line:#263b50;--card:#0f2031;--cyan:#7ad8ff;--secondary:#a2b9cc}
+* {box-sizing:border-box}
+body {background:var(--bg);color:#eef5fc;margin:0 auto;padding:32px clamp(14px,4vw,62px);max-width:1440px;font:15px/1.55 "Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+header,nav {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header b {color:var(--cyan);border:1px solid #375878;border-radius:5px;font:700 17px monospace;padding:5px 8px}
+header span {margin-left:auto}
+h1,h2 {font-size:clamp(20px,2vw,26px);margin:0}
+h2 {font-size:20px}
+p,small,header span {color:var(--secondary)}
+p {margin:8px 0}
+nav {margin:16px 0 32px}
+a {color:var(--cyan);text-decoration:none;display:block;padding:15px 18px}
+nav a {flex:auto;border-radius:7px;border:1px solid #36516a;background:var(--card);font-size:16px}
+a:hover,a:focus-visible {background:#183553}
+section {overflow-x:auto;border:1px solid var(--line);border-radius:9px;margin:16px 0}
+table {border-collapse:separate;border-spacing:0;background:var(--card);width:100%;text-align:left;white-space:nowrap}
+th,td {border-bottom:1px solid var(--line);padding:0}
+th {background:#112539;padding:12px 18px}
+th:first-child {position:sticky;left:0;border-right:1px solid var(--line)}
+tr:last-child>* {border-bottom:none}
+td+td {border-left:1px solid var(--line)}
+td a {padding-block:8px}
+svg {display:block;width:100%;min-width:135px;max-width:200px;fill:var(--cyan);margin:3px 0}
+svg path {stroke:#577087;stroke-dasharray:3 3}
+.t0 {fill:#ffcf65;color:#ffcf65}
+.minute {color:var(--cyan)}
+small {font-size:13px;display:block;font-weight:400}
+strong {font-size:19px;font-weight:600;color:#fff}
+i {font-size:12px;font-style:normal;color:#56dbad;border:1px solid #2c735f;padding:1px 4px;border-radius:4px;margin-left:10px;vertical-align:3px}
+.none {border-color:#776942;color:#ffe391}
+@media(max-width:680px){body{padding:14px}header span{margin-left:0}nav{gap:6px}a,th{padding:10px}th{font-size:13px}}
+#history th:not(:first-child) {padding:7px 3px;text-align:center}
+#history th:first-child {padding:6px 10px}
+#history td {padding:1px}
+button {display:block;background:#142b3c;border:1px solid transparent;border-bottom:3px solid transparent;cursor:pointer;width:100%;min-width:48px;color:#adbed0;height:50px;font:13px monospace}
+.filled {background:#12514e;color:#ddfffb}
+.other {background:#204975;color:#d8eaff}
+tbody tr:nth-child(3)>* {border-top:3px solid #43617b}
+button.idle {border-bottom-color:#f3ca77}
+button.touch {border-bottom-color:#6fedd1}
+button:focus-visible,button:hover,button[aria-pressed="true"] {outline:2px solid var(--cyan);outline-offset:-2px}
+output {display:block;padding:12px;background:var(--card);border-left:3px solid var(--cyan)}
+.facts {display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px;margin:14px 0}
+article {background:var(--card);border:1px solid var(--line);color:var(--secondary);padding:12px 17px;border-radius:7px}
+article strong {display:block;margin:3px 0}
+h2 {margin-top:22px}
+</style>
+<header><b>R26</b><h1>买入风控与退出能力</h1><span>Real　·　27 个种子　·　两档价格　·　25 个交易日　·　5 只股票</span></header>
+<p>两组分开对照，每组均有 6,750 对股票日。进入图廊可查看分钟行情、机构方向计划和同步杀跌时的逐笔成交。</p>
+<nav><!--NAV--></nav>
+<h2>000812　做 T 买盘与触跌</h2>
+<p>种子 2001，600610 初价 200 元组。点击任意一格跳到当天的双版本分时，前两行为独立风控修复，后两行为退出能力学习，两组使用不同基线。</p>
+<p><span class="minute">● 成交拍末价</span>　<span class="t0">● 该拍有做 T 买入实成</span>　虚线为各自昨收，纵轴共用相对涨跌幅。含开收盘集合竞价，午休压缩，无成交处留白。窄屏可左右滑动表格。</p>
+<section>
+<table aria-label="四版五日做 T 买入及全市场成交">
+<thead><tr><th>实验版本</th><th>第 21 日</th><th>第 22 日</th><th>第 23 日</th><th>第 24 日</th><th>第 25 日</th></tr></thead>
+<tbody><!--ROWS--></tbody>
+</table>
+</section>
+<p>首行为收盘价（元）。受理和实成指本股机构做 T 买单受理及异户成交股数。总量为本股所有账户的当日单边成交股数，含集合竞价。触跌要求在跌停价有真实成交。</p>
+<p>各版本独立演化，昨收、盘口和个体持仓可能已经不同。五日样本用于追踪机制，整体影响请结合多种子统计。</p>
+<h2>第 21–40 日　两组对照的 512 户库存</h2>
+<p>每格为收盘价（元）。<span class="filled"> 青绿底 </span> 512 户有做 T 买入，<span class="other"> 蓝底 </span> 其他机构有做 T 买入，灰底表示当日无机构做 T 买入。亮绿底线表示触跌，金色底线表示全天无成交。选择一格查看当日成交与期末持仓。</p>
+<section><table id="history" aria-label="四版做 T 实成和 512 户持仓"><!--HISTORY--></table></section>
+<output id="detail" aria-live="polite"></output>
+<p>行名下方为 512 户第 40 日收盘持仓。该户全部买卖包含做 T 和方向计划。卖出数量包含以前积累的仓位，不能全算作本轮买入的退出。</p>
+<h2>独立复盘　首笔成交前的风险判断</h2>
+<div id="risk"><!--WITNESS--></div>
+<script>
+const buttons=document.querySelectorAll("#history button");
+function select(button){
+  for(const entry of buttons) entry.setAttribute("aria-pressed",String(entry===button));
+  document.getElementById("detail").textContent=button.getAttribute("aria-label");
+}
+for(const button of buttons){
+  button.onclick=button.onfocus=()=>select(button);
+}
+select(buttons[0]);
+</script>
+</html>

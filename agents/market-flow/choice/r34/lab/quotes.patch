@@ -1,0 +1,41 @@
+diff --git a/packages/engine/src/behavior/mod.rs b/packages/engine/src/behavior/mod.rs
+index a461c1559..623ba5fa7 100644
+--- a/packages/engine/src/behavior/mod.rs
++++ b/packages/engine/src/behavior/mod.rs
+@@ -131,2 +131,5 @@ mod heuristics;
+ std::thread_local! {
++    // 仅记录被动试买的锚、降档、报价上限、候选价及有效下界，不改变报价。
++    pub(crate) static R34_PASS: std::cell::Cell<Option<(i64,i64,i64,i64,i64)>> =
++        const { std::cell::Cell::new(None) };
+     pub(crate) static R31_QUOTE: std::cell::Cell<(bool, i64, i64, i64, i64)> =
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index 64101e82a..3b589f79b 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -423,2 +423,3 @@ impl GroupState {
+         });
++        crate::behavior::R34_PASS.set(None);
+         crate::behavior::R31_QUOTE.set((false, 0, 0, 0, 0));
+@@ -469,2 +470,13 @@ impl GroupState {
+             let stock = &snapshot.stocks[code.0 as usize];
++            if continuous && std::env::var("R34_GAP").as_deref() == Ok("1") {
++                let orig = before.code.expect("初选必须存在");
++                let points = match assessments.get(&orig) {
++                    Some(crate::plans::CandidateAssessment::Scored {score,..}) => score.value().to_string(),
++                    _ => String::new(),
++                };
++                let (a, n, cap, px, lo) = crate::behavior::R34_PASS.get().unwrap_or((0,0,0,0,0));
++                eprintln!("G34,{tick},{},{},{},{points},{a},{n},{cap},{px},{lo},{},{},{:?}",
++                    account.0, orig.0, code.0, market.stocks[&code].last_price.cents(),
++                    available.cash.cents(), quote_position.reason);
++            }
+             let (take, anchor, budget, quote, limit) = crate::behavior::R31_QUOTE.get();
+diff --git a/packages/engine/src/strategy/zi_noise.rs b/packages/engine/src/strategy/zi_noise.rs
+index 3ce67c311..e727b2da5 100644
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -465,2 +465,4 @@ fn retail_price_choice(
+                     Money::from_cents(anchor.saturating_sub(ticks)).min(stock.max_buy_price);
++                crate::behavior::R34_PASS.set(Some((anchor, ticks, stock.max_buy_price.cents(),
++                    price.cents(), stock.effective_lower_limit().cents())));
+                 if price < stock.effective_lower_limit()

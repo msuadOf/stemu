@@ -1,0 +1,155 @@
+diff --git a/packages/engine/src/runtime/group/chain_decision.rs b/packages/engine/src/runtime/group/chain_decision.rs
+index e3b015f..6bf19cd 100644
+--- a/packages/engine/src/runtime/group/chain_decision.rs
++++ b/packages/engine/src/runtime/group/chain_decision.rs
+@@ -2,2 +2,5 @@ use super::*;
+
++#[path = "exit_noval.rs"]
++mod exit_noval;
++
+ impl GroupState {
+@@ -330,2 +333,21 @@ impl GroupState {
+                 });
++            // 只改真实新计划入口。估值不可用时，已有卖单、当日冻结都不能算可售。
++            use crate::strategy::InstitutionStyle as Style;
++            let exit_enabled = match std::env::var("R32_EXIT").as_deref() {
++                Ok("0") => false,
++                Ok("1") => true,
++                mode => panic!("R32_EXIT 需要 0 或 1，实际为 {mode:?}"),
++            };
++            let sellable = group_account.sellable(
++                StockIdx::try_from(code.0).expect("组内股票索引超出 StockIdx"),
++            );
++            let threshold = self.plan_book.policy().reverse_revision_threshold_bp;
++            let sale_only = exit_noval::permits(
++                exit_enabled,
++                matches!(style, Some(Style::DeepValue | Style::Growth | Style::Balanced | Style::Defensive)),
++                !fundamental_ready && out.belief.entry(code).is_some(),
++                sellable,
++                score.map(|s| s.value()),
++                threshold,
++            );
+             let open = crate::session::open_position_action(
+@@ -338,3 +360,3 @@ impl GroupState {
+                     score,
+-                    fundamental_ready,
++                    direction_ready: fundamental_ready || sale_only,
+                 },
+@@ -370,2 +392,12 @@ impl GroupState {
+                 });
++                if sale_only {
++                    assert_eq!(open.direction, Side::Sell, "无估值不得新开买仓");
++                    let crate::plans::PlanTarget::ShareCount(qty) = open.target else {
++                        panic!("无估值减仓必须以股数为目标");
++                    };
++                    assert!(qty > 0 && qty <= held_qty, "无估值减仓目标超出本人持仓");
++                    eprintln!("E32,{tick},{},{},{:?},{},{},{threshold},{held_qty},{sellable},{qty}",
++                        code.0, account.0, style.expect("无估值减仓限机构"), plan_id.sequence,
++                        open.opinion.signal_score_bp);
++                }
+                 // D3b 件 4：新建计划复审基线+报价前 urgency 复评（session
+diff --git a/packages/engine/src/runtime/group/exit_noval.rs b/packages/engine/src/runtime/group/exit_noval.rs
+new file mode 100644
+index 0000000..45dfffb
+--- /dev/null
++++ b/packages/engine/src/runtime/group/exit_noval.rs
+@@ -0,0 +1,55 @@
++// R32 研究条件仅决定是否继续复核减仓，能否真正申报仍由账户资源和执行层决定。
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn strong_sale_only() {
++        let gate = |s| permits(true, true, true, 100, s, 2000);
++        assert!(gate(Some(-2000)));
++        assert!(gate(Some(-9999)));
++        assert!(!gate(Some(-1999)));
++        assert!(!gate(Some(0)));
++        assert!(!gate(Some(2000)));
++        assert!(!gate(None));
++    }
++
++    #[test]
++    fn no_sellable_position() {
++        assert!(!permits(true, true, true, 0, Some(-9000), 2000));
++        assert!(permits(true, true, true, 1, Some(-9000), 2000));
++    }
++
++    #[test]
++    fn preserve_original_scope() {
++        for (enabled, fundamental, unavailable) in [
++            (false, true, true),
++            (true, false, true),
++            (true, true, false),
++        ] {
++            assert!(!permits(
++                enabled,
++                fundamental,
++                unavailable,
++                500,
++                Some(-4000),
++                2000
++            ));
++        }
++    }
++}
++
++pub(crate) fn permits(
++    enabled: bool,
++    fundamental_style: bool,
++    unavailable: bool,
++    sellable: u64,
++    score: Option<i32>,
++    threshold: i32,
++) -> bool {
++    enabled
++        && fundamental_style
++        && unavailable
++        && sellable > 0
++        && score.is_some_and(|bp| bp < 0 && bp <= -threshold)
++}
+diff --git a/packages/engine/src/session/decision_chain/chain_restructure_tests.rs b/packages/engine/src/session/decision_chain/chain_restructure_tests.rs
+index e512ad2..1c72aff 100644
+--- a/packages/engine/src/session/decision_chain/chain_restructure_tests.rs
++++ b/packages/engine/src/session/decision_chain/chain_restructure_tests.rs
+@@ -4570,3 +4570,3 @@ fn active_trader_intraday_plan_opens_normal_instead_of_urgent_limit_sweep() {
+             score: Some(crate::plans::SignalScore::new(5_000).unwrap()),
+-            fundamental_ready: true,
++            direction_ready: true,
+         },
+diff --git a/packages/engine/src/session/decision_chain/lifecycle.rs b/packages/engine/src/session/decision_chain/lifecycle.rs
+index 6c999fa..25930d0 100644
+--- a/packages/engine/src/session/decision_chain/lifecycle.rs
++++ b/packages/engine/src/session/decision_chain/lifecycle.rs
+@@ -18,3 +18,4 @@ pub(crate) struct OpenPositionAssessment<'a> {
+     pub(crate) score: Option<crate::plans::SignalScore>,
+-    pub(crate) fundamental_ready: bool,
++    // 新计划方向和目标按同一资格计算。无估值卖出也应按综合分算目标，不能默认清仓。
++    pub(crate) direction_ready: bool,
+ }
+@@ -44,3 +45,3 @@ pub(crate) fn open_position_action(
+         score,
+-        fundamental_ready,
++        direction_ready,
+     } = assessment;
+@@ -61,3 +62,3 @@ pub(crate) fn open_position_action(
+     // 方向迟滞：阈值内不开仓。
+-    let direction = match (fundamental_ready, score) {
++    let direction = match (direction_ready, score) {
+         (true, Some(score)) if score.value() >= reverse_revision_threshold_bp => Some(Side::Buy),
+@@ -95,3 +96,3 @@ pub(crate) fn open_position_action(
+     }
+-    let target_qty = match (score, fundamental_ready) {
++    let target_qty = match (score, direction_ready) {
+         (Some(score), true) => {
+@@ -711,3 +712,3 @@ impl<'a> PlanLifecycleReview<'a> {
+                         score,
+-                        fundamental_ready,
++                        direction_ready: fundamental_ready,
+                     },
+@@ -777,3 +778,3 @@ mod reentry_cooldown_tests {
+                     score: Some(SignalScore::new(6_000).unwrap()),
+-                    fundamental_ready: true,
++                    direction_ready: true,
+                 },

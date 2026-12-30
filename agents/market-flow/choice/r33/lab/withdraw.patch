@@ -1,0 +1,14 @@
+--- a/packages/engine/src/session/decision_chain/lifecycle.rs
++++ b/packages/engine/src/session/decision_chain/lifecycle.rs
+@@ -401,5 +401,8 @@
+                     && belief.entry(code).is_some() && host.belief_style().is_some()
+-                    && r33::enabled("R33_STALE")
+-                    && r33::withdraw(plan.opinion().signal_score_bp, score.map(|s| s.value()),
+-                        plans.policy().reverse_revision_threshold_bp, plan.review().min_signal_delta_bp)
++                    && match std::env::var("R33_STALE").as_deref() {
++                        Ok("2") => score.is_some_and(|s| s.value() >= 0),
++                        _ => r33::enabled("R33_STALE")
++                            && r33::withdraw(plan.opinion().signal_score_bp, score.map(|s| s.value()),
++                                plans.policy().reverse_revision_threshold_bp, plan.review().min_signal_delta_bp),
++                    }
+                 {

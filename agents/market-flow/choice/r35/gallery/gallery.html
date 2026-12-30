@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R35 · 分时成交与百分比波动</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172c3a;--muted:#526775;--border:#d7e1e4;--green:#076b64;--bg:#f1f5f6}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1500px;padding:24px 3vw 18px;margin:auto}
+header,.bar,.legend,.tabs,.title,.clock,.toolbar{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+header,.bar,.title,.toolbar{justify-content:space-between}
+.tag,.kicker{font:700 12px monospace;letter-spacing:.14em;color:var(--green)}
+h1,h2,p{margin:0}h1{font-size:clamp(21px,3vw,31px);letter-spacing:.01em}h2{font-size:18px}
+select,button{font:inherit;color:inherit;background:white;cursor:pointer;border:1px solid #aec0ca;border-radius:7px;max-width:100%;padding:.47em .75em}
+button:hover,select:hover{border-color:var(--green)}button:disabled{cursor:default;opacity:.4}
+.context{font-size:14px;color:var(--muted)}
+.tabs{gap:4px;background:#e0e9eb;border-radius:8px;padding:3px;font-size:14px}
+.tabs button{background:transparent;border-color:transparent;padding:5px 14px}
+.tabs button[aria-pressed=true]{background:var(--green);color:white}
+.toolbar{margin:15px 0 9px}
+.story{background:#fff;border-left:3px solid var(--green);padding:10px 14px;margin-bottom:14px}
+.legend{color:var(--muted);font-size:13px}
+.legend span:before{content:"";display:inline-block;width:18px;border-top:3px solid;margin:0 5px 4px 0}
+.legend .empty:before{border-top:9px solid #f2c881;margin-bottom:1px}
+.legend label{display:flex;align-items:center;gap:3px;cursor:pointer}
+input{accent-color:var(--green)}
+.clock{gap:8px}output{font-size:15px;text-align:center;min-width:130px;font-weight:650}
+.clock button{font-size:17px;line-height:1;padding:5px 12px}
+#tick{width:100%;margin:8px 0 12px;cursor:ew-resize}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+article{border:1px solid var(--border);border-radius:12px;background:white;padding:14px 18px;min-width:0}
+.title{gap:5px 10px}.title span{font-size:13px;color:var(--muted)}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:10px 0 3px}
+.metrics div{font-size:13px;color:var(--muted);background:#f1f5f7;border-radius:7px;padding:7px 12px}
+.metrics b{display:block;font-size:23px;color:#173955;line-height:1.35;letter-spacing:-.02em}
+article+article .metrics div{background:#eff7f5}article+article .metrics b{color:var(--green)}
+.meta{font-size:13px;color:var(--muted);margin:6px 0}
+svg{display:block;width:100%;touch-action:pan-y;cursor:crosshair}
+text{font:13px system-ui;fill:#506575}
+.info{padding-top:8px;border-top:1px solid var(--border);font-size:14px;line-height:1.8}
+.legs{font-size:13px;max-height:150px;overflow:auto;overflow-wrap:anywhere;color:var(--muted)}
+.legs div{padding:1px 0}
+.buy{color:#ad4029}.sell{color:#067661}
+footer{color:var(--muted);font-size:13px;margin:14px 0}
+details{background:white;border:1px solid var(--border);border-radius:9px;padding:9px 14px;margin-top:12px;font-size:14px}
+summary{cursor:pointer;font-weight:650;color:var(--green)}
+table{width:100%;min-width:755px;border-collapse:collapse;font-size:13px;margin:10px 0;text-align:right}
+th,td{padding:5px 12px;border-bottom:1px solid var(--border)}
+th:first-child,td:first-child{text-align:left}
+tr:nth-child(4n){background:#edf7f4}
+@media(max-width:920px){
+  .grid{grid-template-columns:1fr;gap:9px}
+  article{padding:10px}main{padding:14px 3vw}select{width:100%}
+  .tabs{width:100%;gap:3px;font-size:13px}.tabs button{flex:auto;padding:6px 4px}
+  .context,.story{font-size:13px}.story{margin-bottom:8px;padding:7px 10px}
+  .toolbar{margin-top:10px}.legend{gap:4px 10px;font-size:12px}
+  h2{font-size:16px}.title span,.meta{font-size:12px}
+  .metrics div{font-size:11px;padding:6px 7px}.metrics b{font-size:19px}
+  .bar{gap:5px}.clock{margin:auto}.info,.legs{font-size:12px}#tick{margin:5px 0}
+}
+@media(max-width:540px){text{font-size:18px}}
+</style>
+<main>
+<header><div><div class="tag">R35　/　REAL</div><h1>分时成交与百分比波动</h1></div>
+<select id="case" aria-label="选择同种子同股同日对照"></select></header>
+<div class="toolbar"><div id="context" class="context"></div>
+<div class="tabs" aria-label="选择对照方案">
+<button data-choice="1">仅改报价 · 1 bp</button>
+<button data-choice="2">仅提高观察频率</button>
+<button data-choice="3">1 bp 与提频</button>
+<button data-choice="4">10 bp 与提频</button>
+</div></div>
+<p class="story"></p>
+<div class="bar">
+<div class="legend">
+<span style="color:#203a56">涨跌幅</span><span style="color:#65968f">成交量</span><span class="empty">无成交分钟</span>
+<label><input id="depth" type="checkbox">显示<span style="color:#2a69c2">买一</span><span style="color:#c6630b">卖一</span></label>
+</div>
+<div class="clock"><button id="prev" aria-label="上一拍">←</button><output></output><button id="next" aria-label="下一拍">→</button></div>
+</div>
+<input aria-label="同步查看两侧逐笔成交" id="tick" type="range" min="0" max="238">
+<div class="grid"></div>
+<details><summary>展开七种子全样本对照 · 每行 875 个股票日</summary>
+<div style="overflow:auto">
+<table><thead><tr><th>价档与方案</th><th>无量分钟</th><th>分钟 P90 · bp</th><th>全天振幅中位数 · bp</th><th>价差中位数 · bp</th><th>跳价 ≥ 100 bp</th></tr></thead><tbody></tbody></table>
+</div><div class="context">全样本按每个股票日 237 个连续竞价分钟统计。全天振幅中位数将零成交日计为零，单日图无成交时显示空值。价差按双边有价时的买卖一之差除以中点。跳价只比较同股同半日相邻两笔连续竞价成交。</div>
+</details>
+<footer>
+两图共用百分比和成交量刻度。涨跌幅相对各自昨收，首笔前留空，随后沿用最新成交。细竖线为拍内最高与最低成交价，盘口缺档时断线。浅橙条标记无成交分钟。<br>
+振幅按逐笔最高与最低价之差除以昨收计算，1 bp 等于 0.01%。全天含两次集合竞价，分钟 P90 只取有成交的连续竞价分钟。覆盖率分母为 237 分钟，双向要求同分钟主动买卖均成交。<br>
+指向图表、拖动滑块或使用方向键逐拍查看。价格单位为元，数量单位为股。提频将散户每次观察概率加倍，上限 100%，人数不变。1 bp 和 10 bp 是心理报价每档的尺度，散户个人让价预算仍为 1 到 5 bp。各组从开局分别模拟，此前可能已经分叉。精选样本仅用于观察机制，不能代替全样本统计。
+</footer>
+</main>
+<script>
+const [data,market]=__DATA__;
+for(const [,group] of data)for(const r of group){
+  r.pts=r.pts.map(([last,bid,ask],i)=>{
+    let qty=0,buy=0,sell=0
+    for(const [side,,,,,n] of r.legs[i]){
+      qty+=n
+      if(side==='B')buy+=n
+      if(side==='S')sell+=n
+    }
+    return [i===0?10:i===238?255:i+15,last,qty,bid,ask,buy,sell]
+  })
+}
+const $=s=>document.querySelector(s), all=s=>document.querySelectorAll(s), selector=$("#case"), slider=$("#tick")
+const names=["基线","相对报价","提高散户观察频率","1 bp 与散户提频","10 bp 与散户提频"]
+const roles={R:"散户",T:"机构做 T",P:"机构计划",H:"游资"}
+const money=p=>p==null?"—":(p/100).toFixed(2)
+const qty=n=>n.toLocaleString("zh-CN")
+const bp=n=>n==null?"—":n.toFixed(2)
+const pct=(p,d=2)=>{const x=Number(p.toFixed(d));return (x>0?"+":"")+x.toFixed(d)+"%"}
+const rate=(p,r)=>(p-r.prev)*100/r.prev
+const time=t=>{
+  const m=t===10?565:t===255?900:t<136?t+554:t+644
+  return String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0")
+}
+const X=i=>94+510*i/238
+let pair,choice
+function seek(i){
+  slider.value=i
+  i=+slider.value
+  const t=pair[0].pts[i][0]
+  $("output").textContent=time(t)+" · 第 "+t+" 拍"
+  $("#prev").disabled=i===0
+  $("#next").disabled=i===238
+  all("article").forEach((el,j)=>{
+    const r=pair[j], [,p,q,b,a,u,s]=r.pts[i]
+    const prices=r.legs[i].map(x=>x[6])
+    const span=prices.length?bp(10000*(Math.max(...prices)-Math.min(...prices))/r.prev)+" bp":"—"
+    el.querySelector(".cursor").setAttribute("transform","translate("+X(i)+" 0)")
+    el.querySelector(".info").innerHTML="最新 <b>"+money(p)+(p==null?"":"　"+pct(rate(p,r),3))+"</b>　买一 "+money(b)+"　卖一 "+money(a)+"<br>成交 "+qty(q)+"　"+(i===0||i===238?"集合竞价":"主买 "+qty(u)+"　主卖 "+qty(s)+"　振幅 "+span)
+    el.querySelector(".legs").innerHTML=r.legs[i].map(([side,bi,br,si,sr,n,price])=>
+      '<div><b class="'+(side==="S"?"sell":side==="B"?"buy":"")+'">'+({A:"集合",B:"主买",S:"主卖"})[side]+'</b>　'+money(price)+' 元 × '+qty(n)+' 股　'+roles[br]+' '+bi+' 买 · '+roles[sr]+' '+si+' 卖</div>').join("")||"本拍无成交"
+    el.querySelector(".legs").scrollTop=0
+  })
+}
+function draw(pos){
+  const [[a,s,d,c,,first],group]=data[selector.selectedIndex]
+  pair=[group[0],group[choice]]
+  all(".tabs button").forEach(b=>b.setAttribute("aria-pressed",Number(b.dataset.choice)===choice))
+  $("#context").textContent=c+"　"+pair[0].date+"　种子 "+s+" · 第 "+d+" 日 · "+(a===316?"同尺度高价":"原价")
+  const [left,right]=pair
+  const diff=right.active-left.active
+  const width=r=>r.daily==null?"全天无成交":(r.daily*r.prev/1000000).toFixed(2)+" 元"
+  $(".story").textContent="按基线昨收换算，1 分相当于 "+bp(10000/left.prev)+" bp。全天最高与最低成交价之差　"+width(left)+" → "+width(right)+"。有成交的分钟数"+(diff===0?"持平":(diff>0?"增加 ":"减少 ")+Math.abs(diff))+"。"
+
+  const depth=$("#depth").checked
+  const values=pair.flatMap(r=>r.legs.flatMap(ls=>ls.map(l=>rate(l[6],r))))
+  if(depth)pair.forEach(r=>r.pts.forEach(p=>{for(const k of [3,4])if(p[k]!=null)values.push(rate(p[k],r))}))
+  const high=values.length?Math.max(...values):0,low=values.length?Math.min(...values):0
+  const extent=Math.max(high-low,.004)
+  const hi=(high+low)/2+extent*.56,lo=(high+low)/2-extent*.56
+  const Y=p=>16+185*(hi-p)/(hi-lo)
+  const peak=Math.max(...pair.flatMap(r=>r.pts.map(p=>p[2])))
+  $(".grid").innerHTML=pair.map((r,j)=>{
+    const ink=j?"#076b64":"#203a56"
+    let svg=""
+    for(let k=0;k<=4;k++){
+      const level=hi-k*(hi-lo)/4
+      svg+='<path stroke="#dbe3e9" d="M94 '+Y(level)+'H604"/><text class="axis" x="84" y="'+(Y(level)+5)+'" text-anchor="end">'+pct(level,extent<.25?3:2)+'</text>'
+    }
+    if(lo<0&&hi>0)svg+='<path stroke="#8198a4" stroke-dasharray="3 4" d="M94 '+Y(0)+'H604"/>'
+    svg+='<path stroke="#b3c3c9" stroke-dasharray="2 4" d="M'+X(120.5)+' 14V295"/>'
+    r.legs.forEach((ls,i)=>{
+      if(ls.length<2)return
+      const ys=ls.map(l=>Y(rate(l[6],r)))
+      svg+='<path stroke="'+ink+'" opacity=".5" d="M'+X(i)+' '+Math.min(...ys)+'V'+Math.max(...ys)+'"/>'
+    })
+    if(!r.qty)svg+='<text x="349" y="106" text-anchor="middle">全天无成交</text>'
+    for(const [k,color] of (depth?[[3,"#2a69c2"],[4,"#c6630b"],[1,ink]]:[[1,ink]])){
+      let path="",active=false
+      r.pts.forEach((p,i)=>{
+        if(p[k]==null){active=false;return}
+        path+=(active?"L":"M")+X(i)+" "+Y(rate(p[k],r))+"h0.05";active=true
+      })
+      svg+='<path d="'+path+'" stroke-linecap="round" fill="none" stroke="'+color+'" stroke-width="'+(k===1?2:1.3)+'"/>'
+    }
+    svg+='<text x="84" y="227" text-anchor="end">无量</text><text x="84" y="254" text-anchor="end">'+qty(peak)+'</text>'
+    r.pts.forEach((p,i)=>{
+      if(p[2])svg+='<path stroke="#65968f" stroke-width="1.8" d="M'+X(i)+' 294v-'+Math.max(1,52*p[2]/peak)+'"/>'
+      else if(i>0&&i<238)svg+='<path stroke="#f2c881" stroke-width="2.25" d="M'+X(i)+' 216v12"/>'
+    })
+    for(const [i,label] of [[0,"09:25"],[60,"10:29"],[120,"午休"],[180,"13:59"],[238,"15:00"]]){
+      svg+='<text x="'+X(i)+'" y="319" text-anchor="middle">'+label+'</text>'
+    }
+    return '<article><div class="title"><h2>'+names[j?choice:0]+'</h2><span>昨收 '+money(r.prev)+'　收盘 '+money(r.close)+'</span></div>'+
+      '<div class="metrics"><div>成交覆盖率<b>'+(r.active/237*100).toFixed(1)+'%</b></div><div>全天振幅 · bp<b>'+bp(r.daily)+'</b></div><div>分钟 P90 · bp<b>'+bp(r.p90)+'</b></div></div>'+
+      '<div class="meta">无量 '+(237-r.active)+' 分钟　双向 '+r.two+' 分钟　成交 '+qty(r.qty)+' 股</div>'+
+      '<svg viewBox="0 0 645 332" role="img" aria-label="相对昨收的分时涨跌幅与成交量">'+svg+'<line class="cursor" y1="8" y2="295" stroke="#334f60" stroke-dasharray="4 3"/></svg><div class="info"></div><div class="legs"></div></article>'
+  }).join("")
+  all("svg").forEach(el=>{
+    const point=e=>{const rect=el.getBoundingClientRect();seek(Math.round(((e.clientX-rect.left)*645/rect.width-94)*238/510))}
+    el.onpointermove=point
+    el.onpointerdown=point
+  })
+  seek(pos==null?pair[0].pts.findIndex(p=>p[0]===first):pos)
+}
+data.forEach(([[a,s,d,code,title]],i)=>selector.add(new Option((i+1)+"　"+code+" · "+(a===316?"高价":"原价")+" · "+title,i)))
+selector.onchange=()=>{choice=data[selector.selectedIndex][0][6];draw()}
+all(".tabs button").forEach(b=>b.onclick=()=>{choice=Number(b.dataset.choice);draw(+slider.value)})
+$("#depth").onchange=()=>draw(+slider.value)
+slider.oninput=()=>seek(+slider.value)
+$("#prev").onclick=()=>seek(+slider.value-1)
+$("#next").onclick=()=>seek(+slider.value+1)
+$("tbody").innerHTML=market.map(([arm,id,zero,p90,daily,spread,jumps])=>
+  '<tr><td>'+(arm===16?'原价':'高价')+' · '+names[id]+'</td><td>'+zero.toFixed(2)+'%</td><td>'+bp(p90)+'</td><td>'+bp(daily)+'</td><td>'+bp(spread)+'</td><td>'+jumps+'</td></tr>').join('')
+selector.onchange()
+</script>
+</html>

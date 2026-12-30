@@ -27,7 +27,7 @@ use super::{DeskReceipt, Entity, FillFact, OrderRef, Owner, ReceiptKind, StockId
 use crate::config::GameConfig;
 use crate::money::Money;
 use crate::observation::completed_market_minute_count;
-use crate::orderbook::auction_clearing::{select_clearing, ClearingOrder};
+use crate::orderbook::auction_clearing::{select_clearing, ClearingOrder, ClearingSelection};
 use crate::orderbook::Side;
 use crate::StockExchange;
 use libos::wait::coordinator::CoordinatorSender;
@@ -595,7 +595,21 @@ impl DeskState {
                 }
             }
         }
-        let built = std::sync::Arc::new(self.build_public(tick)?);
+        let mut view = self.build_public(tick)?;
+        // finish_round 已按交易所规则计算本轮指示量价，下一拍只读这两个汇总值。
+        // 簿变更会推进 book_ver，未变时可复用相同的虚拟量价。
+        if phase == DeskPhase::CallAuction && self.config.strategy_mode.is_real() {
+            view.opening_indicative = self
+                .auction_facts
+                .last()
+                .filter(|fact| {
+                    fact.tick == tick
+                        && fact.phase == crate::TradingPhase::CallAuction
+                        && !fact.completed
+                })
+                .and_then(|fact| fact.indicative_price.map(|price| (price, fact.matched_volume)));
+        }
+        let built = std::sync::Arc::new(view);
         self.view_cache = Some((
             self.book_ver,
             self.market_ver,
@@ -2998,6 +3012,18 @@ impl DeskState {
         Ok(())
     }
 
+    fn indicative_selection(&self) -> Result<Option<ClearingSelection>, RuntimeError> {
+        select_clearing(
+            &self.auction_orders(),
+            Money::from_cents(self.market.last_close),
+            self.setup.exchange,
+            Money::from_cents(1),
+        )
+        .map_err(|e| RuntimeError::ProtocolInvariant {
+            detail: format!("集合竞价虚拟选价失败：{e:?}"),
+        })
+    }
+
     /// 竞价窗收束：产出指示价预演事实（AuctionTick——每轮虚拟撮合）。
     /// Sol 六审段 1.2 取证修复（相位基准）：窗判定用**N−1 基准**
     /// （phase_at(tick−1)——与 place() 的受理窗同式；此前 N 基准使
@@ -3005,10 +3031,10 @@ impl DeskState {
     /// step_skeleton 逐字段取证实证 a0/a3/a6 t17 多一条、t19 拍内
     /// 多一条）。日结拍（tick%tpd==0）不产窗指示价——其竞价事件由
     /// 日终 Drain 清算承载（AuctionTick+AuctionCompleted）。
-    fn note_auction_indicative(&mut self, tick: u64) {
+    fn note_auction_indicative(&mut self, tick: u64) -> Result<(), RuntimeError> {
         let day_tick_after = tick.saturating_sub(self.day_start_tick);
         if day_tick_after > 0 && day_tick_after == self.setup.ticks_per_day {
-            return;
+            return Ok(());
         }
         let phase = phase_at_tick(
             self.setup.ticks_per_day,
@@ -3017,23 +3043,15 @@ impl DeskState {
             tick.saturating_sub(1).saturating_sub(self.day_start_tick),
         );
         if phase != DeskPhase::CallAuction && phase != DeskPhase::ClosingAuction {
-            return;
+            return Ok(());
         }
         // 开盘清算已完成的拍不再产申报窗指示价（09:25 清算后申报窗
         // 结束——旧管线同语义；此前清算拍多产一条尾随指示价，
         // step_skeleton 取证实证 a3 t1/a6 t3）。
         if phase == DeskPhase::CallAuction && self.opening_cleared {
-            return;
+            return Ok(());
         }
-        let orders = self.auction_orders();
-        let Ok(sel) = select_clearing(
-            &orders,
-            Money::from_cents(self.market.last_close),
-            self.setup.exchange,
-            Money::from_cents(1),
-        ) else {
-            return;
-        };
+        let sel = self.indicative_selection()?;
         self.auction_facts.push(super::protocol::DeskAuctionFact {
             opening_book: None,
             stock: self.setup.stock,
@@ -3047,6 +3065,7 @@ impl DeskState {
             completed: false,
             imbalance: sel.map(|s| s.imbalance).unwrap_or(0),
         });
+        Ok(())
     }
 
     /// Drain 观察基供下一次 Start 使用；手动 Drain 可能先于真实 roll_day。
@@ -3138,6 +3157,7 @@ impl DeskState {
             }
         };
         Ok(super::protocol::StockPublic {
+            opening_indicative: None,
             last_price: self.market.last_price,
             last_close: self.market.last_close,
             best_bid: pub_best_bid,
@@ -3234,7 +3254,7 @@ impl DeskState {
         });
         candle.close = last;
         // 竞价窗：指示价预演上行（每轮 AuctionTick 事实）。
-        self.note_auction_indicative(tick);
+        self.note_auction_indicative(tick)?;
         let mut content_changed = candle_close_changed;
         // 与 serial 的 ContinuousMarketData 同口径：本拍 before 必须为连续竞价。
         // 每个逻辑 tick 仅一个样本；Continue 把它更新为最后一轮权威价。
@@ -3693,7 +3713,22 @@ pub(super) fn prepare_desk(
         m.minute_closes = seed.minute_closes;
         m.minute_bars = seed.minute_bars;
     }
-    let mut view = state.build_public(initial_tick.saturating_add(1))?;
+    // 竞价中途恢复时，上一拍已结束，下一拍尚未接收新单。申报尾拍也不能
+    // 提前看到 PreOpen 余簿。按恢复簿重建指示量价，不重放历史竞价事件。
+    let elapsed = initial_tick.saturating_sub(state.day_start_tick);
+    let opening = state.config.strategy_mode.is_real()
+        && !state.opening_cleared
+        && state.setup.phase_at(elapsed) == DeskPhase::CallAuction;
+    let mut view = if opening {
+        state.build_public(initial_tick)?
+    } else {
+        state.build_public(initial_tick.saturating_add(1))?
+    };
+    if opening && elapsed > 0 {
+        view.opening_indicative = state
+            .indicative_selection()?
+            .map(|selection| (selection.price.cents(), selection.volume));
+    }
     if view.recent_prices.is_empty() {
         view.recent_prices.push(view.last_price);
     }

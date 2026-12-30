@@ -1,0 +1,328 @@
+diff --git a/packages/engine/src/runtime/group/chain_decision.rs b/packages/engine/src/runtime/group/chain_decision.rs
+index e3b015fef..5475a0165 100644
+--- a/packages/engine/src/runtime/group/chain_decision.rs
++++ b/packages/engine/src/runtime/group/chain_decision.rs
+@@ -1 +1,3 @@
++#[path = "reconsider.rs"]
++mod reconsider;
+ use super::*;
+@@ -465,2 +467,81 @@ impl GroupState {
+         cancels_out.extend(chain_cancels);
++        if write_back && snapshot.calendar.phase_before() == crate::TradingPhase::Continuous
++            && (reconsider::enabled() || crate::strategy::r30_quotes())
++        {
++            let group_account = &self.accounts[local as usize];
++            for plan_id in self.plan_book.active_investor_plan_ids_for_account(account) {
++                let plan = self.plan_book.plan(plan_id).expect("复核计划不存在");
++                // 复核一张本人仍在排队的 Normal 子单。只提交撤单，不预支退款，
++                // 下一次有意愿时仍由原链路使用当时真实的价格、资金与库存。
++                if plan.status() == crate::plans::PlanStatus::Active
++                    && plan.urgency() == crate::plans::Urgency::Normal
++                {
++                    let code = plan.code();
++                    let Some(crate::plans::CandidateAssessment::Scored {score,..}) = assessments_map.get(code)
++                        else {continue;};
++                    let score = score.value();
++                    let stock = code.0 as StockIdx;
++                    if !self.stock_is_open(stock)? { continue; }
++                    let Some(ticket) = self.child_in_flight.get(&(account, *code)) else {
++                        continue;
++                    };
++                    let Some(id) = ticket.order_id else { continue; };
++                    let serial = desk_order_serial(id.0);
++                    if ticket.repurchase.is_some() || ticket.side != plan.direction()
++                        || plan.active_child_order_id() != Some(id)
++                        || plan.active_child_remaining_qty() != Some(ticket.remaining)
++                        || cancels_out.contains(&(local, stock, serial))
++                        || !reconsider::unique_child(id.0, self.own_limits
++                            .range((local,stock,0)..=(local,stock,u64::MAX))
++                            .filter_map(|(&(_,_,key),&(side,px))|
++                                (side==ticket.side && px==ticket.price).then_some(key)))
++                    {
++                        continue;
++                    }
++                    let view = &snapshot.stocks[code.0 as usize];
++                    let (Some(&(bid,bid_qty)),Some(&(ask,ask_qty))) =
++                        (view.depth_bids.first(),view.depth_asks.first()) else { continue; };
++                    if view.best_bid != Some(bid) || view.best_ask != Some(ask) {
++                        continue;
++                    }
++                    let buy = ticket.side == Side::Buy;
++                    let bound = if buy {view.max_buy_price} else {view.min_sell_price};
++                    let guard = out.belief.entry(code).map_or(bound, |entry| {
++                        match &entry.valuation {
++                            crate::strategy::ValuationOutcome::Available {per_share,..} if buy =>
++                                per_share.optimistic.cents().min(bound),
++                            crate::strategy::ValuationOutcome::Available {per_share,..} =>
++                                per_share.pessimistic.cents().max(bound),
++                            crate::strategy::ValuationOutcome::Unavailable {..} => bound,
++                        }
++                    });
++                    // Normal 卖价保护额外保留至少一个报价单位，故一档价差下不会高于买一。
++                    let review = reconsider::Review {
++                        buy, standing:ticket.price,guard,
++                        tick:*projection.tick_size_cents.get(code).expect("持有子单的证券缺报价单位"),
++                        bid,ask,bid_qty,ask_qty,qty:ticket.qty,remaining:ticket.remaining,
++                        own_cross:self.crossing(local,stock,ticket.side,if buy {ask} else {bid}).next().is_some(),
++                        score,
++                    };
++                    let Some(target) = review.counter() else { continue; };
++                    if buy {
++                        // 只比较同一未成交子单多付的价款和边际费用。实际报单仍须等回执重新分配预算。
++                        let purse = |px| buy_purse_limit(
++                            &self.config, Money::from_cents(px), ticket.qty, Money::ZERO,
++                        ).expect("复核方向子单费用溢出").cents();
++                        if purse(target)-purse(ticket.price)>group_account.cash {
++                            continue;
++                        }
++                    }
++                    if crate::strategy::r30_quotes() {
++                        eprintln!("CR30,{},{},{},{},{serial},{:?},{},{target},{},{bid_qty},{ask_qty},{guard},{score},{}",
++                            snapshot.tick,code.0,account.0,plan_id.sequence,ticket.side,ticket.price,
++                            ticket.remaining,u8::from(reconsider::enabled()));
++                    }
++                    if reconsider::enabled() {
++                        cancels_out.push((local,stock,serial));
++                    }
++                }
++            }
++        }
+         // 组态写回（生产路径：个人态六件入可逆日志后演进）。
+diff --git a/packages/engine/src/runtime/group/reconsider.rs b/packages/engine/src/runtime/group/reconsider.rs
+new file mode 100644
+index 000000000..9d388f7ea
+--- /dev/null
++++ b/packages/engine/src/runtime/group/reconsider.rs
+@@ -0,0 +1,232 @@
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn ready() -> Review {
++        Review {
++            buy: false,
++            standing: 30215,
++            guard: 27205,
++            tick: 1,
++            bid: 30214,
++            ask: 30215,
++            bid_qty: 10_000,
++            ask_qty: 5_700,
++            qty: 3400,
++            remaining: 3400,
++            own_cross: false,
++            score: -5132,
++        }
++    }
++
++    #[test]
++    fn only_a_better_fill_at_a_single_tick() {
++        assert_eq!(ready().counter(), Some(30214));
++        assert_eq!(
++            Review {
++                bid: 30213,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++        assert_eq!(
++            Review {
++                bid: 30215,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++        assert_eq!(Review { bid: 0, ..ready() }.counter(), None);
++        assert_eq!(Review { ask: 0, ..ready() }.counter(), None);
++        assert_eq!(
++            Review {
++                standing: 30216,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++        assert_eq!(Review { tick: 0, ..ready() }.counter(), None);
++    }
++
++    #[test]
++    fn keep_the_queue_without_competition_or_capacity() {
++        assert_eq!(
++            Review {
++                bid_qty: 3399,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++        assert_eq!(
++            Review {
++                ask_qty: 3400,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++        assert_eq!(
++            Review {
++                remaining: 3300,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++        assert_eq!(
++            Review {
++                qty: 0,
++                remaining: 0,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++        assert_eq!(
++            Review {
++                own_cross: true,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++    }
++
++    #[test]
++    fn never_cross_sell_protection_or_reversed_intent() {
++        assert_eq!(
++            Review {
++                guard: 30215,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++        assert_eq!(
++            Review {
++                guard: 30214,
++                ..ready()
++            }
++            .counter(),
++            Some(30214)
++        );
++        assert_eq!(
++            Review {
++                score: 0,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++        assert_eq!(
++            Review {
++                score: 100,
++                ..ready()
++            }
++            .counter(),
++            None
++        );
++    }
++
++    #[test]
++    fn mirrored_buy_guard_and_depth() {
++        let b = Review {
++            buy: true,
++            standing: 1155,
++            bid: 1155,
++            ask: 1156,
++            score: 2222,
++            guard: 1156,
++            ..ready()
++        };
++        assert_eq!(b.counter(), Some(1156));
++        assert_eq!(Review { guard: 1155, ..b }.counter(), None);
++        assert_eq!(Review { score: -2222, ..b }.counter(), None);
++        assert_eq!(Review { ask_qty: 3399, ..b }.counter(), None);
++        assert_eq!(Review { bid_qty: 3400, ..b }.counter(), None);
++        assert_eq!(
++            Review {
++                own_cross: true,
++                ..b
++            }
++            .counter(),
++            None
++        );
++    }
++}
++
++// 单变量试验。只复核既有 Normal 子单，不改变报价和资金规则。
++pub(super) fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("R30_CROSS") {
++        Ok(v) if v == "main" => false,
++        Ok(v) if v == "action" => true,
++        Err(std::env::VarError::NotPresent) => false,
++        v => panic!("未知子单复核分组 {v:?}"),
++    })
++}
++
++#[derive(Copy, Clone)]
++pub(super) struct Review {
++    pub buy: bool,
++    pub standing: i64,
++    pub guard: i64,
++    pub tick: i64,
++    pub bid: i64,
++    pub ask: i64,
++    pub bid_qty: u64,
++    pub ask_qty: u64,
++    pub qty: u64,
++    pub remaining: u64,
++    pub own_cross: bool,
++    pub score: i32,
++}
++
++impl Review {
++    // 当前方向仍成立，排队有竞争且未获得任何成交。愿意让出一个报价单位的前提是
++    // 另一侧真实首档能覆盖整笔余量，且不触及本人旧单或突破个人价格保护。
++    pub(super) fn counter(self) -> Option<i64> {
++        if self.bid <= 0
++            || self.tick <= 0
++            || self.bid.checked_add(self.tick) != Some(self.ask)
++            || self.own_cross
++            || self.qty == 0
++            || self.remaining != self.qty
++        {
++            return None;
++        }
++        if self.buy {
++            (self.score > 0
++                && self.bid == self.standing
++                && self.ask <= self.guard
++                && self.ask_qty >= self.qty
++                && self.bid_qty > self.qty)
++                .then_some(self.ask)
++        } else {
++            (self.score < 0
++                && self.ask == self.standing
++                && self.bid >= self.guard
++                && self.bid_qty >= self.qty
++                && self.ask_qty > self.qty)
++                .then_some(self.bid)
++        }
++    }
++}
++
++#[test]
++fn child_identity_includes_stock_and_excludes_another_own_quote() {
++    let id = (3u64 << 32) | 127;
++    assert!(unique_child(id, [id].into_iter()));
++    assert!(!unique_child(id, [127].into_iter()));
++    assert!(!unique_child(id, [id, id + 1].into_iter()));
++    assert!(!unique_child(id, [].into_iter()));
++}
++
++// 本人的委托索引用带股票高位的 OrderId；只有发送定向撤单时才截取交易部序号。
++pub(super) fn unique_child(id: u64, own: impl Iterator<Item = u64>) -> bool {
++    own.eq(std::iter::once(id))
++}

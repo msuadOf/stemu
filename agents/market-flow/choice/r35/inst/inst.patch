@@ -1,0 +1,17 @@
+--- a/packages/engine/src/runtime/group/r34_sale.rs
++++ b/packages/engine/src/runtime/group/r34_sale.rs
+@@ -13,5 +13,12 @@
+         assert!(day >= self.day && next > 0 && next <= held && self.delta > 0);
+-        // 同股同交易日内，若证据没有显著变差，原目标仍有效。
++        // 独立研究开关只改变完成目标是否随交易日过期，仍由原有评分和实际持仓决定。
++        let carry = match std::env::var("R35_INST").as_deref() {
++            Ok("0") => false,
++            Ok("1") => true,
++            other => panic!("未知 R35_INST 配置 {other:?}"),
++        };
+         // 新意图若仅消化期间补回的库存，仍准许完整提出。
+-        day == self.day && self.score - score < self.delta && held - next < self.target
++        (day == self.day || carry)
++            && self.score - score < self.delta
++            && held - next < self.target
+     }

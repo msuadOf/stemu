@@ -2727,3 +2727,61 @@ fn final_continuous_tick_still_enforces_sell_price_cage_on_limit_up_seal() {
         "连续竞价末拍跌破 2% 卖笼子的卖单必须被拒收"
     );
 }
+
+#[test]
+fn opening_indicative_uses_completed_round_and_never_exposes_the_book() {
+    let script = |_g: GroupIdx| -> GroupScript {
+        Box::new(|tick, _| match tick {
+            1 => place_at(tick, vec![buy(0, 0, 950, 200)]),
+            2 => place_at(tick, vec![sell(1, 0, 950, 100)]),
+            4 => place_at(tick, vec![sell(1, 0, 950, 200)]),
+            _ => TickPlan::default(),
+        })
+    };
+    let mut world = World::spawn(
+        auction_spec(1, 1, 2, Box::new(script)),
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .unwrap();
+    // 第三拍没有新单。无论是否复用投影缓存，第四拍的新卖单都不能提前进入快照。
+    for expected in [None, Some((950, 100)), Some((950, 100))] {
+        world.run_ticks(1).unwrap();
+        let view = &world.public_views()[0];
+        assert_eq!(view.opening_indicative, expected);
+        assert_eq!((view.best_bid, view.best_ask), (None, None));
+        assert!(view.depth_bids.is_empty() && view.depth_asks.is_empty());
+        assert_eq!(view.volume_today, 0);
+    }
+    world.run_ticks(1).unwrap();
+    let view = &world.public_views()[0];
+    assert_eq!(view.opening_indicative, None);
+    assert_eq!(view.volume_today, 200);
+    assert_eq!(view.best_ask, Some(950));
+    world.run_ticks(24).unwrap();
+    assert_eq!(world.public_views()[0].opening_indicative, None);
+    world.shutdown().unwrap();
+}
+
+#[test]
+fn opening_indicative_simple_keeps_previously_hidden_crosses_private() {
+    let script = |_g: GroupIdx| -> GroupScript {
+        Box::new(|tick, _| match tick {
+            1 => place_at(tick, vec![buy(0, 0, 950, 200), sell(1, 0, 950, 100)]),
+            _ => TickPlan::default(),
+        })
+    };
+    let mut spec = auction_spec(1, 1, 2, Box::new(script));
+    std::sync::Arc::make_mut(&mut spec.config).strategy_mode = crate::StrategyMode::Simple;
+    let mut world = World::spawn(
+        spec,
+        crate::calendar::TradingCalendar::current_default_calendar().unwrap(),
+    )
+    .unwrap();
+    world.run_ticks(3).unwrap();
+    let view = &world.public_views()[0];
+    assert_eq!(view.opening_indicative, None);
+    assert_eq!((view.best_bid, view.best_ask), (None, None));
+    world.run_ticks(1).unwrap();
+    assert_eq!(world.public_views()[0].volume_today, 100);
+    world.shutdown().unwrap();
+}

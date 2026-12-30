@@ -17,6 +17,12 @@ pub enum OpeningMotive {
         observed_bp: Option<i32>,
         threshold_bp: Option<i32>,
     },
+    Inventory {
+        account: AccountId,
+        side: crate::orderbook::Side,
+        indicative: i64,
+        matched: u64,
+    },
     Plan {
         account: AccountId,
         opinion: PlanOpinion,
@@ -27,6 +33,23 @@ impl OpeningMotive {
     pub(super) fn describe(self) -> (AccountId, String, String) {
         use DecisionReason::*;
         match self {
+            Self::Inventory {
+                account,
+                side,
+                indicative,
+                matched,
+            } => {
+                let category = match side {
+                    crate::orderbook::Side::Buy => "机构底仓低吸",
+                    crate::orderbook::Side::Sell => "机构底仓高抛",
+                };
+                let detail = format!(
+                    "{category}，前拍虚拟参考价 {}.{:02} 元，匹配量 {matched} 股",
+                    indicative / 100,
+                    indicative % 100
+                );
+                (account, category.into(), detail)
+            }
             Self::Plan { account, opinion } => {
                 let source = match opinion.source {
                     crate::plans::OpinionSource::Fundamental => "基本面",

@@ -1,0 +1,161 @@
+diff --git a/packages/engine/src/behavior/decision.rs b/packages/engine/src/behavior/decision.rs
+index 178aee0..a18df20 100644
+--- a/packages/engine/src/behavior/decision.rs
++++ b/packages/engine/src/behavior/decision.rs
+@@ -24,2 +24,21 @@ pub(crate) fn decide_retail_position_inner(
+     rng: &mut dyn Rng,
++) -> PositionDecision {
++    decide_with_prior(strategy,style,market,own,available,observations,account_risk,experience,
++        market_minute,rng,|_,action| action)
++}
++
++#[allow(clippy::too_many_arguments)]
++/// own 包括当前工作单对应的仓位意愿，available 仅含能用于新申报的资源。
++pub(crate) fn decide_with_prior(
++    strategy: &StrategyData,
++    style: RetailStyle,
++    market: &MarketView,
++    own: &SelfView,
++    available: &SelfView,
++    observations: &BehaviorMarketObservation,
++    account_risk: &AccountRiskObservation,
++    experience: Option<&RetailExperienceState>,
++    market_minute: u64,
++    rng: &mut dyn Rng,
++    mut prior: impl FnMut(StockId,PositionAction) -> PositionAction,
+ ) -> PositionDecision {
+@@ -651,2 +670,6 @@ pub(crate) fn decide_retail_position_inner(
+     };
++    // 仅对已经到达且再次选中本股的基础调仓重用方向，随后照常做风险和预算检查。
++    if reason == DecisionReason::BaselinePositioning && matches!(action, PositionAction::Add | PositionAction::Reduce | PositionAction::TryBuy) {
++        action = prior(code, action);
++    }
+     if let Some(stock) = market.stocks.get(&code) {
+diff --git a/packages/engine/src/behavior/mod.rs b/packages/engine/src/behavior/mod.rs
+index a461c15..dc07e76 100644
+--- a/packages/engine/src/behavior/mod.rs
++++ b/packages/engine/src/behavior/mod.rs
+@@ -136,2 +136,2 @@ mod liquidity;
+
+-pub(crate) use decision::decide_retail_position_inner;
++pub(crate) use decision::{decide_retail_position_inner,decide_with_prior};
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 37e4ec7..ee370cf 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -1125,2 +1125,3 @@ pub struct GroupState {
+     non_plan_orders: std::collections::HashSet<u64>,
++    r34_retail_memory: std::collections::BTreeMap<(LocalIdx,crate::StockId),retail_decision::r34_retail::Opinion>,
+     pub(super) r33_orders: std::collections::BTreeMap<coordination::QuoteKey,(Side,i64,u64,u64)>,
+@@ -1465,2 +1466,3 @@ impl GroupState {
+             non_plan_orders: Default::default(),
++            r34_retail_memory: Default::default(),
+             r33_orders: Default::default(),
+diff --git a/packages/engine/src/runtime/group/r34_retail.rs b/packages/engine/src/runtime/group/r34_retail.rs
+new file mode 100644
+index 0000000..6966e03
+--- /dev/null
++++ b/packages/engine/src/runtime/group/r34_retail.rs
+@@ -0,0 +1,32 @@
++// 只记住上次仍认可的基础调仓方向，不缓存可申报量或报价。
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct Opinion {
++    pub(crate) tick: u64,
++    pub(crate) bid: Option<i64>,
++    pub(crate) ask: Option<i64>,
++    pub(crate) trades: u64,
++    pub(crate) held: u64,
++    pub(crate) cost: i64,
++    pub(crate) score: Option<i32>,
++    pub(crate) buy: bool,
++}
++
++// 强否决才进入旧单复核，方向仍交给旧单判断核对。
++pub(crate) fn recheck(verdict: &str) -> bool {
++    verdict == "veto"
++}
++
++pub(crate) fn retain(prior: Opinion, now: Opinion) -> bool {
++    // 当前研究夹具每个交易日 255 拍，午休前后分开计时。
++    let interval = |tick: u64| ((tick - 1) / 255, (tick - 1) % 255 >= 135);
++    prior.tick < now.tick
++        && now.tick - prior.tick <= 15
++        && interval(prior.tick) == interval(now.tick)
++        && prior.bid == now.bid
++        && prior.ask == now.ask
++        && prior.trades == now.trades
++        && prior.held == now.held
++        && prior.cost == now.cost
++        && prior.score.is_some()
++        && prior.score == now.score
++}
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index 64101e8..ebf4336 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -4,2 +4,4 @@ use super::*;
+ mod old_retail;
++#[path = "r34_retail.rs"]
++pub(super) mod r34_retail;
+
+@@ -303,3 +305,21 @@ impl GroupState {
+         // PositionDecision → intents/reviewed/trace 三面）。
+-        let original = crate::behavior::decide_retail_position_inner(
++        let mode = match std::env::var("R34_RETAIL").as_deref() {
++            Ok("0")=>0, Ok("1")=>1, Ok("2")=>2,
++            x=>panic!("未知散户实验配置 {x:?}"),
++        };
++        let remember = mode==2 && snapshot.calendar.phase_before()==crate::TradingPhase::Continuous;
++        let facts=|code:crate::StockId, buy| {
++            let book=&snapshot.stocks[code.0 as usize];
++            let holding=own.positions.get(&code);
++            r34_retail::Opinion {
++                tick, bid:book.best_bid, ask:book.best_ask, trades:book.daily_active_trade_count,
++                held:holding.map_or(0,|p|p.qty), cost:holding.and_then(|p|p.cost_price).map_or(0,|m|m.cents()),
++                score:match assessments.get(&code) {
++                    Some(crate::plans::CandidateAssessment::Scored{score,..})=>Some(score.value()), _=>None,
++                },
++                buy,
++            }
++        };
++        let mut anchor=None;
++        let original = crate::behavior::decide_with_prior(
+             &data,
+@@ -314,2 +334,17 @@ impl GroupState {
+             &mut rng,
++            |code,raw|{
++                use crate::behavior::PositionAction::*;
++                if remember {
++                    assert_eq!(self.ticks_per_day,255,"散户记忆试验只支持分钟夹具");
++                    if let Some(&old)=self.r34_retail_memory.get(&(local,code)) {
++                        let new=facts(code,raw!=Reduce);
++                        if r34_retail::retain(old,new) {
++                            anchor=Some(old.tick);
++                            eprintln!("M34,{tick},{},{},{},{},{}",account.0,code.0,old.tick,u8::from(new.buy),u8::from(old.buy));
++                            return if old.buy { if new.held==0 { TryBuy } else { Add } } else { Reduce };
++                        }
++                    }
++                }
++                raw
++            },
+         );
+@@ -336,2 +371,15 @@ impl GroupState {
+         // 防止仅因不再覆盖理由就悄悄把基础需求变成追价、放大委托切片。
++        if remember {
++            if let Some(code)=position.code {
++                let key=(local,code);
++                if before.reason==crate::behavior::DecisionReason::BaselinePositioning && position.desired_delta_shares!=0 {
++                    let mut opinion=facts(code,position.desired_delta_shares>0);
++                    // 沿用方向不续期。无成交也不能永久保留同一理由。
++                    if let Some(t)=anchor { opinion.tick=t; }
++                    self.r34_retail_memory.insert(key,opinion);
++                } else if before.reason!=crate::behavior::DecisionReason::NoSignal || anchor.is_some() {
++                    self.r34_retail_memory.remove(&key);
++                }
++            }
++        }
+         let mut quote_position = position.clone();
+@@ -356,2 +404,3 @@ impl GroupState {
+                     match std::env::var("R33_RETAIL").as_deref() {
++                        Ok("0") if mode==1 && r34_retail::recheck(verdict) => old_review=Some((code,verdict)),
+                         Ok("0") => (),

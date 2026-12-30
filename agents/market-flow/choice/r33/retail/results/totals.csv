@@ -1,0 +1,7 @@
+version,arm,observed,cancel,submitted,active,active_buy,repeat,flip,strict_repeat,strict_flip,noise_flip,strict_submit_both,strict_noise,strict_baseline_both,strict_pending,strict_ineligible,dip,dip_keep,unique_extra,veto_pending,veto_filled,veto_qty,review,revoke,extra,multi,opposite_pending,other,verified_cancel_orders,trim_large,trim_excess,trim_excess_qty,fit,excess,wait_pending,wait_filled,wait_qty,release
+base,16,643639,72004,154819,48772,6529,208414,1464,13010,25,4085,0,0,0,14,2,82,5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+base,316,638378,62529,147379,47243,9282,173263,1354,10786,36,6529,0,1,1,18,1,96,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+keep,16,641195,72161,155909,49688,5932,198260,2157,8032,22,0,0,2,6,14,2,116,99,91,84,6,2000,3446,84,105,0,1930,1930,1817,30,3,500,1402,30,0,0,0,0
+keep,316,624583,61614,143774,46227,7045,159775,2569,5669,61,0,0,28,37,40,2,81,73,62,57,4,1600,4373,57,71,0,2511,2511,2488,16,1,200,1789,16,0,0,0,0
+keep_review,16,636608,70719,154771,48922,5985,194184,2147,7579,21,0,0,5,9,11,0,117,98,109,84,0,0,3453,84,109,0,1966,1966,1993,29,0,0,1372,29,2,0,0,2
+keep_review,316,629076,62304,144502,46531,7224,160522,2603,5809,69,0,0,37,50,45,2,81,76,58,46,0,0,4474,46,58,0,2570,2570,2538,12,0,0,1844,12,2,0,0,2

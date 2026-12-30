@@ -397,3 +397,49 @@ fn one_sided_opening_preserves_unfilled_decision() {
     assert!(orders[0].motive.contains("-8.70%"));
     assert!(orders[0].motive.contains("-8.00%"));
 }
+
+#[test]
+fn opening_indicative_restore_uses_last_completed_tick_without_replaying_facts() {
+    use crate::StrategyMode::{Real, Simple};
+    let seed = |serial, side, qty, purse| DeskRestingSeed {
+        owner: (0, u32::from(side == Side::Sell)),
+        side,
+        price: 950,
+        qty,
+        purse,
+        filled_value: 0,
+        filled_qty: 0,
+        charged_commission: 0,
+        charged_stamp_tax: 0,
+        charged_transfer_fee: 0,
+        accepted_delivered: true,
+        serial,
+    };
+    for (tick, mode, expected) in [
+        (0, Real, None),
+        (2, Real, Some((950, 100))),
+        (3, Real, Some((950, 100))),
+        (4, Real, None),
+        (2, Simple, None),
+    ] {
+        let mut setup = state(8, 30, 6, 3).setup;
+        setup.initial_tick = tick;
+        setup.initial_day_start_tick = Some(0);
+        setup.initial_orders.push(seed(1, Side::Buy, 200, 191_000));
+        if tick < 4 {
+            setup.initial_orders.push(seed(2, Side::Sell, 100, 0));
+        }
+        let mut config = GameConfig::proposed_defaults();
+        config.strategy_mode = mode;
+        let (restored, view) = prepare_desk(setup, 1, Arc::new(config)).unwrap();
+        assert_eq!(view.opening_indicative, expected, "tick={tick} {mode:?}");
+        assert!(restored.auction_facts.is_empty());
+        assert!(restored.lifecycle_facts.is_empty());
+        if tick < 4 {
+            assert_eq!((view.best_bid, view.best_ask), (None, None));
+            assert!(view.depth_bids.is_empty() && view.depth_asks.is_empty());
+        } else {
+            assert_eq!(view.best_bid, Some(950));
+        }
+    }
+}

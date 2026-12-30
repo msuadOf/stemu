@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R36 · 等在盘口的买卖双方</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172c3a;--muted:#526775;--border:#d7e1e4;--green:#076b64;--bg:#f1f5f6}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1500px;padding:24px 3vw 18px;margin:auto}
+header,.bar,.legend,.tabs,.title,.clock,.toolbar{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+header,.bar,.title,.toolbar{justify-content:space-between}
+.tag,.kicker{font:700 12px monospace;letter-spacing:.14em;color:var(--green)}
+h1,h2,p{margin:0}h1{font-size:clamp(21px,3vw,31px);letter-spacing:.01em}h2{font-size:18px}
+select,button{font:inherit;color:inherit;background:white;cursor:pointer;border:1px solid #aec0ca;border-radius:7px;max-width:100%;padding:.47em .75em}
+button:hover,select:hover{border-color:var(--green)}button:disabled{cursor:default;opacity:.4}
+.context{font-size:14px;color:var(--muted)}
+.tabs{gap:4px;background:#e0e9eb;border-radius:8px;padding:3px;font-size:14px}
+.tabs button{background:transparent;border-color:transparent;padding:5px 14px}
+.tabs button[aria-pressed=true]{background:var(--green);color:white}
+.toolbar{margin:15px 0 9px}
+.story{background:#fff;border-left:3px solid var(--green);padding:10px 14px;margin-bottom:14px}
+.legend{color:var(--muted);font-size:13px}
+.legend span:before{content:"";display:inline-block;width:18px;border-top:3px solid;margin:0 5px 4px 0}
+.legend .empty:before{border-top:9px solid #f2c881;margin-bottom:1px}
+.legend label{display:flex;align-items:center;gap:3px;cursor:pointer}
+input{accent-color:var(--green)}
+.clock{gap:8px}output{font-size:15px;text-align:center;min-width:130px;font-weight:650}
+.clock button{font-size:17px;line-height:1;padding:5px 12px}
+#tick{width:100%;margin:8px 0 12px;cursor:ew-resize}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+article{border:1px solid var(--border);border-radius:12px;background:white;padding:14px 18px;min-width:0}
+.title{gap:5px 10px}.title span{font-size:13px;color:var(--muted)}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:10px 0 3px}
+.metrics div{font-size:13px;color:var(--muted);background:#f1f5f7;border-radius:7px;padding:7px 12px}
+.metrics b{display:block;font-size:23px;color:#173955;line-height:1.35;letter-spacing:-.02em}
+article+article .metrics div{background:#eff7f5}article+article .metrics b{color:var(--green)}
+.meta{font-size:13px;color:var(--muted);margin:6px 0}
+svg{display:block;width:100%;touch-action:pan-y;cursor:crosshair}
+text{font:13px system-ui;fill:#506575}
+.info{padding-top:8px;border-top:1px solid var(--border);font-size:14px;line-height:1.8}
+.legs{font-size:13px;max-height:150px;overflow:auto;overflow-wrap:anywhere;color:var(--muted)}
+.legs div{padding:1px 0}
+.jump:not(:empty){font-weight:640;color:#8e3e25;background:#fff3e0;padding:5px 8px;margin-top:4px;font-size:13px}
+.change:not(:empty){max-height:112px;overflow:auto;border-left:2px solid var(--green);background:#edf7f4;margin-top:6px;padding:6px 10px;font-size:13px}
+#event{font-size:13px;line-height:1.35;color:var(--green)}
+.buy{color:#ad4029}.sell{color:#067661}
+footer{color:var(--muted);font-size:13px;margin:14px 0}
+details{background:white;border:1px solid var(--border);border-radius:9px;padding:9px 14px;margin-top:12px;font-size:14px}
+summary{cursor:pointer;font-weight:650;color:var(--green)}
+table{width:100%;min-width:755px;border-collapse:collapse;font-size:13px;margin:10px 0;text-align:right}
+th,td{padding:5px 12px;border-bottom:1px solid var(--border)}
+th:first-child,td:first-child{text-align:left}
+tr:hover,tr.selected{background:#edf7f4}
+.tabs{font-size:13px}.tabs button{padding:5px 10px}
+.meta{font-variant-numeric:tabular-nums}
+.story{margin-bottom:10px;line-height:1.65}.story b,.focus b{color:var(--green)}
+.focus:not(:empty){font-size:14px;padding:3px 0 8px;color:var(--ink);font-weight:500;min-height:55px}
+#toReviews{border:none;background:none;color:#7650a2;font-weight:650;padding:0 4px;white-space:nowrap;text-decoration:underline;text-underline-offset:3px}
+#reviewDot{color:#7650a2}#reviewDot:before{width:8px;height:8px;border-radius:50%;border:none;background:currentColor;margin-bottom:1px}
+#reviews button{font-size:13px;padding:2px 8px}
+.scroller{max-height:395px;overflow:auto}
+.scroller thead{position:sticky;top:0;background:#edf3f6;z-index:2}
+td,th{white-space:nowrap}#market th{white-space:normal}
+#market td,#market th{padding:6px 8px}
+#market tr.mark{background:#e6f5f0}
+#reviews tr.selected button{background:#086b64;color:white}
+[role=alert]{padding:20px;background:#fff2dc}
+svg .caption{fill:var(--ink);font-size:14px;font-weight:600;stroke:white;stroke-width:5;paint-order:stroke}
+.flow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:7px 0;gap:4px 12px;font-size:13px}
+.flow span{color:var(--muted)}
+.flow b{display:block;font-size:19px;font-weight:650}
+@media(max-width:540px){
+  .flow{font-size:12px}.flow b{font-size:16px}.tabs button{padding:6px 5px}
+  .focus:not(:empty){font-size:13px}
+}
+@media(max-width:920px){
+  .grid{grid-template-columns:1fr;gap:9px}
+  article{padding:10px}main{padding:14px 3vw}select{width:100%}
+  .tabs{width:100%;gap:3px;font-size:13px}.tabs button{flex:auto;padding:6px 4px}
+  .context,.story{font-size:13px}.story{margin-bottom:8px;padding:7px 10px}
+  .toolbar{margin-top:10px}.legend{gap:4px 10px;font-size:12px}
+  h2{font-size:16px}.title span,.meta{font-size:12px}
+  .metrics div{font-size:11px;padding:6px 7px}.metrics b{font-size:19px}
+  .bar{gap:5px}.clock{margin:auto}.info,.legs{font-size:12px}#tick{margin:5px 0}
+}
+@media(max-width:540px){text{font-size:18px}}
+</style>
+<main>
+<header><div><div class="tag">R36　/　REAL</div><h1>等在盘口的买卖双方</h1></div>
+<select id="case" aria-label="选择同种子同股同日对照"></select></header>
+<div class="toolbar"><div id="context" class="context"></div>
+<div class="tabs" aria-label="选择对照方案">
+</div></div>
+<div class="story"></div>
+<div class="bar">
+<div class="legend">
+<span style="color:#203a56">涨跌幅</span><span style="color:#65968f">成交量</span><span class="empty">无成交分钟</span><span id="reviewDot" hidden>初选买转卖</span>
+<label><input id="depth" type="checkbox">显示<span style="color:#2a69c2">买一</span><span style="color:#c6630b">卖一</span></label>
+</div>
+<div class="clock"><button id="event" hidden>下一次复核</button><button id="prev" aria-label="上一拍">←</button><output></output><button id="next" aria-label="下一拍">→</button></div>
+</div>
+<input aria-label="同步查看两侧逐笔成交" id="tick" type="range" min="0" max="238">
+<div class="focus"></div><div class="grid"></div>
+<details id="reviews">
+<summary>21 次初选买入，都在哪一步转成卖出？点击时间回看当时的盘口</summary>
+<p class="context">600101 · 高价 · 种子 2004 · 第 14 日，固定为关闭价格笼子的 wide10。初选与复核是同一次观察，持仓和数量以股计。复核目标不等于最后申报数量。分项列出对卖出方向贡献最大的个人评分项。去掉该项后重算本次综合分，检验其余信息能否单独支持卖出，分数为负时仍支持。</p>
+<div class="scroller"><table><thead><tr><th>时间</th><th>账户</th><th>持仓</th><th>初选依据</th><th>想买</th><th>综合分</th><th>分项</th><th>去掉后</th><th>复核想卖</th><th>新卖单股数</th><th>处理</th></tr></thead><tbody></tbody></table></div>
+</details>
+<details id="market"><summary>七种子全样本 · 每行 875 个股票日，分开统计全部新单和无量分钟新单</summary>
+<div class="scroller"><table><thead><tr><th>价档与方案</th><th>无量分钟</th><th>双向分钟</th><th>散户成交率</th><th>无量时新单成交率</th><th>缺买一拍</th><th>冻结日</th><th>零量日</th><th>日振幅 P50</th><th>分钟 P90</th><th>价差 P50</th><th>跳价 ≥100 bp</th></tr></thead><tbody></tbody></table></div>
+<div class="context">每档 207,375 个连续竞价股票分钟。散户成交率按连续竞价中全部新报的委托张数统计，含送达后被拒的委托。无量时新单成交率只看提交当分钟该股票零成交的散户新单。两列均以截至收盘至少部分成交为准。冻结日指同一半日至少连续 60 分钟无买一且无成交。跳价按同股同半日相邻两笔连续竞价成交价相对前一笔计。价差取双边有价时的买卖一价差除以中点。</div>
+</details>
+<footer>
+图中涨跌幅相对各自昨收，两图共用百分比与成交量刻度。成交线从首笔起，无成交时沿用上一笔，竖线表示拍内高低价差。橙条标记无成交分钟。盘口为拍末报价，缺档时断线。<br>
+振幅按最高与最低成交价之差除以昨收计算，1 bp 等于 0.01%。全天含两次集合，单日无量时留空，全样本日振幅中位数将无量日计零。分钟 P90 只看有成交的连续竞价分钟。每股每日连续竞价 237 分钟，双向分钟要求主买、主卖均成交。<br>
+“下一次复核”跳到右图散户等待反馈或机构做 T 报价调整，候选价可能还会受资金、库存等约束，不能当成交价。新增申报按连续竞价提交的委托计数，散户部分成交也算一张。成交股数含集合。橙色文字标出同半日相邻实成变动达到 1% 的事件。逐笔身份只用于回放。各组从相同种子独立运行，持仓和昨收会随交易路径分叉。图中样本用于追查机制，整体比较见七种子全样本。
+</footer>
+</main>
+<script>
+async function openGallery(){
+if(!window.DecompressionStream)throw Error("浏览器不支持 DecompressionStream，请用新版浏览器打开本地文件。")
+const raw=Uint8Array.from(atob("__DATA__"),x=>x.charCodeAt(0))
+const content=new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"))
+const [data,market,reviews,pairs]=await new Response(content).json()
+const $=s=>document.querySelector(s), all=s=>document.querySelectorAll(s), selector=$("#case"), slider=$("#tick")
+const names={
+  base:"原始基线",wide10:"10 bp · 价格笼子关闭",cage_wide10:"10 bp · 价格笼子开启",
+  flip_open:"散户复核 · 笼子关闭",wait_open:"散户等待 · 笼子关闭",
+  flip_test:"散户复核",wait_adapt:"散户等待",wait_budget:"等待与让价预算",t_adapt:"机构做 T",hot_base:"原版游资复核",hot_test:"游资退出",combined:"组合实验"
+}
+const drivers={Trend:"趋势",Fundamental:"基本面",PriceVolume:"量价",Technical:"技术",ExperienceCost:"经验成本"}
+const reasoning={InsufficientHistory:"历史不足",BaselinePositioning:"基础仓位"}
+const descriptions={
+  flip_open:"复核初选反向交易时，移去个人最强反向依据，再看其他分项是否仍支持反手。",
+  wait_budget:"当可见价差超过本人让价预算时，按预算与价差的比例折减排队增加的紧迫性。",
+  wait_open:"结合本人排队经历、成交反馈和错失机会，重新权衡等待与让价。",
+  t_adapt:"机构做 T 时保留旧单，根据同侧余单的排队时长、个人风险要求和执行目标调整新报价。",
+  hot_test:"游资退出前检查本人卖出实成和外部挂单持续性。",
+  combined:"同时启用散户复核、等待反馈、做 T 调整和游资退出复核。",
+  cage_wide10:"从原始基线到 R35 的 10 bp 心理报价、散户提频和价格笼子组合。"
+}
+descriptions.hot_base=descriptions.hot_test
+descriptions.flip_test=descriptions.flip_open
+descriptions.wait_adapt=descriptions.wait_open
+const rolesToText=(obj,key)=>{
+  if(!Object.hasOwn(obj,key))throw Error("未识别数据项 "+key)
+  return obj[key]
+}
+const roles={R:"散户",T:"机构做 T",P:"机构计划",H:"游资"}
+const money=p=>p==null?"—":(p/100).toFixed(2)
+const qty=n=>n.toLocaleString("zh-CN")
+const bp=n=>n==null?"—":n.toFixed(2)
+const pct=(p,d=2)=>{const x=Number(p.toFixed(d));return (x>0?"+":"")+x.toFixed(d)+"%"}
+const rate=(p,r)=>(p-r.prev)*100/r.prev
+const time=t=>{
+  const m=t===10?565:t===255?900:t<136?t+554:t+644
+  return String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0")
+}
+const X=i=>94+510*i/238
+let pair,choice
+function describe([tag,who,age,value,next,since,cancel]){
+  if(tag==="drop")return "散户 "+who+" 户 · 需求消失、被同侧报价超越，发起撤单。"
+  if(tag==="review")return "散户 "+who+" 户 · 排队 "+age+" 拍，落后同侧最优价 "+value+" 分，价差 "+next+" 分，"+(since<0?"没有同股实成记录":"距本人同股成交 "+since+" 个交易分钟")+"，"+(cancel?"发起撤单":"保留旧单")+"。"
+  if(tag==="recall")return "散户 "+who+" 户 · 再次考虑此前的等待经历，提交 "+age+" 张新单。"
+  return "做 T 的 "+who+" 户 · 同侧余单排队 "+age+" 拍，"+(tag==="Buy"?"买":"卖")+"单候选价由 "+money(value)+" 改为 "+money(next)+" 元。"
+}
+// 仅比较同半日的连续竞价逐笔，含同分钟多笔。无量分钟不重置前笔。
+function largeMoves(r,i) {
+  if(i===0||i===238||!r.legs[i].length)return ""
+  let last=null
+  for(let k=i-1;k>=(i>=121?121:1);k--){
+    if(r.legs[k].length){last=r.legs[k].at(-1)[6];break}
+  }
+  const gaps=[]
+  for(const leg of r.legs[i]){
+    const p=leg[6]
+    if(last!==null&&100*Math.abs(p-last)>=last){
+      gaps.push("相邻成交 "+money(last)+" → "+money(p)+" 元　"+pct(100*(p-last)/last))
+    }
+    last=p
+  }
+  return gaps.join("<br>")
+}
+function seek(i){
+  slider.value=i
+  i=+slider.value
+  const t=pair[0].pts[i][0]
+  $("output").textContent=time(t)+" · 第 "+t+" 拍"
+  $("#prev").disabled=i===0
+  $("#next").disabled=i===238
+  const focused=selector.selectedIndex===0&&pairs[choice][0]==="wide10"
+  const hits=focused?reviews.filter(r=>r[0]===t):[]
+  $(".focus").innerHTML=hits.map(([,who,,delta,score,want,q,state,,,rest,driver])=>'<b>'+who+' 户</b>　初选买 '+qty(delta)+' 股，综合分 '+qty(score)+'（移去'+rolesToText(drivers,driver)+'后 '+(rest==null?'—':qty(rest))+'），改为想卖 '+qty(-want)+' 股，'+(q?"新报 "+qty(q)+" 股":state)).join("<br>")
+  if(focused&&!hits.length)$(".focus").textContent="本拍未发生初选买转卖。紫点标出左侧 21 次复核，点击下方表格的时间可回到相应盘口。"
+  all('#reviews tr[data-t]').forEach(tr=>tr.classList.toggle('selected',focused&&+tr.dataset.t===t))
+  all("article").forEach((el,j)=>{
+    const r=pair[j], [,p,q,b,a,u,s]=r.pts[i]
+    const prices=r.legs[i].map(x=>x[6])
+    const span=prices.length?bp(10000*(Math.max(...prices)-Math.min(...prices))/r.prev)+" bp":"—"
+    el.querySelector(".cursor").setAttribute("transform","translate("+X(i)+" 0)")
+    el.querySelector(".info").innerHTML="最新 <b>"+money(p)+(p==null?"":"　"+pct(rate(p,r),3))+"</b>　买一 "+money(b)+"　卖一 "+money(a)+"<br>成交 "+qty(q)+"　"+(i===0||i===238?"集合竞价":"主买 "+qty(u)+"　主卖 "+qty(s)+"　振幅 "+span)
+    if(i>0 && i<238){
+      const [bids,asks,retail,done]=r.new[i]
+      el.querySelector(".info").innerHTML+='<br>新买 '+bids+' 张　新卖 '+asks+' 张　'+(retail?'散户新单当拍实成 '+done+' / '+retail+' 张':'无散户新单')
+    }
+    el.querySelector(".jump").innerHTML=largeMoves(r,i)
+    el.querySelector(".legs").innerHTML=r.legs[i].map(([side,bi,br,si,sr,n,price])=>
+      '<div><b class="'+(side==="S"?"sell":side==="B"?"buy":"")+'">'+({A:"集合",B:"主买",S:"主卖"})[side]+'</b>　'+money(price)+' 元 × '+qty(n)+' 股　'+roles[br]+' '+bi+' 买 · '+roles[sr]+' '+si+' 卖</div>').join("")||"本拍无成交"
+    el.querySelector(".legs").scrollTop=0
+    const box=el.querySelector(".change")
+    box.innerHTML=Object.hasOwn(r.changes,t)?r.changes[t].map(describe).join("<br>"):""
+    box.scrollTop=0
+  })
+}
+function draw(pos){
+  const [[a,s,d,c,,first],group]=data[selector.selectedIndex]
+  const leftId=pairs[choice][0]
+  pair=[group[leftId],group[choice]]
+  all(".tabs button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.choice===choice))
+  $("#context").textContent=c+"　"+pair[0].date+"　种子 "+s+" · 第 "+d+" 日 · "+(a===316?"同尺度高价":"原价")
+  const [left,right]=pair
+  const moments=Object.keys(right.changes).map(Number).sort((x,y)=>x-y)
+  $("#event").hidden=!moments.length
+  $("#event").onclick=()=>{
+    const next=moments.find(t=>t>right.pts[+slider.value][0])
+    seek((next===undefined?moments[0]:next)-15)
+  }
+  const diff=right.active-left.active
+  const focus=selector.selectedIndex===0&&leftId==="wide10"
+  $("#reviewDot").hidden=!focus
+  const before=focus?'<button id="toReviews">21 次初选买入全转卖</button>。237 分钟都有双边报价。':""
+  $(".story").innerHTML=before+rolesToText(descriptions,choice)+" 成交分钟 <b>"+left.active+" → "+right.active+"</b>（"+(diff===0?"持平":(diff>0?"增加 ":"减少 ")+Math.abs(diff))+"）。"
+  if(focus)$("#toReviews").onclick=()=>{
+    $("#reviews").open=true
+    $("#reviews").scrollIntoView({block:"start"})
+  }
+  all("#market tr[data-v]").forEach(tr=>tr.classList.toggle("mark",Number(tr.dataset.a)===a&&[leftId,choice].includes(tr.dataset.v)))
+  const depth=$("#depth").checked
+  const values=pair.flatMap(r=>r.legs.flatMap(ls=>ls.map(l=>rate(l[6],r))))
+  if(depth)pair.forEach(r=>r.pts.forEach(p=>{for(const k of [3,4])if(p[k]!=null)values.push(rate(p[k],r))}))
+  const high=values.length?Math.max(...values):0,low=values.length?Math.min(...values):0
+  const extent=Math.max(high-low,.004)
+  const hi=(high+low)/2+extent*.56,lo=(high+low)/2-extent*.56
+  const Y=p=>16+185*(hi-p)/(hi-lo)
+  const peak=Math.max(...pair.flatMap(r=>r.pts.map(p=>p[2])))
+  $(".grid").innerHTML=pair.map((r,j)=>{
+    const ink=j?"#076b64":"#203a56"
+    let svg=""
+    for(let k=0;k<=4;k++){
+      const level=hi-k*(hi-lo)/4
+      svg+='<path stroke="#dbe3e9" d="M94 '+Y(level)+'H604"/><text class="axis" x="84" y="'+(Y(level)+5)+'" text-anchor="end">'+pct(level,extent<.25?3:2)+'</text>'
+    }
+    if(lo<0&&hi>0)svg+='<path stroke="#8198a4" stroke-dasharray="3 4" d="M94 '+Y(0)+'H604"/>'
+    svg+='<path stroke="#b3c3c9" stroke-dasharray="2 4" d="M'+X(120.5)+' 14V295"/>'
+    r.legs.forEach((ls,i)=>{
+      if(ls.length<2)return
+      const ys=ls.map(l=>Y(rate(l[6],r)))
+      svg+='<path stroke="'+ink+'" opacity=".5" d="M'+X(i)+' '+Math.min(...ys)+'V'+Math.max(...ys)+'"/>'
+    })
+
+    for(const [k,color] of (depth?[[3,"#2a69c2"],[4,"#c6630b"],[1,ink]]:[[1,ink]])){
+      let path="",active=false
+      r.pts.forEach((p,i)=>{
+        if(p[k]==null){active=false;return}
+        path+=(active?"L":"M")+X(i)+" "+Y(rate(p[k],r))+"h0.05";active=true
+      })
+      svg+='<path d="'+path+'" stroke-linecap="round" fill="none" stroke="'+color+'" stroke-width="'+(k===1?2:1.3)+'"/>'
+    }
+    if(!r.qty)svg+='<text class="caption" x="349" y="105" text-anchor="middle">全天无成交</text>'
+    svg+='<text x="84" y="227" text-anchor="end">无量</text><text x="84" y="254" text-anchor="end">'+qty(peak)+'</text>'
+    r.pts.forEach((p,i)=>{
+      if(p[2])svg+='<path stroke="#65968f" stroke-width="1.8" d="M'+X(i)+' 294v-'+Math.max(1,52*p[2]/peak)+'"/>'
+      else if(i>0&&i<238)svg+='<path stroke="#f2c881" stroke-width="2.25" d="M'+X(i)+' 216v12"/>'
+    })
+    if(focus&&j===0)reviews.forEach(([t,who],k)=>{
+      const cy=k&&reviews[k-1][0]===t?216:225
+      svg+='<circle class="reversal" cx="'+X(t-15)+'" cy="'+cy+'" r="3.5" fill="#7650a2" stroke="white" stroke-width=".7"><title>'+time(t)+' · '+who+' 户</title></circle>'
+    })
+    for(const [i,label] of [[0,"09:25"],[60,"10:29"],[120,"午休"],[180,"13:59"],[238,"15:00"]]){
+      svg+='<text x="'+X(i)+'" y="319" text-anchor="middle">'+label+'</text>'
+    }
+    const [buys,sells,tbuys]=r.sides, [orders,done,instant]=r.retail
+    const fill=orders?(done*100/orders).toFixed(1)+"%":"—"
+    return '<article><div class="title"><h2>'+names[j?choice:leftId]+'</h2><span>昨收 '+money(r.prev)+'　收盘 '+money(r.close)+'</span></div>'+
+      '<div class="metrics"><div>成交覆盖率<b>'+(r.active/237*100).toFixed(1)+'%</b></div><div>全天振幅 · bp<b>'+bp(r.daily)+'</b></div><div>分钟 P90 · bp<b>'+bp(r.p90)+'</b></div></div>'+
+      '<div class="meta">无量 '+(237-r.active)+' 分钟　双向 '+r.two+' 分钟　成交 '+qty(r.qty)+' 股</div>'+
+      '<div class="flow"><div><span>散户新单成交率</span><b>'+fill+'　'+done+' / '+orders+' 张</b><span>当拍 '+instant+' 张 · 后续 '+(done-instant)+' 张</span></div>'+
+      '<div><span>新买单 · 其中做 T</span><b>'+buys+' 张 · '+tbuys+' 张</b><span>散户新买 '+r.retail_buys+' 张 · 新卖共 '+sells+' 张</span></div></div>'+
+      '<svg viewBox="0 0 645 332" role="img" aria-label="相对昨收的分时涨跌幅与成交量">'+svg+'<line class="cursor" y1="8" y2="295" stroke="#334f60" stroke-dasharray="4 3"/></svg><div class="info"></div><div class="jump"></div><div class="legs"></div><div class="change"></div></article>'
+  }).join("")
+  all("svg").forEach(el=>{
+    const point=e=>{const rect=el.getBoundingClientRect();seek(Math.round(((e.clientX-rect.left)*645/rect.width-94)*238/510))}
+    el.onpointermove=point
+    el.onpointerdown=point
+  })
+  seek(pos==null?pair[0].pts.findIndex(p=>p[0]===first):pos)
+}
+data.forEach(([[a,s,d,code,title]],i)=>selector.add(new Option((i+1)+"　"+code+" · "+(a===316?"高价":"原价")+" · "+title,i)))
+$(".tabs").innerHTML=Object.entries(pairs).map(([id,[,label]])=>'<button data-choice="'+id+'">'+label+'</button>').join('')
+selector.onchange=()=>{
+  choice=data[selector.selectedIndex][0][6]
+  $("#depth").checked=selector.selectedIndex===0
+  draw()
+}
+all(".tabs button").forEach(b=>b.onclick=()=>{choice=b.dataset.choice;draw(+slider.value)})
+$("#depth").onchange=()=>draw(+slider.value)
+slider.oninput=()=>seek(+slider.value)
+$("#prev").onclick=()=>seek(+slider.value-1)
+$("#next").onclick=()=>seek(+slider.value+1)
+$("#market tbody").innerHTML=market.map(([arm,id,zero,two,fill,quiet,bid,frozen,empty,daily,p90,spread,jumps])=>
+  '<tr data-a="'+arm+'" data-v="'+id+'"><td>'+(arm===16?'原价':'高价')+' · '+rolesToText(names,id)+'</td><td>'+[zero.toFixed(2)+"%",qty(two),fill.toFixed(2)+"%",quiet.toFixed(2)+"%",qty(bid),frozen,empty,bp(daily),bp(p90),bp(spread),jumps].join("</td><td>")+'</td></tr>').join('')
+$("#reviews tbody").innerHTML=reviews.map(([t,who,why,delta,score,want,q,state,held,,rest,driver])=>
+  '<tr data-t="'+t+'"><td><button>'+time(t)+'</button></td><td>'+[who,qty(held),rolesToText(reasoning,why),qty(delta),qty(score),rolesToText(drivers,driver),rest==null?"—":qty(rest),qty(-want),qty(q),state].join("</td><td>")+'</td></tr>').join('')
+all("#reviews tbody button").forEach(b=>b.onclick=()=>{
+  selector.selectedIndex=0
+  selector.onchange()
+  seek(+b.closest("tr").dataset.t-15)
+  $(".story").scrollIntoView({block:"start"})
+})
+selector.onchange()
+}
+openGallery().catch(e=>{
+  const msg=document.createElement("p")
+  msg.setAttribute("role","alert")
+  msg.textContent="R36 图廊读取失败。"+e.message+" 请把浏览器版本和这条错误反馈给维护者。"
+  document.querySelector("main").replaceChildren(msg)
+  console.error(e)
+})
+</script>
+</html>

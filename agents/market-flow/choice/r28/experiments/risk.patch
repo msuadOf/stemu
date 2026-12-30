@@ -1,0 +1,263 @@
+diff --git a/agents/market-flow/choice/r20/probe/origin.rs b/agents/market-flow/choice/r20/probe/origin.rs
+index c6ac3e483..71e43072e 100644
+--- a/agents/market-flow/choice/r20/probe/origin.rs
++++ b/agents/market-flow/choice/r20/probe/origin.rs
+@@ -83,2 +83,18 @@ impl Origins {
+                     };
++                    if engine::dip_size::tracking() && m == 'T' && o.side == Side::Buy {
++                        engine::dip_size::observe(
++                            o.account.0,
++                            o.code.0 as usize,
++                            'N',
++                            true,
++                            true,
++                            o.qty,
++                        );
++                        writeln!(
++                            out,
++                            "K28,{day},{tick},{},{},N,T,B,{},{}",
++                            o.code.0, o.account.0, o.qty, o.order.0
++                        )
++                        .unwrap();
++                    }
+                     self.add((o.code.0, o.order.0), o.account.0, m, o.side, o.qty, tick);
+@@ -92,2 +108,40 @@ impl Origins {
+                 }
++                F::Filled {
++                    order,
++                    account,
++                    code,
++                    qty,
++                    ..
++                }
++                | F::Terminated {
++                    order,
++                    account,
++                    code,
++                    qty,
++                    ..
++                } if engine::dip_size::tracking() => {
++                    let ticket = self.0.get(&(code.0, order.0)).expect("库存变动缺原委托");
++                    assert_eq!(ticket.owner, account.0);
++                    let m = ticket.motive;
++                    let buy = ticket.side == Side::Buy;
++                    let fill = matches!(&fact.kind, F::Filled { .. });
++                    if (fill && matches!(m, 'T' | 'P')) || (m == 'T' && buy) {
++                        let kind = if fill { 'F' } else { 'C' };
++                        let s = if buy { 'B' } else { 'S' };
++                        engine::dip_size::observe(
++                            account.0,
++                            code.0 as usize,
++                            kind,
++                            m == 'T',
++                            buy,
++                            *qty,
++                        );
++                        writeln!(
++                            out,
++                            "K28,{day},{tick},{},{},{kind},{m},{s},{},{}",
++                            code.0, account.0, qty, order.0
++                        )
++                        .unwrap();
++                    }
++                }
+                 F::Execution {
+diff --git a/packages/engine/src/dip_size.rs b/packages/engine/src/dip_size.rs
+index 47ca2eb27..4e35cccf4 100644
+--- a/packages/engine/src/dip_size.rs
++++ b/packages/engine/src/dip_size.rs
+@@ -72 +72,178 @@ mod tests {
+ }
++
++#[cfg(test)]
++mod risk_tests {
++    use super::*;
++    #[test]
++    fn shrinks_both_sides() {
++        for (held, expected) in [(0, 0), (45000, 450), (200000, 1000)] {
++            assert_eq!(symmetric(100000, held, 1.0), expected);
++        }
++    }
++    #[test]
++    fn partial_fill_and_cancel() {
++        let mut b = Book::new(10000);
++        b.apply('N', true, true, 900);
++        b.apply('F', true, true, 400);
++        assert_eq!(
++            (b.held, b.open, b.pending, b.allowed(1000, 100, 100)),
++            (10400, 400, 500, 100)
++        );
++        b.apply('C', true, true, 500);
++        assert_eq!(b.allowed(1000, 100, 100), 600);
++    }
++    #[test]
++    fn no_credit_for_prior_sale() {
++        let mut b = Book::new(10000);
++        b.apply('F', true, false, 500);
++        b.apply('N', true, true, 1000);
++        b.apply('F', true, true, 1000);
++        assert_eq!(b.allowed(1000, 100, 100), 0);
++        b.apply('F', true, false, 290);
++        assert_eq!(b.allowed(1000, 100, 100), 200);
++    }
++    #[test]
++    fn plans_do_not_fund_t() {
++        let mut b = Book::new(10000);
++        b.apply('N', true, true, 700);
++        b.apply('F', true, true, 700);
++        b.apply('F', false, true, 300);
++        b.apply('F', false, false, 500);
++        assert_eq!(b.open, 700);
++        b.apply('F', false, false, 10500);
++        assert_eq!((b.open, b.held), (0, 0));
++    }
++    #[test]
++    fn lots_and_threshold() {
++        let b = Book::new(9999);
++        assert_eq!(b.allowed(1000, 50, 100), 400);
++        assert_eq!(b.allowed(100, 150, 100), 100);
++        assert_eq!(Book::new(0).allowed(100, 150, 100), 0);
++    }
++    #[test]
++    #[should_panic(expected = "预占不足")]
++    fn duplicate_release_fails() {
++        Book::new(10000).apply('C', true, true, 100);
++    }
++    #[test]
++    #[should_panic(expected = "未知库存实验")]
++    fn invalid_mode_fails() {
++        parse("other");
++    }
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Budget {
++    Opening,
++    A,
++    B,
++}
++fn parse(name: &str) -> Budget {
++    match name {
++        "opening" => Budget::Opening,
++        "a" => Budget::A,
++        "b" => Budget::B,
++        _ => panic!("未知库存实验 {name}"),
++    }
++}
++fn budget() -> Budget {
++    static MODE: OnceLock<Budget> = OnceLock::new();
++    *MODE.get_or_init(|| match std::env::var("R28_BUDGET") {
++        Ok(name) => parse(&name),
++        Err(std::env::VarError::NotPresent) => Budget::Opening,
++        Err(err) => panic!("库存实验配置异常 {err}"),
++    })
++}
++pub fn tracking() -> bool {
++    budget() == Budget::B
++}
++fn symmetric(initial: u64, held: u64, intensity: f64) -> u64 {
++    raw(true, initial.min(held), held, intensity)
++}
++pub(crate) fn base(initial: u64, held: u64, intensity: f64) -> u64 {
++    match budget() {
++        Budget::Opening => raw(true, initial, held, intensity),
++        Budget::A | Budget::B => symmetric(initial, held, intensity),
++    }
++}
++
++// 每局只由探针在提交成功后更新，下一拍才可读。库存按股，不等于当日可卖股数。
++struct Book {
++    initial: u64,
++    held: u64,
++    open: u64,
++    pending: u64,
++}
++impl Book {
++    fn new(initial: u64) -> Self {
++        Self {
++            initial,
++            held: initial,
++            open: 0,
++            pending: 0,
++        }
++    }
++    fn apply(&mut self, kind: char, t: bool, buy: bool, q: u64) {
++        if t && buy {
++            match kind {
++                'N' => self.pending = self.pending.checked_add(q).expect("预占溢出"),
++                'F' | 'C' => self.pending = self.pending.checked_sub(q).expect("预占不足"),
++                _ => panic!("未知订单事件"),
++            }
++        }
++        if kind == 'F' {
++            if buy {
++                self.held = self.held.checked_add(q).expect("库存溢出");
++                if t {
++                    self.open = self.open.checked_add(q).expect("做 T 库存溢出");
++                }
++            } else {
++                self.held = self.held.checked_sub(q).expect("卖出超过持仓");
++                if t {
++                    self.open = self.open.saturating_sub(q);
++                }
++                self.open = self.open.min(self.held);
++            }
++        }
++    }
++    // 压力情景假设损失 1000 bp，个人愿承受开局名义本金的 threshold bp。
++    fn allowed(&self, want: u64, threshold: u32, lot: u64) -> u64 {
++        let cap = u128::from(self.initial) * u128::from(threshold) / 1000;
++        let room = cap.saturating_sub(u128::from(self.open) + u128::from(self.pending));
++        (room.min(u128::from(want)) as u64) / lot * lot
++    }
++}
++use std::sync::Mutex;
++static BOOKS: Mutex<BTreeMap<(u64, usize), Book>> = Mutex::new(BTreeMap::new());
++pub fn observe(owner: u64, stock: usize, kind: char, t: bool, buy: bool, q: u64) {
++    assert!(tracking());
++    BOOKS
++        .lock()
++        .expect("无法写入库存")
++        .entry((owner, stock))
++        .or_insert_with(|| Book::new(opening(owner, stock)))
++        .apply(kind, t, buy, q);
++}
++pub(crate) fn limit(
++    owner: u64,
++    stock: usize,
++    threshold: u32,
++    lot: u64,
++    want: u64,
++    tick: u64,
++    branch: &str,
++) -> u64 {
++    if !tracking() {
++        return want;
++    }
++    let mut books = BOOKS.lock().expect("无法读取库存");
++    let b = books
++        .entry((owner, stock))
++        .or_insert_with(|| Book::new(opening(owner, stock)));
++    let allowed = b.allowed(want, threshold, lot);
++    eprintln!(
++        "W28,{tick},{stock},{owner},{branch},{threshold},{},{},{},{},{want},{allowed}",
++        b.initial, b.held, b.open, b.pending
++    );
++    allowed
++}
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index dc846d60a..48781c82d 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -3882,3 +3882,5 @@ impl GroupState {
+                 eprintln!("Y,{tick},{stock_idx},{},{branch},{qty},{ratio},{intent},{round},{revised}",account_id.0);
+-                revised
++                crate::dip_size::limit(u64::from(account_id.0), stock_idx,
++                    belief.institution_policy().expect("已校验机构行为策略").adverse_move_threshold_bp(),
++                    lot, revised, u64::from(tick), branch)
+             };
+@@ -4161,3 +4163,3 @@ impl GroupState {
+                     let initial = crate::dip_size::opening(u64::from(account_id.0), stock_idx);
+-                    let raw = crate::dip_size::raw(true, initial, held, intensity);
++                    let raw = crate::dip_size::base(initial, held, intensity);
+                     eprintln!("Z,{tick},{stock_idx},{},{initial},{held},{intensity},{max_affordable},{raw}", account_id.0);

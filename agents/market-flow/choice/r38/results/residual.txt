@@ -1,0 +1,9 @@
+N31,3331,13911,Continuous,Fixed(8634),Buy,300,8634,0
+TO34,3412,0,510,rise,8634,100,1
+N31,3412,14311,Continuous,Fixed(8634),Sell,100,8634,8643
+F31,14,97,{"Submitted":{"motive":"InstitutionIntraday","order":14310,"account":"505","code":0,"company":0,"plan":null,"decision":"583015","side":"Sell","qty":"900"}}
+O,14,97,0,N,T,S,900,505
+F31,14,97,{"Submitted":{"motive":"InstitutionIntraday","order":14311,"account":"510","code":0,"company":0,"plan":null,"decision":"583016","side":"Sell","qty":"100"}}
+O,14,97,0,N,T,S,100,510
+F31,14,97,{"Execution":{"code":0,"maker":14311,"taker":13911,"side":"Sell","qty":"100","price_cents":"8634","before":{"code":0,"bid_cents":"8634","ask_cents":"8643","bid_depth":"2000","ask_depth":"1021753"}}}
+O,14,97,0,S,R,T,100,14,510,16,97,8634,13911,14311

@@ -1,0 +1,725 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index a29d38c5b..082f10432 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -11,2 +11,4 @@
+ mod coordination;
++mod execution_cost;
++mod execution_memory;
+ mod opportunity;
+@@ -803,2 +805,7 @@ enum GroupUndo {
+     },
++    /// 当日执行记忆的旧值。
++    Memory {
++        key: (crate::AccountId, crate::StockId),
++        prev: Option<execution_memory::Memory>,
++    },
+     /// 计划子单在途票回滚（Sol 整改 2：prev=变更前值——Abort 逆序恢复；
+@@ -1113,2 +1120,4 @@ pub struct GroupState {
+     root_projection: Option<std::sync::Arc<crate::runtime::world::RootProjection>>,
++    /// 最近一次子单的执行记忆，只在同一股票日及同一计划内有效。
++    execution_memory: std::collections::BTreeMap<(crate::AccountId, crate::StockId), execution_memory::Memory>,
+     /// D3a-3 复核收口+Sol 整改 2：计划子单在途票（挂出量+受理身份）——
+@@ -1457,2 +1466,3 @@ impl GroupState {
+             root_projection,
++            execution_memory: Default::default(),
+             child_in_flight: Default::default(),
+@@ -1642,2 +1652,5 @@ impl GroupState {
+         }
++        for ((_, code), memo) in &self.execution_memory {
++            h = memo.hash(fnv(h, u64::from(code.0)));
++        }
+         h = self.hash_repurchase_projections(h);
+@@ -1687,2 +1700,6 @@ impl GroupState {
+             match entry {
++                GroupUndo::Memory { key, prev } => match prev {
++                    Some(value) => { self.execution_memory.insert(key, value); }
++                    None => { self.execution_memory.remove(&key); }
++                },
+                 GroupUndo::OwnLimit { key, prev } => match prev {
+@@ -1859,2 +1876,3 @@ impl GroupState {
+             | GroupUndo::PlanBook { .. }
++            | GroupUndo::Memory { .. }
+             | GroupUndo::ChildInFlight { .. }
+@@ -2462,2 +2480,3 @@ impl GroupState {
+         }
++        self.queue_result(account, code, &ticket, false);
+         // 在途卖余量镜像已上移至 apply_staging 统一 fill 段（Sol 五审：
+@@ -2654,2 +2673,10 @@ impl GroupState {
+                 .unwrap_or_else(|error| panic!("组内子单释放失败 {account:?} {code:?}: {error}"));
++            if released {
++                self.queue_result(account, code, &ticket, true);
++                if let Some(memo) = self.execution_memory.get(&(account, code))
++                    .and_then(|memo| memo.confirm(order_id, ticket.remaining))
++                {
++                    self.remember(code, memo);
++                }
++            }
+             if !released {
+diff --git a/packages/engine/src/runtime/group/execution_cost.rs b/packages/engine/src/runtime/group/execution_cost.rs
+new file mode 100644
+index 000000000..bf530f57f
+--- /dev/null
++++ b/packages/engine/src/runtime/group/execution_cost.rs
+@@ -0,0 +1,242 @@
++//! R23 机构等待成本研究。只对本人已经委托且仍未完成的数量建模。
++
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Review {
++    pub buy: bool,
++    pub posted: u64,
++    pub left: u64,
++    pub limit: i64,
++    pub best_seen: i64,
++    pub waited: u64,
++    pub horizon: u32,
++    pub patience_bp: u32,
++    pub confidence: u32,
++    pub review_bp: i32,
++    pub tick: i64,
++    pub lot: u64,
++    pub bid: i64,
++    pub ask: i64,
++    pub depth: u64,
++}
++
++impl Review {
++    pub(super) fn willing(self) -> Option<u64> {
++        let r = self;
++        assert!(r.posted > 0 && r.left <= r.posted && r.horizon > 0 && r.lot > 0);
++        if r.bid <= 0 || r.ask <= r.bid || r.tick <= 0 || r.limit <= 0 || r.best_seen <= 0 {
++            return None;
++        }
++        // 按账户的风格和排队经验折算计划日对应的子单耐心。只累积尚未达成的
++        // 当笔意愿，时间再长也不会产生超过原委托的额外购买力。
++        assert!(r.patience_bp > 0);
++        let horizon = u64::from(r.horizon) * u64::from(r.patience_bp);
++        let elapsed = r.waited.min(horizon.div_ceil(10000)) * 10000;
++        let elapsed = elapsed.min(horizon);
++        let due = (u128::from(r.posted) * u128::from(elapsed) / u128::from(horizon)) as u64;
++        let behind = due.saturating_sub(r.posted - r.left);
++        let qty = behind.min(r.depth) / r.lot * r.lot;
++        if qty == 0 {
++            return None;
++        }
++
++        let (concession, regret) = if r.buy {
++            (r.ask - r.limit, r.ask - r.best_seen)
++        } else {
++            (r.limit - r.bid, r.best_seen - r.bid)
++        };
++        // 当前价已能与原单成交则保留优先级。相对曾经可见的对手价恶化超过
++        // 一档时放弃追价。原限价与当前同侧最优中更有利的一方是等待的参照。
++        if concession <= 0 || regret > r.tick {
++            return None;
++        }
++        let cost = concession.max(r.ask - r.bid);
++        // 等待损失上限来自本人愿意重新评估判断的价格幅度，按信心、已等
++        // 时间和未成交占比折算。分段向下取整，不允许焦虑无限放大。
++        let budget =
++            i128::from(r.limit) * i128::from(r.review_bp) * i128::from(r.confidence) / 100_000_000;
++        let budget = budget * i128::from(elapsed) / i128::from(horizon);
++        let budget = budget * i128::from(r.left) / i128::from(r.posted);
++        (budget >= i128::from(cost)).then_some(qty)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn initial() -> Review {
++        Review {
++            buy: true,
++            posted: 1000,
++            left: 1000,
++            limit: 1000,
++            best_seen: 1001,
++            waited: 10,
++            horizon: 10,
++            patience_bp: 10000,
++            confidence: 5000,
++            review_bp: 200,
++            tick: 1,
++            lot: 100,
++            bid: 1000,
++            ask: 1001,
++            depth: 600,
++        }
++    }
++
++    #[test]
++    fn wait_accrues_demand_and_actual_fills_pay_it_down() {
++        let mut r = initial();
++        r.waited = 0;
++        assert_eq!(r.willing(), None);
++        r.waited = 5;
++        assert_eq!(r.willing(), Some(500));
++        r.left = 520;
++        assert_eq!(r.willing(), None);
++        r.waited = 6;
++        assert_eq!(r.willing(), Some(100));
++        r.left = 0;
++        assert_eq!(r.willing(), None);
++    }
++    #[test]
++    fn no_minimum_lot_and_never_more_than_residual_or_visible() {
++        let mut r = initial();
++        assert_eq!(r.willing(), Some(600));
++        r.left = 270;
++        assert_eq!(r.willing(), Some(200));
++        r.depth = 99;
++        assert_eq!(r.willing(), None);
++        r.depth = 500;
++        r.left = 99;
++        assert_eq!(r.willing(), None);
++    }
++    #[test]
++    fn regret_and_spread_cannot_be_erased_by_a_long_wait() {
++        let mut r = initial();
++        r.waited = 230;
++        r.ask = 1003;
++        assert_eq!(r.willing(), None);
++        r.best_seen = 1003;
++        assert!(r.willing().is_some());
++        r.confidence = 500;
++        assert_eq!(r.willing(), None);
++        r.confidence = 10000;
++        r.ask = 1030;
++        r.best_seen = 1030;
++        assert_eq!(r.willing(), None);
++        r.ask = r.bid;
++        assert_eq!(r.willing(), None);
++    }
++    #[test]
++    fn longer_horizon_can_choose_queue_on_same_book() {
++        let r = initial();
++        assert!(r.willing().is_some());
++        assert_eq!(Review { horizon: 120, ..r }.willing(), None);
++        assert_eq!(
++            Review {
++                patience_bp: 20000,
++                ..r
++            }
++            .willing(),
++            Some(500)
++        );
++    }
++    #[test]
++    fn sell_checks_the_bid_and_actual_units() {
++        let r = Review {
++            buy: false,
++            bid: 999,
++            ask: 1000,
++            best_seen: 999,
++            ..initial()
++        };
++        assert_eq!(r.willing(), Some(600));
++        assert_eq!(Review { bid: 997, ..r }.willing(), None);
++        assert_eq!(
++            Review {
++                bid: 1000,
++                ask: 1001,
++                ..r
++            }
++            .willing(),
++            None
++        );
++    }
++}
++
++#[test]
++fn final_slice_preserves_retry_cap_and_ordinary_policy() {
++    assert_eq!(sale_slice(true, 100, 500), 100);
++    assert_eq!(sale_slice(true, 500, 200), 200);
++    assert_eq!(sale_slice(false, 100, 500), 500);
++}
++
++/// 拆单可继续缩小重报量，不能扩张已经核算的支付意愿。
++pub(super) fn sale_slice(paying: bool, qty: u64, reduced: u64) -> u64 {
++    if paying {
++        reduced.min(qty)
++    } else {
++        reduced
++    }
++}
++
++#[cfg(test)]
++mod learning_tests {
++    use super::*;
++    #[test]
++    fn initial_execution_is_not_a_queue_fill() {
++        let mut e = Waiting::default();
++        assert_eq!((e.orders, e.fill_bp, e.multiplier(8750)), (0, 2500, 10000));
++        e.close(800, 600);
++        assert_eq!((e.orders, e.fill_bp), (1, 2500));
++        e.close(400, 0);
++        assert_eq!((e.orders, e.fill_bp), (2, 4375));
++        e.close(400, 400);
++        assert_eq!(e.fill_bp, 3281);
++    }
++    #[test]
++    fn successful_queues_and_patient_styles_wait_longer() {
++        let mut filled = Waiting::default();
++        let mut missed = filled;
++        for _ in 0..128 {
++            filled.close(u64::MAX, 0);
++            missed.close(800, 800);
++        }
++        assert!(filled.multiplier(8750) > missed.multiplier(8750));
++        assert!(filled.multiplier(11500) > filled.multiplier(6500));
++        assert!(filled.fill_bp <= 10000 && missed.fill_bp == 0);
++        assert_eq!(missed.orders, 128);
++    }
++    #[test]
++    #[should_panic]
++    fn learned_fill_cannot_exceed_resting_shares() {
++        Waiting::default().close(50, 100);
++    }
++}
++
++/// 本账户、股票和方向各自维护。样本只含真实跨拍在簿余量。
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(super) struct Waiting {
++    pub orders: u64,
++    pub fill_bp: u32,
++}
++
++impl Default for Waiting {
++    fn default() -> Self {
++        Self {
++            orders: 0,
++            fill_bp: 2500,
++        }
++    }
++}
++
++impl Waiting {
++    pub fn close(&mut self, queued: u64, left: u64) {
++        assert!(queued > 0 && left <= queued);
++        let sample = (10000 * u128::from(queued - left) / u128::from(queued)) as u32;
++        self.fill_bp = (3 * self.fill_bp + sample) / 4;
++        self.orders = self.orders.checked_add(1).expect("个人排队样本数溢出");
++    }
++    pub fn multiplier(self, base_bp: u32) -> u32 {
++        base_bp + self.fill_bp / 2
++    }
++}
+diff --git a/packages/engine/src/runtime/group/execution_memory.rs b/packages/engine/src/runtime/group/execution_memory.rs
+new file mode 100644
+index 000000000..de76ac43f
+--- /dev/null
++++ b/packages/engine/src/runtime/group/execution_memory.rs
+@@ -0,0 +1,198 @@
++//! R23 研究用组内执行记忆。只提供决策输入，不能扣减库存或代替回执。
++use super::*;
++use crate::plans::{PlanId, TradingPlan};
++use crate::runtime::protocol::StockPublic;
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(super) enum Phase {
++    Working,
++    CancelSent(crate::OrderId),
++    Released(u64),
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(super) struct Memory {
++    pub id: PlanId,
++    pub day: u64,
++    pub minute: u64,
++    pub buy: bool,
++    pub posted: u64,
++    pub limit: i64,
++    pub best: Option<i64>,
++    pub phase: Phase,
++    pub submitted: u64,
++    pub queued: u64,
++    pub patience_bp: u32,
++    pub outcomes: [execution_cost::Waiting; 2],
++}
++
++pub(super) fn base(style: crate::strategy::InstitutionStyle) -> u32 {
++    use crate::strategy::InstitutionStyle::*;
++    match style {
++        DeepValue => 13750,
++        Defensive => 11250,
++        Balanced => 8750,
++        Growth => 7750,
++        ActiveTrader => 6250,
++    }
++}
++
++impl Memory {
++    pub fn applies(&self, id: PlanId, day: u64, buy: bool) -> bool {
++        (self.id, self.day, self.buy) == (id, day, buy)
++    }
++
++    pub fn confirm(self, order: crate::OrderId, left: u64) -> Option<Self> {
++        (self.phase == Phase::CancelSent(order) && left > 0 && left <= self.posted).then_some(
++            Self {
++                phase: Phase::Released(left),
++                ..self
++            },
++        )
++    }
++
++    pub fn hash(self, mut h: u64) -> u64 {
++        let (tag, value) = match self.phase {
++            Phase::Working => (0, 0),
++            Phase::CancelSent(id) => (1, id.0),
++            Phase::Released(qty) => (2, qty),
++        };
++        for v in [
++            self.id.owner.0,
++            self.id.sequence,
++            self.day,
++            self.minute,
++            self.submitted,
++            self.queued,
++            u64::from(self.patience_bp),
++            self.outcomes[0].orders,
++            self.outcomes[1].orders,
++            u64::from(self.outcomes[0].fill_bp),
++            u64::from(self.outcomes[1].fill_bp),
++            self.buy as u64,
++            self.posted,
++            self.limit as u64,
++            self.best.is_some() as u64,
++            self.best.unwrap_or(0) as u64,
++            tag,
++            value,
++        ] {
++            h = fnv(h, v);
++        }
++        h
++    }
++
++    pub fn visible(view: &StockPublic, buy: bool, lot: u64) -> Option<(i64, u64)> {
++        let bid = view.best_bid?;
++        let ask = view.best_ask?;
++        let (contra, first) = if buy {
++            (ask, view.depth_asks.first())
++        } else {
++            (bid, view.depth_bids.first())
++        };
++        let &(price, depth) = first?;
++        if bid >= ask
++            || price != contra
++            || depth < lot
++            || price <= view.daily_lower_limit
++            || price >= view.daily_upper_limit
++            || (buy && price > view.max_buy_price)
++            || (!buy && price < view.min_sell_price)
++        {
++            return None;
++        }
++        Some((contra, depth))
++    }
++
++    pub fn review(
++        &mut self,
++        plan: &TradingPlan,
++        view: &StockPublic,
++        now: u64,
++        left: u64,
++        tick: i64,
++        lot: u64,
++    ) -> Option<(i64, u64)> {
++        let (contra, depth) = Self::visible(view, self.buy, lot)?;
++        let bid = view.best_bid?;
++        let ask = view.best_ask?;
++        let best = match self.best {
++            Some(old) if self.buy => old.min(contra),
++            Some(old) => old.max(contra),
++            None => contra,
++        };
++        self.best = Some(best);
++        let review = execution_cost::Review {
++            buy: self.buy,
++            posted: self.posted,
++            left,
++            limit: self.limit,
++            best_seen: best,
++            waited: now
++                .checked_sub(self.minute)
++                .expect("同一股票日的分钟时钟不能倒退"),
++            horizon: plan.horizon_trading_days(),
++            patience_bp: self.patience_bp,
++            confidence: plan.confidence_bp(),
++            review_bp: plan.review().min_price_change_bp,
++            tick,
++            lot,
++            bid,
++            ask,
++            depth,
++        };
++        review.willing().map(|qty| (contra, qty))
++    }
++}
++
++impl GroupState {
++    /// 首拍已成部分没有经历排队。只有原票跨拍且终结才以实际剩余量记一次。
++    pub(super) fn queue_result(
++        &mut self,
++        account: crate::AccountId,
++        code: crate::StockId,
++        ticket: &ChildTicket,
++        released: bool,
++    ) {
++        let Some(mut memo) = self.execution_memory.get(&(account, code)).copied() else {
++            return;
++        };
++        if memo.queued == 0
++            || memo.posted != ticket.qty
++            || memo.limit != ticket.price
++            || memo.buy != (ticket.side == Side::Buy)
++            || ticket.order_id.is_none()
++        {
++            return;
++        }
++        let tick = self.cur_tick;
++        assert!(tick >= memo.submitted);
++        if tick == memo.submitted {
++            memo.queued = if released { 0 } else { ticket.remaining };
++        } else if ticket.remaining == 0 || released {
++            let e = &mut memo.outcomes[usize::from(memo.buy)];
++            e.close(memo.queued, ticket.remaining);
++            eprintln!(
++                "Y,L,{tick},{},{},{},{},{},{},{},{}",
++                code.0,
++                account.0,
++                u8::from(memo.buy),
++                memo.submitted,
++                memo.queued,
++                ticket.remaining,
++                e.orders,
++                e.fill_bp
++            );
++            memo.queued = 0;
++        } else {
++            return;
++        }
++        self.remember(code, memo);
++    }
++
++    pub(super) fn remember(&mut self, code: crate::StockId, value: Memory) {
++        let key = (value.id.owner, code);
++        let prev = self.execution_memory.insert(key, value);
++        self.push_undo(GroupUndo::Memory { key, prev });
++    }
++}
+diff --git a/packages/engine/src/runtime/group/intraday_review_tests.rs b/packages/engine/src/runtime/group/intraday_review_tests.rs
+index d7871e231..3d1006f7b 100644
+--- a/packages/engine/src/runtime/group/intraday_review_tests.rs
++++ b/packages/engine/src/runtime/group/intraday_review_tests.rs
+@@ -1307 +1307,59 @@ fn hot_noncontinuous_quote_stays_short_of_own_price_within_daily_limits() {
+ }
++
++#[test]
++fn waiting_memory_only_releases_the_matching_child_and_rolls_back() {
++    use execution_memory::{Memory, Phase};
++    let (mut state, _) = intraday_fixture(1000);
++    let account = crate::AccountId(9);
++    let code = crate::StockId(0);
++    let id = state.plan_book.active_investor_plan(account, &code).unwrap().plan_id();
++    let before = state.state_hash();
++    let mut memo = Memory {
++        id, day: 1, minute: 50, buy: true, posted: 2000, limit: 999,
++        outcomes: Default::default(), submitted: 1, queued: 2000, patience_bp: 10000,
++        best: Some(1001), phase: Phase::CancelSent(crate::OrderId(9)),
++    };
++    state.remember(code, memo);
++    assert_ne!(before, state.state_hash());
++    assert!(memo.confirm(crate::OrderId(10), 1200).is_none());
++    assert!(memo.confirm(crate::OrderId(9), 0).is_none());
++    memo = memo.confirm(crate::OrderId(9), 1200).unwrap();
++    assert_eq!(memo.phase, Phase::Released(1200));
++    assert!(memo.applies(id, 1, true));
++    assert!(!memo.applies(id, 2, true));
++    assert!(!memo.applies(id, 1, false));
++    assert!(!memo.applies(crate::plans::PlanId { sequence: id.sequence + 1, ..id }, 1, true));
++    state.remember(code, memo);
++    state.rollback();
++    assert_eq!(before, state.state_hash());
++    assert!(state.execution_memory.is_empty());
++}
++
++#[test]
++fn queue_experience_uses_residual_only_once_and_rolls_back() {
++    use execution_memory::{Memory, Phase};
++    let (mut state, _) = intraday_fixture(1000);
++    let account = crate::AccountId(9);
++    let code = crate::StockId(0);
++    let id = state.plan_book.active_investor_plan(account, &code).unwrap().plan_id();
++    let before = state.state_hash();
++    state.remember(code, Memory { id, day: 1, minute: 0, buy: true, posted: 2000,
++        limit: 999, best: None, phase: Phase::Working, outcomes: Default::default(),
++        submitted: 1, queued: 2000, patience_bp: 10000 });
++    let mut ticket = ChildTicket { qty: 2000, remaining: 1200, price: 999,
++        side: Side::Buy, order_id: Some(crate::OrderId(8)), charged_cents: 0, repurchase: None };
++    state.queue_result(account, code, &ticket, false);
++    assert_eq!(state.execution_memory[&(account, code)].queued, 1200);
++    state.cur_tick = 2;
++    ticket.remaining = 600;
++    state.queue_result(account, code, &ticket, false);
++    assert_eq!(state.execution_memory[&(account, code)].outcomes[1].orders, 0);
++    state.queue_result(account, code, &ticket, true);
++    state.queue_result(account, code, &ticket, true);
++    let learned = state.execution_memory[&(account, code)].outcomes;
++    assert_eq!((learned[1].orders, learned[1].fill_bp), (1, 3125));
++    assert_eq!(learned[0].orders, 0);
++    state.cur_tick = 1;
++    state.rollback();
++    assert_eq!(before, state.state_hash());
++}
+diff --git a/packages/engine/src/runtime/group/plan_execution.rs b/packages/engine/src/runtime/group/plan_execution.rs
+index 73100ccce..2ebe062a1 100644
+--- a/packages/engine/src/runtime/group/plan_execution.rs
++++ b/packages/engine/src/runtime/group/plan_execution.rs
+@@ -220,2 +220,4 @@ impl GroupState {
+         let mut cancels: Vec<(LocalIdx, StockIdx, u64)> = Vec::new();
++        use execution_memory::{Memory, Phase};
++        let mut changes = Vec::new();
+         // D3b 件 3：撤买终止目标（循环外 apply——借用隔离）。
+@@ -392,13 +394,60 @@ impl GroupState {
+                 .unwrap_or_else(|error| panic!("组内计划读取失败 {plan_id:?}: {error}"));
+-            let Some(stock_day) = snapshot
+-                .calendar
+-                .before_projection()
+-                .stock(*plan.code())
+-                .map_err(|error| RuntimeError::ProtocolInvariant {
+-                    detail: error.to_string(),
+-                })?
+-                .date_session_ordinal()
+-            else {
+-                continue;
+-            };
++            let clock = snapshot.calendar.before_projection().stock(*plan.code())
++                .map_err(|error| RuntimeError::ProtocolInvariant { detail: error.to_string() })?;
++            let Some(stock_day) = clock.date_session_ordinal() else { continue; };
++            let minute = clock.completed_minute_count();
++            let code = *plan.code();
++            let buy = plan.direction() == Side::Buy;
++            let mut retry = None;
++            let mut reconsider = false;
++            if is_continuous && plan.status() == crate::plans::PlanStatus::Active
++                && plan.urgency() != crate::plans::Urgency::Urgent
++                && (if buy { plan.opinion().signal_score_bp > 0 } else { plan.opinion().signal_score_bp < 0 })
++            {
++                if let Some(&saved) = self.execution_memory.get(&(account, code))
++                    .filter(|m| m.applies(plan_id, stock_day, buy))
++                {
++                    let view = &snapshot.stocks[code.0 as usize];
++                    let stock = code.0 as StockIdx;
++                    let mut memo = saved;
++                    let tick = projection.tick_size_cents[&code];
++                    let lot = u64::from(self.config.lot_size);
++                    let live = self.child_in_flight.get(&(account, code));
++                    let available = match (saved.phase, live, plan.active_child_order_id()) {
++                        (Phase::Working, Some(ticket), Some(id)) if ticket.order_id == Some(id)
++                            && ticket.qty == saved.posted && ticket.side == plan.direction()
++                            && ticket.price == saved.limit => Some((ticket.remaining, Some(id))),
++                        (Phase::Released(left), None, None) => Some((left, None)),
++                        _ => None,
++                    };
++                    if let Some((left, order)) = available {
++                        let opposing = if buy {view.best_ask} else {view.best_bid};
++                        let external = opposing.is_some_and(|price|
++                            self.crossing(local, stock, plan.direction(), price).next().is_none());
++                        let offer = if external {
++                            memo.review(plan, view, minute, left, tick, lot)
++                        } else {None};
++                        // 撤单不释放预算。回执落账后另一次观察重新按真实首档、个人保护价与资金决定。
++                        if let Some(id) = order {
++                            if let Some((price, qty)) = offer {
++                                let protected = personal.belief.entry(&code).is_none_or(|entry|
++                                    match &entry.valuation {
++                                        crate::strategy::ValuationOutcome::Available {per_share, ..} =>
++                                            if buy {price <= per_share.optimistic.cents()} else {price >= per_share.pessimistic.cents()},
++                                        crate::strategy::ValuationOutcome::Unavailable {..} => true,
++                                    });
++                                if protected {
++                                    cancels.push((local, stock, desk_order_serial(id.0)));
++                                    memo.phase = Phase::CancelSent(id);
++                                    eprintln!("X,C,{},{},{},{},{},{},{},{},{},{},{},{},{}",snapshot.tick, code.0, account.0, plan_id.sequence, u8::from(buy), saved.posted, left, minute-saved.minute, saved.limit, memo.best.expect("对手价"), price, qty, id.0);
++                                }
++                            }
++                        } else {
++                            reconsider = true;
++                            retry = offer;
++                        }
++                        if memo != saved { changes.push((code, memo)); }
++                    }
++                }
++            }
+             // D3b 件 3：Paused 计划放行到报价决策（共享 decide_plan_quote
+@@ -508,3 +557,3 @@ impl GroupState {
+                 ));
+-            let decision = crate::session::decide_plan_quote(crate::session::PlanQuoteInputs {
++            let quote = |urgency| crate::session::decide_plan_quote(crate::session::PlanQuoteInputs {
+                 account,
+@@ -530,3 +579,3 @@ impl GroupState {
+                 per_share: per_share.as_ref(),
+-                urgency: plan.urgency(),
++                urgency,
+                 deadline_only,
+@@ -550,3 +599,19 @@ impl GroupState {
+             });
+-            let Some(decision) = decision else {
++            let mut selected = None;
++            if let Some((contra, cap)) = retry {
++                if let Some(mut candidate) = quote(crate::plans::Urgency::Normal) {
++                    if let crate::plans::QuoteAction::Submit {price,qty} = candidate.action {
++                        let capped = qty.min(cap);
++                        if price.cents() == contra && capped >= u64::from(self.config.lot_size)
++                            && capped % u64::from(self.config.lot_size) == 0 {
++                            candidate.action = crate::plans::QuoteAction::Submit {price,qty:capped};
++                            selected = Some(candidate);
++                        }
++                    }
++                }
++            }
++            let paying = selected.is_some();
++            let Some(decision) = selected.or_else(|| quote(if reconsider {
++                crate::plans::Urgency::Patient
++            } else {plan.urgency()})) else {
+                 continue;
+@@ -588,3 +653,3 @@ impl GroupState {
+                             };
+-                            reduced
++                            execution_cost::sale_slice(paying, qty, reduced)
+                         }
+@@ -604,2 +669,29 @@ impl GroupState {
+                     }
++                    if reconsider {
++                        eprintln!("X,{},{},{},{},{},{},{},{}", if paying {"A"} else {"W"}, snapshot.tick,
++                            code.0, account.0, plan_id.sequence, u8::from(plan.direction()==Side::Buy), price.cents(), qty);
++                    }
++                    let best = if is_continuous {
++                        Memory::visible(view, buy, u64::from(self.config.lot_size))
++                            .filter(|&(p,_)| self.crossing(local,stock,plan.direction(),p).next().is_none())
++                            .map(|(p,_)|p)
++                    } else { None };
++                    let outcomes = self.execution_memory.get(&(account, *code))
++                        .map(|m| m.outcomes).unwrap_or_default();
++                    let (patience_bp, queued) = match personal.belief.profile() {
++                        crate::strategy::StrategyProfile::Institution(style) => {
++                            let base = execution_memory::base(*style);
++                            let e = outcomes[usize::from(buy)];
++                            let patience = e.multiplier(base);
++                            if is_continuous {
++                                eprintln!("Y,S,{},{},{},{},{style:?},{},{},{base},{patience}",
++                                    snapshot.tick,code.0,account.0,u8::from(buy),e.orders,e.fill_bp);
++                            }
++                            (patience, if is_continuous {qty} else {0})
++                        }
++                        _ => (10000, 0),
++                    };
++                    changes.push((*code, Memory {id:plan_id,day:stock_day,minute,buy,
++                        outcomes, patience_bp, submitted:snapshot.tick, queued,
++                        posted:qty,limit:price.cents(),best,phase:Phase::Working}));
+                     submits.push((
+@@ -624,2 +716,3 @@ impl GroupState {
+         // 撤信号 ≤0 的买计划终止；子单 Cancel 已入 cancels）。
++        for (code, memo) in changes { self.remember(code, memo); }
+         for plan_id in withdrawals {

@@ -1,0 +1,19 @@
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -4,2 +4,3 @@
+ mod guard;
++mod reprice;
+
+@@ -467,2 +468,12 @@
+                     price.cents(), stock.effective_lower_limit().cents())));
++                // 只在原试价会立即成交且没有买一时，重估此次等待价，不重抽意愿。
++                let price = if ctx.continuous && stock.best_bid.is_none()
++                    && std::env::var("R34_PRICE").as_deref() == Ok("1")
++                {
++                    match reprice::retry(price.cents(), stock.best_ask.map(|p|p.cents()),
++                            ticks,stock.effective_lower_limit().cents()) {
++                        Some(next) => Money::from_cents(next),
++                        None => price,
++                    }
++                } else { price };
+                 if price < stock.effective_lower_limit()
