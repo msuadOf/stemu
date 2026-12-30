@@ -84,3 +84,15 @@ class Tests(unittest.TestCase):
                 ],
                 [1, 1, 1, 1, 0, 1],
             )
+
+    def test_reprice_after_unfilled_order_is_same_day_only(self):
+        from shock import retry
+        from collections import Counter
+
+        n, history = Counter(), {}
+        retry(n, history, 329, 230, 2, 3204, True, False)
+        retry(n, history, 333, 230, 1, 2999, False, True)
+        retry(n, history, 334, 230, 2, 3200, False, True)
+        retry(n, history, 335, 230, 2, 3180, True, False)
+        retry(n, history, 591, 230, 2, 3100, False, True)
+        self.assertEqual((n["retry"], n["lower"], n["lower_fill"]), (1, 1, 1))

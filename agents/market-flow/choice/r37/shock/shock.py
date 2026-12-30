@@ -12,7 +12,7 @@ from gap import budget, check, decision, parse, roll, stamp
 from retail import CODES
 
 FIELDS = """down down500 down1000 sweep buy sell_R sell_H sell_T sell_P risk
-plain passive extra unknown recall cross projected absent blocked filled active later""".split()
+plain passive extra unknown recall cross projected absent blocked filled active later retry lower lower_fill""".split()
 
 
 def floor(quote, last, ask, chase):
@@ -64,6 +64,20 @@ def summarize(rows):
             n["risk"] += 1
             n[x["attribution"]] += 1
     return n
+
+
+def retry(n, history, tick, owner, code, limit, blocked, filled):
+    # 只跟到同日同股下一张风险卖单，不把次日再入场算作连续让步。
+    key = (tick - 1) // 255, owner, code
+    previous = history.pop(key, None)
+    if previous is not None:
+        check(previous[0] < tick, previous, tick)
+        n["retry"] += 1
+        if limit < previous[1]:
+            n["lower"] += 1
+            n["lower_fill"] += filled
+    if blocked and not filled:
+        history[key] = tick, limit
 
 
 def read(job):
@@ -147,8 +161,24 @@ def read(job):
             )
     n = summarize(rows)
     n["recall"] = sum(x["recall"] for x in rows if x["attribution"] != "other")
+    history = {}
     for key, r in sales.items():
-        if r.reason != "PositionRisk" or not 0 < r.quote <= r.bid:
+        if r.reason != "PositionRisk":
+            continue
+        if applied:
+            trades = fills[sent[key]]
+            check(all(t >= r.tick and p >= r.limit for t, _, p in trades), r, trades)
+            retry(
+                n,
+                history,
+                r.tick,
+                r.owner,
+                r.code,
+                r.limit,
+                0 < r.quote <= r.bid < r.limit,
+                bool(trades),
+            )
+        if not 0 < r.quote <= r.bid:
             continue
         n["cross"] += 1
         snap = book.get((r.tick, r.code))
@@ -162,8 +192,6 @@ def read(job):
         if r.limit > r.bid:
             check(applied and r.take, r)
             n["blocked"] += 1
-            trades = fills[sent[key]]
-            check(all(t >= r.tick and p >= r.limit for t, _, p in trades), r, trades)
             n["filled"] += bool(trades)
             n["active"] += any(side == "S" for _, side, _ in trades)
             n["later"] += bool(trades and trades[0][0] > r.tick)
