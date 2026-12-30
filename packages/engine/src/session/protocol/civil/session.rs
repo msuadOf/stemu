@@ -3114,6 +3114,33 @@ mod rollback_tests {
     }
 
     #[test]
+    fn failed_candidate_does_not_acknowledge_its_frozen_inputs() {
+        #[cfg(all(test, libos_native))]
+        if crate::runtime::step_runtime_enabled() {
+            ProtocolSession::run_serial_checkpoint_probe_for_test();
+        }
+        let mut setup = crate::session::protocol::civil::publication_tests::setup();
+        setup.start_date = crate::CivilDate::from_iso("2030-01-02").unwrap();
+        let mut session = ProtocolSession::new(setup, 40).unwrap();
+        let receipt = session.shared_ingress().submit(
+            crate::AccountId(0),
+            crate::Intent::PlaceLimit {
+                code: crate::StockId(0),
+                price: crate::LimitPrice::Fixed(crate::Money::from_cents(1000)),
+                side: crate::Side::Buy,
+                qty: 100,
+            },
+        ).unwrap();
+        session.malformed_frame = true;
+        session.step_frame().unwrap_err();
+        assert!(!session.processed_inputs().includes(&receipt));
+        if session.require_healthy().is_ok() {
+            session.step_frame().unwrap();
+            assert!(session.processed_inputs().includes(&receipt));
+        }
+    }
+
+    #[test]
     fn malformed_frame_after_mutation_rolls_back_game_history_and_fact_cursor() {
         #[cfg(all(test, libos_native))]
         if crate::runtime::step_runtime_enabled() {
