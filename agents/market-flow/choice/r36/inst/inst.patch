@@ -1,0 +1,149 @@
+diff --git a/packages/engine/src/runtime/group/chain_decision.rs b/packages/engine/src/runtime/group/chain_decision.rs
+index 244d87b..4fe5ac2 100644
+--- a/packages/engine/src/runtime/group/chain_decision.rs
++++ b/packages/engine/src/runtime/group/chain_decision.rs
+@@ -72,2 +72,12 @@ impl GroupState {
+         );
++        // 使用与个人候选分析相同的公开盘口、量比和三十分钟收益。
++        let current_pv = |code: &crate::StockId| {
++            use crate::session::ratio_to_bp;
++            let view = observation.market.stocks.get(code).expect("复核缺失行情");
++            let ret = observation.paths.get(code).and_then(|path| path.thirty_minute.return_ratio);
++            let imbalance = ratio_to_bp(Some(view.order_book_imbalance))
++                .map(|v| crate::plans::normalized_score(i64::from(v), 10_000).expect("盘口分数无效"));
++            crate::plans::price_volume_signal(ratio_to_bp(ret), ratio_to_bp(Some(view.relative_volume)), imbalance)
++                .expect("量价分数无效").score().expect("市场观察缺少量价分数").value()
++        };
+         let personal = crate::session::PlanPersonalState {
+@@ -253,3 +263,3 @@ impl GroupState {
+                     };
+-                    if let crate::session::PlanLifecycleAction::Terminate {plan_id, code, child_order_id, ..} = &action {
++                    if let crate::session::PlanLifecycleAction::Terminate {plan_id, code, child_order_id, trading_day, ..} = &action {
+                         let plan = self.plan_book.plan(*plan_id).expect("复核前旧计划必须存在");
+@@ -263,2 +273,17 @@ impl GroupState {
+                                 child_order_id.map_or(0, |id| id.0));
++                            let key = (account, *code);
++                            if r34_sale::adapt() {
++                                if let Some(mut memory) = self.sale_memory.get(&key).copied() {
++                                    if let Some((sequence, target)) = memory.pending.filter(|(seq, _)| *seq == plan_id.sequence) {
++                                        memory.stopped = Some(r34_sale::Stop {
++                                            sequence, day: *trading_day, target, filled: plan.filled_qty(),
++                                            score: plan.opinion().signal_score_bp, delta: plan.review().min_signal_delta_bp,
++                                            pv: current_pv(code), seen: false,
++                                        });
++                                        memory.pending = None;
++                                        let prev = self.sale_memory.insert(key, memory);
++                                        self.push_undo(GroupUndo::SaleMemory { key, prev });
++                                    }
++                                }
++                            }
+                         }
+@@ -401,2 +426,29 @@ impl GroupState {
+             );
++            let mut open = open;
++            let key = (account, *code);
++            if let Some(mut memory) = self.sale_memory.get(&key).copied() {
++                if let Some(stop) = memory.stopped {
++                    let proposed = match open.as_ref().filter(|_| sale_only).map(|o| o.target) {
++                        Some(crate::plans::PlanTarget::ShareCount(n)) => n,
++                        None => 0,
++                        _ => panic!("无估值重开必须以股数为目标"),
++                    };
++                    let pv = current_pv(code);
++                    let now = score.map(|s| s.value());
++                    let (next,qty) = stop.review(trading_day, now, pv, held_qty, proposed, u64::from(self.config.lot_size));
++                    memory.stopped = if fundamental_ready { None } else { next };
++                    eprintln!("S36,{tick},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
++                        code.0,account.0,stop.sequence,stop.day,stop.target,stop.filled,stop.score,stop.delta,
++                        stop.pv,u8::from(stop.seen),trading_day,held_qty,proposed,pv,qty,
++                        u8::from(memory.stopped.is_some()),u8::from(fundamental_ready),u8::from(memory.stopped.is_some_and(|s|s.seen)));
++                    if memory.stopped != Some(stop) {
++                        let prev = self.sale_memory.insert(key, memory);
++                        self.push_undo(GroupUndo::SaleMemory { key, prev });
++                    }
++                    if proposed>0 {
++                        if qty==0 { continue; }
++                        open.as_mut().expect("减仓提案缺失").target = crate::plans::PlanTarget::ShareCount(qty);
++                    }
++                }
++            }
+             if let Some(open) = open {
+@@ -434,2 +486,3 @@ impl GroupState {
+                     let mut memory = self.sale_memory.get(&key).copied().unwrap_or_default();
++                    memory.stopped = None;
+                     memory.pending = Some((plan_id.sequence, held_qty - qty));
+diff --git a/packages/engine/src/runtime/group/r34_sale.rs b/packages/engine/src/runtime/group/r34_sale.rs
+index 0c81c2e..10423c9 100644
+--- a/packages/engine/src/runtime/group/r34_sale.rs
++++ b/packages/engine/src/runtime/group/r34_sale.rs
+@@ -20,5 +20,3 @@ impl Done {
+         // 新意图若仅消化期间补回的库存，仍准许完整提出。
+-        (day == self.day || carry)
+-            && self.score - score < self.delta
+-            && held - next < self.target
++        (day == self.day || carry) && self.score - score < self.delta && held - next < self.target
+     }
+@@ -28,2 +26,3 @@ impl Done {
+ pub(crate) struct Memory {
++    pub(crate) stopped: Option<Stop>,
+     pub(crate) pending: Option<(u64, u64)>,
+@@ -31 +30,59 @@ pub(crate) struct Memory {
+ }
++
++pub(crate) fn adapt() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("R36_INST").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        other => panic!("未知 R36_INST 配置 {other:?}"),
++    })
++}
++
++// 撤停仅记本人当天的意图及其真实执行事实。日界和判断反转都会放弃旧余仓目标。
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct Stop {
++    pub sequence: u64,
++    pub day: u64,
++    pub target: u64,
++    pub filled: u64,
++    pub score: i32,
++    pub delta: i32,
++    pub pv: i32,
++    pub seen: bool,
++}
++impl Stop {
++    pub(crate) fn review(
++        mut self,
++        day: u64,
++        score: Option<i32>,
++        pv: i32,
++        held: u64,
++        proposed: u64,
++        lot: u64,
++    ) -> (Option<Self>, u64) {
++        assert!(day >= self.day && self.delta > 0 && lot > 0 && proposed <= held);
++        if day != self.day || score.is_some_and(|n| n >= 0 || self.score - n >= self.delta) {
++            return (None, proposed);
++        }
++        if proposed == 0 {
++            self.seen = false;
++            return (Some(self), 0);
++        }
++        // 若重开时量价分又大幅转弱，先等本人再次观察，以区分一拍冲击和延续。
++        if self.pv - pv >= self.delta && !self.seen {
++            self.seen = true;
++            return (Some(self), 0);
++        }
++        let qty = if self.filled > 0 {
++            let left = held.saturating_sub(self.target);
++            if left < proposed {
++                left - left % lot
++            } else {
++                proposed
++            }
++        } else {
++            proposed
++        };
++        (Some(self), qty)
++    }
++}
