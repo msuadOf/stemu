@@ -1305,3 +1305,59 @@ fn hot_noncontinuous_quote_stays_short_of_own_price_within_daily_limits() {
     }
     assert!(cancels.is_empty());
 }
+
+fn opening_ops(
+    state: &GroupState,
+    indicative: Option<(i64, u64)>,
+    blocked: &[StockIdx],
+) -> Vec<PendingOp> {
+    let mut snapshot = snapshot_arc();
+    let input = Arc::make_mut(&mut snapshot);
+    input.tick = 2;
+    input.calendar =
+        super::super::calendar_test_support::open_tick(2, 255, 15, 3, 2, input.civil_date);
+    Arc::make_mut(&mut input.stocks)[0].opening_indicative = indicative;
+    state.emit_institution_intraday_t0_ops(0, 2, &snapshot, blocked).unwrap()
+}
+
+#[test]
+fn opening_indicative_must_support_personal_price_and_round_lot() {
+    let (state, _) = intraday_fixture(1000);
+    for no_offer in [None, Some((999, 1_000)), Some((1_001, 1_000)), Some((900, 99))] {
+        assert!(opening_ops(&state, no_offer, &[]).is_empty());
+    }
+    let buy = opening_ops(&state, Some((900, 299)), &[]);
+    let sell = opening_ops(&state, Some((1100, 4_000)), &[]);
+    assert_eq!(buy.len(), 1);
+    assert_eq!(sell.len(), 1);
+    assert_eq!((buy[0].side, buy[0].qty), (Side::Buy, 200));
+    assert_eq!((sell[0].side, sell[0].qty), (Side::Sell, 1_000));
+    let (RoutedPrice::Fixed(bid), RoutedPrice::Fixed(ask)) = (buy[0].routed, sell[0].routed) else {
+        panic!("集合竞价必须限价申报");
+    };
+    assert!((900..1000).contains(&bid) && (1001..=1100).contains(&ask));
+    assert_eq!(1000 - bid, ask - 1000);
+    assert_eq!((buy[0].purse_reference, sell[0].purse_reference), (bid, 0));
+}
+
+#[test]
+fn opening_indicative_respects_cash_t1_pending_and_plan_ownership() {
+    let (mut state, _) = intraday_fixture(1000);
+    let cheap = Some((900, 2_000));
+    let expensive = Some((1100, 2_000));
+    assert!(opening_ops(&state, cheap, &[0]).is_empty());
+    Arc::make_mut(&mut state.accounts[0]).foreign_active[0] = 1;
+    assert!(opening_ops(&state, cheap, &[]).is_empty());
+    assert!(opening_ops(&state, expensive, &[]).is_empty());
+    let account = Arc::make_mut(&mut state.accounts[0]);
+    account.foreign_active[0] = 0;
+    account.cash = 0;
+    account.frozen_today[0] = 99_950;
+    assert!(opening_ops(&state, cheap, &[]).is_empty());
+    assert!(opening_ops(&state, expensive, &[]).is_empty());
+    Arc::make_mut(&mut state.accounts[0]).frozen_today[0] = 99_850;
+    assert_eq!(opening_ops(&state, expensive, &[])[0].qty, 100);
+    Arc::make_mut(&mut state.accounts[0]).shares[0] = 0;
+    Arc::make_mut(&mut state.accounts[0]).frozen_today[0] = 0;
+    assert!(opening_ops(&state, cheap, &[]).is_empty());
+}
