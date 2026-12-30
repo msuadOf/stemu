@@ -1,0 +1,5 @@
+version,arm,bought,reviewed,added,reversed,other,eligible,sent,submitted,filled,lunch,lunch_reversed,locked,reverse_pct
+cage_wide10,16,2741,1530,737,324,469,324,290,290,116,40,6,0,21.1765
+cage_wide10,316,2752,1672,693,409,570,409,399,399,144,40,14,0,24.4617
+wait_adapt,16,3130,1774,763,407,604,407,375,375,142,54,8,0,22.9425
+wait_adapt,316,3488,2074,757,503,814,503,455,455,166,49,14,1,24.2527
