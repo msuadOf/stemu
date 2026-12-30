@@ -46,6 +46,14 @@ def daily(bars, records):
     return rows
 
 
+def aggregate(rows):
+    # Counter 相加会丢弃零和负值。零股成交的净卖出收入可能小于零。
+    total = Counter()
+    for row in rows:
+        total.update(row)
+    return total
+
+
 def summarize(x):
     sold = x["next_net"] - x["next_cost"]
     opened = x["mark"] - x["open_cost"]
@@ -126,7 +134,7 @@ def audit(root, versions, out):
                 }
                 key = v, a, s, code
                 try:
-                    validate(sum(block.values(), Counter()), expected.pop(key))
+                    validate(aggregate(block.values()), expected.pop(key))
                 except ValueError as e:
                     raise ValueError(f"交割复核失败 {key}") from e
                 rows[key] = block

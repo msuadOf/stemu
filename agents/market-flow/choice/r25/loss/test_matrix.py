@@ -80,3 +80,10 @@ class Risk(unittest.TestCase):
         self.assertAlmostEqual(x["sold_pct"], 100 / 3)
         self.assertEqual(x["total_bp"], -20 * 10000 / 170)
         self.assertIsNone(summarize(Counter())["sold_pct"])
+
+    def test_daily_combination_keeps_small_negative_net_proceeds(self):
+        from audit import aggregate
+
+        self.assertEqual(
+            aggregate([Counter(next_net=-5), Counter(next_net=2)])["next_net"], -3
+        )
