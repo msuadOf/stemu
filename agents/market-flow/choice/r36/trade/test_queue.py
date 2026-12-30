@@ -106,3 +106,13 @@ class Queue(unittest.TestCase):
             execution({11: x}, 22, dict(trade, maker=11, taker=12))
         execution({11: x}, 22, trade)
         self.assertEqual(x.first, 22)
+
+    def test_daily_zero_and_opening(self):
+        from t_queue import zero_days
+
+        rows = [dict(day=14, code="600101", qty=0, tick=t) for t in range(1, 256)]
+        self.assertEqual(zero_days(rows), {(14, 3)})
+        rows[9]["qty"] = 100
+        self.assertEqual(zero_days(rows), set())
+        with self.assertRaises(ValueError):
+            zero_days(rows[:-1])

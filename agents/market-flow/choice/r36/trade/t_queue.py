@@ -121,23 +121,36 @@ def priority(orders, t):
     )
 
 
+def zero_days(rows):
+    counts = Counter()
+    quantities = Counter()
+    for r in rows:
+        k = int(r["day"]), CODES.index(r["code"])
+        counts[k] += 1
+        check(counts[k] == int(r["tick"]) and int(r["qty"]) >= 0, k, r)
+        quantities[k] += int(r["qty"])
+    check(all(x == 255 for x in counts.values()), counts)
+    return {k for k in counts if not quantities[k]}
+
+
 def read_minutes(stem):
     runs = Counter()
     silent = {}
     with stem.with_suffix(".minute").open() as f:
-        for r in csv.DictReader(f):
-            u = int(r["tick"])
-            if not 16 <= u <= 252:
-                continue
-            i = CODES.index(r["code"])
-            t = (int(r["day"]) - 1) * 255 + u
-            runs[i] = streak(
-                t, runs[i], int(r["qty"]), int(r["bid"] or 0), int(r["ask"] or 0)
-            )
-            check((t, i) not in silent, t, i)
-            silent[t, i] = (runs[i], int(r["qty"]) == 0)
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        u = int(r["tick"])
+        if not 16 <= u <= 252:
+            continue
+        i = CODES.index(r["code"])
+        t = (int(r["day"]) - 1) * 255 + u
+        runs[i] = streak(
+            t, runs[i], int(r["qty"]), int(r["bid"] or 0), int(r["ask"] or 0)
+        )
+        check((t, i) not in silent, t, i)
+        silent[t, i] = (runs[i], int(r["qty"]) == 0)
     check(len(silent) == 237 * 25 * 5, stem)
-    return silent
+    return silent, zero_days(rows)
 
 
 def execution(orders, t, r):
@@ -161,7 +174,7 @@ def execution(orders, t, r):
             x.fill(t, int(r["qty"]))
 
 
-def read(stem):
+def read(stem, empty):
     orders = {}
     arrival = {}
     candidate = {}
@@ -217,6 +230,17 @@ def read(stem):
                     goal,
                     *extra,
                 )
+            elif empty and line.startswith("O,"):
+                rec = line.split(",")
+                key = int(rec[1]), int(rec[3])
+                if key in empty and 16 <= int(rec[2]) <= 252:
+                    check(
+                        rec[4] == "N"
+                        and rec[5] in ("R", "P", "T", "H")
+                        and rec[6] in ("B", "S"),
+                        line,
+                    )
+                    empty[key][rec[5] + rec[6]] += 1
             elif line.startswith("N31,") and ",Continuous," in line:
                 _, t, oid, _, value, side, q, bid, ask = line.split(",")
                 oid = int(oid)
@@ -436,8 +460,23 @@ def summarize(orders, updates, silent, example):
 def process(job):
     root, v, a, s = job
     stem = root / v / f"arm-{a}" / str(s)
-    orders, updates = read(stem)
-    silent = read_minutes(stem)
+    silent, days = read_minutes(stem)
+    empty = {key: Counter() for key in sorted(days)}
+    orders, updates = read(stem, empty)
+    for x in orders.values():
+        key = (x.t - 1) // 255 + 1, x.i
+        if key in empty:
+            check(not x.fills, x)
+            empty[key]["t_orders"] += 1
+    for (t, i, o, buy), entry in updates.items():
+        key = (t - 1) // 255 + 1, i
+        if key in empty:
+            empty[key]["candidate"] += 1
+            empty[key]["improve"] += int(
+                entry[3] > entry[4] if buy else entry[3] < entry[5]
+            )
+    for k, n in empty.items():
+        check(n["TB"] + n["TS"] == n["t_orders"], v, a, s, k, n)
     if v in ("wide10", "cage_wide10"):
         check(not updates, v, a, s)
     if v in ("t_adapt", "t_open", "t_queue"):
@@ -448,7 +487,7 @@ def process(job):
             a,
             s,
         )
-    return v, a, s, *summarize(orders, updates, silent, a == 316 and s == 2004)
+    return v, a, s, empty, *summarize(orders, updates, silent, a == 316 and s == 2004)
 
 
 def write(path, rows):
@@ -467,15 +506,39 @@ def main(root, out, versions):
     out.mkdir()
     summary = defaultdict(Counter)
     rows = []
+    zeros = []
     cases = []
     firsts = []
     jobs = [(root, *spec) for spec in product(versions, (16, 316), SEEDS)]
     print(f"机构做 T 复查 {len(jobs)} 局，14 路", flush=True)
     with ProcessPoolExecutor(14) as p:
-        for v, a, s, n, watch, first in p.map(process, jobs):
+        for v, a, s, empty, n, watch, first in p.map(process, jobs):
             summary[v, a].update(n)
             meta = dict(version=v, arm=a, seed=s)
             rows.append(dict(**meta, **branch(n)))
+            for (d, i), c in empty.items():
+                zeros.append(
+                    dict(
+                        **meta,
+                        day=d,
+                        code=CODES[i],
+                        **{
+                            k: c[k]
+                            for k in (
+                                "TB",
+                                "TS",
+                                "PB",
+                                "PS",
+                                "HB",
+                                "HS",
+                                "RB",
+                                "RS",
+                                "candidate",
+                                "improve",
+                            )
+                        },
+                    )
+                )
             if a == 316 and s == 2004:
                 cases.append(dict(**meta, **branch(watch)))
             if first:
@@ -486,6 +549,8 @@ def main(root, out, versions):
         out / "summary.csv",
         [dict(version=v, arm=a, **branch(n)) for (v, a), n in summary.items()],
     )
+    if zeros:
+        write(out / "zero.csv", zeros)
     if firsts:
         write(out / "first.csv", firsts)
 
