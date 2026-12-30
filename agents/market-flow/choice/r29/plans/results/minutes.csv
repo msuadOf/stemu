@@ -1,0 +1,9 @@
+version,scope,windows,unseen,no_score_buy,no_ready_buy,ready_no_plan,buy_prequote,quote_gate,book_wait,not_sent,sent,not_due,skip,outside,insufficient,valuation,below,sell_signal,buy_not_open,sell_plan,buy_pending,AdverseSelection,IntradayDropAcceleration,RiskPressure,EmptyBook,IncompleteBook,InsufficientBudget,NoLegalPriceWithinProtection,PauseRequested,PendingReconsideration,no_grant,withdraw,no_quote,submit_not_seen,submitted,scored,missing_fund,score_sell,positive_below,score_buy,ready_buy,buy_in_sell_plan,unvalued_buy,buy_plan,no_bid_floor,incomplete_floor,incomplete_other,no_observation
+base,all,29625,570,22848,699,0,5098,0,0,49,361,29625,25655,0,0,9686,7956,10408,0,19007,3752,0,0,2789,0,0,0,0,0,0,0,0,0,53,361,29055,9686,19615,8738,4907,3742,0,2802,5508,464,0,0,570
+base,upstream,1552,29,1523,0,0,0,0,0,0,0,1552,1430,0,0,67,15,1314,0,1221,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1523,67,1515,12,0,0,0,0,0,464,0,0,29
+stress,all,29625,540,23977,197,0,4201,0,1,10,699,29625,25645,0,0,9740,5339,6791,0,21642,1751,0,0,3587,1,0,0,0,0,0,0,0,0,12,699,29085,9740,20846,8091,3137,2730,0,1355,4911,3137,0,0,540
+stress,budget,285,0,285,0,0,0,0,0,0,0,285,247,0,0,0,0,141,0,285,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,285,0,285,0,0,0,0,0,0,0,0,0,0
+stress,learn,133,0,133,0,0,0,0,0,0,0,133,114,0,0,25,5,44,0,127,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,133,25,128,3,0,0,0,0,0,0,0,0,0
+stress,upstream,5914,95,5819,0,0,0,0,0,0,0,5914,5334,0,0,294,11,3474,0,5545,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,5819,294,5666,18,0,0,0,0,0,3128,0,0,95
+trial,all,29625,560,22725,781,6,5123,0,0,47,383,29625,25490,0,0,9732,9082,9555,41,19348,2904,0,0,3226,0,0,0,0,0,0,0,0,0,48,383,29065,9732,19594,9655,4687,3433,0,2682,5553,477,0,0,560
+trial,upstream,1813,35,1778,0,0,0,0,0,0,0,1813,1665,0,0,65,15,1525,0,1429,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1778,65,1768,11,0,0,0,0,0,474,0,0,35
