@@ -40,6 +40,45 @@ pub enum MarketError {
     InvalidPriceState { field: &'static str, value: Money },
 }
 
+/// 单只证券的日价格闭区间。无需建立订单簿即可在同一报价版本上复用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DailyPriceLimits {
+    lower: Money,
+    upper: Money,
+}
+
+impl DailyPriceLimits {
+    /// 按市场的昨收、涨跌幅比例和最小价位推导边界，含至少移动一档的处理。
+    pub fn new(last_close: Money, limit_pct: f64, tick: Money) -> Result<Self, MarketError> {
+        let bps = Market::limit_bps(limit_pct)?;
+        if tick <= Money::ZERO {
+            return Err(OrderError::InvalidTick { tick }.into());
+        }
+        Ok(Self {
+            lower: Market::price_bound(last_close, tick, 10_000 - bps, false)?,
+            upper: Market::price_bound(last_close, tick, 10_000 + bps, true)?,
+        })
+    }
+
+    /// 使用调用方已取得的闭区间进行预算。这里只校验区间，不改写市场的涨跌停。
+    pub fn from_bounds(lower: Money, upper: Money) -> Result<Self, MarketError> {
+        if lower <= Money::ZERO || lower > upper {
+            return Err(MarketError::InvalidParams {
+                reason: format!("日价格区间非法，下限 {lower:?}，上限 {upper:?}"),
+            });
+        }
+        Ok(Self { lower, upper })
+    }
+
+    pub fn lower(self) -> Money {
+        self.lower
+    }
+
+    pub fn upper(self) -> Money {
+        self.upper
+    }
+}
+
 /// 单只股票的市场状态。
 ///
 /// 包装 [`OrderBook`]，叠加涨跌停边界与最新价/昨收价记录。价格全程
@@ -155,6 +194,25 @@ impl Market {
         limit_pct: f64,
         tick: Money,
     ) -> Result<Market, MarketError> {
+        let limit_bps = Self::limit_bps(limit_pct)?;
+        if initial_price.cents() <= 0 {
+            return Err(MarketError::InvalidParams {
+                reason: format!("initial_price {:?} must be > 0", initial_price),
+            });
+        }
+        let book = OrderBook::new(tick)?;
+        Ok(Market {
+            code,
+            book,
+            last_price: initial_price,
+            last_close: initial_price,
+            limit_bps,
+            tick,
+            auction_public_cutoff_sequence: 0,
+        })
+    }
+
+    fn limit_bps(limit_pct: f64) -> Result<u32, MarketError> {
         if !(limit_pct > 0.0 && limit_pct < 1.0) {
             return Err(MarketError::InvalidParams {
                 reason: format!("limit_pct {limit_pct} not in (0,1)"),
@@ -167,31 +225,17 @@ impl Market {
                 reason: format!("limit_pct {limit_pct} must be an exact basis-point rate"),
             });
         }
-        if initial_price.cents() <= 0 {
-            return Err(MarketError::InvalidParams {
-                reason: format!("initial_price {:?} must be > 0", initial_price),
-            });
-        }
-        let book = OrderBook::new(tick)?;
-        Ok(Market {
-            code,
-            book,
-            last_price: initial_price,
-            last_close: initial_price,
-            limit_bps: rounded_limit as u32,
-            tick,
-            auction_public_cutoff_sequence: 0,
-        })
+        Ok(rounded_limit as u32)
     }
 
     /// 涨停价：昨收按涨幅计算后以正数四舍五入取至最小价位；不足一价位时至少上移一档。
     pub fn up_stop(&self) -> Result<Money, MarketError> {
-        self.price_bound(self.last_close, 10_000 + self.limit_bps, true)
+        Self::price_bound(self.last_close, self.tick, 10_000 + self.limit_bps, true)
     }
 
     /// 跌停价：昨收按跌幅计算后以正数四舍五入取至最小价位；最低不小于一个价位。
     pub fn down_stop(&self) -> Result<Money, MarketError> {
-        self.price_bound(self.last_close, 10_000 - self.limit_bps, false)
+        Self::price_bound(self.last_close, self.tick, 10_000 - self.limit_bps, false)
     }
 
     /// 连续竞价限价申报的基准价。
@@ -216,11 +260,9 @@ impl Market {
         let reference = self.continuous_limit_reference(side);
         let ten_ticks = self.tick.mul_shares(10)?;
         match side {
-            Side::Buy => Ok(self
-                .price_bound(reference, 10_200, true)?
+            Side::Buy => Ok(Self::price_bound(reference, self.tick, 10_200, true)?
                 .max(reference.add(ten_ticks)?)),
-            Side::Sell => Ok(self
-                .price_bound(reference, 9_800, false)?
+            Side::Sell => Ok(Self::price_bound(reference, self.tick, 9_800, false)?
                 .min(reference.sub(ten_ticks)?.max(self.tick))),
         }
     }
@@ -271,12 +313,12 @@ impl Market {
     /// 与 `company::simple::preferences` 的跌停链迭代同核心）；本方法只负责
     /// 把 domain 错误映射为既有 [`MarketError`] 形态（行为不变）。
     fn price_bound(
-        &self,
         reference: Money,
+        tick: Money,
         ratio_bps: u32,
         upward: bool,
     ) -> Result<Money, MarketError> {
-        price_bound_cents(reference.cents(), ratio_bps, self.tick.cents(), upward)
+        price_bound_cents(reference.cents(), ratio_bps, tick.cents(), upward)
             .map(Money::from_cents)
             .ok_or_else(|| {
                 if reference.cents() <= 0 {

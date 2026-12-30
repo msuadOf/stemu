@@ -3,8 +3,13 @@ use crate::{
     EngineEventPayload, EngineFailurePayload, GapCursor, GapNotice, HostEventSink, ObservedFailure,
     ObservedUpdate,
 };
+use engine::session::protocol::{
+    CivilUpdate, EngineUpdate, PlayerTradeTimes, ProtocolSession, TickBatch, TickFrame,
+};
 use engine::session::publication::lifecycle::{ObserverLease, ObserverLifecycle, TerminalDelivery};
 use engine::session::publication::{self, Observer, Producer, PumpRead, Read};
+use engine::session::runner::CommittedFrames;
+use engine::session::StepFatal;
 use libos::{native_async, wake_epoch::WakeEpoch};
 use std::{
     num::NonZeroUsize,
@@ -20,9 +25,58 @@ use tokio::{
 
 const CONTROL_CAPACITY: usize = 8;
 
-pub(super) enum Packet {
-    Update(EngineEventPayload),
+pub(crate) enum Packet<B> {
+    Tick(B),
+    Civil(Box<CivilUpdate>),
     Failure(Box<EngineFailurePayload>),
+}
+
+#[derive(Clone)]
+pub(crate) struct Timeline {
+    pub session_id: Arc<str>,
+    pub timeline_id: Arc<str>,
+}
+
+/// 每代投递任务持有自己的时间线。同一条观察管线按消费端静态选择批次表示。
+pub(crate) trait SessionOutput: Clone + Send + Sync + 'static {
+    /// 进程内读者安装基线时会继续轮询，能在终止前按序取完新切点之后的提交。
+    const DRAIN_AFTER_BASELINE: bool = false;
+    type Batch: Send + 'static;
+
+    // 仅限制发送给本地席位的公开结果，传输宿主仍按各自的订阅方式处理。
+    // 不能修改用于保存或恢复整个市场的 SaveSlot。
+    fn scope_snapshot(_snapshot: &mut engine::Snapshot) {}
+
+    fn civil_reply(mut update: CivilUpdate) -> CivilUpdate {
+        Self::scope_snapshot(&mut update.refresh.snapshot);
+        update
+    }
+
+    #[cfg(feature = "host-parity")]
+    fn scope_step_reply(_update: &mut EngineUpdate) {}
+
+    fn trade_times(&mut self) -> Option<&mut PlayerTradeTimes> {
+        None
+    }
+
+    fn bind(&self, _source: &Timeline, _endpoint: &AckEndpoint) -> Self {
+        self.clone()
+    }
+    fn project(
+        frames: CommittedFrames,
+        session: &ProtocolSession,
+    ) -> Result<Self::Batch, StepFatal>;
+    fn from_wire(batch: TickBatch, session: &ProtocolSession) -> Result<Self::Batch, StepFatal>;
+    fn frames(batch: &Self::Batch) -> &[Arc<TickFrame>];
+
+    fn emit(
+        &self,
+        source: &Timeline,
+        packet: Packet<Self::Batch>,
+        ordinal: Option<u64>,
+        lease: Option<u64>,
+    ) -> Result<(), String>;
+    fn gap(&self, source: &Timeline, through: u64, lease: u64) -> Result<(), String>;
 }
 
 struct Terminal {
@@ -39,13 +93,36 @@ struct ResumeRequest {
 struct AckRequest {
     lease: u64,
     ordinal: u64,
-    reply: oneshot::Sender<Result<(), String>>,
+    reply: AckReply,
+}
+
+enum AckReply {
+    Command(oneshot::Sender<Result<(), String>>),
+    // 显示线程只需感知第一个失败原因。新租约换一份错误槽，正常路径无需逐包分配 oneshot。
+    Local(Arc<OnceLock<String>>),
+}
+
+impl AckReply {
+    fn finish(self, result: Result<(), String>) {
+        match self {
+            Self::Command(reply) => {
+                let _ = reply.send(result);
+            }
+            Self::Local(error) => {
+                if let Err(message) = result {
+                    let _ = error.set(message);
+                }
+            }
+        }
+    }
 }
 
 enum Control {
     #[cfg(feature = "host-parity")]
     Inspect(oneshot::Sender<publication::lifecycle::ObserverEvidence>),
     Resume(ResumeRequest),
+    /// 主动刷新不能跳过已提交的事件。旧租约排空到此切点，再挂起新租约。
+    PauseAfter(ResumeRequest),
     Ack(AckRequest),
     Hold {
         lease: u64,
@@ -54,11 +131,79 @@ enum Control {
     },
 }
 
-struct AckEndpoint {
+#[derive(Clone)]
+pub(crate) struct AckEndpoint {
     lease: Arc<AtomicU64>,
-    generation: u64,
-    sender: mpsc::Sender<Control>,
+    pub(crate) generation: u64,
+    // 旧读者即使持有端点也不能阻止退休任务关闭。
+    sender: mpsc::WeakSender<Control>,
     signal: Arc<WakeEpoch>,
+    terminal: Arc<OnceLock<Terminal>>,
+}
+
+pub(crate) type ControlReply = oneshot::Receiver<Result<(), String>>;
+
+impl AckEndpoint {
+    pub(crate) fn lease(&self) -> u64 {
+        self.lease.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn terminated(&self) -> bool {
+        self.terminal.get().is_some()
+    }
+
+    pub(crate) fn rejected_terminal(&self, from: u64) -> Option<super::HostFailure> {
+        let terminal = self.terminal.get()?;
+        let mut payload = terminal.failure.clone();
+        payload.note_missing_publications(from, terminal.after);
+        Some(payload.failure)
+    }
+
+    fn submit(
+        &self,
+        control: impl FnOnce(oneshot::Sender<Result<(), String>>) -> Control,
+    ) -> Result<ControlReply, String> {
+        let (reply, response) = oneshot::channel();
+        self.enqueue(control(reply))?;
+        Ok(response)
+    }
+
+    fn enqueue(&self, control: Control) -> Result<(), String> {
+        let sender = self.sender.upgrade().ok_or("OBSERVER_CLOSED")?;
+        sender.try_send(control).map_err(|err| match err {
+            mpsc::error::TrySendError::Closed(_) => "OBSERVER_CLOSED".to_owned(),
+            mpsc::error::TrySendError::Full(_) => "OBSERVER_CONTROL_UNAVAILABLE".to_owned(),
+        })?;
+        self.signal.notify();
+        Ok(())
+    }
+
+    pub(crate) fn ack(
+        &self,
+        lease: u64,
+        ordinal: u64,
+        error: &Arc<OnceLock<String>>,
+    ) -> Result<(), String> {
+        self.enqueue(Control::Ack(AckRequest {
+            lease,
+            ordinal,
+            reply: AckReply::Local(Arc::clone(error)),
+        }))
+    }
+
+    pub(crate) fn pause_after(&self, lease: u64, ordinal: u64) -> Result<ControlReply, String> {
+        self.submit(|reply| {
+            Control::PauseAfter(ResumeRequest {
+                lease,
+                ordinal,
+                reply,
+            })
+        })
+    }
+
+    pub(crate) fn hold(&self, lease: u64, held: bool) -> Result<ControlReply, String> {
+        self.submit(|reply| Control::Hold { lease, held, reply })
+    }
 }
 
 /// 观察 ACK 走独立端口，不经过市场命令队列。
@@ -76,7 +221,7 @@ impl AckRoute {
             Control::Ack(AckRequest {
                 lease,
                 ordinal,
-                reply,
+                reply: AckReply::Command(reply),
             })
         })
         .await
@@ -97,22 +242,14 @@ impl AckRoute {
         generation: u64,
         control: impl FnOnce(oneshot::Sender<Result<(), String>>) -> Control,
     ) -> Result<(), String> {
-        let (reply, response) = oneshot::channel();
-        {
+        let response = {
             let inner = self.0.read().expect("观察者地址锁已中毒");
             let endpoint = inner.as_ref().ok_or("OBSERVER_CLOSED")?;
             if endpoint.generation != generation {
                 return Err("STALE_SESSION_GENERATION".to_owned());
             }
-            endpoint
-                .sender
-                .try_send(control(reply))
-                .map_err(|err| match err {
-                    mpsc::error::TrySendError::Closed(_) => "OBSERVER_CLOSED".to_owned(),
-                    mpsc::error::TrySendError::Full(_) => "OBSERVER_CONTROL_UNAVAILABLE".to_owned(),
-                })?;
-            endpoint.signal.notify();
-        }
+            endpoint.submit(control)?
+        };
         response.await.map_err(|_| "OBSERVER_CLOSED".to_owned())?
     }
 }
@@ -131,6 +268,7 @@ struct ConsumeContext {
     controlled: mpsc::Receiver<Control>,
     window: NonZeroUsize,
     terminal_record: Arc<OnceLock<Terminal>>,
+    drain_after_baseline: bool,
 }
 
 async fn consume<T, F>(observer: Observer<T>, mut send: F, context: ConsumeContext)
@@ -145,8 +283,10 @@ where
         mut controlled,
         window,
         terminal_record,
+        drain_after_baseline,
     } = context;
     let mut announced_gap = false;
+    let mut pause_after: Option<ResumeRequest> = None;
     let mut lifecycle = ObserverLifecycle::default();
     let initial = lifecycle.hold(generation);
     lease_counter.store(initial.lease, Ordering::Release);
@@ -169,6 +309,22 @@ where
                 #[cfg(feature = "host-parity")]
                 Control::Inspect(reply) => {
                     let _ = reply.send(lifecycle.snapshot());
+                }
+                Control::PauseAfter(request) => {
+                    if announced_gap {
+                        let _ = request.reply.send(Err("OBSERVER_GAP".into()));
+                    } else if sent_through > request.ordinal {
+                        // 捕获完成前，旧租约可能已交付更晚一拍。保留全部待确认事件，改取新切点。
+                        let _ = request.reply.send(Err("OBSERVER_BASELINE_STALE".into()));
+                    } else if pause_after.is_some()
+                        || lifecycle.is_held()
+                        || lifecycle.current().and_then(|old| old.lease.checked_add(1))
+                            != Some(request.lease)
+                    {
+                        let _ = request.reply.send(Err("STALE_OBSERVER_LEASE".into()));
+                    } else {
+                        pause_after = Some(request);
+                    }
                 }
                 Control::Resume(request) => {
                     let lease = ObserverLease {
@@ -211,6 +367,12 @@ where
                         lifecycle.release(expected)
                     };
                     if accepted {
+                        if next {
+                            // 显式拒收可以在主动刷新等待旧 ACK 时抢先挂起，旧切点随租约失效。
+                            if let Some(cut) = pause_after.take() {
+                                let _ = cut.reply.send(Err("OBSERVER_GAP".into()));
+                            }
+                        }
                         lease_counter.store(lease, Ordering::Release);
                     }
                     let _ = reply.send(if accepted {
@@ -225,7 +387,7 @@ where
                         lease: request.lease,
                     };
                     if !lifecycle.is_current(lease) {
-                        let _ = request.reply.send(Err("STALE_OBSERVER_LEASE".into()));
+                        request.reply.finish(Err("STALE_OBSERVER_LEASE".into()));
                         continue;
                     }
                     let result = pump
@@ -234,7 +396,7 @@ where
                             lifecycle.accepted(lease, request.ordinal);
                         })
                         .map_err(|error| format!("OBSERVER_ACK_INVALID: {error:?}"));
-                    let _ = request.reply.send(result);
+                    request.reply.finish(result);
                 }
             }
         }
@@ -250,9 +412,14 @@ where
                 send(DeliveryAction::Terminal(Box::new(failure)), lease);
             };
         if let Some(terminal) = terminal {
+            // 终止时仍由旧租约交付能连续读到的前缀。已签发给本地读者的有序切点
+            // 只等待该读者安装基线；若宿主关闭，则改为显式报告尚未送出的范围。
+            if let Some(request) = pause_after.take() {
+                let _ = request.reply.send(Err("OBSERVER_TERMINATED".into()));
+            }
             if let Some(missing) = terminal_delivery.take(
                 pump.terminal_readiness(terminal.after),
-                lifecycle.is_held(),
+                lifecycle.is_held() && (!drain_after_baseline || producer_closed),
                 sent_through,
                 terminal.after,
             ) {
@@ -264,6 +431,26 @@ where
                 );
                 break;
             }
+        }
+        if !producer_closed
+            && pause_after
+                .as_ref()
+                .is_some_and(|cut| cut.ordinal == sent_through)
+        {
+            // 读档或挂牌可能从非零切点开始。只等待本窗口尚未接纳的包，
+            // 不为已安装基线覆盖的序号补造 ACK。
+            if pump.has_pending_acknowledgements() {
+                signal.wait_for_change(observed).await;
+                continue;
+            }
+            let cut = pause_after.take().expect("已检查刷新切点");
+            let lease = lifecycle.hold(generation);
+            assert!(
+                lifecycle.fence(lease, cut.ordinal),
+                "已确认的切点必须能安装"
+            );
+            lease_counter.store(lease.lease, Ordering::Release);
+            let _ = cut.reply.send(Ok(()));
         }
         if lifecycle.is_held() {
             if producer_closed {
@@ -289,6 +476,9 @@ where
                 sent_through = ordinal;
             }
             PumpRead::Ready(Read::NeedsBaseline { through }) => {
+                if let Some(request) = pause_after.take() {
+                    let _ = request.reply.send(Err("OBSERVER_GAP".into()));
+                }
                 if !announced_gap {
                     announced_gap = true;
                     if !send(
@@ -344,34 +534,72 @@ where
     *final_evidence.lock().expect("观察终态锁已中毒") = Some(lifecycle.snapshot());
 }
 
-fn emit<S: HostEventSink>(
-    sink: &S,
-    packet: Packet,
-    ordinal: Option<u64>,
-    lease: Option<u64>,
-) -> Result<(), String> {
-    match packet {
-        Packet::Update(payload) => match ordinal {
-            Some(ordinal) => sink.emit_observed_update(ObservedUpdate {
+impl<S: HostEventSink> SessionOutput for S {
+    type Batch = Box<TickBatch>;
+
+    fn project(
+        frames: CommittedFrames,
+        session: &ProtocolSession,
+    ) -> Result<Self::Batch, StepFatal> {
+        frames.for_transport(session).map(Box::new)
+    }
+
+    fn from_wire(batch: TickBatch, _session: &ProtocolSession) -> Result<Self::Batch, StepFatal> {
+        Ok(Box::new(batch))
+    }
+
+    fn frames(batch: &Self::Batch) -> &[Arc<TickFrame>] {
+        &batch.frames
+    }
+
+    fn emit(
+        &self,
+        source: &Timeline,
+        packet: Packet<Self::Batch>,
+        ordinal: Option<u64>,
+        lease: Option<u64>,
+    ) -> Result<(), String> {
+        let update = match packet {
+            Packet::Tick(batch) => EngineUpdate::TickBatch(batch),
+            Packet::Civil(update) => EngineUpdate::CivilUpdate(update),
+            Packet::Failure(mut payload) => {
+                payload.publication_ordinal = ordinal.map(|ordinal| ordinal.to_string());
+                return self.emit_failure(ObservedFailure {
+                    payload: *payload,
+                    observer_lease: lease.map(|value| value.to_string()),
+                });
+            }
+        };
+        let payload = EngineEventPayload {
+            session_id: Arc::clone(&source.session_id),
+            timeline_id: Arc::clone(&source.timeline_id),
+            update,
+        };
+        match ordinal {
+            Some(ordinal) => self.emit_observed_update(ObservedUpdate {
                 observer_lease: lease.expect("有序投递必须有 lease"),
                 payload,
                 publication_ordinal: ordinal,
             }),
-            None => sink.emit_raw_update(payload),
-        },
-        Packet::Failure(mut payload) => {
-            payload.publication_ordinal = ordinal.map(|ordinal| ordinal.to_string());
-            sink.emit_failure(ObservedFailure {
-                payload: *payload,
-                observer_lease: lease.map(|value| value.to_string()),
-            })
+            None => self.emit_raw_update(payload),
         }
+    }
+
+    fn gap(&self, source: &Timeline, through: u64, lease: u64) -> Result<(), String> {
+        self.emit_gap(GapNotice {
+            observer_lease: lease.to_string(),
+            session_id: source.session_id.to_string(),
+            timeline_id: source.timeline_id.to_string(),
+            gap: GapCursor {
+                through: through.to_string(),
+            },
+        })
     }
 }
 
-pub(super) struct Delivery<S: HostEventSink> {
+pub(super) struct Delivery<S: SessionOutput> {
     sink: S,
-    producer: Option<Producer<Packet>>,
+    producer: Option<Producer<Packet<S::Batch>>>,
     terminal: Option<Arc<OnceLock<Terminal>>>,
     lane: Option<JoinHandle<()>>,
     resume: Option<mpsc::Sender<Control>>,
@@ -380,10 +608,14 @@ pub(super) struct Delivery<S: HostEventSink> {
     final_evidence: Arc<std::sync::Mutex<Option<publication::lifecycle::ObserverEvidence>>>,
     retired: Vec<JoinHandle<()>>,
     #[cfg(test)]
-    inline_test: bool,
+    inline_test: Option<Timeline>,
 }
 
-impl<S: HostEventSink> Delivery<S> {
+impl<S: SessionOutput> Delivery<S> {
+    pub(super) fn trade_times(&mut self) -> Option<&mut PlayerTradeTimes> {
+        self.sink.trade_times()
+    }
+
     pub(super) fn start(
         sink: S,
         session_id: String,
@@ -401,14 +633,14 @@ impl<S: HostEventSink> Delivery<S> {
             final_evidence: Arc::new(std::sync::Mutex::new(None)),
             retired: Vec::new(),
             #[cfg(test)]
-            inline_test: false,
+            inline_test: None,
         };
         delivery.replace(session_id, timeline_id, 1);
         delivery
     }
 
     #[cfg(test)]
-    pub(super) fn inline_test(sink: S) -> Self {
+    pub(super) fn inline_test(sink: S, session_id: &str, timeline_id: &str) -> Self {
         Self {
             sink,
             producer: None,
@@ -419,13 +651,18 @@ impl<S: HostEventSink> Delivery<S> {
             offered_fence: None,
             final_evidence: Arc::new(std::sync::Mutex::new(None)),
             retired: Vec::new(),
-            inline_test: true,
+            inline_test: Some(Timeline {
+                session_id: Arc::from(session_id),
+                timeline_id: Arc::from(timeline_id),
+            }),
         }
     }
 
     pub(super) fn replace(&mut self, session_id: String, timeline_id: String, generation: u64) {
         #[cfg(test)]
-        if self.inline_test {
+        if let Some(source) = &mut self.inline_test {
+            source.session_id = Arc::from(session_id);
+            source.timeline_id = Arc::from(timeline_id);
             return;
         }
         self.close();
@@ -439,38 +676,40 @@ impl<S: HostEventSink> Delivery<S> {
         let signal = Arc::clone(observer.signal());
         let terminal = Arc::new(OnceLock::new());
         self.terminal = Some(Arc::clone(&terminal));
-        let sink = self.sink.clone();
+        let source = Timeline {
+            session_id: Arc::from(session_id),
+            timeline_id: Arc::from(timeline_id),
+        };
         let (resume, requests) = mpsc::channel(CONTROL_CAPACITY);
         self.final_evidence = Arc::new(std::sync::Mutex::new(None));
         let lease_counter = Arc::new(AtomicU64::new(1));
-        *self.ack_route.0.write().expect("观察者地址锁已中毒") = Some(AckEndpoint {
+        let endpoint = AckEndpoint {
             lease: Arc::clone(&lease_counter),
             generation,
-            sender: resume.clone(),
+            sender: resume.downgrade(),
             signal: Arc::clone(&signal),
-        });
+            terminal: Arc::clone(&terminal),
+        };
+        let sink = self.sink.bind(&source, &endpoint);
+        *self.ack_route.0.write().expect("观察者地址锁已中毒") = Some(endpoint);
         self.resume = Some(resume);
         self.lane = Some(native_async::spawn_io_lane(consume(
             observer,
             move |action, lease| {
                 let result = match action {
                     DeliveryAction::Item { ordinal, value } => {
-                        emit(&sink, value, Some(ordinal), Some(lease))
+                        sink.emit(&source, value, Some(ordinal), Some(lease))
                     }
                     DeliveryAction::Terminal(failure) => {
-                        emit(&sink, Packet::Failure(failure), None, Some(lease))
+                        sink.emit(&source, Packet::Failure(failure), None, Some(lease))
                     }
-                    DeliveryAction::Gap(through) => sink.emit_gap(GapNotice {
-                        observer_lease: lease.to_string(),
-                        session_id: session_id.clone(),
-                        timeline_id: timeline_id.clone(),
-                        gap: GapCursor {
-                            through: through.to_string(),
-                        },
-                    }),
+                    DeliveryAction::Gap(through) => sink.gap(&source, through, lease),
                 };
                 if let Err(error) = result {
-                    eprintln!("[session {session_id}] 原生观察通道发送失败：{error}");
+                    eprintln!(
+                        "[session {}] 原生观察通道发送失败：{error}",
+                        source.session_id
+                    );
                     return false;
                 }
                 true
@@ -483,20 +722,24 @@ impl<S: HostEventSink> Delivery<S> {
                 controlled: requests,
                 window: publication::OBSERVER_IN_FLIGHT_LIMIT,
                 terminal_record: terminal,
+                drain_after_baseline: S::DRAIN_AFTER_BASELINE,
             },
         )));
         self.producer = Some(producer);
     }
 
-    pub(super) fn stage(&mut self, packet: Packet) {
+    pub(super) fn stage(&mut self, packet: Packet<S::Batch>) {
         #[cfg(test)]
-        if self.inline_test {
-            emit(&self.sink, packet, None, None).expect("测试用 inline sink 必须成功");
+        if let Some(source) = &self.inline_test {
+            self.sink
+                .emit(source, packet, None, None)
+                .expect("测试用 inline sink 必须成功");
             return;
         }
         // 满载由公共观察流登记和通知。市场不能等待前端读取或确认。
         let weight = match &packet {
-            Packet::Update(payload) => publication::protocol_weight(&payload.update),
+            Packet::Tick(batch) => publication::tick_weight(S::frames(batch)),
+            Packet::Civil(update) => publication::civil_weight(update),
             Packet::Failure(_) => NonZeroUsize::MIN,
         };
         let producer = self.producer.as_mut().expect("关闭后不能再交接观察输出");
@@ -505,8 +748,9 @@ impl<S: HostEventSink> Delivery<S> {
 
     pub(super) fn stage_terminal(&self, failure: EngineFailurePayload) {
         #[cfg(test)]
-        if self.inline_test {
-            emit(&self.sink, Packet::Failure(Box::new(failure)), None, None)
+        if let Some(source) = &self.inline_test {
+            self.sink
+                .emit(source, Packet::Failure(Box::new(failure)), None, None)
                 .expect("测试用 inline sink 必须成功");
             return;
         }
@@ -631,7 +875,7 @@ impl<S: HostEventSink> Delivery<S> {
     }
 }
 
-impl<S: HostEventSink> Drop for Delivery<S> {
+impl<S: SessionOutput> Drop for Delivery<S> {
     fn drop(&mut self) {
         self.close();
     }

@@ -1,14 +1,15 @@
 //! 纯 Rust 原生会话宿主（actor-per-session + SQLite 日终归档 + 公共观察流抽象）。
 //!
 //! 本 crate 承接桌面端与未来原生客户端（如 Bevy / egui）共享的权威运行态：
-//! - **不依赖 Tauri、WebView 或任何 UI 框架**：外部宿主只需实现 [`HostEventSink`] 即可接收
-//!   公共观察流更新、故障与缺口通知。
-//! - **零改动复用 `engine` / `libos` / `native-store`**：每个 `ProtocolSession` 由独立异步
-//!   actor 独占，控制命令经 mpsc + oneshot 交付，观察流由独立发送任务承载。
+//! - 进程内客户端用 [`observer::NativeObserver`] 接收共享的行情帧、席位视图、故障与缺口。
+//! - Tauri 等传输端实现 [`HostEventSink`]，继续使用原有的增量和序列化契约。
+//! - 每个 `ProtocolSession` 由独立异步 actor 驱动，控制命令经 mpsc + oneshot 交付，
+//!   观察流由独立任务投递，不依赖 UI 框架。
 //! - **防御式（铁律二）**：所有投递、归档与协议错误均显式返回，绝不静默吞错。
 
 pub mod actor;
-pub use actor::PacingStatus;
+pub mod observer;
+pub use actor::{MarketStatus, PacingStatus};
 
 use serde::Serialize;
 use std::sync::Arc;
@@ -111,7 +112,7 @@ impl From<actor::SendCommandError> for String {
 /// 原生宿主公共观察流输出口：将 `SessionActor` / `Delivery` 与具体宿主壳解耦。
 ///
 /// - Tauri 桌面壳实现此 trait，把 4 类事件通过 `AppHandle::emit` 推给 WebView；
-/// - 原生 Rust 客户端（如 Bevy / egui）实现此 trait，可直接零 JSON 零拷贝写入内存通道。
+/// - 进程内客户端直接使用 [`observer::NativeObserver`]，无需实现传输接口。
 pub trait HostEventSink: Clone + Send + Sync + 'static {
     /// 投递带发布序号与观察者租约的增量更新。
     fn emit_observed_update(&self, event: ObservedUpdate) -> Result<(), String>;

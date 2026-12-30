@@ -46,6 +46,56 @@ pub struct PublicRuntimeState {
     working_orders: Arc<BTreeMap<u64, PlayerWorkingOrder>>,
 }
 
+/// 同进程本地席位的已提交批次。公开行情与事件仍是按提交顺序排列的原帧。
+#[derive(Debug)]
+pub struct NativeTickBatch {
+    pub frames: Vec<Arc<TickFrame>>,
+    pub runtime: PlayerRuntime,
+}
+
+/// 本地席位的只读视图。底层可以共享多个成员的冻结数据，只允许访问本人的账户及订单。
+#[derive(Clone)]
+pub struct PlayerRuntime(PublicRuntimeState);
+
+impl PlayerRuntime {
+    pub fn account(&self) -> &AccountSnap {
+        // public_runtime_from_parts 已验证本地席位存在，外部无法构造或替换账户表。
+        &self.0.accounts[&AccountId(0)]
+    }
+
+    pub fn working_orders(&self) -> &BTreeMap<u64, PlayerWorkingOrder> {
+        &self.0.working_orders
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.0.tick
+    }
+    pub fn seq(&self) -> u64 {
+        self.0.seq
+    }
+    pub fn day(&self) -> u32 {
+        self.0.day
+    }
+    pub fn phase(&self) -> TradingPhase {
+        self.0.phase
+    }
+    pub fn mirror_origin(&self) -> crate::RuntimeMirrorOrigin {
+        self.0.mirror_origin
+    }
+}
+
+impl std::fmt::Debug for PlayerRuntime {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output
+            .debug_struct("PlayerRuntime")
+            .field("tick", &self.tick())
+            .field("seq", &self.seq())
+            .field("day", &self.day())
+            .field("phase", &self.phase())
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 impl PublicRuntimeState {
     pub(in crate::session) fn test_projection(&self) -> serde_json::Value {
@@ -267,26 +317,55 @@ impl GameSession {
 }
 
 impl PublicRuntimeState {
+    pub(super) fn player_view(&self) -> PlayerRuntime {
+        PlayerRuntime(self.clone())
+    }
+
+    fn validate_predecessor(
+        &self,
+        frames: &[Arc<TickFrame>],
+        previous: Option<&Self>,
+    ) -> Result<(), StepFatal> {
+        let first = frames
+            .first()
+            .ok_or_else(|| fatal(ProtocolError::EmptyBatch))?;
+        if previous.is_some_and(|before| {
+            before.seq != first.seq_from
+                || before.tick.checked_add(1) != Some(first.tick)
+                || !origin_is_not_older(&self.mirror_origin, &before.mirror_origin)
+        }) {
+            return Err(fatal(ProtocolError::RuntimeDeltaMismatch));
+        }
+        Ok(())
+    }
+
+    /// 原生调用只共享冻结的公开版本。账户与订单的数值约束在构造版本时已经校验。
+    pub(super) fn native_batch(
+        &self,
+        frames: Vec<Arc<TickFrame>>,
+        previous: Option<&Self>,
+    ) -> Result<NativeTickBatch, StepFatal> {
+        self.validate_predecessor(&frames, previous)?;
+        let (_, _, last) =
+            super::validate_frame_refs(frames.iter().map(Arc::as_ref)).map_err(fatal)?;
+        if self.tick != last.tick || self.seq != last.seq_to {
+            return Err(fatal(ProtocolError::RuntimeDeltaMismatch));
+        }
+        Ok(NativeTickBatch {
+            frames,
+            runtime: self.player_view(),
+        })
+    }
+
     /// 发布只使用 precommit 时冻结的 runtime，不重读 live GameSession。
     pub fn tick_batch_delta(
         &self,
         frames: Vec<Arc<TickFrame>>,
         previous: Option<&PublicRuntimeState>,
     ) -> Result<TickBatch, StepFatal> {
-        let first = frames
-            .first()
-            .ok_or_else(|| fatal(ProtocolError::EmptyBatch))?;
+        self.validate_predecessor(&frames, previous)?;
+        let first = &frames[0];
         let current = self;
-        if previous.is_some_and(|before| {
-            before.seq != first.seq_from || before.tick.checked_add(1) != Some(first.tick)
-        }) {
-            return Err(fatal(ProtocolError::RuntimeDeltaMismatch));
-        }
-        if previous.is_some_and(|before| {
-            !origin_is_not_older(&current.mirror_origin, &before.mirror_origin)
-        }) {
-            return Err(fatal(ProtocolError::RuntimeDeltaMismatch));
-        }
         let accounts = current
             .accounts
             .iter()
@@ -412,3 +491,6 @@ mod mirror_origin_tests {
         assert!(!origin_is_not_older(&origin(1, 99, 20), &origin(2, 1, 0)));
     }
 }
+
+#[cfg(test)]
+mod native_tests;

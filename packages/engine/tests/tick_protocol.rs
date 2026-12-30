@@ -1,5 +1,6 @@
 use engine::session::protocol::{EventFact, TickBatch, TickFrame, TickTimeseriesPayload};
 use engine::{AccountId, Event, StockId};
+use std::sync::Arc;
 
 fn frame(tick: u64, before: u64, count: u64) -> TickFrame {
     // 独立测试 fixture 的 producer：事件只在此构造一次并携带 typed 身份。
@@ -29,7 +30,7 @@ fn replay_rejects_mutated_payload_but_accepts_reversed_facts() {
     let update = |frame| {
         EngineUpdate::TickBatch(
             TickBatch {
-                frames: vec![frame],
+                frames: vec![Arc::new(frame)],
                 runtime_snapshot: None,
                 runtime_delta: None,
             }
@@ -103,7 +104,7 @@ fn missing_duplicate_and_outside_sequence_are_rejected() {
 fn batches_preserve_all_frames_including_empty_ticks() {
     let frames = vec![frame(1, 0, 2), frame(2, 2, 0), frame(3, 2, 1)];
     let batch = TickBatch {
-        frames,
+        frames: frames.into_iter().map(Arc::new).collect(),
         runtime_snapshot: None,
         runtime_delta: None,
     };
@@ -121,6 +122,7 @@ fn batches_reject_tick_reorder_duplicate_gap_and_sequence_gap() {
         vec![frame(1, 0, 1), frame(2, 2, 1)],
         vec![],
     ] {
+        let frames = frames.into_iter().map(Arc::new).collect();
         assert!(TickBatch {
             frames,
             runtime_snapshot: None,
@@ -153,9 +155,12 @@ fn final_snapshot_must_match_both_frame_cursors() {
         accounts: Default::default(),
         daily_candles: Default::default(),
         active_daily_candles: Default::default(),
+        etf_market: None,
+        stabilization_fund: None,
+        day_timing: None,
     };
     let mut batch = TickBatch {
-        frames: vec![frame(1, 0, 1)],
+        frames: vec![Arc::new(frame(1, 0, 1))],
         runtime_snapshot: Some(snapshot.clone()),
         runtime_delta: None,
     };
