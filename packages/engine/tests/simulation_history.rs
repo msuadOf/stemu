@@ -1,0 +1,182 @@
+//! 经公开模拟入口验证本席成交时间的生命周期，不由调用方维护或重置索引。
+#![cfg(feature = "verification-harness")]
+
+use engine::session::{authority_contract::setup, OpaqueSubjectId, PersonalTradeHistoryRequest};
+use engine::{
+    AccountId, Event, GameSession, Intent, LimitPrice, MarketCommit, Money, Side, Simulation,
+    StockCode, StockId, StockSpec,
+};
+
+fn issue(code: &str) -> StockSpec {
+    StockSpec {
+        code: StockCode(code.into()),
+        ..setup().stocks.remove(0)
+    }
+}
+
+fn order(side: Side) -> Intent {
+    Intent::PlaceLimit {
+        code: StockId(1),
+        side,
+        qty: 100,
+        price: LimitPrice::Fixed(Money::from_cents(1000)),
+    }
+}
+
+fn history() -> PersonalTradeHistoryRequest {
+    let date = setup().start_date;
+    PersonalTradeHistoryRequest {
+        date_from: date,
+        date_to: date,
+        stock: Some(StockId(1)),
+        side: None,
+        before_receipt: None,
+        as_of_receipt: None,
+        page_size: 100,
+    }
+}
+
+fn crossed() -> Simulation {
+    let mut market = Simulation::new(setup(), 42).unwrap();
+    assert_eq!(
+        market.list_stock(issue("605901"), 50_000).unwrap(),
+        StockId(1)
+    );
+    let input = market.input();
+    input.submit(order(Side::Sell)).unwrap();
+    input.submit(order(Side::Buy)).unwrap();
+    let mut trades = Vec::new();
+    market
+        .step(&mut |commit| {
+            let MarketCommit::Ticks(batch) = commit else {
+                panic!("单步不应跨日")
+            };
+            for frame in batch.frames {
+                for event in frame.events() {
+                    if let Event::Trade {
+                        seq, maker, taker, ..
+                    } = event
+                    {
+                        assert_eq!((*maker, *taker), (AccountId(0), AccountId(0)));
+                        trades.push((*seq, frame.tick));
+                    }
+                }
+            }
+        })
+        .unwrap();
+    let &[(seq, tick)] = trades.as_slice() else {
+        panic!("应恰好成交一次")
+    };
+    let rows = market.recent_trades();
+    assert_eq!(rows.len(), 2);
+    for (row, side, leg) in [(&rows[0], Side::Buy, 1), (&rows[1], Side::Sell, 0)] {
+        let time = row.timing.unwrap();
+        assert_eq!((time.day, time.seq, time.tick), (0, seq, tick));
+        assert_eq!(row.confirmation.side, side);
+        assert_eq!(row.confirmation.receipt_id, seq * 2 + leg);
+    }
+    market
+}
+
+#[test]
+fn day_end_and_listing_keep_both_times_and_the_same_exclusive_history_cursor() {
+    let mut market = crossed();
+    let live = market.recent_trades();
+    let first = market
+        .player_trade_history(PersonalTradeHistoryRequest {
+            page_size: 1,
+            ..history()
+        })
+        .unwrap();
+    assert_eq!(first.confirmations, [live[0].confirmation.clone()]);
+    market.advance_day(&mut |_| {}).unwrap();
+    assert_eq!(market.recent_trades(), live);
+    market.list_stock(issue("605902"), 50_000).unwrap();
+    assert_eq!(market.recent_trades(), live);
+    let second = market
+        .player_trade_history(PersonalTradeHistoryRequest {
+            before_receipt: Some(first.next_cursor.unwrap()),
+            as_of_receipt: Some(first.as_of_receipt),
+            ..history()
+        })
+        .unwrap();
+    assert_eq!(second.confirmations, [live[1].confirmation.clone()]);
+    assert_eq!(second.next_cursor, None);
+    market.shutdown().unwrap();
+}
+
+#[test]
+fn failed_restore_keeps_times_and_successful_restore_and_open_clear_only_times() {
+    let mut market = crossed();
+    market.advance_day(&mut |_| {}).unwrap();
+    let recent = market.recent_trades();
+    let key = market.baseline().unwrap().latest_checkpoint.unwrap();
+    let slot = market.save_candidate(&key).unwrap();
+    let mut invalid = (*slot).clone();
+    invalid.snapshot.tick += 1;
+    assert!(market.restore(invalid).is_err());
+    assert_eq!(market.recent_trades(), recent);
+    market.restore((*slot).clone()).unwrap();
+    let opened = Simulation::from_save((*slot).clone()).unwrap();
+    let mut expected = recent;
+    for row in &mut expected {
+        assert!(row.timing.take().is_some());
+    }
+    for current in [&market, &opened] {
+        assert_eq!(current.recent_trades(), expected);
+        let page = current.player_trade_history(history()).unwrap();
+        assert!(page
+            .confirmations
+            .iter()
+            .eq(expected.iter().map(|row| &row.confirmation)));
+    }
+    market.shutdown().unwrap();
+    opened.shutdown().unwrap();
+}
+
+#[test]
+fn a_second_members_sell_is_absent_from_both_local_history_views() {
+    let mut exchange = GameSession::new(setup(), 42).unwrap();
+    let other = exchange
+        .join_market(OpaqueSubjectId::new("seller".into()).unwrap(), false)
+        .unwrap()
+        .account_id;
+    exchange
+        .list_stock(issue("605901"), &[(other, 100)])
+        .unwrap();
+    exchange
+        .enqueue_player_intent(other, order(Side::Sell))
+        .unwrap();
+    exchange
+        .enqueue_player_intent(AccountId(0), order(Side::Buy))
+        .unwrap();
+    for _ in 0..setup().ticks_per_day {
+        exchange.step().unwrap();
+    }
+    exchange.end_civil_day().unwrap();
+    let slot = exchange.save().unwrap();
+    assert_eq!(slot.personal_trade_confirmations[&other].len(), 1);
+    let mut market = Simulation::from_save(slot).unwrap();
+    let recent = market.recent_trades();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].confirmation.side, Side::Buy);
+    let page = market.player_trade_history(history()).unwrap();
+    assert_eq!(page.confirmations, [recent[0].confirmation.clone()]);
+    let mut closes = 0;
+    market
+        .advance_day(&mut |commit| {
+            if let MarketCommit::Civil(update) = commit {
+                assert!(update
+                    .refresh
+                    .snapshot
+                    .accounts
+                    .keys()
+                    .copied()
+                    .eq([AccountId(0)]));
+                closes += 1;
+            }
+        })
+        .unwrap();
+    assert_eq!(closes, 1);
+    market.shutdown().unwrap();
+}
