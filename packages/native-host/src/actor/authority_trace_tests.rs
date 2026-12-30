@@ -466,7 +466,7 @@ impl ContractPort for DesktopTrace {
                 let (index, terminal) = terminals[0];
                 let prefix_seen = wire[..index].iter().any(|value| {
                     value["event"] == crate::ENGINE_EVENT_NAME
-                        && value["payload"]["timeline_id"] == self.harness.actor.timeline_id
+                        && value["payload"]["timeline_id"] == self.harness.actor.timeline_id.as_ref()
                 });
                 let missing = terminal["payload"]["message"]
                     .as_str()
