@@ -384,6 +384,9 @@ fn public_baseline_serializes_only_the_player_account() {
         accounts,
         daily_candles: BTreeMap::new(),
         active_daily_candles: BTreeMap::new(),
+        day_timing: None,
+        etf_market: None,
+        stabilization_fund: None,
     };
 
     // When: the server creates a public baseline projection.
