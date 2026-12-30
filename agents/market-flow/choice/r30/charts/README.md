@@ -57,3 +57,35 @@ bash replay.sh verify value trend permute cross
 ```
 
 前三项生成任务拒绝覆盖已有图廊及中间数据。重新生成应在 R30 缓存下另建空目录，并将上述输入按原相对路径链接进去。已有页面可只执行 `verify`，截图会更新。每组长验收共用文件锁，每个批次由独立的 294 秒进程树期限监督。分时、行情复算按 24 路处理，入口并发核对独立指标、典型委托、主线镜像及极值。浏览器在两页并行核对，每页 12 路解压，逐组遍历 108 局，核对所有股票日的图表数据、两个典型日的逐拍申报和实成、定位链接及宽窄屏交互。
+
+## 补充分时
+
+[打开补充页](/data2/home/baiyifan/.cache/stock_market_game/astra-r30/gallery/extra/index.html)。总览页顶部也有入口。选择实验、档位、种子、证券和日期，在两幅分时图上同步检查开盘集合、237 个连续竞价分钟和收盘集合。成交价和累计成交均价取自模拟成交，首笔发生前留空。勾选共用涨跌幅轴可按各自前收比较走势。下方 25 日色条分别标示两版全天零量、有成交但无双向分钟、至少有一个双向分钟。当前分钟链接可定位所选股票日和时点。
+
+| 输入 | 原价对照 | 200 元档对照 | 比较的变化 |
+| --- | --- | --- | --- |
+| `edge` | 主线 | 主线 | 区间外的基本面评分使用最近端点 |
+| `matched-edge` | 主线 | 估值同尺度 | 同上，原价复用 `edge` |
+| `matched-trend` | 主线 | 估值同尺度 | 独立趋势偏好，原价复用 `trend` |
+| `matched-permute` | 主线 | 估值同尺度 | 保持逆向人数再重排，原价复用 `permute` |
+| `matched-cross` | 主线 | 估值同尺度 | 在途方向子单复核，原价复用 `cross` |
+| `ask` | 主线 | 主线 | R29 折价卖一历史对照 |
+
+对于 `matched-*`，独立汇总 CSV 的 `version=main` 表示该实验左臂，不能直接作为界面标签。打包时将高价左臂的日线和分钟文件与 `value/arm-317` 逐文件核对，原价左臂与 `base/arm-16` 核对。六组共用的路径按实际版本和价档去重。原价显示 6 个版本、高价显示 8 个版本，合计 378 个种子包、47,250 个股票日。该数量用于核对包的覆盖度。相同开局、重复使用的原价路径及行情相同的实验均不能作为独立样本重复计数。补充页没有逐单明细。
+
+先按上节创建原图廊。补充脚本读取 `edge` 及四组 `matched-*` 下的四个 arm 和 `verified/{daily,market}.csv`，R29 则读取 `$R/../astra-r29/trial` 和 `$R/stats-tmp/ask/{daily,market}.csv`。复跑到另一个目录时要保留这些相对输入路径。按原图廊相同的 R、NODE_PATH、TMPDIR 环境执行。
+
+```bash
+timeout -k1 9 bash -ec '
+  /usr/bin/python3 -B -m unittest test_extra & a=$!
+  node --check extra.js & b=$!
+  node --check verify_extra.cjs & c=$!
+  bash -n extra.sh & d=$!
+  wait "$a"; wait "$b"; wait "$c"; wait "$d"
+'
+bash extra.sh build
+bash extra.sh publish
+bash extra.sh verify
+```
+
+`build` 使用 [R20 的分时计算](../../r20/charts/gallery.py) 和 [R22 的压缩格式](../../r22/charts/charts.py)，24 路构建，并按六组独立核对逐日、分种子、分股和总体指标。`publish` 将补充目录移入原图廊，再向原入口添加一条链接，原入口备份为 `gallery-tmp/before-extra.html`，原四组数据包保持不动。已有页面仅需运行 `verify`。Chromium 使用三个页面并行，一页检查六组双价对照、窄屏交互和定位，另两页各 12 路解压并逐拍核对全部 47,250 个股票日。每个长批次共用文件锁并包含独立的 294 秒进程树期限。
