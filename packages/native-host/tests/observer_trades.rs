@@ -58,12 +58,61 @@ async fn cross(host: &SessionHandles) {
     }
 }
 
-async fn refresh(observer: &mut NativeObserver) -> Box<RestoreResult> {
+#[derive(Debug, PartialEq)]
+enum Prefix {
+    Tick(u64),
+    Civil(u64),
+}
+use Prefix::{Civil, Tick};
+
+/// 主动刷新必须先接纳切点前的每一拍及日界。已收到 Gap 时前缀为空，下一条才应直接是基线。
+async fn refresh(
+    observer: &mut NativeObserver,
+    prefix: impl IntoIterator<Item = Prefix>,
+) -> Box<RestoreResult> {
     observer.request_refresh().unwrap();
-    let NativeEvent::Baseline(baseline) = receive(observer).await else {
-        panic!("恢复必须先收到基线")
-    };
-    baseline
+    let mut expected = prefix.into_iter();
+    let mut legs = Vec::new();
+    loop {
+        match receive(observer).await {
+            NativeEvent::Tick { batch, cursor } => {
+                for frame in batch.frames {
+                    assert_eq!(expected.next(), Some(Tick(frame.tick)));
+                    for event in frame.events() {
+                        if let engine::Event::Trade {
+                            seq, maker, taker, ..
+                        } = event
+                        {
+                            for (owner, side) in [(maker, Side::Sell), (taker, Side::Buy)] {
+                                if *owner == AccountId(0) {
+                                    legs.push((*seq, frame.tick, side));
+                                }
+                            }
+                        }
+                    }
+                }
+                observer.accept(cursor).unwrap();
+            }
+            NativeEvent::Civil { update, cursor } => {
+                assert_eq!(expected.next(), Some(Civil(update.tick)));
+                observer.accept(cursor).unwrap();
+            }
+            NativeEvent::Baseline(baseline) => {
+                assert_eq!(expected.next(), None, "不得跳过未交付前缀");
+                let visible = legs.len().min(RECENT_PLAYER_TRADES_LIMIT);
+                let rows = baseline.recent_trades.iter().take(visible).map(|row| {
+                    let time = row.timing.unwrap();
+                    (time.seq, time.tick, row.confirmation.side)
+                });
+                assert!(
+                    rows.eq(legs.into_iter().rev().take(visible)),
+                    "基线交割必须与实收前缀逐腿一致"
+                );
+                return baseline;
+            }
+            event => panic!("恢复期间有意外事件 {event:?}"),
+        }
+    }
 }
 
 fn assert_both_legs(rows: &[NativeTrade], day: u32, tick: u64) {
@@ -95,7 +144,7 @@ async fn equal_price_and_size_keep_the_two_real_ticks_and_both_legs() {
         cross(&host).await;
         host.step_once(1).await.unwrap();
     }
-    let baseline = refresh(&mut observer).await;
+    let baseline = refresh(&mut observer, [Tick(1), Tick(2)]).await;
     assert_both_legs(&baseline.recent_trades[..2], 0, 2);
     assert_both_legs(&baseline.recent_trades[2..], 0, 1);
     assert!(
@@ -107,7 +156,7 @@ async fn equal_price_and_size_keep_the_two_real_ticks_and_both_legs() {
         .get("recent_trades")
         .is_none());
     assert_eq!(
-        refresh(&mut observer).await.recent_trades,
+        refresh(&mut observer, []).await.recent_trades,
         baseline.recent_trades
     );
     host.step_once(1).await.unwrap();
@@ -144,7 +193,7 @@ async fn gap_can_skip_both_the_trade_and_the_entire_civil_update() {
             other => panic!("缺口前有意外事件 {other:?}"),
         }
     }
-    let baseline = refresh(&mut observer).await;
+    let baseline = refresh(&mut observer, []).await;
     assert_eq!(baseline.civil_date, civil.boundary.next_date);
     assert_both_legs(&baseline.recent_trades, 0, saturate + 1);
     assert_eq!(
@@ -182,7 +231,7 @@ async fn listing_keeps_closed_day_times_but_restore_never_borrows_them_from_the_
     }
     observer.install_baseline(&restored).await.unwrap();
     assert_eq!(
-        refresh(&mut observer).await.recent_trades,
+        refresh(&mut observer, []).await.recent_trades,
         restored.recent_trades
     );
     host.shutdown().await.unwrap();
@@ -197,7 +246,7 @@ async fn closing_auction_uses_the_last_tick_of_the_day_just_traded() {
     }
     cross(&host).await;
     host.complete_and_advance_civil_day(1).await.unwrap();
-    let baseline = refresh(&mut observer).await;
+    let baseline = refresh(&mut observer, (1..=8).map(Tick).chain([Civil(8)])).await;
     assert_eq!(baseline.snapshot.day, 1);
     assert_both_legs(&baseline.recent_trades, 0, 8);
     host.shutdown().await.unwrap();
@@ -242,7 +291,7 @@ async fn the_display_window_is_bounded_without_truncating_the_trade_log() {
         cross(&host).await;
     }
     host.complete_and_advance_civil_day(1).await.unwrap();
-    let baseline = refresh(&mut observer).await;
+    let baseline = refresh(&mut observer, (1..=4).map(Tick).chain([Civil(4)])).await;
     let slot = host.save(1, None).await.unwrap();
     let rows = &slot.personal_trade_confirmations[&AccountId(0)];
     assert_eq!(rows.len(), 202);
@@ -262,7 +311,7 @@ async fn active_day_and_previous_close_share_one_baseline_cut() {
     let day = host.complete_and_advance_civil_day(1).await.unwrap();
     cross(&host).await;
     host.step_once(1).await.unwrap();
-    let baseline = refresh(&mut observer).await;
+    let baseline = refresh(&mut observer, (1..=4).map(Tick).chain([Civil(4), Tick(5)])).await;
     assert_both_legs(&baseline.recent_trades[..2], 1, 5);
     assert_both_legs(&baseline.recent_trades[2..], 0, 1);
     assert_eq!(
