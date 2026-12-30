@@ -58,7 +58,7 @@ fn two_member_day_end() -> engine::SaveSlot {
 }
 
 fn player_baseline(session: &ProtocolSession) -> CapturedBaseline {
-    CapturedBaseline::capture(session, Some(AccountId(0)), None).unwrap()
+    CapturedBaseline::for_player(session, None).unwrap()
 }
 
 fn assert_local(snapshot: &engine::Snapshot) {
