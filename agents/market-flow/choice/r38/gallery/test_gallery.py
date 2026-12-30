@@ -143,6 +143,24 @@ class Export(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.checked("main", [])
 
+    def test_financial_reference(self):
+        for batch in ("main", "confirm"):
+            versions = g.versions(batch)
+            rows = [
+                dict(arm=str(a), version=v) for v in ["base", *versions] for a in g.ARMS
+            ]
+            self.assertEqual(
+                set(g.checked(batch, rows)), {(a, v) for v in versions for a in g.ARMS}
+            )
+            for bad in (
+                rows[1:],
+                rows[:-1],
+                rows + [rows[0]],
+                rows + [dict(arm="16", version="extra")],
+            ):
+                with self.assertRaises(ValueError):
+                    g.checked(batch, bad)
+
     def test_playback_limit(self):
         from unittest.mock import patch
 

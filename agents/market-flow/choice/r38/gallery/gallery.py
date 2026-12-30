@@ -347,6 +347,17 @@ def checked(batch, rows):
         k = int(r["arm"]), r["version"]
         check(k not in out, k)
         out[k] = r
+    # R37 base 仅用于核对财报，若随汇总导出，必须两种价档都在且各仅出现一次。
+    references = {k for k in out if k[1] == "base"}
+    if references:
+        check(
+            references == {(a, "base") for a in ARMS},
+            batch,
+            "财报参照价档不全",
+            references,
+        )
+        for k in references:
+            del out[k]
     expected = {(a, v) for a in ARMS for v in versions(batch)}
     check(out.keys() == expected, batch, "组别缺失或多余", out.keys() ^ expected)
     return out
@@ -456,6 +467,8 @@ def assemble(root):
     daily = {}
     for batch, path in roots.items():
         for r in read(path / "all/final/daily.csv"):
+            if r["version"] == "base":
+                continue
             k = key_for(batch, r), r["version"]
             check(k not in daily, k)
             daily[k] = r
