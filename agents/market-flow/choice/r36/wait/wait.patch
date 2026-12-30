@@ -1,0 +1,195 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index 6fcfa17..45303a9 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -759,2 +759,3 @@ pub(crate) fn desk_order_serial(id: u64) -> u64 {
+ enum GroupUndo {
++    RetailWait { key:(LocalIdx,crate::StockId), prev: Option<r36_wait::Memory> },
+     SaleMemory { key: (crate::AccountId, crate::StockId), prev: Option<r34_sale::Memory> },
+@@ -1131,2 +1132,3 @@ pub struct GroupState {
+     non_plan_orders: std::collections::HashSet<u64>,
++    wait_memory: std::collections::BTreeMap<(LocalIdx,crate::StockId),r36_wait::Memory>,
+     r34_retail_memory: std::collections::BTreeMap<(LocalIdx,crate::StockId),retail_decision::r34_retail::Opinion>,
+@@ -1218,2 +1220,3 @@ mod chain_decision;
+ mod plan_execution;
++mod r36_wait;
+ mod retail_decision;
+@@ -1474,2 +1477,3 @@ impl GroupState {
+             non_plan_orders: Default::default(),
++            wait_memory: Default::default(),
+             r34_retail_memory: Default::default(),
+@@ -1708,2 +1712,6 @@ impl GroupState {
+                 },
++                GroupUndo::RetailWait { key, prev } => match prev {
++                    Some(value) => { self.wait_memory.insert(key, value); }
++                    None => { self.wait_memory.remove(&key); }
++                },
+                 GroupUndo::OwnLeft { key, prev } => match prev {
+@@ -1881,2 +1889,3 @@ impl GroupState {
+             GroupUndo::SaleMemory { .. }
++            | GroupUndo::RetailWait { .. }
+             | GroupUndo::OwnLeft { .. }
+diff --git a/packages/engine/src/runtime/group/r36_wait.rs b/packages/engine/src/runtime/group/r36_wait.rs
+new file mode 100644
+index 0000000..145ecbf
+--- /dev/null
++++ b/packages/engine/src/runtime/group/r36_wait.rs
+@@ -0,0 +1,37 @@
++// 本人同股同向撤单后，仅下次复核可用的等待经历。
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct Memory {
++    pub day: u64,
++    pub minute: u64,
++    pub buy: bool,
++    pub urge: f64,
++}
++
++impl Memory {
++    pub fn recall(self, day: u64, minute: u64, buy: bool) -> f64 {
++        if day != self.day || buy != self.buy {
++            return 0.;
++        }
++        self.urge * 30. / (30. + minute.checked_sub(self.minute).expect("记忆时序错误") as f64)
++    }
++}
++
++// 同股最近实成降低紧迫性。同侧落后越远，继续等待的相对吸引力越低。
++// 只用可见报价，不从档位合量推断前方人数或对手身份。
++pub(crate) fn pressure(age: u64, chase: f64, behind: i64, spread: i64, since: Option<u64>) -> f64 {
++    assert!(spread > 0 && behind >= 0 && (0.0..=1.0).contains(&chase));
++    let horizon = 4. + 26. * (1. - chase);
++    let elapsed = age as f64 / (age as f64 + horizon);
++    let evidence = since.map_or(1., |s| (1. + s as f64) / (1. + s as f64 + horizon));
++    let opportunity = (behind as f64 + 1.) / (behind as f64 + 1. + spread as f64);
++    elapsed * evidence * (chase + (1. - chase) * opportunity)
++}
++
++pub(crate) fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("R36_WAIT").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        v => panic!("未知散户等待配置 {v:?}"),
++    })
++}
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index a83db83..ba3506e 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -451,2 +451,46 @@ impl GroupState {
+             });
++        // 只有本人实际受理的余单会产生等待经历。撤单后仍要等下次自主观察。
++        let mut wait_urge = 0.0;
++        let mut wait_old = None;
++        let mut wait_release = false;
++        let mut wait_key = None;
++        if continuous && r36_wait::enabled() {
++            assert_eq!(self.ticks_per_day,255,"等待试验仅限分钟夹具");
++            if let Some(code) = position.code {
++                let key = (local,code);
++                wait_key = Some(key);
++                let stock = StockIdx::try_from(code.0).expect("观察股票");
++                let book = &snapshot.stocks[stock as usize];
++                let delta = position.desired_delta_shares;
++                let pending = acct.foreign_active[stock as usize] != 0;
++                if pending {
++                    let buy = acct.pending_sell_qty[stock as usize] == 0;
++                    if let (Some(bid),Some(ask)) = (book.best_bid,book.best_ask) {
++                        let (price, std::cmp::Reverse(accepted)) = self.r33_orders
++                            .range((local,stock,0)..=(local,stock,u64::MAX))
++                            .map(|(_, &(side, p, left, t))| {
++                                assert!(left>0 && (side==Side::Buy)==buy);
++                                (if buy {p} else {-p},std::cmp::Reverse(t))
++                            }).max().expect("本人有在途单却没有受理记录");
++                        let age = tick.checked_sub(accepted).expect("受理时序错误");
++                        let behind = ((if buy {bid} else {-ask})-price).max(0);
++                        let since = experience.stocks.get(&code)
++                            .filter(|x| x.last_buy_order_id.is_some() || x.last_sell_order_id.is_some())
++                            .map(|x| minute.checked_sub(x.last_trade_market_minute).expect("成交时序错误"));
++                        let u = r36_wait::pressure(age,data.chase_prob,behind,ask-bid,since);
++                        if delta == 0 {
++                            // 需求消失，且本人已掉出最优档，才考虑放弃旧单。
++                            wait_release = behind>0 && u > 1.-data.chase_prob;
++                        } else if (delta>0)==buy {
++                            wait_urge = u;
++                            wait_old = Some((age,behind,ask-bid,since));
++                        }
++                    }
++                } else if delta!=0 && book.best_bid.is_some() && book.best_ask.is_some() {
++                    if let Some(m) = self.wait_memory.get(&key) {
++                        wait_urge = m.recall(day,minute,delta>0);
++                    }
++                }
++            }
++        }
+         let quote_ctx = position.code.and_then(|code| {
+@@ -467,2 +511,3 @@ impl GroupState {
+                     }),
++                wait_urge,
+                 continuous,
+@@ -485,2 +530,25 @@ impl GroupState {
+         );
++        if let Some(key) = wait_key {
++            let prev = self.wait_memory.get(&key).copied();
++            if wait_release {
++                cancel = Some(StockIdx::try_from(key.1.0).expect("待撤股票"));
++            }
++            if wait_old.is_some() && cancel.is_some() && wait_urge>0. {
++                self.wait_memory.insert(key,r36_wait::Memory{
++                    day,minute,buy:position.desired_delta_shares>0,urge:wait_urge
++                });
++            } else if prev.is_some() {
++                self.wait_memory.remove(&key);
++            }
++            if prev.is_some() || self.wait_memory.contains_key(&key) {
++                self.undo.push(GroupUndo::RetailWait{key,prev});
++            }
++            if wait_release || wait_urge>0. {
++                let (age,behind,spread,since) = wait_old.unwrap_or((0,0,0,None));
++                let kind = if wait_release {"drop"} else if wait_old.is_some() {"review"} else {"recall"};
++                eprintln!("W36,{tick},{},{},{kind},{age},{behind},{spread},{},{wait_urge},{},{}",
++                    account.0,key.1.0,since.map_or(-1,|x|i64::try_from(x).expect("经历时长")),
++                    u8::from(cancel.is_some()),intents.len());
++            }
++        }
+         if let Some((code, verdict)) = old_review {
+diff --git a/packages/engine/src/runtime/group/retail_quote_review_tests.rs b/packages/engine/src/runtime/group/retail_quote_review_tests.rs
+index 143ed96..add8628 100644
+--- a/packages/engine/src/runtime/group/retail_quote_review_tests.rs
++++ b/packages/engine/src/runtime/group/retail_quote_review_tests.rs
+@@ -51,2 +51,3 @@ fn retail_quote_review_uses_desired_price_without_spending_locked_resources() {
+             Some(RetailQuoteContext {
++                wait_urge: 0.,
+                 pre_trade_reference: None,
+diff --git a/packages/engine/src/strategy/zi_noise.rs b/packages/engine/src/strategy/zi_noise.rs
+index 07c8fdb..38b543a 100644
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -288,2 +288,3 @@ impl Strategy for ZiNoiseStrategy {
+ pub(crate) struct RetailQuoteContext {
++    pub wait_urge: f64,
+     /// 首笔成交前，个人分析沿用本人当日的估价分歧。
+@@ -385,4 +386,5 @@ fn retail_price_choice(
+         let mut qrng = crate::session::SplitMix64::new(ctx.dispersion_seed);
+-        let tier = qrng.next_f64();
+-        let spread_u = qrng.next_f64();
++        // 紧迫性平滑提高接受对手价的概率，未接受时缩短本人的挂价距离。
++        let tier = qrng.next_f64() * (1. - ctx.wait_urge);
++        let spread_u = qrng.next_f64() * (1. - ctx.wait_urge);
+         let last = stock.last_price.cents();
+@@ -1313,2 +1315,3 @@ fn retail_layered_quotes_fill_sell5_and_cover_full_limit_range() {
+         let ctx = RetailQuoteContext {
++            wait_urge: 0.,
+             pre_trade_reference: None,
+@@ -1458,2 +1461,3 @@ fn retail_large_sell_is_capped_by_orderbook_bid_depth() {
+     let ctx = RetailQuoteContext {
++        wait_urge: 0.,
+         pre_trade_reference: None,
+@@ -1577,2 +1581,3 @@ mod passive_quote_tests {
+             Some(RetailQuoteContext {
++                wait_urge: 0.,
+                 pre_trade_reference: reference.map(Money::from_cents),
+@@ -1754,2 +1759,3 @@ mod passive_quote_tests {
+                 Some(RetailQuoteContext {
++                    wait_urge: 0.,
+                     pre_trade_reference: None,
