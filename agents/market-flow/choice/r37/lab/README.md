@@ -53,3 +53,11 @@ flock "$R/lock" timeout -k1 150 /usr/bin/python3 -B "$H/gallery/gallery.py" "$R"
 首次实跑分三次编译，主六组使用 intent 和 tech，第二版增加 shock，第三版仅为两组 style 新增 RSI 解释。冷启动脚本一次装配全部补丁。Cargo 离线 16 路，engine 编译 16 线程、64 个代码生成单元。实际批次主样本为 84、70、42、28 路，旧例 40 路，重跑 42 路，追加组因主机有其他计算负载分成 56、42 路。第三批在子进程全部正常退出后，外层脚本因运行期间更新导致读取尾部出错。保留原日志，用固定脚本重新执行三组并比较输出。
 
 实际重跑 42 局与第一次逐局一致。另有 20 局与 R36 中同种子、同价档、同开关的旧样本完全一致，详见[重放计数](../results/replay-old.csv)。本轮只新增研究脚本、补丁及归档，核对了原始主线无引擎改动。复核阶段独立重算主六组全部 2,488,500 个股票分钟，另抽取 12 个最大下跌所在局核对首次复评、逐笔跳价和首成分母。
+
+最终短测 70 项 Python、17 项 Rust 通过，三次候选探针构建各 16 项测试通过。Ruff 通过，所有研究补丁从干净底稿重装后逐字节一致。主样本 210 局全表两次从同一批原始日志生成，逐字节相同。图廊实际采用主六组加 wait_adapt 的预览汇总，14 行和最终主表逐字节一致。已完成两档视口的断网验收。追加组 98 局另做一次全组逐笔复算，未重复模拟。追加路径单独取自 confirm 根，首次短命令因读盘到达 9 秒被终止，在同一时限内重试成功。
+
+```bash
+mkdir "$work/cross"
+R37_SAMPLE=confirm timeout -k1 9 /usr/bin/python3 -B "$H/lab/history_check.py" "$R/confirm" "$work/cross" base cage_wide10 wait_budget intent_hold tech_div combo cost_combo
+cmp "$work/cross/paths.csv" "$H/results/confirm-paths.csv"
+```
