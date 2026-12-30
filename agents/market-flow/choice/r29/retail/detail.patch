@@ -1,0 +1,47 @@
+diff --git a/packages/engine/src/behavior/decision.rs b/packages/engine/src/behavior/decision.rs
+index 178aee053..cc00310c1 100644
+--- a/packages/engine/src/behavior/decision.rs
++++ b/packages/engine/src/behavior/decision.rs
+@@ -171,2 +171,3 @@ pub(crate) fn decide_retail_position_inner(
+                 action = PositionAction::Hold;
++                crate::strategy::R29_QUOTE.set("fly");
+                 reason = DecisionReason::NoSignal;
+@@ -176,2 +177,3 @@ pub(crate) fn decide_retail_position_inner(
+                 action = PositionAction::Hold;
++                crate::strategy::R29_QUOTE.set("knife");
+                 reason = DecisionReason::NoSignal;
+@@ -312,2 +314,3 @@ pub(crate) fn decide_retail_position_inner(
+     let Some(code) = select_observed_stock(market, own, experience, rng) else {
++        crate::strategy::R29_QUOTE.set("empty");
+         return PositionDecision {
+@@ -385,2 +388,3 @@ pub(crate) fn decide_retail_position_inner(
+         }
++        crate::strategy::R29_QUOTE.set("arrival_short");
+         return context.target_for(
+@@ -398,2 +402,3 @@ pub(crate) fn decide_retail_position_inner(
+     if arrival >= strategy.arrival_rate {
++        crate::strategy::R29_QUOTE.set("arrival");
+         return context.target_for(
+@@ -666,2 +671,3 @@ pub(crate) fn decide_retail_position_inner(
+             action = PositionAction::Hold;
++            crate::strategy::R29_QUOTE.set("fly");
+             reason = DecisionReason::NoSignal;
+@@ -675,2 +681,3 @@ pub(crate) fn decide_retail_position_inner(
+             };
++            crate::strategy::R29_QUOTE.set("knife");
+             reason = DecisionReason::NoSignal;
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index d6a940620..f1e230cb6 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -299,2 +299,3 @@ impl GroupState {
+         // PositionDecision → intents/reviewed/trace 三面）。
++        crate::strategy::R29_QUOTE.set("style");
+         let original = crate::behavior::decide_retail_position_inner(
+@@ -311,2 +312,6 @@ impl GroupState {
+         );
++        if crate::strategy::r29_large(account.0) {
++            eprintln!("R29F,{tick},{},{},{:?},{:?},{}",account.0,
++                original.code.map_or(-1,|c|i64::from(c.0)),original.action,original.reason,crate::strategy::R29_QUOTE.get());
++        }
+         let position = if data.arrival_rate == 0.0 {
