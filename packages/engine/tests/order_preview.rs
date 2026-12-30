@@ -170,3 +170,42 @@ fn configured_fees_and_arithmetic_failures_are_visible() {
         .max_buy_lots(&config, cents(100_000), Money::ZERO, 1)
         .is_err());
 }
+
+#[test]
+fn every_cent_of_the_reference_price_uses_the_market_rounding() {
+    for rate in [0.05, 0.10, 0.20] {
+        for close in 1..=1_000 {
+            let market = Market::new(StockId(0), cents(close), rate, cents(1)).unwrap();
+            let bounds = DailyPriceLimits::new(cents(close), rate, cents(1)).unwrap();
+            assert_eq!(bounds.lower(), market.down_stop().unwrap());
+            assert_eq!(bounds.upper(), market.up_stop().unwrap());
+        }
+    }
+}
+
+#[test]
+fn buy_capacity_changes_at_the_exact_cent_of_each_order_reservation() {
+    let config = GameConfig::proposed_defaults();
+    for category in [SecurityCategory::MainBoard, SecurityCategory::ChiNext] {
+        let market = Market::new(StockId(0), cents(1_000), category.limit_pct(), cents(1)).unwrap();
+        for limit in [Some(1_000), None] {
+            let preview = ticket(category, 1_000, limit);
+            let price = limit.map(cents).unwrap_or(market.up_stop().unwrap());
+            let cap = preview.max_qty() / 100;
+            for lots in [1, 2, 20, 128, cap] {
+                let cost = buy_purse_limit(&config, price, 100 * lots, Money::ZERO).unwrap();
+                for count in [1, 3, u16::MAX] {
+                    let required = cost.cents() * i64::from(count);
+                    let capacity = |cash| {
+                        preview
+                            .max_buy_lots(&config, cents(cash), cents(17), count)
+                            .unwrap()
+                    };
+                    assert_eq!(capacity(required + 17), lots);
+                    assert_eq!(capacity(required + 16), lots - 1);
+                    assert_eq!(capacity(i64::MAX), cap);
+                }
+            }
+        }
+    }
+}
