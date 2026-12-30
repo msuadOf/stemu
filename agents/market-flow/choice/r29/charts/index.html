@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R29 · 买盘与分时复盘</title>
+<style>
+:root{color-scheme:dark;--bg:#0a121b;--slate:#101f2c;--border:#293d50;--ink:#e4f0fc;--muted:#9fb7cd;--blue:#78d8ff;--gold:#ffd07c;--mint:#57dec4;}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1500px;background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;padding:24px clamp(14px,3vw,48px) 45px}
+header,.row,.filters,.legend{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px}
+h1,h2,h3,p{margin:0}h1{font-size:25px}h1 span{font:600 17px monospace;color:var(--mint);margin-right:14px}h2{font-size:18px}
+.sub,p{color:var(--muted)}p{margin:8px 0 14px}
+header{justify-content:space-between}.row{justify-content:space-between;margin:24px 0 12px}
+button,select,a{color:inherit}button,select,.jump{font:inherit;padding:6px 11px;border:1px solid var(--border);border-radius:6px;background:var(--slate);cursor:pointer}
+select{margin-left:6px}a{text-decoration:none}.jump,select:focus{border-color:var(--mint);color:var(--mint);font-weight:600}
+button:hover,.jump:hover{background:#1e394c}.jump:hover{border-color:var(--ink)}
+.wrap{overflow:auto;border:1px solid var(--border);border-radius:10px;background:var(--slate)}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{padding:6px 10px;text-align:right;border-bottom:1px solid #253646}
+th{background:#172b3a;color:#c5d9ed;font-weight:500}
+td:first-child,th:first-child{text-align:left}
+tr:last-child td{border-bottom:0}
+tbody tr:nth-child(odd) td:first-child,.left{color:var(--blue)}
+tbody tr:nth-child(even) td:first-child,.right{color:var(--gold)}
+tbody tr:nth-child(2n+3){border-top:2px solid #3f576b}
+#matrix tbody tr:last-child td,#matrix tbody tr:nth-last-child(2) td{background:#172c3a}
+#grid th,#grid td{padding:3px 5px;font-size:13px}
+#grid .cell{min-width:31px;text-align:center;border:1px solid var(--bg);padding:0}
+.cell button{width:100%;padding:5px 2px;border-radius:0;border:none;background:transparent;color:inherit}
+.cell:not(.value){color:#627e91}
+.cell button:focus,.cell button:hover,.picked button{outline:2px solid white;outline-offset:-2px}
+.cell.freeze{box-shadow:inset 0 3px #e789ac}
+.cell.touch{border-left:3px solid var(--mint)!important}
+.cell.empty{border-bottom:3px solid var(--gold)!important}
+#grid tr>:first-child{position:sticky;left:0;z-index:1;background:var(--slate);min-width:117px}
+.legend{font-size:13px;color:var(--muted);gap:8px 17px;margin:10px 0}
+.legend b{display:inline-block;width:.82em;height:.82em;border-radius:2px;margin-right:5px}
+#inspect{border:1px solid var(--border);border-radius:10px;padding:12px 18px;background:var(--slate)}
+.band svg{shape-rendering:crispEdges;width:100%;display:block;margin:4px 0 10px;height:30px;cursor:crosshair}
+.band .row{margin:0;justify-content:flex-start}
+.axis{display:flex;justify-content:space-between;position:relative;font-size:12px;color:var(--muted)}
+.axis span:nth-child(2){position:absolute;left:50.63%;transform:translateX(-50%)}
+#cursor{width:100%;margin:8px 0;accent-color:var(--mint)}
+#readout{font-weight:600}
+@media(max-width:650px){body{font-size:13px}h1{font-size:21px}h2{font-size:17px}#inspect{padding:10px}.filters{gap:8px}#grid tr>:first-child{min-width:0}#grid tr>:first-child{max-width:98px;white-space:normal}#grid td{font-size:12px}}
+button[aria-pressed=true]{color:#07151d;background:var(--mint);font-weight:600}
+button:disabled{opacity:.48;cursor:default}
+#sample{margin-top:14px;border:1px solid var(--border);border-radius:10px;padding:14px 18px;background:var(--slate)}
+#sample .row{margin-top:0}
+#position{width:100%;accent-color:var(--mint)}
+#distribution{gap:10px;margin:12px 0 0}
+#distribution span{padding:6px 10px;border-radius:6px;background:#1b3549;color:#b4d6ee}
+#distribution b{color:var(--gold)}
+#stressPanel td:first-child{color:var(--ink)}
+#stressPanel td{border-top:0}
+#stressPanel select{max-width:210px}
+</style></head>
+<body>
+<header><h1><span>R29</span>买盘与分时复盘</h1><span class="sub">Real　·　2 档初价　·　27 种子　·　5 股　·　25 日</span></header>
+<p id="intro"></p>
+<nav class="filters">
+<button aria-pressed="true" id="showMatrix">双价矩阵</button>
+<button aria-pressed="false" id="showStress">R28 B　·　5,914 分钟追因</button>
+</nav>
+<section id="stressPanel" hidden>
+<div class="row"><h2>高价种子 2001　·　R28 B 压力样本</h2><span class="sub">5 股　·　25 日　·　25 家机构</span></div>
+<p>这条轨迹单独复现了 R28 B。6,483 个缺买一的股票分钟里，6,332 个无新买申报且无成交。退出学习令其中 133 个归零，库存预算令 285 个归零，其余 5,914 个在进入两步之前就没有正数做 T 候选。以下只看这 5,914 个。</p>
+<div class="row"><h2>当拍为什么没有候选</h2><span class="sub">按股票分钟互斥分类，百分比按全部 5,914 个股票分钟计算</span></div>
+<div class="wrap"><table id="breakdown"><thead><tr><th>当拍观察户的情况</th><th>分钟</th><th>占比</th><th>000812</th><th>002156</th><th>300260</th><th>600101</th><th>600610</th></tr></thead><tbody></tbody></table></div>
+<p>只要实际观察的机构有不同退出原因，该拍归为“多种原因”。单一原因只代表当拍实际观察的机构一致，其余户可能尚未到观察时点，或到点后选择不观察。</p>
+<div class="row"><h2>逐分钟查 25 户决策</h2><button id="edges"></button></div>
+<div class="filters">
+<label>证券<select id="stock"><option value="all">全部</option></select></label>
+<label>分钟分类<select id="category"><option value="all">全部</option></select></label>
+<button id="reset">清除筛选</button><span id="hits"></span>
+</div>
+<section id="sample">
+<div class="row"><h3 id="when"></h3><span><button id="prior">上一条</button> <button id="next">下一条</button></span></div>
+<input id="position" type="range" min="0" value="0" aria-label="筛选后的样本位置">
+<div id="accountFacts"></div>
+<div class="filters" id="distribution"></div>
+</section>
+<p>“未暂停的折价机会”要求观测到只有卖一，且卖一较观察价和锚点均折价至少 40 bp，原偏离与速度信号未触发买卖分支，无其他在途委托，且未触发四类暂停。它只表示通过实验条件，不能据此断定会申报或成交。</p>
+<div class="row"><h2>按风格拆分全部机构户次</h2><span class="sub">5,914 × 25 = 147,850 户次</span></div>
+<div class="wrap"><table id="styles"><thead></thead><tbody></tbody></table></div>
+<p>一户在一个股票分钟记一次，各户只记录命中的首个退出原因。风格组户数不同，表头标出各组人数。这里的户次计数与上方的股票分钟计数不能相加。</p>
+</section>
+
+<section id="matrixPanel">
+<div class="row"><h2>全样本与选中种子</h2>
+<div class="filters">
+<label>初价<select id="price"><option value="200">200 元</option><option value="original">原价</option></select></label>
+<label>种子<select id="seed"></select></label>
+<button id="stress">回到高价 2001</button>
+</div></div>
+<div class="wrap"><table id="matrix"><thead><tr><th>版本</th><th>初价</th><th>种子</th><th>双向分钟</th><th>跨股 CV</th><th>缺买一 / 分</th><th>双边空簿 / 分</th><th>长缺档日</th><th>冻结日</th><th>触跌日</th><th>零量日</th></tr></thead><tbody></tbody></table></div>
+<p>双向分钟要求异户主动买、主动卖均有实成。跨股 CV 按五股双向分钟总数的总体标准差除以均值。连续缺买一至少 60 分钟计一个长缺档股票日，同段也无成交计冻结，午休分段。触跌要求跌停价实成。全天零量包括集合竞价在内均无成交。</p>
+<div class="row"><h2 id="title"></h2><label>热图<select id="metric"><option value="missing_bid">缺买一</option><option value="two">双向成交</option><option value="both_missing">双边空簿</option></select></label></div>
+<div class="legend"><span>格内为分钟数，亮度随数量增加。点击任意日格查看下方连续竞价。</span><span style="color:#e789ac">上边线　冻结</span><span style="color:var(--mint)">左边线　触跌</span><span style="color:var(--gold)">下边线　零量</span></div>
+<div class="wrap"><table id="grid"><thead></thead><tbody></tbody></table></div>
+<div class="row"><h2 id="focus"></h2><a class="jump" id="jump">打开双版分时与逐笔委托 ↗</a></div>
+<section id="inspect">
+<div id="bands"></div>
+<div class="axis"><span>09:30</span><span>11:29　│　13:00</span><span>14:56</span></div>
+<input id="cursor" type="range" min="0" max="236" value="0" aria-label="连续竞价分钟">
+<div id="readout"></div>
+<div class="legend" id="legend"></div>
+</section>
+<p>取每拍结束时的最优报价。缺买一时可能已有成交。悬停或拖动查看两侧同一分钟，分时页可核对委托、成交、买卖方向与盘口。申报指 Submitted，可能包含同拍被拒的订单。仅有快照无法还原拍内全部挂撤变化。</p>
+</section>
+<script id="payload" type="application/json"><!--R29--></script>
+<script>
+const $=id=>document.getElementById(id);
+const {dates,prices,codes,seeds,label,stress}=JSON.parse($("payload").textContent);
+$("payload").remove();
+const names=["main",label], num=x=>x.toLocaleString("en-US");
+$("intro").textContent="main 与「"+label+"」采用相同种子独立演化。高价档将 600610 初价设为 200 元，其他股票同比例缩放。每档对照 3,375 个股票日。";
+const states={
+  ".":["#334b60","有买一，非双向"], T:["#5edbc3","有买一，双向"],
+  Q:["#b54d74","仅卖一，无成交"], E:["#a698ef","空簿，无成交"],
+  G:["#f2a755","缺买一，有成交"], B:["#ffe2a3","缺买一，双向"]
+};
+$("legend").innerHTML=Object.values(states).map(([color,text])=>'<span><b style="background:'+color+'"></b>'+text+'</span>').join("");
+$("seed").replaceChildren(...seeds.map(s=>new Option(s,s)));
+$("seed").value="2001";
+let code="600610",day=24;
+const pair=()=>prices[$("price").value].map(r=>r.sample[$("seed").value]);
+const priceName=p=>p==="200"?"200 元":"原价";
+const time=i=>{const m=i<120?570+i:780+i-120;return String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0")};
+function row(i,p,s,r){
+  const vals=[names[i],priceName(p),s,num(r.two),r.cv===null?"—":r.cv.toFixed(4),...[r.missing_bid,r.both_missing,r.bid60,r.frozen60,r.touch,r.no_trade].map(num)];
+  return "<tr>"+vals.map(v=>"<td>"+v+"</td>").join("")+"</tr>";
+}
+function render(){
+  const p=$("price").value,s=$("seed").value;
+  $("matrix").tBodies[0].innerHTML=["original","200"].flatMap(k=>prices[k].map((r,i)=>row(i,k,"全部",r.summary))).join("")+pair().map((r,i)=>row(i,p,s,r.summary)).join("");
+  $("title").textContent=priceName(p)+"　·　种子 "+s+"　·　五股逐日对照";
+  const field=$("metric").value,scale=field==="two"?195:342;
+  const header=["证券与版本","合计","冻结","零量",...dates.map((_,i)=>i+1)];
+  $("grid").tHead.innerHTML="<tr>"+header.map(v=>"<th>"+v+"</th>").join("")+"</tr>";
+  $("grid").tBodies[0].innerHTML=codes.flatMap(c=>pair().map(({stocks},i)=>{
+    const series=stocks[c], sum=k=>num(series.reduce((a,r)=>a+r[k],0));
+    return "<tr><td>"+c+" · "+names[i]+"</td><td>"+sum(field)+"</td><td>"+sum("frozen60")+"</td><td>"+sum("no_trade")+"</td>"+series.map((r,j)=>{
+      const cls=[r.frozen60?"freeze":"",r.touch?"touch":"",r.no_trade?"empty":"",r[field]?"value":""].join(" ");
+      const info=c+" "+names[i]+" "+dates[j]+"　缺买一 "+r.missing_bid+"　双向 "+r.two+"　双边空簿 "+r.both_missing+"　冻结 "+r.frozen60+"　触跌 "+r.touch+"　零量 "+r.no_trade;
+      const color=r[field]?"hsl("+scale+" 46% "+(17+Math.sqrt(r[field]/237)*26)+"%)":"transparent";
+      return '<td class="cell '+cls+'" style="background:'+color+'"><button data-code="'+c+'" data-day="'+(j+1)+'" title="'+info+'" aria-label="'+info+'">'+(r[field]||"·")+"</button></td>";
+    }).join("")+"</tr>";
+  })).join("");
+  inspect();
+}
+function inspect(){
+  document.querySelectorAll(".cell button").forEach(el=>el.parentNode.classList.toggle("picked",el.dataset.code===code&&Number(el.dataset.day)===day));
+  $("focus").textContent=code+"　·　第 "+day+" 日　·　"+dates[day-1];
+  $("jump").href="trial/index.html?"+new URLSearchParams({price:$("price").value,seed:$("seed").value,code,day});
+  $("bands").innerHTML=pair().map(({stocks},i)=>{
+    const r=stocks[code][day-1];
+    return '<div class="band"><div class="row"><strong class="'+(i?"right":"left")+'">'+names[i]+'</strong><span>缺买一 '+r.missing_bid+' 分　双向 '+r.two+' 分　空簿 '+r.both_missing+' 分</span></div><svg viewBox="0 0 237 10" preserveAspectRatio="none" aria-label="分钟盘口状态">'+[...r.timeline].map((v,k)=>'<rect x="'+k+'" width="1.08" height="10" fill="'+states[v][0]+'"/>').join("")+'<path d="M120 0V10" stroke="#0a121b" stroke-width=".75"/><rect class="pointer" width="1" height="10" stroke="#fff" fill="none" stroke-width=".48"/></svg></div>';
+  }).join("");
+  document.querySelectorAll(".band svg").forEach(el=>el.onpointermove=e=>{
+    const box=el.getBoundingClientRect();
+    $("cursor").value=Math.min(236,Math.floor(237*(e.clientX-box.left)/box.width));track();
+  });
+  track();
+}
+function track(){
+  const k=Number($("cursor").value);
+  $("readout").textContent=time(k)+"　"+pair().map(({stocks},i)=>names[i]+" · "+states[stocks[code][day-1].timeline[k]][1]).join("　／　");
+  document.querySelectorAll(".pointer").forEach(el=>el.setAttribute("x",k));
+}
+$("grid").onclick=e=>{
+  const el=e.target.closest("button");
+  if(el){code=el.dataset.code;day=Number(el.dataset.day);inspect()}
+};
+$("cursor").oninput=track;
+$("stress").onclick=()=>{$("price").value="200";$("seed").value="2001";code="600610";day=24;render()};
+for(const id of ["price","seed","metric"]) $(id).onchange=render;
+render();
+function setupStress(){
+  const {records,reasons,styles}=stress;
+  const count=(rows,key)=>rows.reduce((v,r)=>v+Number(key(r)),0);
+  const order=items=>Array.from(items).sort((a,b)=>b[1]-a[1]);
+  const counts=new Map(), totals=new Map();
+  for(const [,,cat,,,details] of records) {
+    counts.set(cat,(counts.get(cat)||0)+1);
+    for(const [k,n] of Object.entries(details)) totals.set(k,(totals.get(k)||0)+n);
+  }
+  const groups=Object.entries(styles);
+  $("styles").tHead.innerHTML="<tr><th>首个原因</th><th>全部户次</th>"+groups.map(([k,v])=>"<th>"+k+" · "+Object.values(v).reduce((a,b)=>a+b,0)/records.length+" 户</th>").join("")+"</tr>";
+  $("styles").tBodies[0].innerHTML=order(totals).map(([k,n])=>"<tr><td>"+reasons[k]+"</td><td>"+num(n)+"</td>"+groups.map(([,v])=>"<td>"+num(Object.hasOwn(v,k)?v[k]:0)+"</td>").join("")+"</tr>").join("");
+  $("breakdown").tBodies[0].innerHTML=order(counts).map(([k,n])=>"<tr><td>"+reasons[k]+"</td><td>"+num(n)+"</td><td>"+(100*n/records.length).toFixed(2)+"%</td>"+codes.map((_,i)=>"<td>"+num(count(records,r=>r[2]===k&&r[1]===i))+"</td>").join("")+"</tr>").join("");
+  codes.forEach((c,i)=>$("stock").add(new Option(c,i)));
+  order(counts).forEach(([k])=>$("category").add(new Option(reasons[k],k)));
+  let subset=records;
+  function detail(){
+    const pos=Number($("position").value);
+    const [tick,i,cat,observed,edge,details]=subset[pos];
+    $("when").textContent=codes[i]+"　"+dates[Math.floor((tick-1)/255)]+"　"+time(tick%255-16)+"　·　第 "+tick+" 拍";
+    $("hits").textContent="第 "+num(pos+1)+" / "+num(subset.length)+" 条";
+    $("prior").disabled=pos===0;
+    $("next").disabled=pos===subset.length-1;
+    $("accountFacts").textContent=reasons[cat]+"　·　实际观察 "+observed+" 户　·　未暂停的折价机会 "+edge+" 户";
+    $("distribution").innerHTML=order(Object.entries(details)).map(([k,n])=>'<span>'+reasons[k]+'　<b>'+n+' 户</b></span>').join("");
+  }
+  function filter(onlyEdges){
+    const c=$("stock").value,k=$("category").value;
+    subset=records.filter(r=>(c==="all"||r[1]===+c)&&(k==="all"||r[2]===k)&&(!onlyEdges||r[4]>0));
+    $("edges").setAttribute("aria-pressed",String(onlyEdges));
+    $("sample").hidden=!subset.length;
+    if(!subset.length){$("hits").textContent="无匹配的股票分钟";return}
+    $("position").max=subset.length-1;
+    $("position").value=0;
+    detail();
+  }
+  const reset=only=>{$("stock").value=$("category").value="all";filter(only)};
+  $("position").oninput=detail;
+  $("stock").onchange=$("category").onchange=()=>filter(false);
+  $("prior").onclick=()=>{$("position").stepDown();detail()};
+  $("next").onclick=()=>{$("position").stepUp();detail()};
+  $("reset").onclick=()=>reset(false);
+  $("edges").textContent="仅看 "+count(records,r=>r[4]>0)+" 个未暂停的折价机会分钟";
+  $("edges").onclick=()=>reset(true);
+  reset(false);
+}
+function tab(stressMode){
+  $("stressPanel").hidden=!stressMode;
+  $("matrixPanel").hidden=stressMode;
+  $("showMatrix").setAttribute("aria-pressed",String(!stressMode));
+  $("showStress").setAttribute("aria-pressed",String(stressMode));
+}
+$("showStress").onclick=()=>tab(true);
+$("showMatrix").onclick=()=>tab(false);
+setupStress();
+
+</script></body></html>
