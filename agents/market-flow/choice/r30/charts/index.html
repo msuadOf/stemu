@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R30　盘口与成交复盘</title>
+<style>/*样式*/</style>
+</head>
+<body>
+<header class="row">
+<h1><span>R30</span>盘口与成交复盘</h1>
+<div class="status">Real　/　27 种子　/　5 股　/　25 日</div>
+</header>
+<main>
+<div class="selector">
+  <div class="flex">
+    <label>实验<select id="group"></select></label>
+    <nav aria-label="初始价格档">
+      <input hidden id="price" value="200">
+      <button id="original">原价</button><button id="high">200 元档</button>
+    </nav>
+    <label>种子<select id="seed"></select></label>
+    <label>证券<select id="code"></select></label>
+    <label>交易日<select id="day"></select></label>
+  </div>
+  <p id="note"></p>
+</div>
+<p id="error" role="alert"></p>
+<section>
+<div class="row identity">
+<h2 id="stock"></h2>
+<div class="flex"><a id="minuteLink" title="可复制链接，重新打开这一分钟">当前分钟链接</a><a class="primary" id="detail">详细分时与机构方向委托　↗</a></div>
+</div>
+<div class="flex shortcuts">
+<span>600101 典型日</span>
+<button id="highCase">高价 503 · main 全天一分</button>
+<button id="lowCase">原价 2001 · main 零成交</button>
+<select id="cases" aria-label="筛选 600101 零成交股票日"></select>
+</div>
+<p id="caseNote" hidden></p>
+<div id="cards"></div>
+<div class="row legend">
+<span class="flex">
+<span><i class="bid"></i>买一</span><span><i class="ask"></i>卖一</span>
+<span><i class="last"></i>有成交的分钟末价</span>
+<span><i class="trades"></i>成交股数</span><span><i class="narrow"></i>价差一分</span><span><i class="gap"></i>缺一侧或双边</span>
+</span>
+<span>各图独立价格轴、成交量轴</span>
+</div>
+<label id="clockrow"><b id="clock"></b><input id="cursor" type="range" min="0" max="236" value="30" aria-label="逐分钟双图联动"></label>
+<p>悬停、拖动或用方向键逐分钟核对。买卖一取拍末，无法代表报单到达时的盘口。价差按当拍中价折算 bp。图中只画连续竞价 237 分钟，全天成交量另含开盘和收盘集合竞价。</p>
+</section>
+<section id="evidence" hidden>
+<div class="row"><h2>600101　·　委托到达时的盘口</h2><span>以下按委托笔数统计，限当前股票日</span></div>
+<div class="scroll"><table id="tapeStats">
+<thead><tr><th>版本</th><th>连续期申报</th><th>到达时价差一分</th><th>其中触价</th><th>连续期全部触价</th><th>主动买 / 卖股数</th><th>被拒</th><th>收盘剩余失效</th></tr></thead>
+<tbody></tbody></table></div>
+<details id="single">
+<summary>单次复核　·　525 号机构的第 48 号方向计划</summary>
+<p>同一次开局重放，仅在 09:34 对 525 号原有的 2,300 股卖单启用一次复核，之后仍由主线逻辑继续。下表按计划追踪同一户的原单和后续申报，独立于上方实验组与 27 种子统计。</p>
+<div class="scroll tape"><table id="oneReview"><thead>
+<tr><th>路径</th><th>申报</th><th>委托号</th><th>方向</th><th>报价</th><th>买一 / 卖一</th><th>申报股数</th><th>主动 / 被动 / 集合</th><th>终止时点</th><th>原因</th><th>余股</th></tr>
+</thead><tbody></tbody></table></div>
+<p id="singleResult"></p>
+</details>
+<div class="flex controls">
+<label>逐单<select id="filterGroup"></select></label>
+<select id="filterSide" aria-label="买卖方向"><option value="both">买卖双方</option><option value="Buy">买入</option><option value="Sell">卖出</option></select>
+<select id="filterSource" aria-label="申报来源"><option value="all">全部来源</option><option value="T">机构做 T</option><option value="P">方向计划</option><option value="R">散户</option><option value="H">游资</option></select>
+<select id="filterOrder" aria-label="筛选申报"><option value="continuous">连续竞价</option><option value="gap">到达时一分价差</option><option value="touch">到达时触价</option><option value="miss">一分但不触价</option><option value="filled">全部成交</option><option value="cancel">中途撤回</option><option value="end">日终失效</option><option value="reject">被拒</option><option value="all">全天所有申报</option></select>
+<span id="count"></span><button id="clearOrder">重置筛选</button>
+</div>
+<div class="scroll tape"><table id="orders"><thead>
+<tr><th>申报时点</th><th>户号</th><th>来源</th><th>方向</th><th>报价</th><th>买一</th><th>卖一</th><th>触价</th><th>申报股数</th><th>主动 / 被动 / 集合</th><th>终止原因</th><th>终止时点</th><th>余股</th><th>委托号</th></tr>
+</thead><tbody></tbody></table></div>
+<p id="emptyOrders" hidden>没有符合筛选条件的申报。</p>
+<p>按入簿前真实买卖一判断触价。连续竞价的买价不低于卖一或卖价不高于买一时触价，集合竞价和被拒单不标主动。成交按原委托累计，余股取最终未成交量。点连续竞价时点可回看两幅图同一分钟。集合等阶段用拍号定位。</p>
+</section>
+<section>
+<div class="row"><h2>双价全样本</h2><span>每行 3,375 个股票日</span></div>
+<div class="scroll"><table id="totals">
+<thead><tr><th>版本</th><th>初价档</th><th>双向分钟</th><th>跨股 CV</th><th>缺买一 · 分钟</th><th>双边空簿分钟</th><th>冻结日</th><th>触跌日</th><th>全天零量日</th><th>600101 零量日</th></tr></thead>
+<tbody></tbody></table></div>
+<p>每个实验都和相同种子的 main 独立对照。200 元档以 600610 初价为基准，其余证券按比例缩放。双向要求同一分钟有异户主动买和主动卖实成。CV 为五股双向分钟总数的总体标准差除以均值。触跌要求在跌停价成交。</p>
+</section>
+<section>
+<div class="row"><h2>600101　·　只复核一次旧委托</h2><span>独立重放，与上方整局实验分开</span></div>
+<p id="replayNote"></p>
+<div class="scroll tape replayList"><table id="replays">
+<thead><tr><th>基准日 · 种子</th><th>户号 / 计划</th><th>撤单时点</th><th>原卖价 × 股数</th><th>再申报</th><th>新卖价 × 股数</th><th>首笔成交</th><th>同计划实成</th><th>其中主动</th><th>全日成交</th><th>双向分钟</th></tr></thead>
+<tbody></tbody></table></div>
+<p>每个合格日独立从头重放，只对当日首个符合条件的原有委托开启一次复核。其余决策沿用 main。表中股数只计成交一侧，同计划统计撤单后的后续委托。点日期可回看上方两版整局分时，光标对准这次复核的时点。原始重放价格按元显示。</p>
+</section>
+<section id="tails">
+<div class="row"><h2 id="peakTitle"></h2><span>每项独立取最大值，点选定位原股票日</span></div>
+<div class="scroll"><table id="peaks"><thead>
+<tr><th>版本</th><th>相邻实成跳价</th><th>单笔跨档数</th><th>单笔跨价跨度</th></tr>
+</thead><tbody></tbody></table></div>
+<p>跳价按同股、同半日相邻两笔异户成交计算，中间可以有无量分钟。单笔跨档数统计一张主动委托实际成交的不同价格数，跨度按首末实成价的绝对差除以首价。极值不代表常态。</p>
+</section>
+<section id="heat">
+<div class="row">
+<h2 id="seedTitle"></h2>
+<div class="flex">
+<label>格内分钟数<select id="metric"><option value="missing_bid">缺买一</option><option value="two">双向成交</option><option value="both_missing">双边空簿</option><option value="one">一分价差</option></select></label>
+</div></div>
+<div class="flex shortcuts">
+<span>按 5 股合计选种子</span>
+<button id="fewer"></button><button id="more"></button><button id="active"></button>
+</div>
+<div class="scroll"><table id="grid"><thead></thead><tbody></tbody></table></div>
+<div class="row legend">
+<span class="flex"><span><i class="fr"></i>冻结</span><span><i class="ld"></i>触跌</span><span><i class="nt"></i>全天零成交</span></span>
+<span>点选任意一天，回看这一对分时</span>
+</div>
+<p>冻结指同一半天连续至少 60 分钟缺买一且无成交。极值按钮用当档位全部种子的配对差值选择样本。零成交与冻结可以分别发生。</p>
+</section>
+</main>
+<footer>R30　/　离线研究图廊　·　模拟日期仅用于定位。申报可能同拍被拒，未成交不能直接归因为撤单。</footer>
+<script type="application/json" id="payload"><!--数据--></script>
+<script>/*逐笔*/</script>
+<script>/*交互*/</script>
+</body></html>
