@@ -1,0 +1,162 @@
+diff --git a/packages/engine/src/strategy/zi_noise.rs b/packages/engine/src/strategy/zi_noise.rs
+index ac08680db..07c8fdb72 100644
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -5,2 +5,3 @@ mod guard;
+ mod reprice;
++mod r35;
+
+@@ -416,4 +417,5 @@ fn retail_price_choice(
+         // 空间不足时保留最小等待距离，交给下方的个人限价检查决定是否放弃。
+-        let far_ticks = |room: i64| {
+-            let start = near_span as i64;
++        let relative = ctx.continuous && r35::enabled();
++        let far_ticks = |anchor: i64, room: i64| {
++            let start = r35::offset(anchor, near_span as i64, relative);
+             start + (spread_u * spread_u * (room - start).max(0) as f64).round() as i64
+@@ -439,3 +441,3 @@ fn retail_price_choice(
+                     {
+-                        wait_cost::buy_probability(
++                        wait_cost::buy_probability_with_distance(
+                             base,
+@@ -444,2 +446,3 @@ fn retail_price_choice(
+                             ask.cents() - bid.cents(),
++                            r35::offset(ask.cents(), 1, relative),
+                         )
+@@ -453,3 +456,3 @@ fn retail_price_choice(
+                     .best_ask
+-                    .unwrap_or_else(|| Money::from_cents(last.saturating_add(1)))
++                    .unwrap_or_else(|| Money::from_cents(last.saturating_add(r35::offset(last, 1, relative))))
+                     .min(stock.max_buy_price)
+@@ -459,5 +462,5 @@ fn retail_price_choice(
+                 let ticks = if tier < 0.90 {
+-                    (spread_u * (near_span + 2.0 * fear)).floor() as i64
++                    r35::offset(anchor, (spread_u * (near_span + 2.0 * fear)).floor() as i64, relative)
+                 } else {
+-                    far_ticks(anchor - stock.effective_lower_limit().cents())
++                    far_ticks(anchor, anchor - stock.effective_lower_limit().cents())
+                 };
+@@ -496,3 +499,3 @@ fn retail_price_choice(
+                 if ctx.bid_depth_shares == 0 {
+-                    let ticks = 1 + (spread_u * 4.0).floor() as i64;
++                    let ticks = r35::offset(last, 1 + (spread_u * 4.0).floor() as i64, relative);
+                     Money::from_cents(last.saturating_add(ticks))
+@@ -503,3 +506,3 @@ fn retail_price_choice(
+                         .best_bid
+-                        .unwrap_or_else(|| Money::from_cents(last.saturating_sub(1)))
++                        .unwrap_or_else(|| Money::from_cents(last.saturating_sub(r35::offset(last, 1, relative))))
+                         .clamp(stock.min_sell_price, stock.daily_upper_limit)
+@@ -510,5 +513,5 @@ fn retail_price_choice(
+                 let ticks = if tier < 0.90 {
+-                    (spread_u * near_span).floor() as i64
++                    r35::offset(anchor, (spread_u * near_span).floor() as i64, relative)
+                 } else {
+-                    far_ticks(stock.daily_upper_limit.cents() - anchor)
++                    far_ticks(anchor, stock.daily_upper_limit.cents() - anchor)
+                 };
+@@ -517,2 +520,9 @@ fn retail_price_choice(
+                     Money::from_cents(anchor.saturating_add(ticks)).max(stock.min_sell_price);
++                let price = if relative && stock.best_ask.is_none() {
++                    match r35::offer(price.cents(), stock.best_bid.map(|b| b.cents()),
++                        ticks, stock.daily_upper_limit.cents()) {
++                        Some(next) => Money::from_cents(next),
++                        None => price,
++                    }
++                } else { price };
+                 if price > stock.daily_upper_limit || stock.best_bid.is_some_and(|bid| price <= bid)
+@@ -532,3 +542,4 @@ fn retail_price_choice(
+         };
+-        let concession = if can_cross { tolerance } else { 1 };
++        // R35 把同一人的等待保护和立即成交预算统一，保护仍只会收紧原委托。
++        let concession = if can_cross || relative { tolerance } else { 1 };
+         // 在此收紧限价不会把被动单改成主动单。无合法交集时保留筹码或现金。
+@@ -563,3 +574,3 @@ fn retail_price_choice(
+             .best_bid
+-            .unwrap_or_else(|| Money::from_cents(stock.last_price.cents() - 1))
++            .unwrap_or_else(|| Money::from_cents(stock.last_price.cents().saturating_sub(r35::offset(stock.last_price.cents(), 1, r35::enabled()))))
+             .max(stock.min_sell_price)
+@@ -568,3 +579,3 @@ fn retail_price_choice(
+             .best_ask
+-            .unwrap_or_else(|| Money::from_cents(stock.last_price.cents().saturating_add(1)))
++            .unwrap_or_else(|| Money::from_cents(stock.last_price.cents().saturating_add(r35::offset(stock.last_price.cents(), 1, r35::enabled()))))
+             .min(stock.max_buy_price)
+@@ -572,5 +583,5 @@ fn retail_price_choice(
+         let reference = personal_reference(strategy, stock);
+-        let concession = i64::from(!patient);
++        let concession = r35::offset(reference, i64::from(!patient), r35::enabled());
+         if decision.desired_delta_shares > 0 {
+-            let candidate = Money::from_cents(reference + concession);
++            let candidate = Money::from_cents(reference.saturating_add(concession));
+             // 耐心收集筹码时优先贴买一或个人参考价的较低者排队等待，避免主动推高股价。
+@@ -690,3 +701,3 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
+             // 买入垫单受跌停价约束。若主单已在跌停价，板内没有更低的可挂价。
+-            let cushion_price = Money::from_cents(limit.cents().saturating_sub(2))
++            let cushion_price = Money::from_cents(limit.cents().saturating_sub(r35::offset(limit.cents(), 2, r35::enabled())))
+                 .max(stock.best_bid.unwrap_or(Money::from_cents(1)))
+@@ -776,3 +787,3 @@ pub(crate) fn retail_position_decision_to_intents_with_context(
+         {
+-            let cap_price = Money::from_cents(limit.cents().saturating_add(2))
++            let cap_price = Money::from_cents(limit.cents().saturating_add(r35::offset(limit.cents(), 2, r35::enabled())))
+                 .min(stock.best_ask.unwrap_or(stock.daily_upper_limit))
+diff --git a/packages/engine/src/strategy/zi_noise/r35.rs b/packages/engine/src/strategy/zi_noise/r35.rs
+new file mode 100644
+index 000000000..47dd29e37
+--- /dev/null
++++ b/packages/engine/src/strategy/zi_noise/r35.rs
+@@ -0,0 +1,31 @@
++// 研究组由批次显式传入。同一研究进程只运行一个版本。
++pub(crate) fn enabled() -> bool {
++    static MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *MODE.get_or_init(|| match std::env::var("R35_RETAIL").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        other => panic!("未知散户报价实验开关 {other:?}"),
++    })
++}
++
++// 无距离代表本人愿意贴在本方最优价排队。正距离按 bp 换算，最低一分。
++pub(crate) fn offset(price: i64, units: i64, relative: bool) -> i64 {
++    assert!(price > 0 && units >= 0);
++    if !relative || units == 0 {
++        return units;
++    }
++    i64::try_from((i128::from(price) * i128::from(units) / 10_000).max(1))
++        .expect("散户价差超出分价范围")
++}
++
++// 本方一档为空、等待价会穿过买一时，先高出买一一个最小价位，再留个人折让。
++// 原价已受最低卖价保护，向上重估只需检查上界。
++pub(crate) fn offer(price: i64, bid: Option<i64>, gap: i64, upper: i64) -> Option<i64> {
++    assert!(gap >= 0 && upper > 0);
++    let bid = bid?;
++    if price > bid {
++        return None;
++    }
++    let next = bid.checked_add(1)?.checked_add(gap)?;
++    (next <= upper).then_some(next)
++}
+diff --git a/packages/engine/src/strategy/zi_noise/wait_cost.rs b/packages/engine/src/strategy/zi_noise/wait_cost.rs
+index 27755da48..e0628d1c0 100644
+--- a/packages/engine/src/strategy/zi_noise/wait_cost.rs
++++ b/packages/engine/src/strategy/zi_noise/wait_cost.rs
+@@ -2,3 +2,11 @@
+
+-pub(super) fn buy_probability(base: f64, chase: f64, imbalance: f64, spread: i64) -> f64 {
++#[cfg(test)]
++fn buy_probability(base: f64, chase: f64, imbalance: f64, spread: i64) -> f64 {
++    buy_probability_with_distance(base, chase, imbalance, spread, 1)
++}
++
++pub(super) fn buy_probability_with_distance(
++    base: f64, chase: f64, imbalance: f64, spread: i64, distance: i64,
++) -> f64 {
++    assert!(distance >= 1);
+     if spread <= 0 {
+@@ -6,5 +14,5 @@ pub(super) fn buy_probability(base: f64, chase: f64, imbalance: f64, spread: i64
+     }
+-    // 游戏假设：失去卖一后再追价的代价为一分，以追势倾向和五档买方占比折算。
++    // 游戏假设：失去卖一后再追价的代价由本次心理距离给出，以追势倾向和五档买方占比折算。
+     // 只对尚未决定立即买入的部分比较该代价和跨价差成本。
+-    let missed_cents = chase * (1. + imbalance) / 2.;
++    let missed_cents = chase * (1. + imbalance) / 2. * distance as f64;
+     base + (1. - base) * missed_cents / (spread as f64 + missed_cents)
