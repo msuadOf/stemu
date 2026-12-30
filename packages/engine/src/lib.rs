@@ -87,7 +87,24 @@ pub(crate) use libos::thread_facade;
 pub mod verification_evidence;
 
 pub mod session;
-pub use session::simulation::{MarketCommit, MarketParticipant, Simulation};
+// 同进程模拟使用根路径，内部模块调整不改变调用方的类型和借用关系。
+pub use session::authority::PacingStatus;
+pub use session::baseline::CapturedBaseline;
+pub use session::order_preview::{DailyPriceLimits, OrderPreview, OrderPreviewError};
+pub use session::protocol::{
+    CivilBoundary, CivilUpdate, ContinuousPoint, FrozenAsset, NativeTickBatch, NativeTrade,
+    NativeTradeTime, OrderVenue, PausePreferences, PlayerRuntime, PlayerWorkingOrder,
+    ProtocolSession, SaveCandidateKey, TickFrame, RECENT_PLAYER_TRADES_LIMIT,
+};
+pub use session::runner::{RequestedSpeed, WakePlan};
+pub use session::simulation::{
+    MarketCommit, MarketParticipant, MarketStatus, PlayerInput, Simulation, SimulationError,
+};
+pub use session::{
+    InputReceipt, PersonalTradeConfirmation, PersonalTradeHistoryPage, PersonalTradeHistoryRequest,
+    PlayerTradeLeg, ProcessedInputs,
+};
+
 pub use session::{
     decode_save_slot, AccountSnap, AuctionOrderSnap, BetweenKindDistribution, DailyCandle,
     DailyTradeStats, Event, FloatAllocation, GameSession, IngressReceiptCursors, MarketSnap,

@@ -1,11 +1,8 @@
 //! 外部调用者只依赖引擎公开的受限本席查询、输入和调度。无需异步运行时。
 #![cfg(feature = "verification-harness")]
 
-use engine::session::{
-    authority::{Authority, PacingStatus},
-    protocol::PausePreferences,
-    runner::{RequestedSpeed, BASE_TICK_MS},
-};
+use engine::session::{authority::Authority, authority_contract::setup, runner::BASE_TICK_MS};
+use engine::{MarketStatus, PacingStatus, PausePreferences, RequestedSpeed};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -29,7 +26,6 @@ fn public_pacing_uses_the_current_authority_sample_and_pause_preferences() {
     assert_eq!(status.speed_metrics.sample_duration_ms, 1000);
 }
 
-use engine::session::{authority_contract::setup, simulation::MarketStatus};
 use engine::{
     AccountId, DayStatus, EtfConstituentWeight, EtfMarketConfig, Intent, LimitPrice, MarketCommit,
     Money, SecurityCategory, SessionSetup, Side, Simulation, StabilizationFundConfig,

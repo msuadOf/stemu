@@ -1,10 +1,11 @@
 //! 经公开模拟入口验证本席成交时间的生命周期，不由调用方维护或重置索引。
 #![cfg(feature = "verification-harness")]
 
-use engine::session::{authority_contract::setup, OpaqueSubjectId, PersonalTradeHistoryRequest};
+use engine::session::{authority_contract::setup, OpaqueSubjectId};
 use engine::{
-    AccountId, Event, GameSession, Intent, LimitPrice, MarketCommit, Money, Side, Simulation,
-    StockCode, StockId, StockSpec,
+    AccountId, Event, GameSession, Intent, LimitPrice, MarketCommit, Money,
+    PersonalTradeHistoryRequest, PlayerTradeLeg, Side, Simulation, StockCode, StockId, StockSpec,
+    TickFrame,
 };
 
 fn issue(code: &str) -> StockSpec {
@@ -46,12 +47,14 @@ fn crossed() -> Simulation {
     input.submit(order(Side::Sell)).unwrap();
     input.submit(order(Side::Buy)).unwrap();
     let mut trades = Vec::new();
+    let mut legs = Vec::new();
     market
         .step(&mut |commit| {
             let MarketCommit::Ticks(batch) = commit else {
                 panic!("单步不应跨日")
             };
             for frame in batch.frames {
+                legs.extend(frame.player_trades());
                 for event in frame.events() {
                     if let Event::Trade {
                         seq, maker, taker, ..
@@ -69,11 +72,28 @@ fn crossed() -> Simulation {
     };
     let rows = market.recent_trades();
     assert_eq!(rows.len(), 2);
+    assert_eq!(legs.len(), 2);
     for (row, side, leg) in [(&rows[0], Side::Buy, 1), (&rows[1], Side::Sell, 0)] {
         let time = row.timing.unwrap();
         assert_eq!((time.day, time.seq, time.tick), (0, seq, tick));
         assert_eq!(row.confirmation.side, side);
         assert_eq!(row.confirmation.receipt_id, seq * 2 + leg);
+        assert_eq!(row.confirmation.trade_seq(), seq);
+        assert_eq!(
+            legs[leg as usize].gross_cents().unwrap(),
+            row.confirmation.gross_cents
+        );
+        assert_eq!(
+            legs[leg as usize],
+            PlayerTradeLeg {
+                seq,
+                tick,
+                stock: StockId(1),
+                side,
+                price_cents: 1000,
+                quantity_shares: 100,
+            }
+        );
     }
     market
 }
@@ -284,4 +304,71 @@ fn failed_listing_monitor_keeps_the_previous_sealed_catalog() {
         before.stock_catalog
     );
     market.shutdown().unwrap();
+}
+
+#[test]
+fn frame_keeps_event_order_and_excludes_the_other_seat() {
+    use engine::session::{pipeline::EventStableKey, protocol::EventFact};
+    let facts = [(3, 1, 0), (2, 1, 2), (1, 0, 2)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (seq, seller, buyer))| {
+            let event = Event::Trade {
+                seq,
+                code: StockId(7),
+                price: Money::from_cents(1234),
+                qty: 101,
+                maker: AccountId(seller),
+                taker: AccountId(buyer),
+            };
+            EventFact {
+                key: EventStableKey::for_event(&event, index as u64),
+                event,
+            }
+        })
+        .collect();
+    let frame = TickFrame {
+        tick: 91,
+        seq_from: 0,
+        seq_to: 3,
+        facts,
+        timeseries_payload: Default::default(),
+    };
+    assert!(frame.player_trades().eq(frame
+        .events()
+        .flat_map(|event| event.player_trades(frame.tick))));
+    let mut legs = frame.player_trades();
+    for (seq, side) in [(3, Side::Buy), (1, Side::Sell)] {
+        let leg = legs.next().unwrap();
+        assert_eq!(leg.gross_cents().unwrap(), 124634);
+        assert_eq!(
+            leg,
+            PlayerTradeLeg {
+                seq,
+                tick: 91,
+                stock: StockId(7),
+                side,
+                price_cents: 1234,
+                quantity_shares: 101,
+            }
+        );
+    }
+    assert_eq!(legs.next(), None);
+}
+
+#[test]
+fn a_constructed_trade_reports_amount_overflow_without_panicking() {
+    let trade = Event::Trade {
+        seq: 1,
+        code: StockId(7),
+        price: Money::from_cents(i64::MAX),
+        qty: 100,
+        maker: AccountId(0),
+        taker: AccountId(1),
+    };
+    let leg = trade.player_trades(91).next().unwrap();
+    assert!(matches!(
+        leg.gross_cents(),
+        Err(engine::MoneyError::Overflow { .. })
+    ));
 }

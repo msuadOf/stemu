@@ -15,6 +15,7 @@ use crate::calendar::CivilDate;
 use crate::fees::FeeComponents;
 use crate::orderbook::Side;
 use crate::stock::StockId;
+use crate::{AccountId, Event, Money, MoneyError};
 use serde::{Deserialize, Serialize};
 
 /// 一条个人成交确认（单腿视角）。
@@ -64,7 +65,67 @@ mod price_cents_decimal {
     }
 }
 
+/// 已提交事件中本地席位的一条成交腿。价、成交额单位为分，数量为股或份。
+/// 成交额不含费用，费用和自然日以正式交割单为准。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerTradeLeg {
+    pub seq: u64,
+    pub tick: u64,
+    pub stock: StockId,
+    pub side: Side,
+    pub price_cents: i64,
+    pub quantity_shares: u64,
+}
+
+impl PlayerTradeLeg {
+    /// 公开构造的事件也须检查金额范围，按需计算未扣费成交额。
+    pub fn gross_cents(&self) -> Result<i64, MoneyError> {
+        Money::from_cents(self.price_cents)
+            .mul_shares(self.quantity_shares)
+            .map(|amount| amount.cents())
+    }
+}
+
+impl Event {
+    /// 传入所属帧的 tick。按 ADR-0042 先卖后买，自成交保留两腿，其他席位不返回。
+    pub fn player_trades(&self, tick: u64) -> impl Iterator<Item = PlayerTradeLeg> + '_ {
+        [Side::Sell, Side::Buy].into_iter().filter_map(move |side| {
+            let Self::Trade {
+                seq,
+                code,
+                price,
+                qty,
+                maker,
+                taker,
+            } = self
+            else {
+                return None;
+            };
+            let owner = match side {
+                Side::Sell => maker,
+                Side::Buy => taker,
+            };
+            if *owner != AccountId(0) {
+                return None;
+            }
+            Some(PlayerTradeLeg {
+                seq: *seq,
+                tick,
+                stock: *code,
+                side,
+                price_cents: price.cents(),
+                quantity_shares: *qty,
+            })
+        })
+    }
+}
+
 impl PersonalTradeConfirmation {
+    /// 当前 runtime 回执对应的成交序号。旧档缺失的成交时点仍需按原帧核实。
+    pub fn trade_seq(&self) -> u64 {
+        self.receipt_id / 2
+    }
+
     /// 从一双腿事实派生两条确认（卖腿在前——leg 0；买腿在后——leg 1）。
     /// `trade_seq`＝本笔 `Event::Trade` 的全局 seq。
     pub(crate) fn from_legs(

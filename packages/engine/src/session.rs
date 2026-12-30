@@ -216,7 +216,7 @@ pub use market_monitor::{
 pub use memberships::{
     AdmissionFunding, MarketMembership, MarketMembershipState, MembershipError, OpaqueSubjectId,
 };
-pub use personal_trade_history::PersonalTradeConfirmation;
+pub use personal_trade_history::{PersonalTradeConfirmation, PlayerTradeLeg};
 pub use personal_trade_history::{
     PersonalTradeHistoryPage, PersonalTradeHistoryRequest, TradeHistoryReceiptCursor,
 };
@@ -924,6 +924,26 @@ pub struct SaveSlot {
 }
 
 impl SaveSlot {
+    /// 只读取从零开始的交易日序号，不代替完整恢复校验。旧档缺少任一日界字段时按等长交易日推导。
+    pub fn trading_day(&self) -> Result<u32, SessionError> {
+        if let (Some(_), Some(day)) = (self.day_start_tick, self.day_index) {
+            return Ok(day);
+        }
+        let day = self
+            .snapshot
+            .tick
+            .checked_div(self.setup.ticks_per_day)
+            .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(2002)))?;
+        u32::try_from(day).map_err(|_| SessionError::InvalidSave(ValidationFault::bare(1040)))
+    }
+
+    /// 按存档原序借用本地席位的完整交割单。无交割时该席位可以没有记录。
+    pub fn player_trade_confirmations(&self) -> &[PersonalTradeConfirmation] {
+        self.personal_trade_confirmations
+            .get(&AccountId(0))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// 只执行恢复构造前校验并投影 G/N；成功不保证后续会话与日终恢复成功。
     pub fn restore_runtime_topology(&self) -> Result<(usize, usize), SessionError> {
         self.urgency_policy.validate().map_err(|_error| {
@@ -6152,28 +6172,17 @@ impl GameSession {
         }
         // 恢复进度（兼容旧档：缺省 day_start_tick 时按等长交易日推导）
         sess.state.tick = save.snapshot.tick;
-        if let Some(day_start_tick) = save.day_start_tick {
-            if day_start_tick > save.snapshot.tick {
+        sess.state.day = save.trading_day()?;
+        sess.state.day_start_tick = match save.day_start_tick {
+            Some(start) if start > save.snapshot.tick => {
                 return Err(SessionError::InvalidSave(ValidationFault::bare(1040)));
             }
-            sess.state.day = match save.day_index {
-                Some(day) => day,
-                None => u32::try_from(save.snapshot.tick / save.setup.ticks_per_day)
-                    .map_err(|_| SessionError::InvalidSave(ValidationFault::bare(1040)))?,
-            };
-            sess.state.day_start_tick = day_start_tick;
-            sess.state.day_actual_start_tick = day_start_tick;
-        } else {
-            sess.state.day =
-                u32::try_from(save.snapshot.tick / save.setup.ticks_per_day).map_err(|_| {
-                    // fault1040: 存档交易日序号超出 u32。
-                    SessionError::InvalidSave(ValidationFault::bare(1040))
-                })?;
-            sess.state.day_start_tick = u64::from(sess.state.day)
+            Some(start) => start,
+            None => u64::from(sess.state.day)
                 .checked_mul(save.setup.ticks_per_day)
-                .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(1040)))?;
-            sess.state.day_actual_start_tick = sess.state.day_start_tick;
-        }
+                .ok_or_else(|| SessionError::InvalidSave(ValidationFault::bare(1040)))?,
+        };
+        sess.state.day_actual_start_tick = sess.state.day_start_tick;
         sess.state.pending_day_timing = save.pending_day_timing;
         sess.state.seq = save.snapshot.seq;
         // 恢复自然日时钟；全量校验其自洽性，并使用随存档冻结的政策。
