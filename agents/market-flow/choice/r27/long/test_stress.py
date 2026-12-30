@@ -196,3 +196,23 @@ class Stress(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 crosscheck(reference, observed)
+
+    def test_prior_buy_motive_and_selling_reconstruct_inventory(self):
+        from stress import prehistory
+
+        rows = [Counter(holding=200) for _ in range(25)]
+        rows[0].update(day_sell=50, eligible=150, T=100, P=50)
+        for row in rows[20:]:
+            row["holding"] = 300
+        rows[20].update(day_sell=50, eligible=150, T=50, P=100)
+        x = prehistory([rows])
+        self.assertEqual(
+            (x["early_t"], x["early_p"], x["early_sell"], x["holding20"]),
+            (100, 50, 50, 200),
+        )
+        self.assertEqual(
+            (x["middle_t"], x["middle_p"], x["middle_sell"]), (50, 100, 50)
+        )
+        rows[10]["P"] = 100
+        with self.assertRaises(ValueError):
+            prehistory([rows])

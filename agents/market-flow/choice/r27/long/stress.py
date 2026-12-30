@@ -181,6 +181,27 @@ def crosscheck(reference, records):
         raise ValueError(f"开局记录与首日交割不一致 {initial} {reference}")
 
 
+def prehistory(chosen):
+    # 第 25 日持仓可能已经明显不同，分开看前段和危机五日的实际成交来源。
+    days = [audit.aggregate(x) for x in zip(*chosen, strict=True)]
+    early = audit.aggregate(days[:20])
+    middle = audit.aggregate(days[20:25])
+    start = opening(days)
+    for r in days[:25]:
+        start += r["T"] + r["P"] - r["day_sell"]
+        if start != r["holding"]:
+            raise ValueError("前 25 日买卖动机与持仓不符")
+    return dict(
+        early_t=early["T"],
+        early_p=early["P"],
+        early_sell=early["day_sell"],
+        holding20=days[19]["holding"],
+        middle_t=middle["T"],
+        middle_p=middle["P"],
+        middle_sell=middle["day_sell"],
+    )
+
+
 def scan(stem):
     groups, closes = follow.read(stem)
     dates, books, ledger = read_days(stem, 40)
@@ -251,7 +272,8 @@ def scan(stem):
     owners = []
     for owner in ("all", *OWNERS):
         selected = OWNERS if owner == "all" else (owner,)
-        r = cuts([groups[o] for o in selected], closes)
+        chosen = [groups[o] for o in selected]
+        r = cuts(chosen, closes)
         flow = order_flow(
             audit.aggregate(deals[d, o] for d in range(26, 40) for o in selected)
         )
@@ -274,6 +296,7 @@ def scan(stem):
             dict(
                 owner=owner,
                 opening=sum(initial[o] for o in selected),
+                **prehistory(chosen),
                 **r,
                 **flow,
                 position_pnl=pnl,
