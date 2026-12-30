@@ -38,3 +38,22 @@ class TestExamples(unittest.TestCase):
         points = [order(10, 200, 5, 3, "A"), order(16, 100, 5, 7, seller=505)]
         with self.assertRaises(ValueError):
             find(points, "levels_max", 1)
+
+
+class Alternate(unittest.TestCase):
+    def test_matched_reference(self):
+        from pathlib import Path
+        from examples import source_path
+
+        r = Path("/example/r30")
+        self.assertEqual(
+            source_path(r, "main", "200", "matched-trend"), r / "matched-trend/arm-316"
+        )
+        self.assertEqual(source_path(r, "main", "original", "base"), r / "base/arm-16")
+        self.assertEqual(
+            source_path(r, "matched-trend", "200", "matched-trend"),
+            r / "matched-trend/arm-317",
+        )
+        self.assertEqual(
+            source_path(r, "ask", "200", "base"), r.parent / "astra-r29/trial/arm-317"
+        )

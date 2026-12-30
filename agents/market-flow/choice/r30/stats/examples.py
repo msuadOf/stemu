@@ -4,7 +4,7 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from math import isclose
 from pathlib import Path
-import sys
+import argparse
 
 from recount import CODES, PRICES, read, decode, write
 
@@ -51,14 +51,18 @@ def find(points, field, peak):
     raise ValueError(f"没有逐笔证据 {field} {peak}")
 
 
-def replay(job):
-    root, r = job
-    version = r["version"]
-    path = {"ask": root.parent / "astra-r29/trial", "main": root / "base"}.get(
+def source_path(root, version, price, reference):
+    """按组名选取同一组左、右臂。历史 R29 仅供单边卖一组使用。"""
+    path = {"ask": root.parent / "astra-r29/trial", "main": root / reference}.get(
         version, root / version
     )
-    arm = PRICES[r["price"]] + int(version != "main")
-    stem = path / f"arm-{arm}" / r["seed"]
+    arm = PRICES[price] + int(version != "main")
+    return path / f"arm-{arm}"
+
+
+def replay(job):
+    root, r, reference = job
+    stem = source_path(root, r["version"], r["price"], reference) / r["seed"]
     dates = sorted({x["date"] for x in read(stem.with_suffix(".csv"))})
     day = dates.index(r["date"]) + 1
     idx = CODES.index(r["code"])
@@ -74,8 +78,19 @@ def replay(job):
 
 
 if __name__ == "__main__":
-    root, output = map(Path, sys.argv[1:3])
-    jobs = [(root, r) for r in read(output / "peaks.csv") if r["scope"] == "all"]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--reference", default="base", help="含 arm-16、arm-316 对照数据的目录名"
+    )
+    args = parser.parse_args()
+    output = args.output
+    jobs = [
+        (args.root, r, args.reference)
+        for r in read(output / "peaks.csv")
+        if r["scope"] == "all"
+    ]
     print(f"12 路按成交单号重查 {len(jobs)} 个尾部样本", flush=True)
     with ProcessPoolExecutor(12) as workers:
         write(output / "examples.csv", list(workers.map(replay, jobs)))
