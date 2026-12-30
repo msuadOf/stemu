@@ -33,12 +33,12 @@ index a83db83..66ffb55 100644
 +            let independent = matches!(before.reason, BaselinePositioning | InsufficientHistory);
 +            let same = before.code == position.code;
 +            let opposite = old.signum() * new.signum() == -1;
-+            if opposite && position.reason == PersonalAnalysis {
++            if opposite && matches!(position.reason, PersonalAnalysis | T1Locked) {
 +                let code = position.code.expect("反手必须有标的");
 +                let (values, weights) = inputs[&code];
 +                let active = std::array::from_fn(|i| if values[i].is_some() { weights[i] } else { 0 });
 +                let supported = r36_flip::supported(values.map(|v| v.unwrap_or(0)), active, new.signum());
-+                let change = flip && independent && same && !supported;
++                let change = flip && independent && same && !supported && position.reason == PersonalAnalysis;
 +                if record {
 +                    let scores = values.map(|v| v.map(|n| n.to_string()).unwrap_or_default());
 +                    eprintln!("B36,{tick},{},{},{old},{new},{},{},{},{}", account.0, code.0,
