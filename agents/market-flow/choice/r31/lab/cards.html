@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R31 · 三角色分时回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f4;color:#182f36;font:15px/1.65 system-ui,sans-serif;font-variant-numeric:tabular-nums}main{max-width:1450px;padding:3vw;margin:auto}header,.row,.key{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}header,.row{justify-content:space-between}h1{font-size:clamp(23px,3vw,34px);letter-spacing:.02em;margin:0}small,footer,.meta{color:#51666d}select{max-width:100%;font:inherit;padding:.5em;background:white;color:inherit;border:1px solid #adbfba;border-radius:6px}.tag{font:bold 13px monospace;letter-spacing:.17em;color:#156d61}p{margin:10px 0}.key{font-size:13px}.key span:before{content:"";display:inline-block;width:20px;border-top:3px solid;margin:0 6px 4px 0}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:18px 0}article{background:white;padding:16px;border:1px solid #dbe4e0;border-radius:10px}svg{width:100%;display:block;touch-action:pan-y}h2{font-size:17px;margin:0}text{font:13px system-ui;fill:#55646c}.info{line-height:2;min-height:65px;border-top:1px solid #e4edeb;padding-top:9px;font-size:14px}.legs{font-size:13px;max-height:115px;overflow:auto;overflow-wrap:anywhere}.clock{font-weight:650}input{width:100%;margin:10px 0 3px;accent-color:#156d61}.buy{color:#ac412b}.sell{color:#087558}footer{font-size:13px;margin-top:16px}button{background:white;border:1px solid #afc3bd;border-radius:4px;color:inherit;padding:5px 10px;cursor:pointer}
+@media(max-width:880px){.grid{grid-template-columns:1fr;gap:8px;margin:8px 0}article{padding:9px}.info{min-height:0;font-size:13px}.key{gap:5px 10px}p{font-size:14px}.meta{font-size:12px}}
+</style>
+<main>
+<header><div><div class="tag">R31 / REAL</div><h1>三角色分时回放</h1></div><select aria-label="选择对照股票日"></select></header>
+<div class="meta" id="meta"></div><p id="story"></p>
+<div class="row"><div class="key"><span>最新成交</span><span style="color:#2361ac">买一</span><span style="color:#c9700a">卖一</span><span style="color:#8aa8a1">成交量</span></div>
+<div><button id="prev" aria-label="上一拍">←</button> <output class="clock"></output> <button id="next" aria-label="下一拍">→</button></div></div>
+<input aria-label="同步逐拍查看" type="range" min="0" max="238">
+<div class="grid"></div>
+<footer>单位为元、股。两图共用价格和成交量刻度，左侧标注本对照的最大单拍成交量。报价缺档时断线，首笔前不画成交价，之后沿用最近实成。集合成交不分主动方向。双向分钟要求同分钟主买、主卖均实成。<br>拖动滑块、指向图中位置或用方向键逐拍查看。成对模拟从开局起只改变一项机制，进入所选日期前可能已分叉。此为模拟分钟拍，无法还原拍内盘口路径。</footer>
+</main>
+<script>
+const data=__DATA__, $=s=>document.querySelector(s), select=$("select"), slider=$("input");
+const names={sole:"保留唯一自有买单",guard:"个人相对预算",review:"在途子单重评",trend:"独立趋势解读"};
+const roles={R:"散户",T:"机构做 T",P:"机构计划",H:"游资"};
+const money=n=>n==null?"—":(n/100).toFixed(2), qty=n=>n.toLocaleString("zh-CN");
+const time=t=>{const m=t===10?565:t===255?900:t<136?t+554:t+644;return String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0")};
+const x=i=>70+510*i/238;
+let pair;
+function seek(i){
+ slider.value=i; i=+slider.value;
+ const tick=pair[0].pts[i][0];
+ $("output").textContent=time(tick)+" · 第 "+tick+" 拍";
+ document.querySelectorAll("article").forEach((el,j)=>{
+ const d=pair[j], [t,p,w,v,b,a,u,s]=d.pts[i];
+ el.querySelector("line").setAttribute("transform","translate("+x(i)+" 0)");
+ el.querySelector(".info").innerHTML="最新 <b>"+money(p)+"</b>　买一 "+money(b)+"　卖一 "+money(a)+"　均价 "+money(w)+"<br>成交 "+qty(v)+"　主买 "+qty(u)+"　主卖 "+qty(s);
+ el.querySelector(".legs").innerHTML=d.legs[i].map(([id,r,n])=>'<span class="'+(n>0?"buy":"sell")+'">'+roles[r]+" "+id+(n>0?" 买 ":" 卖 ")+qty(Math.abs(n))+"</span>").join("　")||(v?"集合竞价":"本拍无成交");
+ });
+}
+function draw(){
+ const [c,...ds]=data[select.selectedIndex]; pair=ds;
+ const [v,a,s,d,code,t,,msg]=c;
+ $("#meta").textContent=code+"　"+ds[0].date+"　种子 "+s+" · 第 "+d+" 日 · "+(a===316?"同尺度高价":"原价");
+ $("#story").textContent=msg;
+ const pts=ds.flatMap(o=>o.pts), prices=pts.flatMap(p=>[p[1],p[4],p[5]]).filter(p=>p!=null);
+ const hi=Math.max(...prices)+1,lo=Math.min(...prices)-1,max=Math.max(...pts.map(p=>p[3]));
+ const y=p=>18+198*(hi-p)/(hi-lo);
+ $(".grid").innerHTML=ds.map((o,j)=>{
+ let svg="";
+ for(let k=0;k<=4;k++){const p=lo+k*(hi-lo)/4;svg+='<path stroke="#e3eae9" d="M70 '+y(p)+'H580"/><text x="60" y="'+(y(p)+4)+'" text-anchor="end">'+money(p)+'</text>'}
+ for(const [k,col] of [[4,"#2361ac"],[5,"#c9700a"],[1,"#182f36"]]){
+ let cmd="",active=false;
+ o.pts.forEach((p,i)=>{if(p[k]==null){active=false;return}cmd+=(active?"L":"M")+x(i)+" "+y(p[k])+"h0.15";active=true});
+ svg+='<path d="'+cmd+'" fill="none" stroke="'+col+'" stroke-width="'+(k===1?2:1.35)+'" stroke-linecap="round"/>'}
+ svg+='<text x="60" y="250" text-anchor="end">'+qty(max)+'</text>';
+ o.pts.forEach((p,i)=>{if(p[3])svg+='<path stroke="#8aa8a1" stroke-width="1.8" d="M'+x(i)+' 302v-'+Math.max(1,60*p[3]/max)+'"/>'});
+ for(const [i,label] of [[0,"09:25"],[60,"10:29"],[120,"午休"],[180,"13:59"],[238,"15:00"]])svg+='<text x="'+x(i)+'" y="323" text-anchor="middle">'+label+'</text>';
+ return '<article><h2>'+(j?names[v]:"基线")+'</h2><div class="meta">昨收 '+money(o.prev)+'　收盘 '+money(o.close)+'　成交 '+qty(o.qty)+' 股　双向 '+o.two+' 分钟</div><svg viewBox="0 0 612 338" role="img" aria-label="分时价格和成交量">'+svg+'<line y1="12" y2="302" stroke="#58746f" stroke-dasharray="4 3"/></svg><div class="info"></div><div class="legs"></div></article>';
+ }).join("");
+ document.querySelectorAll("svg").forEach(el=>el.onpointermove=e=>{const box=el.getBoundingClientRect();seek(Math.round(((e.clientX-box.left)*612/box.width-70)*238/510))});
+ seek(ds[0].pts.findIndex(p=>p[0]===t))
+}
+data.forEach(([c],i)=>select.add(new Option((i+1)+"　"+c[6]+" · "+c[4],i)));
+select.onchange=draw;slider.oninput=()=>seek(+slider.value);$("#prev").onclick=()=>seek(+slider.value-1);$("#next").onclick=()=>seek(+slider.value+1);draw();
+</script></html>
