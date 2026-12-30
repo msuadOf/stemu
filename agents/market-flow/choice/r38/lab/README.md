@@ -20,7 +20,13 @@ ln -s "$R/../astra-r37/base" "$R/base"
 ln -s "$R/../astra-r37/confirm/base" "$R/confirm/base"
 git worktree add -q --detach "$R/probe" c49cddcd5
 bash "$H/lab/prepare.sh"
-timeout -k1 9 bash "$H/lab/verify.sh"
+temp=$(mktemp -d "$R/tmp/reassembly-XXXXXXXX")
+git -c checkout.workers=16 worktree add --detach "$temp/probe" c49cddcd5
+R="$temp" bash "$H/lab/prepare.sh"
+git -C "$R/probe" status --porcelain > "$R/log/touched"
+timeout -k1 9 bash "$H/lab/verify.sh" "$temp"
+git -C "$temp/probe" apply -R "$temp/undo.patch"
+git worktree remove "$temp/probe"
 timeout -k1 9 bash "$H/lab/check.sh"
 bash "$H/lab/build.sh"
 bash "$H/lab/run.sh"

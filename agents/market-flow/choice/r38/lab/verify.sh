@@ -1,16 +1,21 @@
+# 检出和装配放在短验证之前，避免 Git 检出和冷缓存等待占用普通测试期限。
 set -euo pipefail
-temp=$(mktemp -d "$R/tmp/reassembly-XXXXXXXX")
-git worktree add -q --detach "$temp/probe" c49cddcd5
-R="$temp" bash "$H/lab/prepare.sh"
+temp=${1:?需给出独立重装目录}
+test "$temp" != "$R"
+pids=()
 for d in "$temp" "$R"; do
     (cd "$d/probe"
-    export GIT_INDEX_FILE="$d/tmp-index"
+    test "$(git rev-parse HEAD)" = "$(git rev-parse c49cddcd5)"
+    git ls-files -mo --exclude-standard -z -- packages/engine agents/market-flow/choice/r20/probe > "$d/selected"
+    export GIT_INDEX_FILE="$d/verify-local-index"
     git read-tree HEAD
-    git add -A -- packages/engine agents/market-flow/choice/r20/probe
-    git diff --cached --binary HEAD > "$d/undo.patch")
+    git add -A --pathspec-from-file="$d/selected" --pathspec-file-nul
+    git diff --cached --binary HEAD > "$d/undo.patch") &
+    pids+=($!)
 done
-# 对整棵探针树比较补丁，避免漏掉未跟踪的研究模块。
+rc=0
+for pid in "${pids[@]}";do wait "$pid" || rc=1;done
+if ((rc)); then exit 1;fi
+test -s "$R/undo.patch"
 cmp "$temp/undo.patch" "$R/undo.patch"
-git -C "$temp/probe" apply -R "$temp/undo.patch"
-git worktree remove "$temp/probe"
 echo "装配逐字节一致"
