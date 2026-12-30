@@ -42,3 +42,16 @@ flock "$R/lock" timeout -k1 294 /usr/bin/python3 -B retail.py "$R" "$R/retail-ch
 以上阶段互斥，合计为 count。observed、selected、desired_buy 是逐层子集。positive、flat、negative、insufficient、absent 只统计观察，合计为 observed。positive_other 是对待解释股票有正分但最终选择其他股票或无目标。minutes.csv 中 no_observer 为 50 户均未观察，no_selection 为有人观察但没人选中本股，no_buy 为有人选中但无人愿意增持，blocked 为已有增持目标却仍无新买申报。
 
 普通调仓到达抽样未过、止盈顾虑、对接飞刀的顾虑和部分风格信号不足都可能生成 NoSignal。日志只能确认该最终原因，不反推具体随机抽样。判断动作、执行资格、已有委托与费用约束均沿用引擎原语义，不改交易制度、费用或撮合。
+
+## 初选复核
+
+额外在已经插入 retail.patch 的 base 和 stress 两组上应用 [detail.patch](detail.patch)，在 decide_retail_position_inner 调用之前重置线程内标记，返回后记录 R29F。字段依次为绝对拍、账户、初选证券、初选动作、初选原因和分支。先核对每一条初选都有对应的最终决策，再按拍和账户核对追加诊断前后的 R29R 原文完全一致。最后只取上游窗口的观察人次。初选指个人综合评分修订前的 PositionDecision，此时已处理体验信心等条件。
+
+NoSignal 的分支分为没有可选证券 empty、未具备 30 分钟路径且未通过调仓到达抽样 arrival_short、已有路径但未通过到达抽样 arrival、担心卖飞 fly、担心接飞刀 knife 和其余风格判定 style。这里只按真实执行路径区分，未再拆分 style 内部的行情阈值和个人抽样。R29F 的 style 在其他原因中只表示未走这些 NoSignal 路径。trial 只有第一版探针。
+
+```bash
+timeout -k1 9 bash -ec '/usr/bin/python3 -B -m unittest test_retail test_detail & a=$!; ruff check --no-cache . & b=$!; ruff format --check --no-cache . & c=$!; wait "$a"; wait "$b"; wait "$c"'
+flock "$R/lock" timeout -k1 294 /usr/bin/python3 -B detail.py "$R" "$R/retail-tmp/detail.csv"
+```
+
+追加核对的 detail.csv 中 initial_here 和 final_here 表示初选和最终目标是否为待解释股票，1 为是，0 为否。可分别按初选和最终原因求和，不能将两次判断加总为两次观察。
