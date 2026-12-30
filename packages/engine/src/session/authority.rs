@@ -485,9 +485,9 @@ fn require_port<P: AuthorityPort>(port: &mut P) -> Result<(), SessionError> {
         .require_control(blocked.then_some("日终归档阻塞"))
 }
 
-fn manual_tick_with<P: AuthorityPort, T>(
+fn publish_one_tick<P: AuthorityPort, T>(
     port: &mut P,
-    result: impl FnOnce(&super::protocol::TickBatch) -> T,
+    publish: impl FnOnce(&mut P, runner::CommittedFrames) -> Result<(T, Option<HostFailure>), StepFatal>,
 ) -> ManualOutcome<T>
 where
     P::Error: Into<HostFailure>,
@@ -500,15 +500,13 @@ where
         return reject_manual(error, failure);
     }
     let running = port.authority().is_running();
-    match runner::manual::manual_tick(port.session_mut(), running) {
-        Ok(batch) => {
-            let result = result(&batch);
-            let failure = port.stage_tick_batch(batch).err().map(Into::into);
-            ManualOutcome {
-                result: Ok(result),
-                failure,
-            }
-        }
+    let result = runner::manual::commit_one_tick(port.session_mut(), running)
+        .and_then(|frames| publish(port, frames).map_err(runner::manual::ManualStepError::Step));
+    match result {
+        Ok((result, failure)) => ManualOutcome {
+            result: Ok(result),
+            failure,
+        },
         Err(source) => {
             let error = source.into_session_error();
             let failure = match &error {
@@ -518,6 +516,21 @@ where
             reject_manual(error, failure)
         }
     }
+}
+
+fn manual_tick_with<P: AuthorityPort, T>(
+    port: &mut P,
+    result: impl FnOnce(&super::protocol::TickBatch) -> T,
+) -> ManualOutcome<T>
+where
+    P::Error: Into<HostFailure>,
+{
+    publish_one_tick(port, |port, frames| {
+        let batch = frames.for_transport(port.session())?;
+        let result = result(&batch);
+        let failure = port.stage_tick_batch(batch).err().map(Into::into);
+        Ok((result, failure))
+    })
 }
 
 /// 手动 tick 的拒绝、冻结、交接与错误分类均由共享权威负责。
@@ -535,7 +548,11 @@ pub fn manual_tick_without_update<P: AuthorityPort>(port: &mut P) -> ManualOutco
 where
     P::Error: Into<HostFailure>,
 {
-    manual_tick_with(port, |_| ())
+    publish_one_tick(port, |port, frames| match port.stage_committed(frames) {
+        Ok(()) => Ok(((), None)),
+        Err(runner::BatchError::Projection(error)) => Err(error),
+        Err(runner::BatchError::Stage(error)) => Ok(((), Some(error.into()))),
+    })
 }
 
 /// 显式同步当前 runtime 来源，不推进 tick/seq，也不产生市场发布。
@@ -626,15 +643,7 @@ fn fail_with_committed_prefix<P: AuthorityPort, T>(
 where
     P::Error: Into<HostFailure>,
 {
-    let mut unpublished = runner::CommittedRange::from_frames(&frames);
-    // 封装/暂存失败仍保留原首错，适配器不会用已失效的会话重试封装。
-    if unpublished.is_some() {
-        if let Ok(batch) = port.session().freeze_committed_frames(frames) {
-            if port.stage_tick_batch(batch).is_ok() {
-                unpublished = None;
-            }
-        }
-    }
+    let unpublished = runner::publish_prefix(port, frames);
     let mut failure = HostFailure::civil(&error);
     if let Some(range) = unpublished {
         range.describe(&mut failure.message);
@@ -733,19 +742,19 @@ where
         if !frames.is_empty() {
             let unpublished =
                 runner::CommittedRange::from_frames(&frames).expect("批次至少包含一个 tick");
-            let batch = match port.session().tick_batch(frames) {
-                Ok(batch) => batch,
-                Err(fatal) => {
+            match runner::publish_frames(port, frames) {
+                Ok(()) => (),
+                Err(runner::BatchError::Projection(fatal)) => {
                     let mut failure = HostFailure::step(&fatal);
                     unpublished.describe(&mut failure.message);
                     return reject_manual(SessionError::Step(fatal), Some(failure));
                 }
-            };
-            if let Err(stage_error) = port.stage_tick_batch(batch) {
-                return reject_manual(
-                    SessionError::InvalidSave(crate::error::ValidationFault::bare(1291)),
-                    Some(stage_error.into()),
-                );
+                Err(runner::BatchError::Stage(error)) => {
+                    return reject_manual(
+                        SessionError::InvalidSave(crate::error::ValidationFault::bare(1291)),
+                        Some(error.into()),
+                    );
+                }
             }
         }
     }

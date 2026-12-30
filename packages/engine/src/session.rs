@@ -169,6 +169,7 @@ mod memberships;
 mod memberships_tests;
 mod minimal_snapshot;
 mod observation_clock;
+pub mod order_preview;
 mod persistence;
 pub mod pipeline;
 mod plan_chain_candidates;

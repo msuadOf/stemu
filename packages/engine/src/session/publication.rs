@@ -151,24 +151,31 @@ pub const OBSERVER_IN_FLIGHT_LIMIT: NonZeroUsize =
 pub const OBSERVER_FACT_LIMIT: NonZeroUsize =
     NonZeroUsize::new(65_536).expect("观察流事实容量必须为正");
 
+/// 进程内与远端交付对同一帧使用相同的观察额度。
+pub fn tick_weight(frames: &[Arc<super::protocol::TickFrame>]) -> NonZeroUsize {
+    let units = frames.iter().fold(0usize, |sum, frame| {
+        sum.saturating_add(frame.facts.len().max(1))
+    });
+    NonZeroUsize::new(units).unwrap_or(NonZeroUsize::MIN)
+}
+
+pub fn civil_weight(civil: &super::protocol::CivilUpdate) -> NonZeroUsize {
+    let units = civil
+        .refresh
+        .intraday
+        .iter()
+        .fold(civil.facts.len().max(1), |sum, frame| {
+            sum.saturating_add(frame.facts.len().max(1))
+        });
+    NonZeroUsize::new(units).expect("日界至少占用一个观察额度")
+}
+
 pub fn protocol_weight(update: &super::protocol::EngineUpdate) -> NonZeroUsize {
     use super::protocol::EngineUpdate;
-    let weights_ref = |frames: &[super::protocol::TickFrame]| {
-        frames.iter().fold(0usize, |sum, frame| {
-            sum.saturating_add(frame.facts.len().max(1))
-        })
-    };
-    let units = match update {
-        EngineUpdate::TickBatch(batch) => batch.frames.iter().fold(0usize, |sum, frame| {
-            sum.saturating_add(frame.facts.len().max(1))
-        }),
-        EngineUpdate::CivilUpdate(civil) => civil
-            .facts
-            .len()
-            .max(1)
-            .saturating_add(weights_ref(&civil.refresh.intraday)),
-    };
-    NonZeroUsize::new(units).unwrap_or(NonZeroUsize::MIN)
+    match update {
+        EngineUpdate::TickBatch(batch) => tick_weight(&batch.frames),
+        EngineUpdate::CivilUpdate(civil) => civil_weight(civil),
+    }
 }
 
 pub fn channel<T>(capacity: NonZeroUsize) -> (Producer<T>, Observer<T>) {
@@ -464,6 +471,11 @@ impl<T> ObserverPump<T> {
 
     pub fn acknowledge(&mut self, ordinal: u64) -> Result<bool, DeliveryError> {
         self.credit.acknowledge(ordinal)
+    }
+
+    /// 待应用确认的队列在安装基线时已重置，不含基线覆盖的旧观察项。
+    pub fn has_pending_acknowledgements(&self) -> bool {
+        !self.credit.pending.is_empty()
     }
 
     pub fn resume_after(&mut self, ordinal: u64) -> Result<(), ResumeError> {

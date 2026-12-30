@@ -309,6 +309,7 @@ impl GameSession {
                 }
             }
         }
+        let (etf_market, stabilization_fund) = self.build_etf_and_stabilization_views();
         Snapshot {
             seq: self.state.seq,
             tick: self.state.tick,
@@ -330,8 +331,8 @@ impl GameSession {
             // 当前交易日累计很小且是 UI 权威统计来源；成交/竞价完成等低频状态
             // 快照必须携带它，不能迫使客户端从可压缩逐笔流重算。
             active_daily_candles,
-            etf_market: self.build_etf_and_stabilization_views().0,
-            stabilization_fund: self.build_etf_and_stabilization_views().1,
+            etf_market,
+            stabilization_fund,
             day_timing: Some(self.snapshot_day_timing()),
         }
     }

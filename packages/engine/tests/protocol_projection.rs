@@ -29,6 +29,9 @@ fn snapshot() -> Snapshot {
         accounts: Default::default(),
         daily_candles: Default::default(),
         active_daily_candles: Default::default(),
+        etf_market: None,
+        stabilization_fund: None,
+        day_timing: None,
     }
 }
 

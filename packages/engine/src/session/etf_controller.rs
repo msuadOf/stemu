@@ -204,8 +204,8 @@ impl GameSession {
         Some((etf_id, iopv, market_price))
     }
 
-    /// 构造快照中公开的 ETF 与平准基金只读视图。
-    pub(super) fn build_etf_and_stabilization_views(
+    /// 读取与 Snapshot 同口径的公开 ETF 和平准基金视图，不构造盘口或玩家持仓。
+    pub fn build_etf_and_stabilization_views(
         &self,
     ) -> (Option<EtfMarketView>, Option<StabilizationFundView>) {
         let etf_view = self.state.setup.etf_market.as_ref().and_then(|etf_cfg| {

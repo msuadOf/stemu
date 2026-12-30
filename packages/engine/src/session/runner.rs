@@ -1,8 +1,8 @@
 //! 市场会话推进的共同规则。宿主只搬运命令、等候唤醒，并把已冻结结果交给独立的发布任务。
 use super::{
     protocol::{
-        CivilDayEndFailure, CivilRecovery, CivilUpdate, PausePreferences, ProtocolSession,
-        TickBatch, TickFrame,
+        CivilDayEndFailure, CivilRecovery, CivilUpdate, NativeTickBatch, PausePreferences,
+        ProtocolSession, TickBatch, TickFrame,
     },
     SessionError, StepFatal,
 };
@@ -248,6 +248,25 @@ pub struct CycleOutcome {
     pub paused: bool,
 }
 
+/// 只由推进循环交出的已提交帧。包含故障前的成功前缀，投影不能再读取可变会话。
+pub struct CommittedFrames(Vec<std::sync::Arc<TickFrame>>);
+
+#[derive(Debug)]
+pub enum BatchError<E> {
+    Projection(StepFatal),
+    Stage(E),
+}
+
+impl CommittedFrames {
+    pub fn for_player(self, session: &ProtocolSession) -> Result<NativeTickBatch, StepFatal> {
+        session.freeze_native_frames(self.0)
+    }
+
+    pub fn for_transport(self, session: &ProtocolSession) -> Result<TickBatch, StepFatal> {
+        session.freeze_committed_frames(self.0)
+    }
+}
+
 /// 只提供局部操作与无阻塞交接；这里的交接不能同步写盘、编码、等待浏览器或网络。
 pub trait DrivePort {
     type Error;
@@ -258,6 +277,13 @@ pub trait DrivePort {
     /// 日终归档暂时没有空位时，等待收据后再提交下一自然日。
     fn archive_backpressured(&self) -> bool {
         false
+    }
+    /// 远端兼容入口沿用增量；同进程消费者在这里选择直接移交冻结视图。
+    fn stage_committed(&mut self, frames: CommittedFrames) -> Result<(), BatchError<Self::Error>> {
+        let batch = frames
+            .for_transport(self.session())
+            .map_err(BatchError::Projection)?;
+        self.stage_tick_batch(batch).map_err(BatchError::Stage)
     }
     fn stage_tick_batch(&mut self, batch: TickBatch) -> Result<(), Self::Error>;
     fn stage_civil(&mut self, update: CivilUpdate, barrier_paused: bool)
@@ -314,14 +340,13 @@ pub fn run_cycle<P: DrivePort>(
     }
     if !frames.is_empty() {
         let unpublished = CommittedRange::from_frames(&frames).expect("批次至少包含一个 tick");
-        let batch = port
-            .session()
-            .tick_batch(frames)
-            .map_err(|source| CycleError::Batch {
+        publish_frames(port, frames).map_err(|error| match error {
+            BatchError::Projection(source) => CycleError::Batch {
                 source,
                 unpublished,
-            })?;
-        port.stage_tick_batch(batch).map_err(CycleError::Stage)?;
+            },
+            BatchError::Stage(error) => CycleError::Stage(error),
+        })?;
     }
 
     while !port.command_pending() && !port.archive_backpressured() {
@@ -352,20 +377,34 @@ pub fn run_cycle<P: DrivePort>(
     Ok(CycleOutcome::default())
 }
 
+pub(super) fn publish_frames<P: DrivePort>(
+    port: &mut P,
+    frames: Vec<std::sync::Arc<TickFrame>>,
+) -> Result<(), BatchError<P::Error>> {
+    port.session()
+        .game()
+        .require_healthy()
+        .map_err(BatchError::Projection)?;
+    port.stage_committed(CommittedFrames(frames))
+}
+
+/// 后续 step 可能已使会话失效。仅尝试发布本轮已冻结的成功前缀，首错不能被覆盖。
+pub(super) fn publish_prefix<P: DrivePort>(
+    port: &mut P,
+    frames: Vec<std::sync::Arc<TickFrame>>,
+) -> Option<CommittedRange> {
+    let range = CommittedRange::from_frames(&frames)?;
+    port.stage_committed(CommittedFrames(frames))
+        .err()
+        .map(|_| range)
+}
+
 fn fault_with_prefix<P: DrivePort>(
     port: &mut P,
     source: SessionError,
     frames: Vec<std::sync::Arc<TickFrame>>,
 ) -> CycleError<P::Error> {
-    let mut unpublished = CommittedRange::from_frames(&frames);
-    // 封装/暂存失败仍保留原首错，适配器不会用已失效的会话重试封装。
-    if unpublished.is_some() {
-        if let Ok(batch) = port.session().freeze_committed_frames(frames) {
-            if port.stage_tick_batch(batch).is_ok() {
-                unpublished = None;
-            }
-        }
-    }
+    let unpublished = publish_prefix(port, frames);
     CycleError::Advance {
         source: Box::new(source),
         unpublished,

@@ -9,7 +9,10 @@ mod publication_tests;
 mod session;
 use super::EventFact;
 pub use boundary::CivilBoundary;
-pub use session::{ProtocolCheckpoint, ProtocolSession};
+pub use session::{
+    NativeTrade, NativeTradeTime, PlayerTradeTimes, ProtocolCheckpoint, ProtocolSession,
+    RECENT_PLAYER_TRADES_LIMIT,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]

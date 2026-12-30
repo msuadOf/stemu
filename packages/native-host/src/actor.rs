@@ -1,7 +1,7 @@
 //! 每个会话的权威市场状态由一个 actor 独占（ADR-0005 §5）。
 //!
 //! 市场节拍和推进由共享 runner 决定；LibOS 等待控制命令或市场唤醒。
-//! actor 只交接已冻结的输出，独立 Tauri 发送任务负责编码与发送。
+//! actor 只交接已冻结的输出，独立投递任务负责原生交付或传输编码。
 //! Player 与 NPC 共用 ingress，控制命令用邮箱与 oneshot 传递结果。
 //! 本地模式的 Player 意图仍路由给 AccountId(0)。
 
@@ -13,19 +13,21 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use engine::session::checkpoint::{ArchiveAuthority, CheckpointKey, ReceiptOutcome};
+#[cfg(any(test, feature = "host-parity"))]
+use engine::session::protocol::EngineUpdate;
 use engine::session::protocol::{
-    CivilUpdate, EngineUpdate, PausePreferences, PlayerWorkingOrder, ProtocolSession, TickBatch,
-    TickFrame,
+    CivilUpdate, PausePreferences, PlayerWorkingOrder, ProtocolSession, TickBatch, TickFrame,
 };
 #[cfg(test)]
 use engine::session::runner::fixed_tick_duration as fixed_tick_interval;
-use engine::session::runner::{DrivePort, Permit, WakePlan};
+use engine::session::runner::{BatchError, CommittedFrames, DrivePort, Permit, WakePlan};
 pub use engine::session::runner::{SpeedMetrics, BASE_TICK_MS};
 use engine::{
     calendar::CivilDate,
     company::{PublicReportPage, PublicReportQuery, PublicReportSummary},
-    session::HistoricalStockData,
-    AccountId, Intent, SaveSlot, SessionError, SessionSetup, Snapshot,
+    session::{HistoricalStockData, PersonalTradeHistoryPage, PersonalTradeHistoryRequest},
+    AccountId, EtfMarketView, Intent, SaveSlot, SessionError, SessionSetup, Snapshot,
+    StabilizationFundView,
 };
 use libos::native_async::{self, WaitPlan, Wake};
 use libos::native_async::{mpsc, oneshot, Mutex as AsyncMutex};
@@ -34,9 +36,11 @@ use native_store::{
 };
 use serde::Serialize;
 
-use crate::{EngineEventPayload, HostEventSink};
-mod delivery;
-use delivery::{AckRoute, Delivery, Packet};
+use crate::HostEventSink;
+mod controls;
+pub use controls::ControlReceipt;
+pub(crate) mod delivery;
+use delivery::{AckRoute, Delivery, Packet, SessionOutput};
 mod failure;
 pub use failure::HostFailure;
 #[cfg(all(test, feature = "host-parity"))]
@@ -59,10 +63,25 @@ pub struct PacingStatus {
     pub speed_metrics: SpeedMetrics,
 }
 
+/// 原生客户端同一次读取的公开市场状态。用 tick 和 seq 与已接纳的行情对齐。
+#[derive(Debug, PartialEq)]
+pub struct MarketStatus {
+    pub tick: u64,
+    pub seq: u64,
+    pub day: u32,
+    pub day_start_tick: u64,
+    pub pacing: PacingStatus,
+    pub etf_market: Option<EtfMarketView>,
+    pub stabilization_fund: Option<StabilizationFundView>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RestoreResult {
     pub snapshot: Snapshot,
     pub working_orders: Vec<PlayerWorkingOrder>,
+    /// 仅本地席位的近期交割，按 receipt_id 降序。传输客户端继续按需查询历史。
+    #[serde(skip)]
+    pub recent_trades: Vec<engine::session::protocol::NativeTrade>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub intraday: Vec<engine::session::protocol::TickFrame>,
     pub publication_ordinal: String,
@@ -96,7 +115,7 @@ fn required_cursor<'de, D: serde::Deserializer<'de>>(
 pub enum HistoryQuery {
     MarketHistory(engine::session::MarketHistoryRequest),
     CurrentMinuteHistory(engine::session::CurrentMinuteHistoryRequest),
-    PersonalTradeHistory(engine::session::PersonalTradeHistoryRequest),
+    PersonalTradeHistory(PersonalTradeHistoryRequest),
     PersonalTradeConfirmations(ConfirmationQuery),
 }
 
@@ -248,6 +267,11 @@ pub enum SessionCommand {
         query: HistoryQuery,
         reply: oneshot::Sender<Result<GenerationResponse<serde_json::Value>, String>>,
     },
+    PersonalTradeHistory {
+        generation: u64,
+        request: PersonalTradeHistoryRequest,
+        reply: oneshot::Sender<Result<GenerationResponse<PersonalTradeHistoryPage>, String>>,
+    },
     StockHistory {
         generation: u64,
         code: engine::StockId,
@@ -271,12 +295,17 @@ pub enum SessionCommand {
     },
     ResumeObserver {
         generation: u64,
+        timeline_id: Option<Arc<str>>,
         lease: u64,
         ordinal: u64,
         reply: oneshot::Sender<Result<(), String>>,
     },
     /// 取不含 360 日历史的轻量运行快照，供高倍率跨日同步。
     RuntimeSnapshot { reply: oneshot::Sender<Snapshot> },
+    MarketStatus {
+        generation: u64,
+        reply: oneshot::Sender<Result<MarketStatus, SendCommandError>>,
+    },
     CivilDate {
         generation: u64,
         reply: oneshot::Sender<Result<GenerationResponse<CivilDate>, SessionError>>,
@@ -335,6 +364,10 @@ pub enum SessionCommand {
     AdvanceCivilDay {
         generation: u64,
         reply: oneshot::Sender<Result<CivilUpdate, SessionError>>,
+    },
+    StepOnce {
+        generation: u64,
+        reply: oneshot::Sender<Result<(), SessionError>>,
     },
     #[cfg(feature = "host-parity")]
     Step {
@@ -601,6 +634,26 @@ impl SessionHandles {
         rx.await.map_err(|_| "actor 已关闭".to_owned())?
     }
 
+    /// 读取本机玩家的交割单，直接移交查询页。翻页时沿用首批的 as_of_receipt。
+    pub async fn query_personal_trade_history(
+        &self,
+        generation: u64,
+        request: PersonalTradeHistoryRequest,
+    ) -> Result<GenerationResponse<PersonalTradeHistoryPage>, SendCommandError> {
+        let (reply, received) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::PersonalTradeHistory {
+                generation,
+                request,
+                reply,
+            })
+            .map_err(|_| SendCommandError::ActorGone)?;
+        received
+            .await
+            .map_err(|_| SendCommandError::ActorGone)?
+            .map_err(SendCommandError::Rejected)
+    }
+
     pub async fn query_stock_history(
         &self,
         generation: u64,
@@ -691,10 +744,22 @@ impl SessionHandles {
         lease: u64,
         ordinal: u64,
     ) -> Result<(), String> {
+        self.resume_on_timeline(generation, None, lease, ordinal)
+            .await
+    }
+
+    pub(crate) async fn resume_on_timeline(
+        &self,
+        generation: u64,
+        timeline_id: Option<Arc<str>>,
+        lease: u64,
+        ordinal: u64,
+    ) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(SessionCommand::ResumeObserver {
                 generation,
+                timeline_id,
                 lease,
                 ordinal,
                 reply: tx,
@@ -711,6 +776,15 @@ impl SessionHandles {
             .send(SessionCommand::RuntimeSnapshot { reply: tx })
             .map_err(|_| SendCommandError::ActorGone)?;
         rx.await.map_err(|_| SendCommandError::ActorGone)
+    }
+
+    /// 在同一个 actor 命令内读取时钟、节拍及基金状态，不推进市场或确认观察事件。
+    pub async fn market_status(&self, generation: u64) -> Result<MarketStatus, SendCommandError> {
+        let (reply, result) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::MarketStatus { generation, reply })
+            .map_err(|_| SendCommandError::ActorGone)?;
+        result.await.map_err(|_| SendCommandError::ActorGone)?
     }
 
     pub async fn civil_date(
@@ -918,29 +992,6 @@ impl SessionHandles {
             .map_err(|error| SendCommandError::Rejected(error.to_string()))
     }
 
-    /// 改变倍速并等待 actor 应用；actor 已关闭则 `ActorGone`。
-    pub async fn set_speed(&self, speed: f64) -> Result<(), SendCommandError> {
-        let (reply, applied) = oneshot::channel();
-        self.cmd_tx
-            .send(SessionCommand::SetSpeed { speed, reply })
-            .map_err(|_| SendCommandError::ActorGone)?;
-        applied
-            .await
-            .map_err(|_| SendCommandError::ActorGone)?
-            .map_err(|error| SendCommandError::Rejected(error.to_string()))
-    }
-
-    pub async fn set_running(&self, running: bool) -> Result<(), SendCommandError> {
-        let (reply, applied) = oneshot::channel();
-        self.cmd_tx
-            .send(SessionCommand::SetRunning { running, reply })
-            .map_err(|_| SendCommandError::ActorGone)?;
-        applied
-            .await
-            .map_err(|_| SendCommandError::ActorGone)?
-            .map_err(|error| SendCommandError::Rejected(error.to_string()))
-    }
-
     pub async fn shutdown(&self) -> Result<(), SendCommandError> {
         let confirmed = || {
             self.shutdown_result
@@ -965,20 +1016,6 @@ impl SessionHandles {
             .await
             .map_err(|_| SendCommandError::ActorGone)?
             .map_err(SendCommandError::Rejected)
-    }
-
-    pub async fn set_pause_preferences(
-        &self,
-        preferences: PausePreferences,
-    ) -> Result<(), SendCommandError> {
-        let (reply, applied) = oneshot::channel();
-        self.cmd_tx
-            .send(SessionCommand::SetPausePreferences { preferences, reply })
-            .map_err(|_| SendCommandError::ActorGone)?;
-        applied
-            .await
-            .map_err(|_| SendCommandError::ActorGone)?
-            .map_err(|error| SendCommandError::Rejected(error.to_string()))
     }
 }
 
@@ -1108,7 +1145,16 @@ impl SessionManager {
         seed: u64,
         sink: S,
     ) -> Result<String, DesktopSessionInitError> {
-        let game = ProtocolSession::new(setup, seed)?;
+        self.start_session(ProtocolSession::new(setup, seed)?, sink)
+            .await
+    }
+
+    /// 新建与独立开档共用同一个宿主启动流程，市场校验先于归档写入租约切换。
+    pub(crate) async fn start_session<S: SessionOutput>(
+        &self,
+        game: ProtocolSession,
+        sink: S,
+    ) -> Result<String, DesktopSessionInitError> {
         let archive = if let Some(database) = self.archive_database.get().cloned() {
             // writer 租约的互斥可能被上个会话的事务持有，不阻塞 Tokio executor。
             let writer_db = database.clone();
@@ -1207,7 +1253,7 @@ struct StepFailureCapture {
 }
 
 /// actor 独占 `ProtocolSession`；IPC 不在市场执行任务中运行。
-struct SessionActor<S: HostEventSink> {
+struct SessionActor<S: SessionOutput> {
     shutdown_result: Arc<std::sync::Mutex<Option<Result<(), String>>>>,
     #[cfg(feature = "host-parity")]
     contract_catalog_failure: bool,
@@ -1274,7 +1320,7 @@ impl ActorHarness {
             game,
             cmd_rx,
             session_id: Arc::from(session_id),
-            delivery: Delivery::inline_test(sink.clone()),
+            delivery: Delivery::inline_test(sink.clone(), session_id, timeline_id),
             timeline_id: Arc::from(timeline_id),
             generation: 1,
             pause_preferences,
@@ -1319,7 +1365,7 @@ impl ActorHarness {
     }
 }
 
-impl<S: HostEventSink> SessionActor<S> {
+impl<S: SessionOutput> SessionActor<S> {
     fn step_game(&mut self) -> Result<Arc<TickFrame>, engine::session::StepFatal> {
         #[cfg(test)]
         let capture = if let Some((remaining, error, capture)) = &mut self.injected_step_failure {
@@ -1445,14 +1491,6 @@ impl<S: HostEventSink> SessionActor<S> {
         }
     }
 
-    fn emit_update(&mut self, update: EngineUpdate) {
-        self.delivery.stage(Packet::Update(EngineEventPayload {
-            session_id: Arc::clone(&self.session_id),
-            timeline_id: Arc::clone(&self.timeline_id),
-            update,
-        }));
-    }
-
     fn finish_company_write<T>(
         &mut self,
         result: Result<T, CompanyWriteHostError>,
@@ -1521,6 +1559,35 @@ impl<S: HostEventSink> SessionActor<S> {
             Err(_) => return Err(format!("关闭结果锁已中毒；原关闭结果：{result:?}")),
         }
         result
+    }
+
+    fn pacing_status(&mut self) -> PacingStatus {
+        let speed_metrics = self
+            .pacing
+            .refresh_metrics(self.game.tick(), native_async::now());
+        PacingStatus {
+            running: self.pacing.is_running(),
+            pause_preferences: self.pause_preferences,
+            speed_metrics,
+        }
+    }
+
+    fn market_status(&mut self, generation: u64) -> Result<MarketStatus, SendCommandError> {
+        if generation != self.generation {
+            return Err(SendCommandError::Rejected(
+                "STALE_SESSION_GENERATION".into(),
+            ));
+        }
+        let (etf_market, stabilization_fund) = self.game.build_etf_and_stabilization_views();
+        Ok(MarketStatus {
+            tick: self.game.tick(),
+            seq: self.game.seq(),
+            day: self.game.day(),
+            day_start_tick: self.game.day_start_tick(),
+            pacing: self.pacing_status(),
+            etf_market,
+            stabilization_fund,
+        })
     }
 
     async fn handle_command(&mut self, cmd: SessionCommand) {
@@ -1694,7 +1761,8 @@ impl<S: HostEventSink> SessionActor<S> {
                 let _ = reply.send(res);
             }
             SessionCommand::Snapshot { reply } => {
-                let snap = self.game.snapshot();
+                let mut snap = self.game.snapshot();
+                S::scope_snapshot(&mut snap);
                 let _ = reply.send(snap);
             }
             SessionCommand::PlayerWorkingOrders { generation, reply } => {
@@ -1711,25 +1779,18 @@ impl<S: HostEventSink> SessionActor<S> {
                 query,
                 reply,
             } => {
-                let result = (|| -> Result<GenerationResponse<serde_json::Value>, String> {
-                    if generation != self.generation {
-                        return Err("STALE_SESSION_GENERATION".into());
-                    }
-                    self.game.require_healthy().map_err(|e| e.to_string())?;
-                    let value = match query {
+                let result = self.read_history(generation, |game, owner| {
+                    match query {
                         HistoryQuery::MarketHistory(query) => serde_json::to_value(
-                            self.game
-                                .query_market_history_for(AccountId(0), &query)
+                            game.query_market_history_for(owner, &query)
                                 .map_err(|e| e.to_string())?,
                         ),
                         HistoryQuery::CurrentMinuteHistory(query) => serde_json::to_value(
-                            self.game
-                                .query_current_minute_history_for(AccountId(0), &query)
+                            game.query_current_minute_history_for(owner, &query)
                                 .map_err(|e| e.to_string())?,
                         ),
                         HistoryQuery::PersonalTradeHistory(query) => serde_json::to_value(
-                            self.game
-                                .query_personal_trade_history(AccountId(0), query)
+                            game.query_personal_trade_history(owner, query)
                                 .map_err(|e| e.to_string())?,
                         ),
                         HistoryQuery::PersonalTradeConfirmations(query) => {
@@ -1746,17 +1807,23 @@ impl<S: HostEventSink> SessionActor<S> {
                                 })
                                 .transpose()?;
                             serde_json::to_value(
-                                self.game
-                                    .personal_trade_confirmations_page(AccountId(0), cursor),
+                                game.personal_trade_confirmations_page(owner, cursor),
                             )
                         }
                     }
-                    .map_err(|e| e.to_string())?;
-                    Ok(GenerationResponse {
-                        generation: generation.to_string(),
-                        value,
-                    })
-                })();
+                    .map_err(|e| e.to_string())
+                });
+                let _ = reply.send(result);
+            }
+            SessionCommand::PersonalTradeHistory {
+                generation,
+                request,
+                reply,
+            } => {
+                let result = self.read_history(generation, |game, owner| {
+                    game.query_personal_trade_history(owner, request)
+                        .map_err(|error| error.to_string())
+                });
                 let _ = reply.send(result);
             }
             SessionCommand::StockHistory {
@@ -1799,18 +1866,22 @@ impl<S: HostEventSink> SessionActor<S> {
             }
             SessionCommand::ResumeObserver {
                 generation,
+                timeline_id,
                 lease,
                 ordinal,
                 reply,
             } => {
                 if generation != self.generation {
                     let _ = reply.send(Err("STALE_SESSION_GENERATION".into()));
+                } else if timeline_id.is_some_and(|id| id != self.timeline_id) {
+                    let _ = reply.send(Err("STALE_OBSERVER_TIMELINE".into()));
                 } else {
                     self.delivery.resume_after(lease, ordinal, reply);
                 }
             }
             SessionCommand::RuntimeSnapshot { reply } => {
-                let snap = self.game.runtime_snapshot();
+                let mut snap = self.game.runtime_snapshot();
+                S::scope_snapshot(&mut snap);
                 let _ = reply.send(snap);
             }
             SessionCommand::CivilDate { generation, reply } => {
@@ -1852,15 +1923,10 @@ impl<S: HostEventSink> SessionActor<S> {
                 let _ = reply.send(metrics);
             }
             SessionCommand::PacingStatus { reply } => {
-                let speed_metrics = self
-                    .pacing
-                    .refresh_metrics(self.game.tick(), native_async::now());
-                let status = PacingStatus {
-                    running: self.pacing.is_running(),
-                    pause_preferences: self.pause_preferences,
-                    speed_metrics,
-                };
-                let _ = reply.send(status);
+                let _ = reply.send(self.pacing_status());
+            }
+            SessionCommand::MarketStatus { generation, reply } => {
+                let _ = reply.send(self.market_status(generation));
             }
             SessionCommand::CompleteAndAdvanceCivilDay { generation, reply } => {
                 let result = if generation != self.generation {
@@ -1873,7 +1939,7 @@ impl<S: HostEventSink> SessionActor<S> {
                     if let Some(failure) = outcome.failure {
                         self.stop_after_host_failure(failure);
                     }
-                    outcome.result
+                    outcome.result.map(S::civil_reply)
                 };
                 let _ = reply.send(result);
             }
@@ -1924,6 +1990,20 @@ impl<S: HostEventSink> SessionActor<S> {
                     if let Some(failure) = outcome.failure {
                         self.stop_after_host_failure(failure);
                     }
+                    outcome.result.map(S::civil_reply)
+                };
+                let _ = reply.send(result);
+            }
+            SessionCommand::StepOnce { generation, reply } => {
+                let result = if generation != self.generation {
+                    Err(SessionError::InvalidSave(
+                        engine::error::ValidationFault::bare(1290),
+                    ))
+                } else {
+                    let outcome = authority::manual_tick_without_update(self);
+                    if let Some(failure) = outcome.failure {
+                        self.stop_after_host_failure(failure);
+                    }
                     outcome.result
                 };
                 let _ = reply.send(result);
@@ -1939,7 +2019,10 @@ impl<S: HostEventSink> SessionActor<S> {
                     if let Some(failure) = outcome.failure {
                         self.stop_after_host_failure(failure);
                     }
-                    outcome.result
+                    outcome.result.map(|mut update| {
+                        S::scope_step_reply(&mut update);
+                        update
+                    })
                 };
                 let _ = reply.send(result);
             }
@@ -1995,6 +2078,23 @@ impl<S: HostEventSink> SessionActor<S> {
         )
     }
 
+    /// 先验证世代，再按本机账户读取。行情查询有读取记录，过期请求不能触及新局。
+    fn read_history<T>(
+        &mut self,
+        generation: u64,
+        read: impl FnOnce(&mut ProtocolSession, AccountId) -> Result<T, String>,
+    ) -> Result<GenerationResponse<T>, String> {
+        if generation != self.generation {
+            return Err("STALE_SESSION_GENERATION".into());
+        }
+        self.game.require_healthy().map_err(|e| e.to_string())?;
+        let value = read(&mut self.game, AccountId(0))?;
+        Ok(GenerationResponse {
+            generation: generation.to_string(),
+            value,
+        })
+    }
+
     fn generation_response<T>(
         &self,
         generation: u64,
@@ -2018,7 +2118,7 @@ impl<S: HostEventSink> SessionActor<S> {
         slot: Box<SaveSlot>,
     ) -> Result<RestoreResult, BaselineError> {
         self.generation_response(generation, Ok(()))?;
-        let restored = ProtocolSession::restore(&slot)?;
+        let restored = ProtocolSession::restore_owned(*slot)?;
         let settings = engine::session::replacement::RestoreSettings::capture(
             &self.pacing,
             self.pause_preferences,
@@ -2061,6 +2161,9 @@ impl<S: HostEventSink> SessionActor<S> {
             .commit(&mut self.game, &mut self.generation, restored)
             .expect("串行 authority 的已围栏计划不能过期");
         libos::deferred_drop::defer(retired);
+        if let Some(times) = self.delivery.trade_times() {
+            *times = Default::default();
+        }
         self.game.prepare_public_baseline();
         let next_timeline = uuid::Uuid::new_v4().to_string();
         self.timeline_id = Arc::from(next_timeline.as_str());
@@ -2159,7 +2262,7 @@ impl<S: HostEventSink> SessionActor<S> {
         operation: &'static str,
         location: &'static str,
     ) -> Result<RestoreResult, BaselineError> {
-        let captured = match engine::session::baseline::CapturedBaseline::with_catalog(
+        let mut captured = match engine::session::baseline::CapturedBaseline::with_catalog(
             &self.game,
             Some(engine::AccountId(0)),
             self.pacing.latest_failure().cloned(),
@@ -2178,10 +2281,15 @@ impl<S: HostEventSink> SessionActor<S> {
                 self.stop_after_host_failure(failure);
             }
         }
+        S::scope_snapshot(&mut captured.snapshot);
         let publication_ordinal = self.delivery.offer_baseline_fence().to_string();
         Ok(RestoreResult {
             snapshot: captured.snapshot,
             working_orders: captured.working_orders,
+            recent_trades: self
+                .delivery
+                .trade_times()
+                .map_or_else(Vec::new, |times| times.capture(&self.game)),
             intraday: captured.intraday,
             publication_ordinal,
             observer_lease: self.delivery.observer_lease().to_string(),
@@ -2196,7 +2304,7 @@ impl<S: HostEventSink> SessionActor<S> {
     }
 }
 
-impl<S: HostEventSink> DrivePort for SessionActor<S> {
+impl<S: SessionOutput> DrivePort for SessionActor<S> {
     type Error = Box<HostFailure>;
 
     fn session(&self) -> &ProtocolSession {
@@ -2218,8 +2326,17 @@ impl<S: HostEventSink> DrivePort for SessionActor<S> {
         self.step_game()
     }
 
+    fn stage_committed(&mut self, frames: CommittedFrames) -> Result<(), BatchError<Self::Error>> {
+        let batch = S::project(frames, &self.game).map_err(BatchError::Projection)?;
+        self.delivery.stage(Packet::Tick(batch));
+        Ok(())
+    }
+
     fn stage_tick_batch(&mut self, batch: TickBatch) -> Result<(), Self::Error> {
-        self.emit_update(EngineUpdate::TickBatch(Box::new(batch)));
+        // 仅兼容明确申请 EngineUpdate 回执的手动命令。普通单步走 stage_committed。
+        let batch =
+            S::from_wire(batch, &self.game).map_err(|error| Box::new(HostFailure::step(error)))?;
+        self.delivery.stage(Packet::Tick(batch));
         Ok(())
     }
 
@@ -2228,8 +2345,11 @@ impl<S: HostEventSink> DrivePort for SessionActor<S> {
         update: CivilUpdate,
         _barrier_paused: bool,
     ) -> Result<(), Self::Error> {
+        if let Some(times) = self.delivery.trade_times() {
+            times.record_day(&self.game, &update);
+        }
         let archive = self.stage_day_end(&update);
-        self.emit_update(EngineUpdate::CivilUpdate(Box::new(update)));
+        self.delivery.stage(Packet::Civil(Box::new(update)));
         archive
     }
 
@@ -2303,7 +2423,7 @@ fn compact_fastest_events(
         .collect()
 }
 
-impl<S: HostEventSink> AuthorityPort for SessionActor<S> {
+impl<S: SessionOutput> AuthorityPort for SessionActor<S> {
     fn authority(&mut self) -> &mut DesktopPacing {
         &mut self.pacing
     }
