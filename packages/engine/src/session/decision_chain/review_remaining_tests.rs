@@ -253,3 +253,137 @@ fn review_remaining_rejects_an_unserializable_cumulative_target() {
     review_fill(&mut book, id, 1, max - 100);
     let _ = review_after_fills(&session, &book, 400_000, 200);
 }
+
+// 使用真实机构的个人条目，只把估值改为不可用，保留其余分析权重。
+fn stale_sale_review(
+    session: &GameSession,
+    book: &PlanBook,
+    score: Option<i32>,
+) -> Vec<PlanLifecycleAction> {
+    let market = session.build_market_view();
+    let owner = AccountId(1);
+    let code = StockId(0);
+    let mut review = PlanLifecycleReview::capture(session, owner, &market, book).unwrap();
+    review.stock_days.insert(code, Some(0));
+    review.held_by_code.insert(code, 400_000);
+    assert!(review.belief.analysis().weights().fundamental_bp() > 0);
+    assert!(review.belief.entry(&code).is_some());
+    let mut data = serde_json::to_value(review.belief).unwrap();
+    data["entries"]["0"]["valuation"] =
+        serde_json::to_value(crate::strategy::ValuationOutcome::Unavailable {
+            reason: crate::strategy::ValuationUnavailable::NonPositiveNetIncome,
+        })
+        .unwrap();
+    let belief = serde_json::from_value(data).unwrap();
+    review.belief = &belief;
+    assert!(matches!(
+        review.belief.entry(&code).unwrap().valuation,
+        ValuationOutcome::Unavailable { .. }
+    ));
+    let assessments = match score {
+        Some(value) => reversal_assessment(value),
+        None => BTreeMap::from([(
+            code,
+            CandidateAssessment::InsufficientInformation { excluded: vec![] },
+        )]),
+    };
+    review.collect(
+        &SessionReviewHost {
+            session,
+            account: owner,
+        },
+        &assessments,
+    )
+}
+
+#[test]
+fn stale_sale_review_reconsiders_without_valuation() {
+    let session = seeded_buy_plan_with_child();
+    let (mut book, id) = review_book(Side::Sell);
+    let child = OrderId(42);
+    for pending in [None, Some(child)] {
+        if let Some(order_id) = pending {
+            book.apply(
+                id,
+                PlanEvent::ChildOrderAccepted {
+                    order_id,
+                    trading_day: 0,
+                },
+            )
+            .unwrap();
+        }
+        for score in [3000, 1, 0] {
+            let actions = stale_sale_review(&session, &book, Some(score));
+            assert!(
+                matches!(actions.as_slice(), [PlanLifecycleAction::Terminate {
+                plan_id, child_order_id, reason: TerminationReason::Cancelled, ..
+            }] if *plan_id == id && *child_order_id == pending),
+                "旧卖计划应撤停且不反向开仓 {score}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stale_sale_review_negative_or_unknown_does_not_infer_withdrawal() {
+    let session = seeded_buy_plan_with_child();
+    let (book, id) = review_book(Side::Sell);
+    for score in [Some(-3000), Some(-1), None] {
+        let actions = stale_sale_review(&session, &book, score);
+        assert!(
+            matches!(actions.as_slice(), [PlanLifecycleAction::Observe {plan_id,..}] if *plan_id == id)
+        );
+    }
+    for score in [-3000, 3000] {
+        assert!(stale_sale_review(&session, &PlanBook::default(), Some(score)).is_empty());
+    }
+}
+
+#[test]
+fn stale_sale_review_preserves_personal_drawdown_reduction() {
+    let mut session = seeded_buy_plan_with_child();
+    let account = AccountId(1);
+    let equity = session.account_equity(account).unwrap();
+    session
+        .state
+        .belief_participants
+        .get_mut(&account)
+        .unwrap()
+        .belief_mut()
+        .experience_mut()
+        .observe_equity(Money::from_cents(equity.cents() * 5 / 4))
+        .unwrap();
+    let (book, id) = review_book(Side::Sell);
+    let (urgency, _) = session.plan_execution_urgency(book.plan(id).unwrap(), None, None);
+    assert_eq!(
+        urgency.reason,
+        crate::plans::UrgencyReason::RiskReductionDrawdown
+    );
+    let actions = stale_sale_review(&session, &book, Some(3000));
+    assert!(
+        matches!(actions.as_slice(), [PlanLifecycleAction::Observe { plan_id, .. }] if *plan_id == id),
+        "非负分不能覆盖本人风险减仓"
+    );
+}
+
+#[test]
+fn stale_sale_review_cannot_release_a_child_in_closing_auction() {
+    let mut session = seeded_buy_plan_with_child();
+    for _ in 0..session.state.setup.ticks_per_day {
+        if session.phase() == TradingPhase::ClosingAuction {
+            break;
+        }
+        session.step().unwrap();
+    }
+    assert_eq!(session.phase(), TradingPhase::ClosingAuction);
+    let (mut book, id) = review_book(Side::Sell);
+    book.apply(
+        id,
+        PlanEvent::ChildOrderAccepted {
+            order_id: OrderId(42),
+            trading_day: 0,
+        },
+    )
+    .unwrap();
+    assert!(stale_sale_review(&session, &book, Some(3000)).is_empty());
+}
