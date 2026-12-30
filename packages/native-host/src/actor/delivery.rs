@@ -3,7 +3,9 @@ use crate::{
     EngineEventPayload, EngineFailurePayload, GapCursor, GapNotice, HostEventSink, ObservedFailure,
     ObservedUpdate,
 };
-use engine::session::protocol::{CivilUpdate, EngineUpdate, ProtocolSession, TickBatch, TickFrame};
+use engine::session::protocol::{
+    CivilUpdate, EngineUpdate, PlayerTradeTimes, ProtocolSession, TickBatch, TickFrame,
+};
 use engine::session::publication::lifecycle::{ObserverLease, ObserverLifecycle, TerminalDelivery};
 use engine::session::publication::{self, Observer, Producer, PumpRead, Read};
 use engine::session::runner::CommittedFrames;
@@ -38,6 +40,10 @@ pub(crate) struct Timeline {
 /// 每代投递任务持有自己的时间线。同一条观察管线按消费端静态选择批次表示。
 pub(crate) trait SessionOutput: Clone + Send + Sync + 'static {
     type Batch: Send + 'static;
+
+    fn trade_times(&mut self) -> Option<&mut PlayerTradeTimes> {
+        None
+    }
 
     fn bind(&self, _source: &Timeline, _endpoint: &AckEndpoint) -> Self {
         self.clone()
@@ -520,6 +526,10 @@ pub(super) struct Delivery<S: SessionOutput> {
 }
 
 impl<S: SessionOutput> Delivery<S> {
+    pub(super) fn trade_times(&mut self) -> Option<&mut PlayerTradeTimes> {
+        self.sink.trade_times()
+    }
+
     pub(super) fn start(
         sink: S,
         session_id: String,

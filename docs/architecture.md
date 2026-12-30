@@ -89,7 +89,9 @@ Web WASM 的 panic 早期死亡通知与有界 tombstone 采用受控 std 构建
 
 同一份已提交的行情由 `DrivePort::stage_committed` 选择交付形式。传输端沿用 `TickBatch` 与 `RuntimeDelta`，现有 `HostEventSink` 和 IPC 消息格式保持不变。进程内的 `NativeObserver` 通过有界收件箱接收原有 `Arc<TickFrame>`，从 `PlayerRuntime` 借用该批次末拍的本地账户及在途委托。自动推进和 `step_once` 跳过传输增量构造，显式要求 `EngineUpdate` 回执的兼容命令仍生成增量。
 
-消费端用 `try_recv` 非阻塞取出事件，成功应用后再按序 `accept`。出现 `Gap` 时调用 `request_refresh`，先安装返回的 `Baseline`，再继续取下一条。基线恢复当前快照、在途委托、目录和当日压缩分时，不能替代逐笔成交或交割记录查询。读档或挂牌成功后使用 `install_baseline` 切换时间线，迟到的旧事件和 ACK 不能释放新时间线的额度。
+消费端用 `try_recv` 非阻塞取出事件，成功应用后再按序 `accept`。出现 `Gap` 时调用 `request_refresh`，先安装返回的 `Baseline`，再继续取下一条。基线恢复当前快照、在途委托、目录和当日压缩分时。读档或挂牌成功后使用 `install_baseline` 切换时间线，迟到的旧事件和 ACK 不能释放新时间线的额度。
+
+本地基线的 `recent_trades` 按 `receipt_id` 倒序提供本人最近 200 条交割，逐笔买卖腿各自保留。盘中恢复直接借用当日原帧核对成交时间，日结提交时只保留这些回执对应的 `seq`、交易日序号和 `tick`。同局挂牌保留时间索引，读档后旧交割的 `timing` 为 `None`。恢复仅替换展示，不能重发成交或补做业务动作。完整交割仍通过历史分页读取。传输端不构造这批数据，存档与 IPC 格式不变。
 
 ## 目录和 workspace
 

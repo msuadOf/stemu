@@ -64,6 +64,9 @@ pub struct PacingStatus {
 pub struct RestoreResult {
     pub snapshot: Snapshot,
     pub working_orders: Vec<PlayerWorkingOrder>,
+    /// 仅本地席位的近期交割，按 receipt_id 降序。传输客户端继续按需查询历史。
+    #[serde(skip)]
+    pub recent_trades: Vec<engine::session::protocol::NativeTrade>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub intraday: Vec<engine::session::protocol::TickFrame>,
     pub publication_ordinal: String,
@@ -2150,6 +2153,9 @@ impl<S: SessionOutput> SessionActor<S> {
             .commit(&mut self.game, &mut self.generation, restored)
             .expect("串行 authority 的已围栏计划不能过期");
         libos::deferred_drop::defer(retired);
+        if let Some(times) = self.delivery.trade_times() {
+            *times = Default::default();
+        }
         self.game.prepare_public_baseline();
         let next_timeline = uuid::Uuid::new_v4().to_string();
         self.timeline_id = Arc::from(next_timeline.as_str());
@@ -2271,6 +2277,10 @@ impl<S: SessionOutput> SessionActor<S> {
         Ok(RestoreResult {
             snapshot: captured.snapshot,
             working_orders: captured.working_orders,
+            recent_trades: self
+                .delivery
+                .trade_times()
+                .map_or_else(Vec::new, |times| times.capture(&self.game)),
             intraday: captured.intraday,
             publication_ordinal,
             observer_lease: self.delivery.observer_lease().to_string(),
@@ -2326,6 +2336,9 @@ impl<S: SessionOutput> DrivePort for SessionActor<S> {
         update: CivilUpdate,
         _barrier_paused: bool,
     ) -> Result<(), Self::Error> {
+        if let Some(times) = self.delivery.trade_times() {
+            times.record_day(&self.game, &update);
+        }
         let archive = self.stage_day_end(&update);
         self.delivery.stage(Packet::Civil(Box::new(update)));
         archive

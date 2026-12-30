@@ -1,3 +1,8 @@
+mod native_trades;
+pub use native_trades::{
+    NativeTrade, NativeTradeTime, PlayerTradeTimes, RECENT_PLAYER_TRADES_LIMIT,
+};
+
 use super::{CivilUpdate, TickBatch, TickFrame};
 use crate::error::{ymd_context, ValidationFault};
 use crate::session::{GameSession, SessionError, SessionSetup, StepFatal};

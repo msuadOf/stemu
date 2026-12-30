@@ -4,7 +4,7 @@
 use crate::actor::delivery::{AckEndpoint, ControlReply, Packet, SessionOutput, Timeline};
 use crate::actor::{HostFailure, RestoreResult, SessionHandles, SessionManager};
 use engine::session::protocol::{
-    CivilUpdate, NativeTickBatch, ProtocolSession, TickBatch, TickFrame,
+    CivilUpdate, NativeTickBatch, PlayerTradeTimes, ProtocolSession, TickBatch, TickFrame,
 };
 use engine::session::publication::{self, scope_observer_snapshot};
 use engine::session::runner::CommittedFrames;
@@ -69,6 +69,8 @@ type Replacement = Arc<Mutex<Option<Inbox>>>;
 struct LocalOutput {
     replacement: Replacement,
     sender: Option<mpsc::Sender<Message>>,
+    // 仅权威端更新索引。投递任务使用独立的空值，绑定新时间线不会抹掉同局历史。
+    trade_times: PlayerTradeTimes,
 }
 
 impl LocalOutput {
@@ -83,6 +85,10 @@ impl LocalOutput {
 
 impl SessionOutput for LocalOutput {
     type Batch = NativeTickBatch;
+
+    fn trade_times(&mut self) -> Option<&mut PlayerTradeTimes> {
+        Some(&mut self.trade_times)
+    }
 
     fn bind(&self, source: &Timeline, endpoint: &AckEndpoint) -> Self {
         // 每条时间线的待确认消息受 ObserverPump 限制。另给 gap 和 terminal 各留一个位置。
@@ -101,6 +107,7 @@ impl SessionOutput for LocalOutput {
         Self {
             replacement: Arc::clone(&self.replacement),
             sender: Some(sender),
+            trade_times: Default::default(),
         }
     }
 
