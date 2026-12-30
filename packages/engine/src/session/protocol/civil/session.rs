@@ -478,11 +478,20 @@ impl ProtocolSession {
         spec: crate::StockSpec,
         initial_holders: &[(crate::AccountId, u64)],
     ) -> Result<crate::StockId, SessionError> {
+        if self.state.day_end_save.is_some() {
+            self.state.game.require_savable()?;
+        }
         let stock_id = self.state.game.list_stock(spec, initial_holders)?;
         self.state.committed_runtime = None;
         *self.state.published_runtime.borrow_mut() = None;
         if self.state.day_end_save.is_some() {
-            let refreshed = self.state.game.save()?;
+            // 挂牌刷新已结算的证券目录。下一日尚未处理的外部委托仍留在原局入口。
+            let refreshed = self.state.game.save_committed_projection()?;
+            // 同一 seq 的旧候选没有新证券，后续读取必须使用新日结档。
+            self.state
+                .pending_save_candidates
+                .borrow_mut()
+                .remove(&refreshed.snapshot.seq);
             self.state.day_end_save = Some(Arc::new(refreshed));
         }
         let baseline = self
