@@ -199,3 +199,20 @@ class Panel(unittest.TestCase):
             combine(a, b, "same", "rise")
         self.assertEqual(combine(a, a, "same", "rise")[0][("x", 1)]["two"], 1)
         self.assertEqual(combine(a, a, "same", "range"), ({}, {}))
+
+
+class Bounds(unittest.TestCase):
+    def test_liquid_check_uses_only_prior_day_baseline(self):
+        from normal import combine
+
+        classes = {("x", i): {"range"} for i in range(1, 5)}
+        rows = {
+            ("x", 1): Counter(two=1, missing_bid=59),
+            ("x", 2): Counter(two=0, missing_bid=1),
+            ("x", 3): Counter(two=5, missing_bid=60),
+            ("x", 4): Counter(two=10, missing_bid=0),
+        }
+        other = {k: Counter(two=0, missing_bid=237) for k in rows}
+        a, b = combine(([], classes, rows), ([], classes, other), "liquid", "range")
+        self.assertEqual(list(a), [("x", 2)])
+        self.assertEqual(b[("x", 2)]["missing_bid"], 237)

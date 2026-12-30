@@ -225,7 +225,14 @@ def load(job):
 def combine(a, b, scope, kind):
     if a[0] != b[0]:
         raise ValueError("配对日历不符")
-    keys = list(a[1]) if scope == "all" else select(a[1], b[1], scope, kind)
+    if scope == "liquid":
+        keys = [
+            (c, d)
+            for c, d in select(a[1], b[1], "previous", kind)
+            if a[2][c, d - 1]["two"] > 0 and a[2][c, d - 1]["missing_bid"] < 60
+        ]
+    else:
+        keys = list(a[1]) if scope == "all" else select(a[1], b[1], scope, kind)
     return {k: a[2][k] for k in keys}, {k: b[2][k] for k in keys}
 
 
@@ -251,13 +258,25 @@ def matrix(root, out):
     with ProcessPoolExecutor(24) as pool:
         runs = dict(pool.map(load, jobs))
     group, seed_rows, paired, details = [], [], [], []
-    pre = []
+    pre, liquid = [], []
     scopes = [("all", "all")] + [
         (i, k)
         for i in ("previous", "same", "common")
         for k in ("rise", "range", "positive")
     ]
     for price, arm in (("original", 16), ("200", 316)):
+        # 事后敏感性检查，保持预设分组的输出不变。
+        for kind in ("range", "rise", "positive"):
+            total = [Counter(), Counter()]
+            for seed in SEEDS:
+                for i, subset in enumerate(
+                    combine(runs[arm, seed], runs[arm + 1, seed], "liquid", kind)
+                ):
+                    total[i].update(summarize(subset, subset))
+            for variant, r in zip(("control", "budget"), total, strict=True):
+                liquid.append(
+                    dict(price=price, kind=kind, variant=variant, **fields(r))
+                )
         for scope, kind in scopes:
             key = dict(price=price, scope=scope, kind=kind)
             samples = []
@@ -325,6 +344,7 @@ def matrix(root, out):
                     )
     out.mkdir()
     for filename, rows in (
+        ("liquid", liquid),
         ("anchor", pre),
         ("groups", group),
         ("seeds", seed_rows),

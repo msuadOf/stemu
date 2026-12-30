@@ -40,3 +40,37 @@ done
 anchor.csv 只做前序分组。对候选路径的每条 9 列 Z 低吸记录，先核对 J27 中 25 户 × 5 股的开局数量。固定同一拍的买入强度和现金上限，分别按当前持股和开局持股乘以原有比例，沿用该夹具的 100 股整手、最低一手及原有现金上限。held_qty 和 opening_qty 是这两种计算的合计股数。down、same、up 是开局方式比当前持股方式缩小、不变和放大的次数，removed 与 added 是对应股数的绝对差各自加总。
 
 这些记录发生在退出能力学习及委托受理之前，不能与实际受理股数直接等同。固定开局数量会限制积累仓位后的放大，也会在减仓之后相对抬高买量。该复算只能说明相同局部状态下两种基数的区别，不能替代从开局分别模拟的对照。
+
+## 冻结前的状态和稳健性检查
+
+在 base 组的缺档极值样本中发现，即使前一日收盘价波动很小，盘口也可能已经长时间缺买一。保留原分组，另以 liquid.csv 做事后敏感性检查。仅在 previous 基础上要求对照前日缺买一少于 60 个分钟末且双向成交至少 1 分钟，仍然不以候选或后续行情筛选。这两条是分析筛选条件，不代表真实市场对正常交易日的定义。
+
+可用以下命令核对高价种子 2001 的 002156 路径。按交易日分别输出收盘（分）、全股成交股数、缺买一时间、做 T 买入实成股数、全部来源受理的买单股数、候选路径到达低吸定量分支的次数及两种基数的局部股数。旧对照没有 Z 决策记录，后三列不适用。
+
+```bash
+timeout -k1 9 python3 -B - <<'PY'
+import os
+from normal import Counter, Path, ProcessPoolExecutor, csv, load
+
+def day_summary(arm):
+    root = Path(os.environ["R"]) / "base"
+    stem = root / f"arm-{arm}/2001"
+    orders = Counter()
+    with stem.with_suffix(".log").open() as f:
+        for line in f:
+            if line.startswith("O,"):
+                v = line.strip().split(",")
+                if v[3:5] == ["1", "N"] and v[6] == "B":
+                    orders[int(v[1])] += int(v[7])
+    with stem.with_suffix(".csv").open() as f:
+        bars = [r for r in csv.DictReader(f) if r["code"] == "002156"]
+    rows = load((root, arm, 2001))[1][2]
+    for d in range(17, 26):
+        r = rows["002156", d]
+        extra = [r[k] for k in ("observations","held_qty","opening_qty")] if arm == 317 else []
+        print(arm, d, bars[d-1]["close"], r["qty"], r["missing_bid"], r["buy_filled"], orders[d], *extra)
+
+with ProcessPoolExecutor(2) as pool:
+    list(pool.map(day_summary, [316, 317]))
+PY
+```
