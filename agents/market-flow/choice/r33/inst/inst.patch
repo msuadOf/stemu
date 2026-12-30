@@ -1,0 +1,126 @@
+diff --git a/packages/engine/src/runtime/group/chain_decision.rs b/packages/engine/src/runtime/group/chain_decision.rs
+index 6d89a39..0fb3f23 100644
+--- a/packages/engine/src/runtime/group/chain_decision.rs
++++ b/packages/engine/src/runtime/group/chain_decision.rs
+@@ -253,2 +253,14 @@ impl GroupState {
+                     };
++                    if let crate::session::PlanLifecycleAction::Terminate {plan_id, code, child_order_id, ..} = &action {
++                        let plan = self.plan_book.plan(*plan_id).expect("复核前旧计划必须存在");
++                        if plan.direction() == Side::Sell && out.belief.analysis().weights().fundamental_bp() > 0
++                            && out.belief.entry(code).is_some_and(|entry| !matches!(
++                                entry.valuation, crate::strategy::ValuationOutcome::Available { .. }
++                            ))
++                        {
++                            eprintln!("C33,{tick},{},{},{},{},{},{}", code.0, account.0, plan_id.sequence,
++                                plan.opinion().signal_score_bp, plan.review().min_signal_delta_bp,
++                                child_order_id.map_or(0, |id| id.0));
++                        }
++                    }
+                     self.apply_lifecycle_action(
+@@ -400,2 +412,3 @@ impl GroupState {
+                     assert!(qty > 0 && qty <= held_qty, "无估值减仓目标超出本人持仓");
++                    eprintln!("T33,{tick},{},{},{},{}", code.0, account.0, plan_id.sequence, params.position_step_bp);
+                     eprintln!("E32,{tick},{},{},{:?},{},{},{threshold},{held_qty},{sellable},{qty}",
+diff --git a/packages/engine/src/session/decision_chain.rs b/packages/engine/src/session/decision_chain.rs
+index 799e255..53ae655 100644
+--- a/packages/engine/src/session/decision_chain.rs
++++ b/packages/engine/src/session/decision_chain.rs
+@@ -56,2 +56,3 @@ mod income;
+ mod lifecycle;
++mod r33;
+ pub(in crate::session) mod personal_state;
+diff --git a/packages/engine/src/session/decision_chain/lifecycle.rs b/packages/engine/src/session/decision_chain/lifecycle.rs
+index 25930d0..391b52e 100644
+--- a/packages/engine/src/session/decision_chain/lifecycle.rs
++++ b/packages/engine/src/session/decision_chain/lifecycle.rs
+@@ -97,2 +97,11 @@ pub(crate) fn open_position_action(
+     let target_qty = match (score, direction_ready) {
++        (Some(score), true)
++            if direction == Side::Sell && belief.analysis().weights().fundamental_bp() > 0
++                && belief.entry(code).is_some_and(|entry| !matches!(
++                    entry.valuation, ValuationOutcome::Available { .. }
++                )) && r33::enabled("R33_TRIM") =>
++        {
++            // 计划目标只认持有敞口，子单可执行量仍受待售、T+1 和最新预算限制。
++            held_qty - r33::trim(held_qty, score.value(), chain_params.position_step_bp, lot)
++        }
+         (Some(score), true) => {
+@@ -389,2 +398,18 @@ impl<'a> PlanLifecycleReview<'a> {
+                 }
++                // 新证据只终止已失效的卖出意愿，不取得估值买仓资格。
++                if plan.direction() == Side::Sell && !fundamental_ready
++                    && belief.entry(code).is_some() && host.belief_style().is_some()
++                    && r33::enabled("R33_STALE")
++                    && r33::withdraw(plan.opinion().signal_score_bp, score.map(|s| s.value()),
++                        plans.policy().reverse_revision_threshold_bp, plan.review().min_signal_delta_bp)
++                {
++                    let child_order_id = plan.active_child_order_id();
++                    if child_order_id.is_none() || host.child_cancellable_now() {
++                        actions.push(PlanLifecycleAction::Terminate {
++                            plan_id, code: *code, child_order_id, reason: TerminationReason::Cancelled,
++                            trading_day,
++                        });
++                    }
++                    return actions;
++                }
+                 let path = crate::observation::build_price_path_observation(
+diff --git a/packages/engine/src/session/decision_chain/r33.rs b/packages/engine/src/session/decision_chain/r33.rs
+new file mode 100644
+index 0000000..3775d85
+--- /dev/null
++++ b/packages/engine/src/session/decision_chain/r33.rs
+@@ -0,0 +1,54 @@
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn sale_uses_stock_exposure() {
++        assert_eq!(trim(196_585, -7915, 875, 100), 13_600);
++        assert_eq!(trim(100_000, -2000, 1000, 100), 2000);
++        assert_eq!(trim(200_000, -2000, 1000, 100), 4000);
++    }
++
++    #[test]
++    fn small_and_full() {
++        assert_eq!(trim(99, -2000, 1000, 100), 0);
++        assert_eq!(trim(321, -10000, 10000, 100), 321);
++        assert_eq!(trim(0, -10000, 10000, 100), 0);
++        assert!(trim(u64::MAX, -5000, 10000, 100) < u64::MAX);
++    }
++
++    #[test]
++    fn no_unsupported_flip() {
++        assert!(!withdraw(-3100, None, 2000, 500));
++        assert!(!withdraw(-3100, Some(-2000), 2000, 500));
++        assert!(!withdraw(-2100, Some(-1900), 2000, 500));
++        assert!(withdraw(-3100, Some(-1900), 2000, 500));
++        assert!(withdraw(-3100, Some(0), 2000, 500));
++        assert!(withdraw(-3100, Some(3000), 2000, 500));
++    }
++}
++
++// 仅研究探针生效。既有步幅按该股股数计算，不再按账户总权益计算。
++pub(crate) fn trim(held: u64, score: i32, step: u32, lot: u32) -> u64 {
++    assert!(lot > 0 && (-10000..0).contains(&score) && step <= 10000);
++    let raw = u128::from(held) * u128::from(score.unsigned_abs()) * u128::from(step) / 100_000_000;
++    let qty = u64::try_from(raw).expect("减仓量超界");
++    if qty == held {
++        qty
++    } else {
++        qty - qty % u64::from(lot)
++    }
++}
++
++// 无分数不推断改善。仅在卖出理由消失且跨过本人原复核门槛时撤回，绝不反向开买。
++pub(crate) fn withdraw(old: i32, now: Option<i32>, threshold: i32, min_change: i32) -> bool {
++    now.is_some_and(|n| n >= 0 || (n > -threshold && n - old >= min_change))
++}
++
++pub(crate) fn enabled(name: &str) -> bool {
++    match std::env::var(name).as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        other => panic!("未知机构研究配置 {name}={other:?}"),
++    }
++}
