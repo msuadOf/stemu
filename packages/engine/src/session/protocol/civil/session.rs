@@ -478,15 +478,25 @@ impl ProtocolSession {
         spec: crate::StockSpec,
         initial_holders: &[(crate::AccountId, u64)],
     ) -> Result<crate::StockId, SessionError> {
-        if self.state.day_end_save.is_some() {
+        let refresh_save = self.state.day_end_save.is_some();
+        if refresh_save {
             self.state.game.require_savable()?;
         }
-        let stock_id = self.state.game.list_stock(spec, initial_holders)?;
+        let (stock_id, (baseline, refreshed)) =
+            self.state.game.list_stock_with(spec, initial_holders, |candidate| {
+                let baseline = candidate.compute_market_monitor(
+                    None,
+                    crate::session::MarketMonitorPhase::InitialBaseline,
+                )?;
+                // 仅刷新已结算的证券目录。下一日未处理的外部委托留在原局入口。
+                let save = refresh_save
+                    .then(|| candidate.save_committed_projection())
+                    .transpose()?;
+                Ok((baseline, save))
+            })?;
         self.state.committed_runtime = None;
         *self.state.published_runtime.borrow_mut() = None;
-        if self.state.day_end_save.is_some() {
-            // 挂牌刷新已结算的证券目录。下一日尚未处理的外部委托仍留在原局入口。
-            let refreshed = self.state.game.save_committed_projection()?;
+        if let Some(refreshed) = refreshed {
             // 同一 seq 的旧候选没有新证券，后续读取必须使用新日结档。
             self.state
                 .pending_save_candidates
@@ -494,10 +504,6 @@ impl ProtocolSession {
                 .remove(&refreshed.snapshot.seq);
             self.state.day_end_save = Some(Arc::new(refreshed));
         }
-        let baseline = self
-            .state
-            .game
-            .compute_market_monitor(None, crate::session::MarketMonitorPhase::InitialBaseline)?;
         self.state.market_monitor = Arc::new(crate::session::MarketMonitorSnapshot {
             initial_total_cash: self.state.initial_total_cash,
             ..baseline
