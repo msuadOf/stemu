@@ -1,0 +1,17 @@
+diff --git a/packages/engine/src/plans/candidates/signals.rs b/packages/engine/src/plans/candidates/signals.rs
+--- a/packages/engine/src/plans/candidates/signals.rs
++++ b/packages/engine/src/plans/candidates/signals.rs
+@@ -42,10 +42,8 @@
+         return Ok(SignalContribution::available(SignalScore::bounded(0)));
+     }
+-    let midpoint = div_round_half_even(
+-        i128::from(pessimistic.cents()) + i128::from(optimistic.cents()),
+-        2,
+-    );
++    // R30 研究对照，区间外仅衡量离最近端点的距离。
++    let nearest = current.clamp(pessimistic, optimistic);
+     let relative_bp = div_round_half_even(
+-        (midpoint - i128::from(current.cents())) * 10_000,
++        (i128::from(nearest.cents()) - i128::from(current.cents())) * 10_000,
+         i128::from(current.cents()),
+     );
