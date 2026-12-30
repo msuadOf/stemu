@@ -56,6 +56,7 @@ fn sample_config() -> GameConfig {
         price_cage_enabled: true,
         lot_size: 100,
         starting_cash: Money::from_cents(10_000_000),
+        intraday_u_curve_enabled: false,
     }
 }
 
@@ -694,6 +695,7 @@ fn config_and_configerror_reexported_from_crate_root() {
         price_cage_enabled: true,
         lot_size: 100,
         starting_cash: Money::from_cents(10_000_000),
+        intraday_u_curve_enabled: false,
     };
     assert_eq!(
         cfg.lot_size, 100,
