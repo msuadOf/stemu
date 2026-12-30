@@ -473,6 +473,11 @@ impl<T> ObserverPump<T> {
         self.credit.acknowledge(ordinal)
     }
 
+    /// 待应用确认的队列在安装基线时已重置，不含基线覆盖的旧观察项。
+    pub fn has_pending_acknowledgements(&self) -> bool {
+        !self.credit.pending.is_empty()
+    }
+
     pub fn resume_after(&mut self, ordinal: u64) -> Result<(), ResumeError> {
         self.observer.resume_after(ordinal)?;
         self.credit.install_baseline(ordinal);

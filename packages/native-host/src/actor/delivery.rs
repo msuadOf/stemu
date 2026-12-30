@@ -412,7 +412,9 @@ where
                 .as_ref()
                 .is_some_and(|cut| cut.ordinal == sent_through)
         {
-            if lifecycle.evidence().accepted != sent_through {
+            // 读档或挂牌可能从非零切点开始。只等待本窗口尚未接纳的包，
+            // 不为已安装基线覆盖的序号补造 ACK。
+            if pump.has_pending_acknowledgements() {
                 signal.wait_for_change(observed).await;
                 continue;
             }

@@ -811,3 +811,32 @@ fn an_owned_save_is_reused_as_the_latest_validated_candidate() {
         "日终档已经移交，无需再整份克隆"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reissued_listing_baseline_at_a_later_cut_does_not_block_the_next_refresh() {
+    let manager = SessionManager::default();
+    let (mut observer, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
+    let handles = Arc::clone(observer.handles());
+    let mut issued = setup().stocks.remove(0);
+    issued.code = engine::StockCode("605904".into());
+    let listed = handles.list_stock(1, issued, vec![]).await.unwrap();
+    // 仅推进无委托的一拍，让另一次权威读取签发一个非零游标。
+    handles.step_once(1).await.unwrap();
+    let latest = handles.query_baseline(1).await.unwrap();
+    assert_eq!(latest.timeline_id, listed.timeline_id);
+    assert_eq!(latest.publication_ordinal, "1");
+    assert!(observer.install_baseline(&listed).await.is_err());
+    observer.install_baseline(&latest).await.unwrap();
+    observer.request_refresh().unwrap();
+    let NativeEvent::Baseline(refreshed) = receive(&mut observer).await else {
+        panic!("安装的切点不能再等待旧窗口的 ACK")
+    };
+    assert_eq!(refreshed.snapshot, latest.snapshot);
+    handles.step_once(1).await.unwrap();
+    let NativeEvent::Tick { batch, cursor } = receive(&mut observer).await else {
+        panic!("刷新后应收到正常续拍")
+    };
+    assert_eq!(batch.runtime.tick(), latest.snapshot.tick + 1);
+    observer.accept(cursor).unwrap();
+    handles.shutdown().await.unwrap();
+}
