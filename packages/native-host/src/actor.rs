@@ -24,7 +24,7 @@ pub use engine::session::runner::{SpeedMetrics, BASE_TICK_MS};
 use engine::{
     calendar::CivilDate,
     company::{PublicReportPage, PublicReportQuery, PublicReportSummary},
-    session::HistoricalStockData,
+    session::{HistoricalStockData, PersonalTradeHistoryPage, PersonalTradeHistoryRequest},
     AccountId, Intent, SaveSlot, SessionError, SessionSetup, Snapshot,
 };
 use libos::native_async::{self, WaitPlan, Wake};
@@ -96,7 +96,7 @@ fn required_cursor<'de, D: serde::Deserializer<'de>>(
 pub enum HistoryQuery {
     MarketHistory(engine::session::MarketHistoryRequest),
     CurrentMinuteHistory(engine::session::CurrentMinuteHistoryRequest),
-    PersonalTradeHistory(engine::session::PersonalTradeHistoryRequest),
+    PersonalTradeHistory(PersonalTradeHistoryRequest),
     PersonalTradeConfirmations(ConfirmationQuery),
 }
 
@@ -247,6 +247,11 @@ pub enum SessionCommand {
         generation: u64,
         query: HistoryQuery,
         reply: oneshot::Sender<Result<GenerationResponse<serde_json::Value>, String>>,
+    },
+    PersonalTradeHistory {
+        generation: u64,
+        request: PersonalTradeHistoryRequest,
+        reply: oneshot::Sender<Result<GenerationResponse<PersonalTradeHistoryPage>, String>>,
     },
     StockHistory {
         generation: u64,
@@ -599,6 +604,26 @@ impl SessionHandles {
             })
             .map_err(|_| "actor 已关闭".to_owned())?;
         rx.await.map_err(|_| "actor 已关闭".to_owned())?
+    }
+
+    /// 读取本机玩家的交割单，直接移交查询页。翻页时沿用首批的 as_of_receipt。
+    pub async fn query_personal_trade_history(
+        &self,
+        generation: u64,
+        request: PersonalTradeHistoryRequest,
+    ) -> Result<GenerationResponse<PersonalTradeHistoryPage>, SendCommandError> {
+        let (reply, received) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::PersonalTradeHistory {
+                generation,
+                request,
+                reply,
+            })
+            .map_err(|_| SendCommandError::ActorGone)?;
+        received
+            .await
+            .map_err(|_| SendCommandError::ActorGone)?
+            .map_err(SendCommandError::Rejected)
     }
 
     pub async fn query_stock_history(
@@ -1711,25 +1736,18 @@ impl<S: HostEventSink> SessionActor<S> {
                 query,
                 reply,
             } => {
-                let result = (|| -> Result<GenerationResponse<serde_json::Value>, String> {
-                    if generation != self.generation {
-                        return Err("STALE_SESSION_GENERATION".into());
-                    }
-                    self.game.require_healthy().map_err(|e| e.to_string())?;
-                    let value = match query {
+                let result = self.read_history(generation, |game, owner| {
+                    match query {
                         HistoryQuery::MarketHistory(query) => serde_json::to_value(
-                            self.game
-                                .query_market_history_for(AccountId(0), &query)
+                            game.query_market_history_for(owner, &query)
                                 .map_err(|e| e.to_string())?,
                         ),
                         HistoryQuery::CurrentMinuteHistory(query) => serde_json::to_value(
-                            self.game
-                                .query_current_minute_history_for(AccountId(0), &query)
+                            game.query_current_minute_history_for(owner, &query)
                                 .map_err(|e| e.to_string())?,
                         ),
                         HistoryQuery::PersonalTradeHistory(query) => serde_json::to_value(
-                            self.game
-                                .query_personal_trade_history(AccountId(0), query)
+                            game.query_personal_trade_history(owner, query)
                                 .map_err(|e| e.to_string())?,
                         ),
                         HistoryQuery::PersonalTradeConfirmations(query) => {
@@ -1746,17 +1764,23 @@ impl<S: HostEventSink> SessionActor<S> {
                                 })
                                 .transpose()?;
                             serde_json::to_value(
-                                self.game
-                                    .personal_trade_confirmations_page(AccountId(0), cursor),
+                                game.personal_trade_confirmations_page(owner, cursor),
                             )
                         }
                     }
-                    .map_err(|e| e.to_string())?;
-                    Ok(GenerationResponse {
-                        generation: generation.to_string(),
-                        value,
-                    })
-                })();
+                    .map_err(|e| e.to_string())
+                });
+                let _ = reply.send(result);
+            }
+            SessionCommand::PersonalTradeHistory {
+                generation,
+                request,
+                reply,
+            } => {
+                let result = self.read_history(generation, |game, owner| {
+                    game.query_personal_trade_history(owner, request)
+                        .map_err(|error| error.to_string())
+                });
                 let _ = reply.send(result);
             }
             SessionCommand::StockHistory {
@@ -1993,6 +2017,23 @@ impl<S: HostEventSink> SessionActor<S> {
             native_async::now(),
             self.archive_order.blocked_reason(),
         )
+    }
+
+    /// 先验证世代，再按本机账户读取。行情查询有读取记录，过期请求不能触及新局。
+    fn read_history<T>(
+        &mut self,
+        generation: u64,
+        read: impl FnOnce(&mut ProtocolSession, AccountId) -> Result<T, String>,
+    ) -> Result<GenerationResponse<T>, String> {
+        if generation != self.generation {
+            return Err("STALE_SESSION_GENERATION".into());
+        }
+        self.game.require_healthy().map_err(|e| e.to_string())?;
+        let value = read(&mut self.game, AccountId(0))?;
+        Ok(GenerationResponse {
+            generation: generation.to_string(),
+            value,
+        })
     }
 
     fn generation_response<T>(

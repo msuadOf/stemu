@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use engine::session::{authority_contract::setup, OpaqueSubjectId, PersonalTradeHistoryRequest};
 use engine::{AccountId, GameSession, Intent, LimitPrice, Money, SaveSlot, Side, StockCode};
-use native_host::actor::{HistoryQuery, SessionHandles, SessionManager};
+use native_host::actor::{HistoryQuery, SendCommandError, SessionHandles, SessionManager};
 use native_host::MemoryEventSink;
 
 async fn session() -> Arc<SessionHandles> {
@@ -70,6 +70,10 @@ async fn wire_query_after_restore_is_bound_to_current_generation_and_local_owner
     let query = || HistoryQuery::PersonalTradeHistory(request());
     let stale = host.host_history_query(1, query()).await.unwrap_err();
     assert_eq!(stale, "STALE_SESSION_GENERATION");
+    assert!(matches!(
+        host.query_personal_trade_history(1, request()).await,
+        Err(SendCommandError::Rejected(reason)) if reason == stale
+    ));
     let page = host.host_history_query(2, query()).await.unwrap();
     assert_eq!(page.generation, "2");
     let first = &page.value["confirmations"][0];
@@ -79,4 +83,107 @@ async fn wire_query_after_restore_is_bound_to_current_generation_and_local_owner
     assert_eq!(first["gross_cents"], "200000");
     assert_eq!(page.value["next_cursor"], first["receipt_id"]);
     host.shutdown().await.unwrap();
+}
+
+async fn same_page(
+    host: &SessionHandles,
+    generation: u64,
+    request: PersonalTradeHistoryRequest,
+) -> engine::session::PersonalTradeHistoryPage {
+    let wire = host
+        .host_history_query(
+            generation,
+            HistoryQuery::PersonalTradeHistory(request.clone()),
+        )
+        .await
+        .unwrap();
+    let native = host
+        .query_personal_trade_history(generation, request)
+        .await
+        .unwrap();
+    assert_eq!(native.generation, wire.generation);
+    assert_eq!(serde_json::to_value(&native.value).unwrap(), wire.value);
+    native.value
+}
+
+#[tokio::test]
+async fn native_pages_keep_both_receipts_in_order_with_the_same_fees_and_cursor_as_wire() {
+    let host = session().await;
+    host.restore(1, settled_trades()).await.unwrap();
+    let first = same_page(&host, 2, request()).await;
+    let second = same_page(
+        &host,
+        2,
+        PersonalTradeHistoryRequest {
+            before_receipt: first.next_cursor,
+            as_of_receipt: Some(first.as_of_receipt),
+            ..request()
+        },
+    )
+    .await;
+    assert_eq!(first.confirmations.len(), 1);
+    assert_eq!(second.confirmations.len(), 1);
+    assert_eq!(first.confirmations[0].quantity_shares, 200);
+    assert_eq!(second.confirmations[0].quantity_shares, 100);
+    assert!(first.confirmations[0].receipt_id > second.confirmations[0].receipt_id);
+    assert_eq!(first.as_of_receipt, second.as_of_receipt);
+    assert_eq!(second.next_cursor, None);
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn seller_receipts_are_private_even_when_filtering_by_side() {
+    let host = session().await;
+    host.restore(1, settled_trades()).await.unwrap();
+    let sales = same_page(
+        &host,
+        2,
+        PersonalTradeHistoryRequest {
+            side: Some(Side::Sell),
+            ..request()
+        },
+    )
+    .await;
+    assert!(sales.confirmations.is_empty());
+    assert_eq!(sales.next_cursor, None);
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_generation_wins_over_invalid_request() {
+    let host = session().await;
+    let invalid = PersonalTradeHistoryRequest {
+        page_size: 0,
+        ..request()
+    };
+    for generation in [0, 1] {
+        let wire = host
+            .host_history_query(
+                generation,
+                HistoryQuery::PersonalTradeHistory(invalid.clone()),
+            )
+            .await
+            .unwrap_err();
+        let error = host
+            .query_personal_trade_history(generation, invalid.clone())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SendCommandError::Rejected(reason) if reason == wire));
+        if generation == 0 {
+            assert_eq!(wire, "STALE_SESSION_GENERATION");
+        } else {
+            assert!(wire.contains("1262"));
+        }
+    }
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn closed_session_does_not_return_an_empty_page() {
+    let host = session().await;
+    host.shutdown().await.unwrap();
+    assert!(matches!(
+        host.query_personal_trade_history(1, request()).await,
+        Err(SendCommandError::ActorGone)
+    ));
 }
