@@ -1,0 +1,49 @@
+diff --git a/packages/engine/src/strategy/zi_noise.rs b/packages/engine/src/strategy/zi_noise.rs
+index 1bd77ac..749fef8 100644
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -7,2 +7,3 @@ mod r35;
+ mod r36_budget;
++mod r37_shock;
+
+@@ -580,2 +581,20 @@ fn retail_price_choice(
+             }
++        } else if ctx.continuous
++            && can_cross
++            && decision.desired_delta_shares < 0
++            && decision.reason == DecisionReason::PositionRisk
++            && r37_shock::enabled()
++        {
++            // 最新实成和可见卖一取低值。若买一过远，先给出本人能接受的卖价。
++            let anchor = stock.best_ask.map_or(last, |ask| ask.cents().min(last));
++            let floor = r37_shock::protect(
++                quote.cents(),
++                anchor,
++                r35::offset(anchor, 1, relative),
++                guard::allowance(anchor, strategy.chase_prob, true),
++            );
++            if floor > stock.daily_upper_limit.cents() {
++                return None;
++            }
++            Money::from_cents(floor)
+         } else {
+diff --git a/packages/engine/src/strategy/zi_noise/r37_shock.rs b/packages/engine/src/strategy/zi_noise/r37_shock.rs
+new file mode 100644
+index 0000000..4a0da70
+--- /dev/null
++++ b/packages/engine/src/strategy/zi_noise/r37_shock.rs
+@@ -0,0 +1,14 @@
++// 仅在实验进程中使用。个人愿意为风险退出让出一档报价距离和本人的让步预算。
++pub(crate) fn protect(quote: i64, anchor: i64, step: i64, allowance: i64) -> i64 {
++    assert!(quote > 0 && anchor > 0 && step > 0 && allowance > 0);
++    quote.max(anchor.saturating_sub(step).saturating_sub(allowance))
++}
++
++pub(crate) fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| match std::env::var("R37_SHOCK").as_deref() {
++        Ok("0") => false,
++        Ok("1") => true,
++        other => panic!("无法识别的风险减仓成本实验配置 {other:?}"),
++    })
++}
