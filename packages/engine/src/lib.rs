@@ -87,6 +87,7 @@ pub(crate) use libos::thread_facade;
 pub mod verification_evidence;
 
 pub mod session;
+pub use session::simulation::{MarketCommit, MarketParticipant, Simulation};
 pub use session::{
     decode_save_slot, AccountSnap, AuctionOrderSnap, BetweenKindDistribution, DailyCandle,
     DailyTradeStats, Event, FloatAllocation, GameSession, IngressReceiptCursors, MarketSnap,

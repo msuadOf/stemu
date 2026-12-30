@@ -15,7 +15,7 @@ React UI / Redux
                         LibOS
 ```
 
-`packages/engine` 负责规则、市场模拟、撮合、账户和组合计算，不依赖 UI、网络或持久化。宿主负责计时、传输和存储，把用户动作交给 engine，并向 UI 发布结果。核心状态与规则可独立于渲染层测试；同一 engine 可由浏览器、server、desktop 和测试分别运行。引擎内部的 runtime 使用线程和消息通道，并不意味着它负责外部 I/O。语言与部署决策见 [ADR-0002](decisions/0002-engine-rust-wasm.md)、[ADR-0005](decisions/0005-unified-engine-three-deployments.md)。
+`packages/engine` 负责规则、市场模拟、撮合、账户和组合计算，不依赖 UI、网络或持久化。engine 决定模拟节奏、交易日界和处理顺序。宿主按引擎的唤醒计划等待，负责传输和存储，把用户动作交给 engine，并向 UI 发布结果。核心状态与规则可独立于渲染层测试；同一 engine 可由浏览器、server、desktop 和测试分别运行。引擎内部的 runtime 使用线程和消息通道，并不意味着它负责外部 I/O。语言与部署决策见 [ADR-0002](decisions/0002-engine-rust-wasm.md)、[ADR-0005](decisions/0005-unified-engine-three-deployments.md)。
 
 依赖由外向内：UI 通过应用接口访问宿主；宿主和绑定依赖 engine；engine 不依赖任何 app。各 app 不互相导入，desktop 复用 web 构建产物。存储与网络属于宿主边界，不能由 UI 散落地直接访问。
 
@@ -85,19 +85,18 @@ Web WASM 的 panic 早期死亡通知与有界 tombstone 采用受控 std 构建
 
 恢复分 prepare 与 commit。prepare 拒绝保留旧局，commit 后的失败带新 generation，旧 ingress、writer lease 和观察流失效。同一 generation 内重新挂接观察者也须更新 observer lease，以拒绝迟到旧 ACK/release/cut。传输发送或 flush 与应用 accepted cursor 各自记录；WS、Worker 和 Tauri 不强求同一 ACK 物理时机。
 
-### 原生观察与传输
+### 同进程调用与三端交付
 
-`NativeObserver::connect` 新建市场，`NativeObserver::from_save` 接管日终档并启动独立会话。两者都从暂停状态和新的观察时间线开始。开档复用 `ProtocolSession` 的日终校验，保留最近的日结候选，校验成功后才创建宿主和启用存档写入租约。若在启用 SQLite 的同一管理器下打开有效存档，仍遵循当前快槽单写者规则。
+同进程程序直接依赖 `engine`。[Simulation](../packages/engine/src/session/simulation.rs) 组合 `ProtocolSession`、`Authority` 与 `DrivePort`。新局用 `Simulation::new(setup, seed)`，日终档用 `from_save(slot)`。两者均从暂停开始。调用方自行安排执行线程，根据 `wake_plan()` 唤醒并调用 `drive`。手动 `step` 与 `advance_day` 同样经过共享调度。后者只返回 `CivilBoundary`，把原日界提交交给参与者。
 
-在线主动调用 `request_refresh` 时，消费端仍须继续取出并接纳切点前的全部事件，不能跳过成交、拒单、日界或可恢复故障。只有收到真实 `Gap` 并接纳已交付的前缀，才会跳到缺口后的权威基线。刷新中的终止故障通过原观察流交付，可用的成功前缀仍在它之前。
+- **输入。** [PlayerInput](../packages/engine/src/session/simulation.rs) 只能为本席 `AccountId(0)` 向共同的 [SharedSessionIngress](../packages/engine/src/session/shared_ingress.rs) 登记指令。入队取得 `InputReceipt`，按市场与 NPC 的实际接收顺序竞争。成功提交的 `ProcessedInputs::includes` 才确认输入已被处理，拒单也会得到确认。传输 ACK、行情 tick 和入队均不能替代处理进度。失败保留未提交的输入。换局或成功挂牌后须重新取得输入句柄。
+- **数据范围。** `baseline()` 提供公开行情、证券和公司目录、当日分时及本席账户和在途单。普通批次通过 `MarketCommit::Ticks` 交出原有 `Arc<TickFrame>` 与批末 `PlayerRuntime`。需要本拍账户时，参与者在 `finish_batch` 要求当拍收束。行情、账户和日界按提交顺序接纳，不依赖绘制或传输队列。完整 `SaveSlot` 属于受信任的存档管理端，包含全市场，不能当成公开行情或远程用户视图。
+- **接纳与失败。** 不会失败的调用者可用闭包。需要重试时实现 `MarketParticipant`，先由 `prepare` 校验并准备变化，再由无失败返回的 `apply` 安装。准备失败会暂停、封住输入并保留一次已提交结果。显式 `retry` 只重新接纳这份结果。调用方应在成功后再展示，不重跑撮合。恢复新局先完成校验，提交切代后旧输入失效，旧局清理错误明确返回新代号。
+- **挂牌与历史。** `list_stock` 要求已到可挂牌的开盘前边界。验证证券、初始持仓、监控和已有日结档成功后才提交新目录。已入队的次日委托留在原局，不混入日终档。成功后重新取得基线，不重复发行。`recent_trades()` 按回执倒序返回本席最近至多 200 条交割，逐笔保留买卖两腿。同局挂牌保留时间索引，读档后旧记录缺失的成交时点为 `None`。更早记录通过 `player_trade_history` 分页读取。
 
-同一份已提交的行情由 `DrivePort::stage_committed` 选择交付形式。传输端沿用 `TickBatch` 与 `RuntimeDelta`，现有 `HostEventSink` 和 IPC 消息格式保持不变。进程内的 `NativeObserver` 通过有界收件箱接收原有 `Arc<TickFrame>`，从 `PlayerRuntime` 借用该批次末拍的本地账户及在途委托。自动推进和 `step_once` 跳过传输增量构造，显式要求 `EngineUpdate` 回执的兼容命令仍生成增量。
+[Desktop](../apps/desktop/src-tauri/src/actor.rs) 直接连接 engine 与 [native-store](../packages/native-store/src/)。`SessionManager` 管理桌面会话，`SessionHandles` 接收命令，`Delivery` 和 `HostEventSink` 处理观察流与 IPC。Server 的鉴权、REST 和 WebSocket 留在 Server，浏览器的 Worker 和归档留在 Web。三端仍按授权范围交付基线、增量和日界，继续使用现有 ACK、Gap、租约、故障恢复和持久化回执。进程内调用不创建传输观察者。
 
-本地观察的基线、快照、日界回执、在途委托与最近交割只展示本地席位 `AccountId(0)` 的账户信息，公开盘口仍包含其他成员的挂单。完整 `SaveSlot` 保留全市场状态。`SessionHandles` 具有市场管理权限，不能用来替代远程用户的身份校验。
-
-消费端用 `try_recv` 非阻塞取出事件，成功应用后再按序 `accept`。出现 `Gap` 时调用 `request_refresh`，先安装返回的 `Baseline`，再继续取下一条。基线恢复当前快照、在途委托、目录和当日压缩分时。在原会话内读档或挂牌成功后使用 `install_baseline` 切换时间线，迟到的旧事件和 ACK 不能释放新时间线的额度。若挂牌已提交而安装围栏过期，保持市场暂停，按提交回执中的 `generation` 重新 `query_baseline`，核对 `timeline_id` 和证券目录后用原观察者重试安装，不重复挂牌。
-
-本地基线的 `recent_trades` 按 `receipt_id` 倒序提供本人最近 200 条交割，逐笔买卖腿各自保留。盘中恢复直接借用当日原帧核对成交时间，日结提交时只保留这些回执对应的 `seq`、交易日序号和 `tick`。同局挂牌保留时间索引，读档后旧交割的 `timing` 为 `None`。恢复仅替换展示，不能重发成交或补做业务动作。完整交割仍通过历史分页读取。传输端不构造这批数据，存档与 IPC 格式不变。
+[公开入口测试](../packages/engine/tests/simulation.rs) · [本席历史和挂牌](../packages/engine/tests/simulation_history.rs) · [失败重试](../packages/engine/tests/participation.rs) · [桌面观察流](../apps/desktop/src-tauri/tests/observation.rs) · [三端边界检查](../scripts/shared-market-runner-boundary.test.mjs)
 
 ## 目录和 workspace
 
@@ -111,9 +110,7 @@ packages/
   engine/              游戏核心与 runtime
   libos/               跨目标的线程、时钟、等待与 worker 生命周期设施
   engine-gpu/          GPU 探测和实验管线
-  native-host/         原生会话 actor、进程内观察与传输投递
-  native-store/        server 和 native-host 使用的原生 SQLite 存储
-  std-thread-proto/    runtime 选型原型
+  native-store/        Server 和 Desktop 共用的原生 SQLite 存储
 ```
 
 Rust 包由 Cargo workspace 管理，`apps/web` 由 pnpm workspace 管理。`engine-gpu` 是实验能力，权威计算仍由 CPU 承担。

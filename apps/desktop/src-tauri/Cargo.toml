@@ -27,10 +27,9 @@ tauri = { version = "2", features = ["test"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
-# engine / native-host 直连（纯 Rust 会话运行时已抽离至 packages/native-host）。
+# 会话规则由 engine 共享，桌面任务通过 native-store 持久化。
 engine = { path = "../../../packages/engine" }
 libos = { path = "../../../packages/libos", features = ["native-async"] }
-native-host = { path = "../../../packages/native-host" }
 native-store = { path = "../../../packages/native-store" }
 # tokio 驱动 actor step 循环与 mpsc/oneshot/broadcast。
 tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
@@ -46,8 +45,8 @@ ui-smoke = []
 # 默认携带 custom-protocol，使打包产物走嵌入式 frontend（而非 devUrl）。
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-simulation-diagnostics = ["engine/simulation-diagnostics", "native-host/simulation-diagnostics"]
-host-parity = ["engine/verification-harness", "native-host/host-parity"]
+simulation-diagnostics = ["engine/simulation-diagnostics"]
+host-parity = ["engine/verification-harness"]
 
 [[example]]
 name = "production_actor_performance"

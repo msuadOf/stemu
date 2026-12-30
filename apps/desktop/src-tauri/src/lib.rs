@@ -1,20 +1,16 @@
-//! 桌面端 lib：Tauri 2 命令 + engine 直连（actor-per-session）。
+//! Tauri 2 命令与应用生命周期。
 //!
-//! 设计与 `apps/server/src/actor.rs` 同源（ADR-0005 §5），针对单机桌面端裁剪：
-//! - **无共享可变状态、无锁**：每个 `GameSession` 由独立 tokio task 独占 own；
-//!   外部（Tauri command）一律经 **mpsc 命令通道** 与之交互。
-//! - **事件出口**：actor 每 tick `step()` 产出 `Event[]`，经 `app.emit("engine-event", ...)`
-//!   推给前端（区别于 server 的 broadcast —— 桌面端单窗口，事件直接 emit）。
-//! - **步进节拍**：`interval = base_ms / speed`；`select!` 同时等命令与 interval tick。
-//!
-//! 当前单玩家模式：意图固定路由给玩家 `AccountId(0)`（与 web-wasm / server 一致）。
-//!
-//! 防御式（铁律二）：所有失败显式返回 `Result<_, String>`，绝不静默吞错。
-//! Tauri command 的 `Err(String)` 会被前端 `invoke` 的 Promise reject 接住 → 显式展示。
+//! 每个桌面会话由独立 actor 驱动。玩家意图直接登记到 engine 的共享 ingress，
+//! 控制与查询按邮箱顺序执行。IPC 编码和 SQLite 写入不占用市场推进任务。
+//! 当前单玩家模式固定使用 AccountId(0)，命令失败由前端展示。
 
-pub use native_host::{
-    actor, map_send_error, EngineEventPayload, GapNotice, HostEventSink, ObservedFailure,
-    ObservedUpdate, ENGINE_EVENT_NAME, ENGINE_FAILURE_NAME,
+pub mod actor;
+mod events;
+#[cfg(test)]
+use events::MemoryEventSink;
+pub use events::{
+    map_send_error, EngineEventPayload, EngineFailurePayload, GapCursor, GapNotice, HostEventSink,
+    ObservedFailure, ObservedUpdate, ENGINE_EVENT_NAME, ENGINE_FAILURE_NAME,
 };
 
 use std::sync::Arc;
@@ -66,12 +62,12 @@ struct TauriTickUpdateSkeleton<'a> {
 
 #[derive(Serialize)]
 struct TauriObservedTickSkeleton<'a> {
-    #[serde(serialize_with = "native_host::serialize_u64_decimal_str")]
+    #[serde(serialize_with = "events::serialize_u64_decimal_str")]
     observer_lease: u64,
     session_id: &'a str,
     timeline_id: &'a str,
     update: TauriTickUpdateSkeleton<'a>,
-    #[serde(serialize_with = "native_host::serialize_u64_decimal_str")]
+    #[serde(serialize_with = "events::serialize_u64_decimal_str")]
     publication_ordinal: u64,
 }
 

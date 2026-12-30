@@ -119,7 +119,7 @@ mod market_history_query;
 /// 派生入口 pub(crate)）。
 pub(crate) mod personal_trade_history;
 mod shared_ingress;
-pub use shared_ingress::SharedSessionIngress;
+pub use shared_ingress::{InputReceipt, ProcessedInputs, SharedSessionIngress};
 mod shutdown;
 pub use shutdown::SessionShutdownReport;
 #[cfg(feature = "verification-harness")]
@@ -158,6 +158,7 @@ pub mod authority;
 #[cfg(feature = "verification-harness")]
 pub mod authority_contract;
 pub mod baseline;
+pub mod simulation;
 pub mod checkpoint;
 pub(crate) mod information_anchor;
 mod initial_allocation;
@@ -3760,6 +3761,17 @@ impl GameSession {
         spec: StockSpec,
         initial_holders: &[(AccountId, u64)],
     ) -> Result<StockId, SessionError> {
+        self.list_stock_with(spec, initial_holders, |_| Ok(()))
+            .map(|(id, ())| id)
+    }
+
+    /// 在独立候选上完成配股、经历和调用方的只读投影。失败不改变名册、RNG、入口或旧 driver。
+    fn list_stock_with<T>(
+        &mut self,
+        spec: StockSpec,
+        initial_holders: &[(AccountId, u64)],
+        project: impl FnOnce(&Self) -> Result<T, SessionError>,
+    ) -> Result<(StockId, T), SessionError> {
         self.require_healthy()?;
         if self.has_current_external_runtime_authority() {
             return Err(SessionError::InvalidSetup(ValidationFault::new(1036, vec![1])));
@@ -3865,7 +3877,11 @@ impl GameSession {
             )));
         }
 
-        // 先停止旧 RuntimeDriver（确认与会话 progress 一致且无 poison），随后惰性按新股票数重建。
+        let mut candidate = self.clone_for_runtime_handover()?;
+        let new_id = candidate.prepare_listing(spec, initial_holders, cal_exchange)?;
+        let projection = project(&candidate)?;
+
+        // 候选已就绪，退役旧 driver 后只移交已验证的状态。共享入口始终由原会话持有。
         if let Some(cell) = self.runtime_driver.take() {
             let (old, lock_poisoned) = match cell.into_inner() {
                 Ok(driver) => (driver, false),
@@ -3887,6 +3903,19 @@ impl GameSession {
                     .into());
             }
         }
+        self.state = candidate.state;
+        self.market_calendar_source = candidate.market_calendar_source;
+        self.market_calendar_day = None;
+        self.mark_external_mutation();
+        Ok((new_id, projection))
+    }
+
+    fn prepare_listing(
+        &mut self,
+        spec: StockSpec,
+        initial_holders: &[(AccountId, u64)],
+        cal_exchange: crate::calendar::CalendarExchange,
+    ) -> Result<StockId, SessionError> {
         self.state.runtime_information_authority = false;
         self.state.desk_book_mirror.clear();
 
@@ -3905,14 +3934,14 @@ impl GameSession {
             probe = cal.next_trading_day(cal_exchange, probe)?;
         }
 
-        let mut next_setup = self.state.setup.clone();
-        next_setup.stocks.push(spec.clone());
-        let next_catalog = next_setup.stock_catalog()?;
+        self.state.setup.stocks.push(spec.clone());
+        self.state.setup.validate()?;
+        let next_catalog = self.state.setup.stock_catalog()?;
         let new_id = next_catalog
             .id(&spec.code.0)
             .ok_or_else(|| SessionError::InvalidSetup(ValidationFault::bare(1002)))?;
         let next_calendar_source =
-            Self::calendar_source_for(&next_setup, &next_catalog, &self.state.civil_clock)?;
+            Self::calendar_source_for(&self.state.setup, &next_catalog, &self.state.civil_clock)?;
 
         let (next_companies, next_library) = match &self.state.companies {
             SessionCompanies::LegacyOperations(legacy) => {
@@ -3950,7 +3979,6 @@ impl GameSession {
             }
         };
 
-        self.state.setup = next_setup;
         self.state.stocks = next_catalog;
         self.state.companies = next_companies;
         self.state.library = next_library;
@@ -4031,7 +4059,6 @@ impl GameSession {
             }
         }
 
-        self.mark_external_mutation();
         Ok(new_id)
     }
 

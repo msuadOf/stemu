@@ -2678,20 +2678,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "native-host"
-version = "0.1.0"
-dependencies = [
- "engine",
- "libos",
- "native-store",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "native-store"
 version = "0.1.0"
 dependencies = [
@@ -4335,7 +4321,6 @@ dependencies = [
  "embed-resource",
  "engine",
  "libos",
- "native-host",
  "native-store",
  "serde",
  "serde_json",

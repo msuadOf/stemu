@@ -96,7 +96,7 @@ fn parse_checkpoint(value: Value) -> Result<CheckpointKey, String> {
 fn key_json(key: CheckpointKey) -> Value {
     json!({"generation":key.generation.to_string(),"writerEpoch":key.writer_epoch.to_string(),"tick":key.tick.to_string(),"seq":key.seq.to_string(),"day":key.day,"settledDate":key.settled_date.to_iso()})
 }
-impl<S: super::SessionOutput> SessionActor<S> {
+impl<S: super::HostEventSink> SessionActor<S> {
     fn contract_tick(&mut self) -> Result<(), String> {
         let outcome = authority::manual_tick(self);
         if let Some(failure) = outcome.failure {
@@ -154,8 +154,7 @@ impl<S: super::SessionOutput> SessionActor<S> {
         generation: u64,
         id: &str,
     ) -> Result<Value, String> {
-        self.generation_response(generation, Ok(()))
-            .map_err(|e| e.to_string())?;
+        require_generation(generation, self.generation).map_err(|e| e.to_string())?;
         require_action(id)?;
         self.contract_verify_disk()?;
         let archive = self.archive_order.trace();
@@ -171,8 +170,7 @@ impl<S: super::SessionOutput> SessionActor<S> {
         id: &str,
         checkpoint: Option<Value>,
     ) -> Result<Value, String> {
-        self.generation_response(generation, Ok(()))
-            .map_err(|e| e.to_string())?;
+        require_generation(generation, self.generation).map_err(|e| e.to_string())?;
         require_action(id)?;
         let mut extra = Value::Null;
         match id {

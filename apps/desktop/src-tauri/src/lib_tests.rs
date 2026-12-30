@@ -582,12 +582,12 @@ fn committed_baseline_failure_keeps_the_shared_receipt_and_new_generation() {
 
 #[test]
 fn tauri_binary_tick_batch_envelope_roundtrips_with_shared_smg1_codec() {
+    use crate::{EngineEventPayload, ObservedUpdate};
     use engine::session::protocol::{
         binary::{decode_tick_batch_envelope, decode_tick_timeseries},
         EngineUpdate, TickBatch, TickFrame, TickTimeseriesPayload,
     };
     use engine::{MarketSnap, Money, StockId};
-    use native_host::{EngineEventPayload, ObservedUpdate};
     use std::collections::BTreeMap;
 
     let mut markets = BTreeMap::new();
@@ -654,11 +654,11 @@ fn tauri_binary_tick_batch_envelope_roundtrips_with_shared_smg1_codec() {
 
 #[test]
 fn tauri_event_sink_channel_routes_tick_batch_as_raw_binary_and_gap_as_json_in_order() {
+    use crate::{EngineEventPayload, GapCursor, GapNotice, HostEventSink, ObservedUpdate};
     use engine::session::protocol::{
         binary::{decode_tick_batch_envelope, KIND_TICK_BATCH_ENVELOPE, MAGIC, VERSION},
         EngineUpdate, TickBatch, TickFrame, TickTimeseriesPayload,
     };
-    use native_host::{EngineEventPayload, GapCursor, GapNotice, HostEventSink, ObservedUpdate};
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
     use tauri::ipc::{Channel, InvokeResponseBody};

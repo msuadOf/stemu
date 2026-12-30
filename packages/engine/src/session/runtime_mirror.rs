@@ -376,6 +376,7 @@ pub(crate) struct PreparedRuntimeMirror {
     session_authority_epoch: u64,
     is_handover: bool,
     installed_market_close: bool,
+    day_start_tick: u64,
     static_session_revision: Option<u64>,
     pub(super) projection: protocol::PreparedTickProjection,
     pub events: Vec<Event>,
@@ -1036,6 +1037,22 @@ impl GameSession {
         let mut candle_book = self.state.candle_book.clone();
         candle_book.replace_active(active.clone());
         let day = day_end.as_ref().map_or(self.day(), |data| data.market_day);
+        // 手动日结可由调用方先推进交易日。只有末拍且计数已跨日才重置起点，盘中 Drain 保留原起点。
+        let day_start_tick = if installed_market_close
+            || (manual_day_end
+                && self.is_day_end_tick(tick)
+                && input
+                    .calendar
+                    .day()
+                    .day_model()
+                    .shared_sessions_before_date()
+                    .checked_add(1)
+                    == Some(u64::from(day)))
+        {
+            tick
+        } else {
+            self.state.day_start_tick
+        };
         let retained = if let Some(data) = &day_end {
             for (code, candle) in &data.candles {
                 active.insert(*code, candle.clone());
@@ -1276,11 +1293,7 @@ impl GameSession {
             etf_market: etf_market_view,
             stabilization_fund: stabilization_fund_view,
             day_timing: Some(crate::SnapshotDayTiming {
-                day_start_tick: if installed_market_close {
-                    tick
-                } else {
-                    self.state.day_start_tick
-                },
+                day_start_tick,
                 ticks_per_day: self.state.setup.ticks_per_day,
                 auction_ticks: self.state.setup.auction_ticks,
                 closing_auction_ticks: self.state.setup.closing_auction_ticks,
@@ -1418,6 +1431,7 @@ impl GameSession {
             session_authority_epoch: self.runtime_authority_epoch,
             is_handover: expected_authority_epoch != self.runtime_authority_epoch,
             installed_market_close,
+            day_start_tick,
             static_session_revision,
             projection,
             events,
@@ -1564,8 +1578,8 @@ impl GameSession {
         }
         self.state.tick = prepared.tick;
         self.state.seq = prepared.seq;
+        self.state.day_start_tick = prepared.day_start_tick;
         if prepared.installed_market_close {
-            self.state.day_start_tick = prepared.tick;
             self.on_etf_and_stabilization_day_end();
             self.runtime_installed_market_close = Some((
                 prepared.source.authority_epoch,

@@ -1,4 +1,4 @@
-//! Exercise the real desktop actor command path without opening a GUI window.
+//! 无窗口运行真实 Desktop actor 的命令与步进路径。
 //! `cargo run -p stock-market-game --features host-parity --example production_actor_performance -- <workload.json> <steps>`
 //! 批 9 A9：RAYON_NUM_THREADS 用法退役——引擎线程数内部决定，CPU 约束走 OS 级（cgroup/taskset）。
 
@@ -23,15 +23,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("steps must be positive".into());
     }
     let mut workload: Workload = serde_json::from_slice(&fs::read(input)?)?;
-    // This probe starts on a trading day so every requested step exercises the
-    // actor's market path rather than a civil-day publication boundary.
+    // 从交易日开局，确保每次单步都经过 actor 的市场推进路径。
     workload.setup.start_date = CivilDate::from_iso("2030-01-02")?;
     let first_stock = workload
         .setup
         .stocks
         .first()
         .ok_or("workload has no stock")?;
-    let code = first_stock.code.clone();
+    // StockId 按代码排序分配。输入第一只股票在目录中的序号可能不为 0。
+    let code = workload
+        .setup
+        .stock_catalog()?
+        .id(&first_stock.code.0)
+        .ok_or("首只股票未进入 SessionSetup 目录")?;
     let price = first_stock.initial_price;
     let configured_npc_accounts = u64::from(workload.setup.npcs.retail_count)
         + u64::from(workload.setup.npcs.inst_count)
@@ -52,7 +56,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .enqueue(
                 1,
                 Intent::PlaceLimit {
-                    code: code.clone(),
+                    code,
                     side: Side::Buy,
                     price: engine::LimitPrice::Fixed(price),
                     qty: 100,
