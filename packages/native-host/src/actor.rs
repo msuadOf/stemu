@@ -26,7 +26,8 @@ use engine::{
     calendar::CivilDate,
     company::{PublicReportPage, PublicReportQuery, PublicReportSummary},
     session::{HistoricalStockData, PersonalTradeHistoryPage, PersonalTradeHistoryRequest},
-    AccountId, Intent, SaveSlot, SessionError, SessionSetup, Snapshot,
+    AccountId, EtfMarketView, Intent, SaveSlot, SessionError, SessionSetup, Snapshot,
+    StabilizationFundView,
 };
 use libos::native_async::{self, WaitPlan, Wake};
 use libos::native_async::{mpsc, oneshot, Mutex as AsyncMutex};
@@ -58,6 +59,18 @@ pub struct PacingStatus {
     pub running: bool,
     pub pause_preferences: PausePreferences,
     pub speed_metrics: SpeedMetrics,
+}
+
+/// 原生客户端同一次读取的公开市场状态。用 tick 和 seq 与已接纳的行情对齐。
+#[derive(Debug, PartialEq)]
+pub struct MarketStatus {
+    pub tick: u64,
+    pub seq: u64,
+    pub day: u32,
+    pub day_start_tick: u64,
+    pub pacing: PacingStatus,
+    pub etf_market: Option<EtfMarketView>,
+    pub stabilization_fund: Option<StabilizationFundView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -287,6 +300,10 @@ pub enum SessionCommand {
     },
     /// 取不含 360 日历史的轻量运行快照，供高倍率跨日同步。
     RuntimeSnapshot { reply: oneshot::Sender<Snapshot> },
+    MarketStatus {
+        generation: u64,
+        reply: oneshot::Sender<Result<MarketStatus, SendCommandError>>,
+    },
     CivilDate {
         generation: u64,
         reply: oneshot::Sender<Result<GenerationResponse<CivilDate>, SessionError>>,
@@ -757,6 +774,15 @@ impl SessionHandles {
             .send(SessionCommand::RuntimeSnapshot { reply: tx })
             .map_err(|_| SendCommandError::ActorGone)?;
         rx.await.map_err(|_| SendCommandError::ActorGone)
+    }
+
+    /// 在同一个 actor 命令内读取时钟、节拍及基金状态，不推进市场或确认观察事件。
+    pub async fn market_status(&self, generation: u64) -> Result<MarketStatus, SendCommandError> {
+        let (reply, result) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::MarketStatus { generation, reply })
+            .map_err(|_| SendCommandError::ActorGone)?;
+        result.await.map_err(|_| SendCommandError::ActorGone)?
     }
 
     pub async fn civil_date(
@@ -1582,6 +1608,35 @@ impl<S: SessionOutput> SessionActor<S> {
         result
     }
 
+    fn pacing_status(&mut self) -> PacingStatus {
+        let speed_metrics = self
+            .pacing
+            .refresh_metrics(self.game.tick(), native_async::now());
+        PacingStatus {
+            running: self.pacing.is_running(),
+            pause_preferences: self.pause_preferences,
+            speed_metrics,
+        }
+    }
+
+    fn market_status(&mut self, generation: u64) -> Result<MarketStatus, SendCommandError> {
+        if generation != self.generation {
+            return Err(SendCommandError::Rejected(
+                "STALE_SESSION_GENERATION".into(),
+            ));
+        }
+        let (etf_market, stabilization_fund) = self.game.build_etf_and_stabilization_views();
+        Ok(MarketStatus {
+            tick: self.game.tick(),
+            seq: self.game.seq(),
+            day: self.game.day(),
+            day_start_tick: self.game.day_start_tick(),
+            pacing: self.pacing_status(),
+            etf_market,
+            stabilization_fund,
+        })
+    }
+
     async fn handle_command(&mut self, cmd: SessionCommand) {
         // LibOS 仅在邮箱关闭且排空后结束；关闭前已接收的命令仍须处理。
         match cmd {
@@ -1913,15 +1968,10 @@ impl<S: SessionOutput> SessionActor<S> {
                 let _ = reply.send(metrics);
             }
             SessionCommand::PacingStatus { reply } => {
-                let speed_metrics = self
-                    .pacing
-                    .refresh_metrics(self.game.tick(), native_async::now());
-                let status = PacingStatus {
-                    running: self.pacing.is_running(),
-                    pause_preferences: self.pause_preferences,
-                    speed_metrics,
-                };
-                let _ = reply.send(status);
+                let _ = reply.send(self.pacing_status());
+            }
+            SessionCommand::MarketStatus { generation, reply } => {
+                let _ = reply.send(self.market_status(generation));
             }
             SessionCommand::CompleteAndAdvanceCivilDay { generation, reply } => {
                 let result = if generation != self.generation {

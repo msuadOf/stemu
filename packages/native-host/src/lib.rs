@@ -9,7 +9,7 @@
 
 pub mod actor;
 pub mod observer;
-pub use actor::PacingStatus;
+pub use actor::{MarketStatus, PacingStatus};
 
 use serde::Serialize;
 use std::sync::Arc;
