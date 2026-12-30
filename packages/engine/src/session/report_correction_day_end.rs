@@ -184,6 +184,38 @@ mod tests {
     use std::error::Error;
 
     #[test]
+    fn public_correction_failure_preserves_accounting_cause_without_private_reason() {
+        use crate::session::authority::HostFailure;
+        const REASON: &str = "仅供更正申请人核对的内部理由";
+        let source = DisclosureCorrectionPrepareError::Owner(CompanyCorrectionError::Accounting {
+            reason: REASON.to_owned(),
+            cause: Box::new(AccountingError::UnknownAccount {
+                event: crate::accounting::BusinessEventId::new(17),
+                account: crate::accounting::LedgerAccountId("unknown".to_owned()),
+            }),
+        });
+        let error = reject(
+            crate::CivilDate::from_iso("2030-06-08").unwrap(),
+            prepare_classification(&source),
+            Box::new(source),
+        );
+        // 域内保留完整诊断。命令回执和递归序列化的公开 failure 都不能携带申请理由。
+        let owner = error.source().unwrap().source().unwrap();
+        assert!(owner.to_string().contains(REASON));
+        let public = HostFailure::correction_prepare_rejected(&error);
+        assert_eq!(public.code, "REPORT_CORRECTION_PREPARE_REJECTED");
+        assert_eq!(
+            public.cause.as_ref().unwrap().code,
+            "REPORT_CORRECTION_REJECTED"
+        );
+        let payload = serde_json::to_string(&public).unwrap();
+        assert!(payload.contains("ACCOUNTING_VALIDATION_FAILED"));
+        assert!(payload.contains("2030-06-08"));
+        assert!(!payload.contains(REASON));
+        assert!(!error.to_string().contains(REASON));
+    }
+
+    #[test]
     fn correction_owner_rejections_keep_typed_source_and_internal_failures_stay_fatal() {
         let source = DisclosureCorrectionPrepareError::Owner(CompanyCorrectionError::Accounting {
             reason: "测试未知科目拒绝".to_owned(),
