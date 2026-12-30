@@ -145,6 +145,12 @@ impl Clone for TickFrame {
 }
 
 impl TickFrame {
+    /// 按原帧事件顺序借用本席成交，不按 seq 重排。收盘帧归入推进前的交易日。
+    pub fn player_trades(&self) -> impl Iterator<Item = super::PlayerTradeLeg> + '_ {
+        self.events()
+            .flat_map(|event| event.player_trades(self.tick))
+    }
+
     /// 事件投影：借用事实记录中的事件，不复制身份或第二份权威。
     pub fn events(&self) -> impl DoubleEndedIterator<Item = &Event> + ExactSizeIterator {
         self.facts.iter().map(|fact| &fact.event)
