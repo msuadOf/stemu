@@ -1,0 +1,5 @@
+version,arm,seed,day,tick,account,source,order,phase,side,qty,price,route,bid,ask,rejection,lower,upper,marketable,aggressive,passive,auction,closed_at,reason,remaining,review,original,style,plan,seen_bid,seen_ask,first_px,last_px,walk,worst_vs_snapshot,better_qty,active_qty
+base,16,503,9,18,515,P,12884911099,Continuous,Buy,27300,1274,Fixed(1274),1240,1247,,1111,1357,1,5100,22200,0,21,Filled,0,,,,34,1240,1274,1247,1274,27,0,4700,5100
+cross,16,607,24,41,520,P,12884919899,Continuous,Buy,31100,1287,Fixed(1287),1218,1219,,1094,1337,1,27300,3800,0,43,Filled,0,,,,120,1219,1287,1219,1287,68,0,14800,27300
+base,316,42,11,21,508,T,12884910711,Continuous,Sell,14800,28599,Fixed(28599),31442,,,25736,31455,1,14800,0,0,21,Filled,0,,,,,28599,31442,31442,28599,2843,0,14500,14800
+cross,316,503,1,59,515,P,12884902203,Continuous,Buy,27300,31179,Fixed(31179),29474,29933,,26702,32636,1,21500,5800,0,59,Filled,0,,,,3,29933,31179,29933,31179,1246,0,5100,21500

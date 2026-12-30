@@ -1,0 +1,181 @@
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index a29d38c5b..cea9bd114 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -3775,3 +3775,5 @@ impl GroupState {
+             let held = acct.shares.get(stock_idx).copied().unwrap_or(0);
++            let c30 = stock_idx == 3 && crate::strategy::r30_quotes();
+             if held < lot || observation_price <= 0 || view.last_close <= 0 {
++                if c30 { eprintln!("C30E,{tick},{},shares",account_id.0); }
+                 continue;
+@@ -3790,2 +3792,3 @@ impl GroupState {
+             {
++                if c30 { eprintln!("C30E,{tick},{},plan",account_id.0); }
+                 continue;
+@@ -3941,2 +3944,12 @@ impl GroupState {
+             //    涨停厚封单时同样受卖飞恐惧制约，不再每拍大额砸向涨停封单。
++            if c30 {
++                let owner = account_id.0;
++                let bid = view.best_bid.unwrap_or(0);
++                let ask = view.best_ask.unwrap_or(0);
++                let last = view.last_close;
++                let n = view.daily_active_trade_count;
++                let pending = u8::from(acct.foreign_active[stock_idx] != 0);
++                let pause = u8::from(buy_paused);
++                eprintln!("C30T,{tick},{owner},{bid},{ask},{observation_price},{last},{recent_avg},{anchor},{opportunity},{dev_bp},{vel_bp},{pending},{n},{pause},{held},{sellable},{remaining_cash}");
++            }
+             if sellable >= lot && (dev_bp >= 40 || vel_bp >= 35) {
+@@ -4023,2 +4036,3 @@ impl GroupState {
+                             };
++                    if c30 { eprintln!("C30A,{tick},{},Sell,{},{}",account_id.0,u8::from(active_sell),u8::from(rebound_sale)); }
+                     let price = if active_sell {
+@@ -4069,2 +4083,3 @@ impl GroupState {
+                     && qrng.next_f64() < crossing_probability(Side::Buy);
++                if c30 { eprintln!("C30A,{tick},{},Buy,{},0",account_id.0,u8::from(active_buy)); }
+                 let price = if active_buy {
+@@ -4107,2 +4122,3 @@ impl GroupState {
+             } else if !sealed_up && !sealed_down && qrng.next_f64() < 0.35 {
++                if c30 { eprintln!("C30N,{tick},{}",account_id.0); }
+                 // 3. 窄幅震荡期：双边近端温和挂单，自然形成厚五档流动性
+@@ -4158,2 +4174,8 @@ impl GroupState {
+         }
++        if crate::strategy::r30_quotes() {
++            for op in ops.iter().filter(|op| op.stock == 3) {
++                let RoutedPrice::Fixed(px) = op.routed else { panic!("预期固定价格"); };
++                eprintln!("C30O,{tick},{},T,{:?},{px},{}",account_id.0,op.side,op.qty);
++            }
++        }
+         Ok(ops)
+diff --git a/packages/engine/src/runtime/group/plan_execution.rs b/packages/engine/src/runtime/group/plan_execution.rs
+index 73100ccce..088d7053c 100644
+--- a/packages/engine/src/runtime/group/plan_execution.rs
++++ b/packages/engine/src/runtime/group/plan_execution.rs
+@@ -403,2 +403,9 @@ impl GroupState {
+             };
++            let c30 = plan.code().0 == 3 && crate::strategy::r30_quotes();
++            let c30_plan = |why: &str, guard: i64| {
++                if c30 {
++                    let book = &snapshot.stocks[3];
++                    eprintln!("C30P,{},{},{:?},{:?},{why},{},{},{guard},{}",snapshot.tick,account.0,plan.direction(),plan.urgency(),book.best_bid.unwrap_or(0),book.best_ask.unwrap_or(0),plan.opinion().signal_score_bp);
++                }
++            };
+             // D3b 件 3：Paused 计划放行到报价决策（共享 decide_plan_quote
+@@ -413,2 +420,3 @@ impl GroupState {
+             {
++                c30_plan("child",0);
+                 continue;
+@@ -434,2 +442,3 @@ impl GroupState {
+                 if paused || withdraw {
++                    c30_plan(if paused {"pause"} else {"withdraw"},0);
+                     match plan.active_child_order_id() {
+@@ -456,2 +465,3 @@ impl GroupState {
+             else {
++                c30_plan("no_budget",0);
+                 continue;
+@@ -551,2 +561,3 @@ impl GroupState {
+             let Some(decision) = decision else {
++                c30_plan("no_quantity",0);
+                 continue;
+@@ -564,2 +575,5 @@ impl GroupState {
+             }
++            if c30 {
++                c30_plan(&format!("{:?}",decision.reason),crate::strategy::C30_GUARD.get());
++            }
+             match decision.action {
+@@ -599,2 +613,3 @@ impl GroupState {
+                     if conflicts.peek().is_some() {
++                        if c30 { eprintln!("C30X,{},{}",snapshot.tick,account.0); }
+                         if is_continuous {
+@@ -648,2 +663,5 @@ impl GroupState {
+         for (plan_id, code, stock, side, price, qty) in submits {
++            if stock == 3 && crate::strategy::r30_quotes() {
++                eprintln!("C30O,{},{},P,{side:?},{},{qty}",snapshot.tick,account.0,price.cents());
++            }
+             let prev = self.child_in_flight.insert(
+diff --git a/packages/engine/src/runtime/group/retail_decision.rs b/packages/engine/src/runtime/group/retail_decision.rs
+index 95fb86ea3..f77faf098 100644
+--- a/packages/engine/src/runtime/group/retail_decision.rs
++++ b/packages/engine/src/runtime/group/retail_decision.rs
+@@ -375,2 +375,4 @@ impl GroupState {
+         });
++        let c30 = position.code.is_some_and(|s| s.0 == 3) && crate::strategy::r30_quotes();
++        if c30 { crate::strategy::C30_PRICE.set((-1.0,-1.0,0,0,0)); }
+         let (intents, cancel) = submit_or_review_retail_quote(
+@@ -386,2 +388,13 @@ impl GroupState {
+         );
++        if c30 {
++            let (tier,prob,reference,quote,limit) = crate::strategy::C30_PRICE.get();
++            let stock = &snapshot.stocks[3];
++            let owner = account.0;
++            let (action,reason) = (position.action,position.reason);
++            let (desired,executable) = (position.desired_delta_shares,position.executable_delta_shares);
++            let (bid,ask) = (stock.best_bid.unwrap_or(0),stock.best_ask.unwrap_or(0));
++            let (pending,revoked) = (u8::from(acct.foreign_active[3]!=0),u8::from(cancel.is_some()));
++            let cost = available.positions.get(&crate::StockId(3)).and_then(|p|p.cost_price).map_or(0,|v|v.cents());
++            eprintln!("C30R,{tick},{owner},{retail_style:?},{action:?},{reason:?},{desired},{executable},{bid},{ask},{pending},{revoked},{tier},{prob},{reference},{quote},{limit},{cost},{}",intents.len());
++        }
+         let reviewed_stocks: std::collections::BTreeSet<crate::StockId> =
+@@ -464,2 +477,6 @@ impl GroupState {
+                 op.local = local;
++                if c30 {
++                    let RoutedPrice::Fixed(px) = op.routed else { panic!("预期散户固定价格"); };
++                    eprintln!("C30O,{tick},{},R,{:?},{px},{}",account.0,op.side,op.qty);
++                }
+                 ops.push(op);
+diff --git a/packages/engine/src/session/decision_chain.rs b/packages/engine/src/session/decision_chain.rs
+index 799e25540..0836bbab1 100644
+--- a/packages/engine/src/session/decision_chain.rs
++++ b/packages/engine/src/session/decision_chain.rs
+@@ -546,2 +546,5 @@ pub(crate) fn decide_plan_quote(
+     };
++    if plan.code().0 == 3 && crate::strategy::r30_quotes() {
++        crate::strategy::C30_GUARD.set(protection_limit.cents());
++    }
+     let desired_qty = match plan.direction() {
+diff --git a/packages/engine/src/strategy/mod.rs b/packages/engine/src/strategy/mod.rs
+index 287eee097..f11df4bcd 100644
+--- a/packages/engine/src/strategy/mod.rs
++++ b/packages/engine/src/strategy/mod.rs
+@@ -30,2 +30,12 @@ mod value;
+ mod zi_noise;
++// 仅供五股 Real 探针，独立进程一局。只读真实判断，不重抽个人随机数。
++pub(crate) fn r30_quotes() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("R30_DETAIL").as_deref() == Some(std::ffi::OsStr::new("1")))
++}
++std::thread_local! {
++    pub(crate) static C30_PRICE: std::cell::Cell<(f64, f64, i64, i64, i64)> =
++        const { std::cell::Cell::new((-1.0, -1.0, 0, 0, 0)) };
++    pub(crate) static C30_GUARD: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
++}
+ pub(crate) use zi_noise::{
+diff --git a/packages/engine/src/strategy/zi_noise.rs b/packages/engine/src/strategy/zi_noise.rs
+index aaba970ee..76b3427b6 100644
+--- a/packages/engine/src/strategy/zi_noise.rs
++++ b/packages/engine/src/strategy/zi_noise.rs
+@@ -442,2 +442,5 @@ fn retail_price_choice(
+             };
++            if code.0 == 3 && crate::strategy::r30_quotes() {
++                crate::strategy::C30_PRICE.set((tier,buy_taker_prob,reference(),0,0));
++            }
+             if tier < buy_taker_prob {
+@@ -473,2 +476,5 @@ fn retail_price_choice(
+             };
++            if code.0 == 3 && crate::strategy::r30_quotes() {
++                crate::strategy::C30_PRICE.set((tier,sell_taker_prob,reference(),0,0));
++            }
+             if tier < sell_taker_prob {
+@@ -505,2 +511,6 @@ fn retail_price_choice(
+         // 在此收紧限价不会把被动单改成主动单。无合法交集时保留筹码或现金。
++        if code.0 == 3 && crate::strategy::r30_quotes() {
++            let (tier,prob,reference,_,_) = crate::strategy::C30_PRICE.get();
++            crate::strategy::C30_PRICE.set((tier,prob,reference,quote.cents(),0));
++        }
+         if patient && ctx.continuous {
+@@ -570,2 +580,6 @@ fn retail_price_choice(
+     };
++    if code.0 == 3 && crate::strategy::r30_quotes() {
++        let (tier,prob,reference,quote,_) = crate::strategy::C30_PRICE.get();
++        crate::strategy::C30_PRICE.set((tier,prob,reference,quote,limit.cents()));
++    }
+     Some(RetailPriceChoice {
