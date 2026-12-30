@@ -7,7 +7,7 @@ use engine::accounting::{
 };
 use engine::session::protocol::ReplayGuard;
 use engine::session::CompanyReportCorrection;
-include!("../../../engine/test-support/simple_company.rs");
+include!("../../../../../packages/engine/test-support/simple_company.rs");
 
 fn correction_game(start: &str) -> (ProtocolSession, CompanyReportCorrection) {
     let mut setup = super::tests::diagnostic_setup();

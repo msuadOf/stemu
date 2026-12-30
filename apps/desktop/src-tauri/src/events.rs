@@ -1,21 +1,11 @@
-//! 纯 Rust 原生会话宿主（actor-per-session + SQLite 日终归档 + 公共观察流抽象）。
-//!
-//! 本 crate 承接桌面端与未来原生客户端（如 Bevy / egui）共享的权威运行态：
-//! - 进程内客户端用 [`observer::NativeObserver`] 接收共享的行情帧、席位视图、故障与缺口。
-//! - Tauri 等传输端实现 [`HostEventSink`]，继续使用原有的增量和序列化契约。
-//! - 每个 `ProtocolSession` 由独立异步 actor 驱动，控制命令经 mpsc + oneshot 交付，
-//!   观察流由独立任务投递，不依赖 UI 框架。
-//! - **防御式（铁律二）**：所有投递、归档与协议错误均显式返回，绝不静默吞错。
+//! Tauri IPC 载荷及投递接口。会话只交出已提交的事实，发送任务负责传输。
 
-pub mod actor;
-pub mod observer;
-pub use actor::{MarketStatus, PacingStatus};
-
+use crate::actor;
 use serde::Serialize;
 use std::sync::Arc;
 
 /// 零堆分配将 `u64` 序列化为规范十进制 JSON 字符串（保持既有 JS 安全整数线协议契约）。
-pub fn serialize_u64_decimal_str<S: serde::Serializer>(
+pub(crate) fn serialize_u64_decimal_str<S: serde::Serializer>(
     value: &u64,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -109,10 +99,7 @@ impl From<actor::SendCommandError> for String {
     }
 }
 
-/// 原生宿主公共观察流输出口：将 `SessionActor` / `Delivery` 与具体宿主壳解耦。
-///
-/// - Tauri 桌面壳实现此 trait，把 4 类事件通过 `AppHandle::emit` 推给 WebView；
-/// - 进程内客户端直接使用 [`observer::NativeObserver`]，无需实现传输接口。
+/// 生产端向 Tauri WebView 发送事件，测试端在内存中记录同一份 IPC 载荷。
 pub trait HostEventSink: Clone + Send + Sync + 'static {
     /// 投递带发布序号与观察者租约的增量更新。
     fn emit_observed_update(&self, event: ObservedUpdate) -> Result<(), String>;
@@ -124,14 +111,17 @@ pub trait HostEventSink: Clone + Send + Sync + 'static {
     fn emit_gap(&self, event: GapNotice) -> Result<(), String>;
 }
 
+#[cfg(test)]
 type EventListener = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 
-/// 纯内存事件接收器，供无 Tauri 环境的单元测试与原生客户端调试使用。
+/// 仅用于 actor 测试，按 Tauri 事件名接收序列化载荷。
+#[cfg(test)]
 #[derive(Clone, Default)]
-pub struct MemoryEventSink {
+pub(crate) struct MemoryEventSink {
     listeners: std::sync::Arc<std::sync::Mutex<Vec<(String, EventListener)>>>,
 }
 
+#[cfg(test)]
 impl MemoryEventSink {
     pub fn new() -> Self {
         Self::default()
@@ -150,7 +140,7 @@ impl MemoryEventSink {
 
     fn dispatch<T: Serialize>(&self, event_name: &str, payload: &T) -> Result<(), String> {
         let json = serde_json::to_string(payload)
-            .map_err(|error| format!("序列化原生宿主事件 {event_name} 失败：{error}"))?;
+            .map_err(|error| format!("序列化桌面事件 {event_name} 失败：{error}"))?;
         let callbacks: Vec<_> = self
             .listeners
             .lock()
@@ -166,6 +156,7 @@ impl MemoryEventSink {
     }
 }
 
+#[cfg(test)]
 impl HostEventSink for MemoryEventSink {
     fn emit_observed_update(&self, event: ObservedUpdate) -> Result<(), String> {
         self.dispatch(ENGINE_EVENT_NAME, &event)

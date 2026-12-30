@@ -17,12 +17,12 @@ async fn consume_without_terminal<T, F>(
         ConsumeContext {
             generation: 1,
             lease_counter: Arc::new(AtomicU64::new(1)),
+            #[cfg(feature = "host-parity")]
             final_evidence: Arc::new(std::sync::Mutex::new(None)),
             signal,
             controlled,
             window,
             terminal_record: Arc::new(OnceLock::new()),
-            drain_after_baseline: false,
         },
     )
     .await;
@@ -101,7 +101,7 @@ async fn observer_fence_resumes_only_after_the_captured_gap() {
 
     let (reply, ack) = tokio::sync::oneshot::channel();
     resume
-        .try_send(Control::Resume(ResumeRequest {
+        .try_send(Control::Resume(CursorRequest {
             lease: 1,
             ordinal: 1,
             reply,
@@ -114,7 +114,7 @@ async fn observer_fence_resumes_only_after_the_captured_gap() {
     );
     let (reply, ack) = tokio::sync::oneshot::channel();
     resume
-        .try_send(Control::Resume(ResumeRequest {
+        .try_send(Control::Resume(CursorRequest {
             lease: 1,
             ordinal: 2,
             reply,
@@ -183,10 +183,10 @@ async fn renderer_credit_caps_only_observer_delivery() {
 
     let (reply, result) = tokio::sync::oneshot::channel();
     assert!(commands
-        .try_send(Control::Ack(AckRequest {
+        .try_send(Control::Ack(CursorRequest {
             lease: 1,
             ordinal: 1,
-            reply: AckReply::Command(reply)
+            reply
         }))
         .is_ok());
     ack_signal.notify();
@@ -203,10 +203,10 @@ async fn renderer_credit_caps_only_observer_delivery() {
     // 生产者关闭不是队列排空；ACK 路由还在时允许最后的成功帧发送。
     let (reply, result) = tokio::sync::oneshot::channel();
     assert!(commands
-        .try_send(Control::Ack(AckRequest {
+        .try_send(Control::Ack(CursorRequest {
             lease: 1,
             ordinal: 2,
-            reply: AckReply::Command(reply)
+            reply
         }))
         .is_ok());
     ack_signal.notify();
@@ -253,7 +253,7 @@ async fn observer_accepts_fence_while_held_without_delivering_next_packet() {
 
     let (reply, ack) = oneshot::channel();
     control
-        .send(Control::Resume(ResumeRequest {
+        .send(Control::Resume(CursorRequest {
             lease: 2,
             ordinal: 0,
             reply,
@@ -332,12 +332,12 @@ async fn terminal_survives_queue_overflow_closed_credit_and_fenced_hold() {
             ConsumeContext {
                 generation: 1,
                 lease_counter: Arc::new(AtomicU64::new(1)),
+                #[cfg(feature = "host-parity")]
                 final_evidence: Arc::new(std::sync::Mutex::new(None)),
                 signal,
                 controlled: requests,
                 window: NonZeroUsize::MIN,
                 terminal_record: record,
-                drain_after_baseline: false,
             },
         )
         .await;
@@ -406,10 +406,10 @@ async fn old_lease_ack_and_release_cannot_unlock_same_generation_observer() {
     assert_eq!(received.await.unwrap(), Ok(()));
     let (reply, received) = oneshot::channel();
     control
-        .send(Control::Ack(AckRequest {
+        .send(Control::Ack(CursorRequest {
             lease: 1,
             ordinal: 0,
-            reply: AckReply::Command(reply),
+            reply,
         }))
         .await
         .unwrap_or_else(|_| panic!("ACK 入队失败"));

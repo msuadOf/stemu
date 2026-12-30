@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use engine::session::{authority_contract::setup, OpaqueSubjectId, PersonalTradeHistoryRequest};
 use engine::{AccountId, GameSession, Intent, LimitPrice, Money, SaveSlot, Side, StockCode};
-use native_host::actor::{HistoryQuery, SendCommandError, SessionHandles, SessionManager};
-use native_host::MemoryEventSink;
+use stock_market_game_lib::actor::{HistoryQuery, SessionHandles, SessionManager};
+use stock_market_game_lib::TauriEventSink;
 
 async fn session() -> Arc<SessionHandles> {
+    let app = tauri::test::mock_app();
     let manager = SessionManager::default();
     let id = manager
-        .new_session(setup(), 42, MemoryEventSink::new())
+        .new_session(setup(), 42, TauriEventSink::new(app.handle().clone()))
         .await
         .unwrap();
     manager.remove(&id).await.unwrap()
@@ -70,10 +71,6 @@ async fn wire_query_after_restore_is_bound_to_current_generation_and_local_owner
     let query = || HistoryQuery::PersonalTradeHistory(request());
     let stale = host.host_history_query(1, query()).await.unwrap_err();
     assert_eq!(stale, "STALE_SESSION_GENERATION");
-    assert!(matches!(
-        host.query_personal_trade_history(1, request()).await,
-        Err(SendCommandError::Rejected(reason)) if reason == stale
-    ));
     let page = host.host_history_query(2, query()).await.unwrap();
     assert_eq!(page.generation, "2");
     let first = &page.value["confirmations"][0];
@@ -97,13 +94,14 @@ async fn same_page(
         )
         .await
         .unwrap();
-    let native = host
-        .query_personal_trade_history(generation, request)
-        .await
+    let slot = host.save(generation, None).await.unwrap();
+    let native = GameSession::restore(&slot)
+        .unwrap()
+        .query_personal_trade_history(AccountId(0), request)
         .unwrap();
-    assert_eq!(native.generation, wire.generation);
-    assert_eq!(serde_json::to_value(&native.value).unwrap(), wire.value);
-    native.value
+    assert_eq!(generation.to_string(), wire.generation);
+    assert_eq!(serde_json::to_value(&native).unwrap(), wire.value);
+    native
 }
 
 #[tokio::test]
@@ -164,14 +162,14 @@ async fn stale_generation_wins_over_invalid_request() {
             )
             .await
             .unwrap_err();
-        let error = host
-            .query_personal_trade_history(generation, invalid.clone())
-            .await
-            .unwrap_err();
-        assert!(matches!(error, SendCommandError::Rejected(reason) if reason == wire));
         if generation == 0 {
             assert_eq!(wire, "STALE_SESSION_GENERATION");
         } else {
+            let error = GameSession::new(setup(), 42)
+                .unwrap()
+                .query_personal_trade_history(AccountId(0), invalid.clone())
+                .unwrap_err();
+            assert_eq!(wire, error.to_string());
             assert!(wire.contains("1262"));
         }
     }
@@ -182,8 +180,27 @@ async fn stale_generation_wins_over_invalid_request() {
 async fn closed_session_does_not_return_an_empty_page() {
     let host = session().await;
     host.shutdown().await.unwrap();
-    assert!(matches!(
-        host.query_personal_trade_history(1, request()).await,
-        Err(SendCommandError::ActorGone)
-    ));
+    let closed = host
+        .host_history_query(1, HistoryQuery::PersonalTradeHistory(request()))
+        .await
+        .unwrap_err();
+    assert_eq!(closed, "actor 已关闭");
+}
+
+#[tokio::test]
+async fn wire_clients_do_not_materialize_local_trade_rows() {
+    let host = session().await;
+    let slot = settled_trades();
+    assert_eq!(slot.personal_trade_confirmations[&AccountId(0)].len(), 2);
+    let restored = host.restore(1, slot).await.unwrap();
+    let baseline = host.query_baseline(2).await.unwrap();
+    for cut in [restored, baseline] {
+        assert!(serde_json::to_value(&cut)
+            .unwrap()
+            .get("recent_trades")
+            .is_none());
+    }
+    let saved = host.save(2, None).await.unwrap();
+    assert_eq!(saved.personal_trade_confirmations[&AccountId(0)].len(), 2);
+    host.shutdown().await.unwrap();
 }
