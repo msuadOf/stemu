@@ -42,6 +42,7 @@ button {display:block;background:#142b3c;border:1px solid transparent;border-bot
 .filled {background:#12514e;color:#ddfffb}
 .other {background:#204975;color:#d8eaff}
 tbody tr:nth-child(3)>* {border-top:3px solid #43617b}
+button.idle {border-bottom-color:#f3ca77}
 button.touch {border-bottom-color:#6fedd1}
 button:focus-visible,button:hover,button[aria-pressed="true"] {outline:2px solid var(--cyan);outline-offset:-2px}
 output {display:block;padding:12px;background:var(--card);border-left:3px solid var(--cyan)}
@@ -64,9 +65,9 @@ h2 {margin-top:22px}
 </section>
 <p>首行为收盘价（元）。受理和实成指本股机构做 T 买单受理及异户成交股数。总量为本股所有账户的当日单边成交股数，含集合竞价。触跌要求在跌停价有真实成交。</p>
 <p>各版本独立演化，昨收、盘口和个体持仓可能已经不同。五日样本用于追踪机制，整体影响请结合多种子统计。</p>
-<h2>第 21–40 日　退出能力学习与 512 户库存</h2>
-<p>每格为收盘价（元）。<span class="filled"> 青绿底 </span> 512 户有做 T 买入，<span class="other"> 蓝底 </span> 其他机构有做 T 买入，灰底表示当日无机构做 T 买入。亮绿底线表示触跌。选择一格查看当日成交与期末持仓。</p>
-<section><table id="history" aria-label="双版做 T 实成和 512 户持仓"><!--HISTORY--></table></section>
+<h2>第 21–40 日　两组对照的 512 户库存</h2>
+<p>每格为收盘价（元）。<span class="filled"> 青绿底 </span> 512 户有做 T 买入，<span class="other"> 蓝底 </span> 其他机构有做 T 买入，灰底表示当日无机构做 T 买入。亮绿底线表示触跌，金色底线表示全天无成交。选择一格查看当日成交与期末持仓。</p>
+<section><table id="history" aria-label="四版做 T 实成和 512 户持仓"><!--HISTORY--></table></section>
 <output id="detail" aria-live="polite"></output>
 <p>行名下方为 512 户第 40 日收盘持仓。该户全部买卖包含做 T 和方向计划。卖出数量包含以前积累的仓位，不能全算作本轮买入的退出。</p>
 <h2>独立复盘　首笔成交前的风险判断</h2>

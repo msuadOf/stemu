@@ -18,7 +18,11 @@ from r25.loss.exposure import accounts  # noqa: E402
 
 LABELS = {"bug": ("main", "可见价风控"), "learn": ("R25 组合", "退出能力学习")}
 DAYS = old.DAYS
-LONG = ("both", "learn")
+LONG = {
+    "bug": ("bug/long/main", "bug/long/visible"),
+    "learn": ("long/both", "long/learn"),
+}
+VERSIONS = (*LABELS["bug"], *LABELS["learn"])
 
 
 def rename(text, name):
@@ -92,10 +96,10 @@ def inventory(first, days):
 
 
 def history(job):
-    root, key, selected = job
-    idx = LONG.index(key)
-    stem = root / f"long/{key}/2001"
-    short = root / f"learn/arm-{316 + idx}/2001.csv"
+    root, name, idx, selected = job
+    key = LONG[name][idx]
+    stem = root / key / "2001"
+    short = root / f"{name}/arm-{316 + idx}/2001.csv"
     if not stem.with_suffix(".csv").read_bytes().startswith(short.read_bytes()):
         raise ValueError(f"25 日与延长日线不同 {key}")
     with stem.with_suffix(".csv").open() as f:
@@ -136,11 +140,11 @@ def history(job):
     return rows
 
 
-def timeline(groups):
-    if len(groups) != 2 or any(len(rows) != 40 for rows in groups):
-        raise ValueError("退出学习组必须有双版本 40 日")
+def timeline(groups, names=LABELS["learn"]):
+    if len(groups) != len(names) or any(len(rows) != 40 for rows in groups):
+        raise ValueError("各版本必须有完整的 40 日")
     lines = []
-    for name, rows in zip(LABELS["learn"], groups, strict=True):
+    for name, rows in zip(names, groups, strict=True):
         cells = []
         for d, r in enumerate(rows[20:], 21):
             if (
@@ -155,6 +159,11 @@ def timeline(groups):
             label = f"{name}　第 {d} 日　收盘 {r['close'] / 100:.2f} 元"
             if r["touch"]:
                 label += " · 触跌"
+            if not r["qty"]:
+                state += " idle"
+                label += " · 全天无成交"
+            else:
+                label += f"　本股成交 {r['qty']:,} 股"
             label += f"　做 T 买入（股）　全部机构 {r['total']:,}　512 户 {r['T']:,}　该户全部买入 / 卖出 {r['bought']:,} / {r['sold']:,}　收盘持仓 {r['held']:,} 股"
             cells.append(
                 f'<td><button class="{state}" data-day="{d}" aria-label="{label}">{r["close"] / 100:.2f}</button></td>'
@@ -215,8 +224,9 @@ def publish(root):
             raise FileNotFoundError(f"缺少 {name} 图廊")
         groups[name] = json.loads((out / name / "focus.json").read_text())
     jobs = [(root, name, i, groups[name]) for name in LABELS for i in [0, 1]]
-    with ProcessPoolExecutor(6) as pool:
-        extended = [pool.submit(history, (root, key, groups["learn"])) for key in LONG]
+    print("四版重点分时和四版 40 日成交交割并发核对，共 8 路", flush=True)
+    with ProcessPoolExecutor(8) as pool:
+        extended = [pool.submit(history, job) for job in jobs]
         dots = {
             (name, side): result
             for (_, name, side, _), result in zip(
@@ -224,7 +234,9 @@ def publish(root):
             )
         }
         data = [task.result() for task in extended]
-    text = old.gallery.patch(landing(groups, dots), "<!--HISTORY-->", timeline(data))
+    text = old.gallery.patch(
+        landing(groups, dots), "<!--HISTORY-->", timeline(data, VERSIONS)
+    )
     text = old.gallery.patch(text, "<!--WITNESS-->", witness.read(root))
     with (out / "history.json").open("x") as f:
         json.dump(data, f)

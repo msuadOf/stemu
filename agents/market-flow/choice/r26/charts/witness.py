@@ -3,7 +3,7 @@
 import csv
 
 
-def verify(minutes, log):
+def rerun(minutes):
     book = [
         r
         for r in minutes
@@ -14,6 +14,14 @@ def verify(minutes, log):
     ):
         raise ValueError("第 17 拍前不应已有实成或缺拍")
     ask = int(book[-1]["ask"])
+    prev = {int(r["prev"]) for r in book}
+    if len(prev) != 1 or ask <= 0:
+        raise ValueError("昨收不同或缺少拍前卖一")
+    return prev.pop(), ask
+
+
+def verify(minutes, log):
+    previous, ask = rerun(minutes)
     decisions = []
     accepted = []
     fills = []
@@ -40,7 +48,7 @@ def verify(minutes, log):
     ((buy, stamp, now, price, close, h, revised, other, actual),) = decisions
     (qty,) = accepted
     if not (
-        price == close == int(book[-1]["prev"])
+        price == close == previous
         and not any([revised, other, actual])
         # 255 拍夹具中第 31 日第 17 拍为第 7201 个交易分钟。
         and 0 <= stamp < now == 30 * 240 + 1
@@ -74,4 +82,15 @@ def read(root):
         stem.with_suffix(".minute").open() as mins,
         stem.with_suffix(".log").open() as log,
     ):
-        return verify(csv.DictReader(mins), log)
+        proof = verify(csv.DictReader(mins), log)
+    quotes = []
+    for name, arm in [("main", "main"), ("可见价风控", "visible")]:
+        with (root / f"bug/long/{arm}/2001.minute").open() as f:
+            previous, ask = rerun(csv.DictReader(f))
+        quotes.append(f"{name} 昨收 {previous / 100:.2f} 元，卖一 {ask / 100:.2f} 元")
+    return (
+        proof
+        + '<p id="replay">本轮两次独立回放同日同拍前也均无成交。'
+        + "。".join(quotes)
+        + "。两条市场路径已经分化。</p>"
+    )

@@ -66,3 +66,18 @@ class Witness(unittest.TestCase):
         log[2:4] = [x.replace("2079", "2081") for x in log[2:4]]
         with self.assertRaises(ValueError):
             verify(days, log)
+
+    def test_real_rerun_uses_end_of_previous_tick(self):
+        from witness import rerun
+
+        days, _ = data()
+        days.append(dict(day="31", code="000812", tick="17", qty="0", ask="2075"))
+        self.assertEqual(rerun(days), (2306, 2080))
+
+    def test_real_rerun_checks_tick_and_prior_close(self):
+        from witness import rerun
+
+        days, _ = data()
+        days[5]["prev"] = "2400"
+        with self.assertRaises(ValueError):
+            rerun(days)

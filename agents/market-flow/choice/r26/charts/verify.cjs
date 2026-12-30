@@ -97,21 +97,26 @@ async function home(browser) {
     }
   }
   const history=page.locator("#history button");
-  assert.equal(await history.count(),40);
+  assert.equal(await history.count(),80);
   const proof=await page.locator("#risk article strong").allTextContents();
   assert.deepEqual(proof,["23.06 元","20.80 元","9.33%","1,100 股 · 20.79 元"]);
+  assert.equal(await page.locator("#replay").textContent(),
+    "本轮两次独立回放同日同拍前也均无成交。main 昨收 45.80 元，卖一 45.06 元。可见价风控 昨收 20.85 元，卖一 18.80 元。两条市场路径已经分化。");
   const ledger=JSON.parse(fs.readFileSync(path.join(root,"history.json"),"utf8"));
   for(const [i,cell] of (await history.all()).entries()){
-    const d=i%20+21, arm=i<20?0:1;
+    const d=i%20+21, arm=Math.floor(i/20);
     const rec=ledger[arm][d-1];
     assert.equal(await cell.textContent(),(rec.close/100).toFixed(2));
     assert.equal(await cell.getAttribute("data-day"),String(d));
     const label=await cell.getAttribute("aria-label");
-    assert.ok(label.startsWith(versions.learn[arm]+"　第 "+d+" 日"));
+    assert.ok(label.startsWith(Object.values(versions).flat()[arm]+"　第 "+d+" 日"));
+    assert.ok(label.includes(rec.qty?"本股成交 "+num(rec.qty)+" 股":"全天无成交"));
+    assert.equal(await cell.evaluate(el=>el.classList.contains("idle")),rec.qty===0);
+    assert.equal(await cell.evaluate(el=>el.classList.contains("touch")),Boolean(rec.touch));
     assert.ok(label.includes("全部机构 "+num(rec.total)+"　512 户 "+num(rec.T)));
     assert.ok(label.includes(num(rec.bought)+" / "+num(rec.sold)+"　收盘持仓 "+num(rec.held)+" 股"));
   }
-  for (const i of [0,19,20,30,39]) {
+  for (const i of [0,10,19,20,30,39,40,50,59,60,70,79]) {
     const cell=history.nth(i);
     await cell.click();
     assert.equal(await cell.getAttribute("data-day"),String(21+i%20));

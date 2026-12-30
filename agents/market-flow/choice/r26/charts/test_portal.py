@@ -1,6 +1,6 @@
 import unittest
 from collections import Counter
-from portal import inventory, landing, rename, timeline, LABELS, DAYS
+from portal import inventory, landing, rename, timeline, LABELS, DAYS, VERSIONS
 
 
 def samples():
@@ -91,3 +91,34 @@ class Holding(unittest.TestCase):
         self.assertIn("2,000", body)
         with self.assertRaises(ValueError):
             timeline([rows[:-1], rows])
+
+    def test_four_versions_keep_their_own_history(self):
+        rows = [
+            dict(held=0, bought=0, sold=0, T=0, total=0, close=1000, touch=0, qty=0)
+            for _ in range(40)
+        ]
+        full = [rows] * 4
+        html = timeline(full, VERSIONS)
+        self.assertEqual(html.count("<button"), 80)
+        self.assertLess(html.index("可见价风控"), html.index("R25 组合"))
+        with self.assertRaises(ValueError):
+            timeline(full[:3], VERSIONS)
+
+    def test_history_distinguishes_zero_volume_and_other_strategy(self):
+        days = [
+            dict(
+                held=0,
+                bought=0,
+                sold=0,
+                T=0,
+                total=0,
+                close=1000,
+                touch=0,
+                qty=0 if i == 39 else 300,
+            )
+            for i in range(40)
+        ]
+        html = timeline([days, days])
+        self.assertEqual(html.count('class="empty idle"'), 2)
+        self.assertEqual(html.count("全天无成交"), 2)
+        self.assertEqual(html.count("本股成交 300 股"), 38)
