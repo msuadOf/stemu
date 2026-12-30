@@ -387,3 +387,139 @@ fn stale_sale_review_cannot_release_a_child_in_closing_auction() {
     .unwrap();
     assert!(stale_sale_review(&session, &book, Some(3000)).is_empty());
 }
+
+// 只替换认知风格，保留原账户的执行策略，复核与组线程均应以本人分析为准。
+fn intraday_sale_session() -> GameSession {
+    let mut session = probe_session();
+    let owner = AccountId(1);
+    let profile = crate::strategy::StrategyProfile::Institution(
+        crate::strategy::InstitutionStyle::ActiveTrader,
+    );
+    let mut rng = SplitMix64::new(17);
+    let analysis = crate::strategy::derive_analysis_profile(&profile, owner, &mut rng).unwrap();
+    assert_eq!(analysis.weights().fundamental_bp(), 0);
+    let belief = BeliefBook::new(owner, profile, analysis, &mut rng);
+    assert!(belief.entry(&StockId(0)).is_none());
+    *session
+        .state
+        .belief_participants
+        .get_mut(&owner)
+        .unwrap()
+        .belief_mut() = belief;
+    session
+}
+
+#[test]
+fn intraday_sale_positive_review_cancels_unless_reversing() {
+    let session = intraday_sale_session();
+    let (mut book, id) = review_book(Side::Sell);
+    let threshold = book.policy().reverse_revision_threshold_bp;
+    let child = OrderId(42);
+    book.apply(
+        id,
+        PlanEvent::ChildOrderAccepted {
+            order_id: child,
+            trading_day: 0,
+        },
+    )
+    .unwrap();
+    // 400001 股时 +1 bp 只差 99 股，满仓时即使强信号也无增持空间。
+    for (held, score) in [
+        (400_001, 1),
+        (400_000, threshold - 1),
+        (1_000_000, threshold),
+    ] {
+        let actions = review_after_fills(&session, &book, held, score);
+        assert!(
+            matches!(actions.as_slice(), [PlanLifecycleAction::Terminate {
+            plan_id, child_order_id: Some(order), reason: TerminationReason::Cancelled, ..
+        }] if *plan_id == id && *order == child),
+            "持有 {held} 股，评分 {score} 时仅撤旧卖单"
+        );
+    }
+    assert!(matches!(
+        review_after_fills(&session, &book, 400_000, threshold).as_slice(),
+        [PlanLifecycleAction::Restructure { revision, child_order_id: Some(order), terminating: false, .. }]
+            if revision.direction == Side::Buy && *order == child
+    ));
+}
+
+#[test]
+fn intraday_sale_requires_positive_known_signal_and_cancellable_child() {
+    let mut session = intraday_sale_session();
+    let (mut book, id) = review_book(Side::Sell);
+    assert!(matches!(
+        review_after_fills(&session, &book, 400_000, 0).as_slice(),
+        [PlanLifecycleAction::Observe { .. }]
+    ));
+    assert!(matches!(
+        review_after_fills(&session, &book, 400_000, -1).as_slice(),
+        [PlanLifecycleAction::Revise { revision, .. }] if revision.direction == Side::Sell
+    ));
+    let unknown = BTreeMap::from([(
+        StockId(0),
+        CandidateAssessment::InsufficientInformation { excluded: vec![] },
+    )]);
+    assert!(matches!(
+        session
+            .collect_plan_lifecycle_actions(
+                AccountId(1),
+                &unknown,
+                &session.build_market_view(),
+                &book
+            )
+            .as_slice(),
+        [PlanLifecycleAction::Observe { .. }]
+    ));
+    assert!(matches!(
+        review_after_fills(&session, &book, 400_000, 1).as_slice(),
+        [PlanLifecycleAction::Terminate {
+            child_order_id: None,
+            reason: TerminationReason::Cancelled,
+            ..
+        }]
+    ));
+    book.apply(
+        id,
+        PlanEvent::ChildOrderAccepted {
+            order_id: OrderId(42),
+            trading_day: 0,
+        },
+    )
+    .unwrap();
+    session.state.tick = session.state.setup.ticks_per_day - 1;
+    session.fixture_sync_market_modes_for_test();
+    assert_eq!(session.phase(), TradingPhase::ClosingAuction);
+    assert!(review_after_fills(&session, &book, 400_000, 1).is_empty());
+}
+
+#[test]
+fn intraday_sale_preserves_drawdown_reduction_and_other_styles() {
+    let (book, id) = review_book(Side::Sell);
+    let other = seeded_buy_plan_with_child();
+    assert!(matches!(
+        review_after_fills(&other, &book, 400_000, 1).as_slice(),
+        [PlanLifecycleAction::Observe { .. }]
+    ));
+    let mut session = intraday_sale_session();
+    let owner = AccountId(1);
+    let equity = session.account_equity(owner).unwrap();
+    session
+        .state
+        .belief_participants
+        .get_mut(&owner)
+        .unwrap()
+        .belief_mut()
+        .experience_mut()
+        .observe_equity(Money::from_cents(equity.cents() * 2))
+        .unwrap();
+    let (urgency, _) = session.plan_execution_urgency(book.plan(id).unwrap(), None, None);
+    assert_eq!(
+        urgency.reason,
+        crate::plans::UrgencyReason::RiskReductionDrawdown
+    );
+    assert!(matches!(
+        review_after_fills(&session, &book, 400_000, 1).as_slice(),
+        [PlanLifecycleAction::Observe { .. }]
+    ));
+}
