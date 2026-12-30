@@ -1,3 +1,4 @@
+import { verifyStrategy } from "./new-game-strategy.ts";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { SessionSetup } from "../types/engine.ts";
 import { RemoteAuthClient, type RemoteLogin } from "../host/remote-auth.ts";
@@ -136,6 +137,14 @@ export function RemoteLoginScreen({ baseUrl, setup, resolveSetup, seed, creation
       const created = await client.create(login.token, resolvedSetup, seed);
       if (!isCurrent()) return;
       if (created.member === null || created.needs_rejoin || !created.can_control) throw new Error("Server 未返回创建者的资金账户与市场控制能力，请刷新市场列表并反馈 remote-login");
+      try {
+        verifyStrategy(created.setup, resolvedSetup.config.strategy_mode === undefined ? "real" : resolvedSetup.config.strategy_mode);
+      } catch (failure) {
+        setMarkets(null);
+        setConfirmCreate(false);
+        const reason = failure instanceof Error ? failure.message : String(failure);
+        throw new Error(`${reason}共享市场可能已创建，请先刷新市场列表核实，避免重复创建。`);
+      }
       onConnected(login.token, created, true);
     });
   }

@@ -14,7 +14,7 @@ export interface UseSetupSchemaFormResult {
   readonly setFieldValue: (fieldId: string, value: SetupFieldValue) => void;
   readonly applyPreset: (patch: Readonly<Record<string, SetupFieldValue | undefined>>) => void;
   readonly reload: () => void;
-  readonly resolve: (baseSetup: SessionSetup) => Promise<SessionSetup>;
+  readonly resolve: (baseSetup: SessionSetup, submittedValues?: Readonly<Record<string, SetupFieldValue>>) => Promise<SessionSetup>;
 }
 
 /**
@@ -101,13 +101,13 @@ export function useSetupSchemaForm(
   }, [client]);
 
   const resolve = useCallback(
-    async (baseSetup: SessionSetup): Promise<SessionSetup> => {
+    async (baseSetup: SessionSetup, submittedValues: Readonly<Record<string, SetupFieldValue>> = values): Promise<SessionSetup> => {
       if (client === null || schema === null) {
         throw new Error(loadError ?? "初始化选项尚未从后端加载完成，请稍候或重试");
       }
       setFieldErrors({});
       try {
-        return await client.resolveSetup(baseSetup, values);
+        return await client.resolveSetup(baseSetup, submittedValues);
       } catch (failure) {
         if (failure instanceof SetupResolveError) {
           setFieldErrors({ ...failure.fieldErrors });
