@@ -1,0 +1,83 @@
+diff --git a/packages/engine/src/runtime/group/r36_t_wait.rs b/packages/engine/src/runtime/group/r36_t_wait.rs
+index 590fdb2..ad94577 100644
+--- a/packages/engine/src/runtime/group/r36_t_wait.rs
++++ b/packages/engine/src/runtime/group/r36_t_wait.rs
+@@ -2,6 +2,11 @@
+ pub(crate) fn enabled() -> bool {
+-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    mode() != 0
++}
++
++pub(crate) fn mode() -> u8 {
++    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+     *ON.get_or_init(|| match std::env::var("R36_T").as_deref() {
+-        Ok("0") => false,
+-        Ok("1") => true,
++        Ok("0") => 0,
++        Ok("1") => 1,
++        Ok("2") => 2,
+         invalid => panic!("未知 R36_T 设置 {invalid:?}"),
+@@ -36 +41,32 @@ pub(crate) fn improve(
+ }
++
++// 持续竞争只在看见本方以外的同侧挂量时成立。本人已有更好的委托时，
++// 从更优者估计愿意再让出的部分，若不足一分仍保留原来选中的远档。
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn compete(
++    buy: bool,
++    original: i64,
++    prior: i64,
++    top: i64,
++    fair: i64,
++    age: u64,
++    risk: u32,
++    aligned: bool,
++    visible: u64,
++    own: u64,
++) -> i64 {
++    if visible <= own || improve(buy, original, top, fair, age, risk, aligned) == original {
++        return original;
++    }
++    let start = if buy {
++        prior.max(original)
++    } else {
++        prior.min(original)
++    };
++    let candidate = improve(buy, start, top, fair, age, risk, aligned);
++    if candidate == start {
++        original
++    } else {
++        candidate
++    }
++}
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index bc46e6b..848e6a6 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -4259,3 +4259,3 @@ impl GroupState {
+                     let stock = stock_idx as StockIdx;
+-                    let Some((_, &(_, _, left, accepted))) = self.r33_orders
++                    let Some((_, &(_, prior, left, accepted))) = self.r33_orders
+                         .range((local, stock, 0)..=(local, stock, u64::MAX))
+@@ -4281,2 +4281,21 @@ impl GroupState {
+                     }
++                    if r36_t_wait::mode() == 2 {
++                        let depth = if buy { &view.depth_bids } else { &view.depth_asks };
++                        let Some(&(_, visible)) = depth.first().filter(|(price, _)| *price == top) else {
++                            return original;
++                        };
++                        // 本人计划单也要剔除，不能把本人的另一种策略看作外部竞争。
++                        let own = self.r33_orders
++                            .range((local, stock, 0)..=(local, stock, u64::MAX))
++                            .filter(|(_, quote)| quote.0 == side && quote.1 == top)
++                            .map(|(_, quote)| quote.2)
++                            .try_fold(0u64, u64::checked_add).expect("本人同侧余量溢出");
++                        let new = r36_t_wait::compete(
++                            buy, original, prior, top, fair, age, risk, active.is_some(), visible, own,
++                        );
++                        if new != original {
++                            eprintln!("TQ36,{tick},{stock_idx},{who},{side:?},{accepted},{left},{original},{new},{bid},{ask},{fair},{risk},{},{prior},{visible},{own}", u8::from(active.is_some()));
++                        }
++                        return new;
++                    }
+                     let new = r36_t_wait::improve(buy, original, top, fair, age, risk, active.is_some());
