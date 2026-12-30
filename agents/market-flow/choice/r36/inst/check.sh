@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 temp=$(mktemp -d "${TMPDIR:?}/resume-XXXXXXXX")
 trap 'rm -rf -- "$temp"' EXIT
+git init -q "$temp"
 src=packages/engine/src/runtime/group/r34_sale.rs
 for patch in ../../r34/inst/inst.patch ../../r35/inst/inst.patch inst.patch; do
     (cd "$temp"; git apply --include="$src" -) < "$patch"
