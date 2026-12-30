@@ -149,10 +149,32 @@ def summarize(rows):
     )
 
 
+def check_limits(rows, limits):
+    for r in rows:
+        lower, upper = limits[r["day"], r["stock"]]
+        if not lower < r["contra"] < upper or (
+            r["kind"] == "A" and not lower < r["price"] < upper
+        ):
+            raise ValueError(f"付价差意愿触及涨跌停价 {r}")
+
+
 def scan(job):
     root, arm, seed, chasers = job
     with (root / f"arm-{arm}" / f"{seed}.log").open() as f:
         rows = reconcile(f, chasers)
+    with (root / f"arm-{arm}" / f"{seed}.csv").open() as f:
+        bars = list(csv.DictReader(f))
+    dates = sorted({r["date"] for r in bars})
+    limits = {
+        (dates.index(r["date"]) + 1, CODES.index(r["code"])): (
+            int(r["lower"]),
+            int(r["upper"]),
+        )
+        for r in bars
+    }
+    if len(dates) != 25 or len(bars) != 125 or len(limits) != 125:
+        raise ValueError(f"日线缺失或重复 {arm} {seed}")
+    check_limits(rows, limits)
     if not rows:
         raise ValueError(f"缺少机构执行记忆日志 {arm} {seed}")
     return [

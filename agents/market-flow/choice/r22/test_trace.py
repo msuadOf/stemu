@@ -64,3 +64,12 @@ class TestTrace(unittest.TestCase):
         n = "O,1,22,1,N,P,S,3900,512"
         f = "O,1,22,1,S,P,P,3900,505,512,18,22,2705,4294967332,4294967351"
         self.assertEqual(summarize(reconcile([c, a, n, f], {}))["active_qty"], 3900)
+
+    def test_paid_retries_never_quote_a_limit(self):
+        from trace_memory import check_limits
+
+        rows = reconcile([C, A, N, F, P], {})
+        check_limits(rows, {(2, 0): (257, 314)})
+        for prices in [(257, 299), (299, 314)]:
+            with self.assertRaises(ValueError):
+                check_limits(rows, {(2, 0): prices})
