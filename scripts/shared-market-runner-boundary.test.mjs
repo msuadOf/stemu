@@ -53,7 +53,14 @@ it("Cargo 实际清单禁止 engine 平台依赖和 LibOS 反向业务依赖", {
   const metadata = JSON.parse(result.stdout);
   const engine = metadata.packages.find(({ name }) => name === "engine");
   const libos = metadata.packages.find(({ name }) => name === "libos");
-  assert.ok(engine && libos, "缺少生产 crate");
+  const desktop = metadata.packages.find(({ name }) => name === "stock-market-game");
+  assert.ok(engine && libos && desktop, "缺少生产 crate");
+  const endpoints = new Set(desktop.dependencies.filter(({ kind }) => kind === null).map(({ name }) => name));
+  assert.ok(endpoints.has("engine") && endpoints.has("native-store"), "Desktop 必须直接连接会话和归档");
+  for (const pkg of metadata.packages) {
+    assert.notEqual(pkg.name, "native-host", "工作区不应再包含中间宿主");
+    assert.ok(!pkg.dependencies.some(({ name }) => name === "native-host"), `${pkg.name} 仍依赖中间宿主`);
+  }
   const allowed = new Set(["libos", "serde", "serde_json", "thiserror", "num-bigint", "ts-rs"]);
   for (const dependency of engine.dependencies.filter(({ kind }) => kind === null)) {
     assert.ok(allowed.has(dependency.name), `engine 新依赖须经 ADR 复核：${dependency.name}`);
