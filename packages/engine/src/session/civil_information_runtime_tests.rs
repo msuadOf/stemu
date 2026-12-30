@@ -9,10 +9,14 @@ mod native_acquisition_tests;
 #[path = "civil_driver_ownership_tests.rs"]
 mod driver_ownership_tests;
 
-fn runtime_information_session(start: &str) -> GameSession {
+fn disclosure_session(start: &str, retail_count: u32) -> GameSession {
     let mut setup = super::npc_working_quote_tests::quote_setup(0);
     setup.start_date = crate::CivilDate::from_iso(start).unwrap();
     setup.ticks_per_day = 2;
+    if retail_count > 0 {
+        setup.npcs.inst_count = 0;
+        setup.npcs.retail_count = retail_count;
+    }
     let mut game = GameSession::new(setup, 42).unwrap();
     let account = AccountId(1);
     let stock = StockId(0);
@@ -38,10 +42,72 @@ fn runtime_information_session(start: &str) -> GameSession {
             },
         )
         .unwrap();
+    game
+}
+
+fn runtime_information_session(start: &str) -> GameSession {
+    let mut game = disclosure_session(start, 0);
     game.construct_runtime_driver_lazy_for_test().unwrap();
     assert!(game.state.runtime_information_authority);
     assert_eq!(game.tick(), 0, "真实静点接管不造 market tick");
     game
+}
+
+#[test]
+fn first_civil_disclosure_reaches_due_retail_equally_with_and_without_restore() {
+    let mut game = disclosure_session("2030-01-02", 2);
+    let account = AccountId(1);
+    let today = game.civil_date();
+    let tomorrow = today.next().unwrap();
+    // 只在次日九点检查，且不触发交易观察，隔离日结后首次盘中信息投递。
+    let attention = game.state.npc_attention.get_mut(&account).unwrap();
+    attention.information_cadence = notices::NpcInformationCadence::Daily { checks: 2 };
+    attention.next_information_check = CivilInstant::from_hms(tomorrow, 9, 0, 0).unwrap();
+    // 另一位散户在首次披露前已到期，触发无披露时的远期缓存。
+    let other = game.state.npc_attention.get_mut(&AccountId(2)).unwrap();
+    other.information_cadence = notices::NpcInformationCadence::Daily { checks: 2 };
+    other.next_attention_candidate_tick = u64::MAX;
+    other.next_information_check = CivilInstant::from_hms(today, 9, 0, 0).unwrap();
+    for _ in 0..2 {
+        game.step().unwrap();
+    }
+    assert!(!game.has_session_lifetime_disclosure());
+    let report = game.end_civil_day().unwrap();
+    let published = report
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::CompanyDisclosurePublished { publication_id, .. } => Some(*publication_id),
+            _ => None,
+        })
+        .expect("日结必须有本局首次真实披露");
+    let save = game.save().unwrap();
+    assert_eq!(
+        save.information_states[&account].observed_at_of(published),
+        None
+    );
+    let bytes = serde_json::to_vec(&save).unwrap();
+    let mut restored = GameSession::restore(&serde_json::from_slice(&bytes).unwrap()).unwrap();
+    game.step().unwrap();
+    restored.step().unwrap();
+    let live = game.save().unwrap();
+    let loaded = restored.save().unwrap();
+    assert_eq!(
+        live.npc_attention[&account].next_information_check,
+        loaded.npc_attention[&account].next_information_check
+    );
+    assert_eq!(
+        live.npc_attention[&account].next_information_check,
+        CivilInstant::from_hms(tomorrow, 18, 0, 0).unwrap()
+    );
+    assert_eq!(
+        live.information_states[&account],
+        loaded.information_states[&account]
+    );
+    assert!(live.information_states[&account]
+        .observed_at_of(published)
+        .is_some());
+    assert_eq!(live.belief_books[&account], loaded.belief_books[&account]);
 }
 
 fn closed_runtime_information_session() -> GameSession {
