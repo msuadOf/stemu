@@ -375,3 +375,48 @@ fn market_close_before_civil_settlement_keeps_the_trade_on_its_original_day() {
     times.record_day(&market, &civil);
     assert_eq!(times.capture(&market), before);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opening_a_save_matches_restore_without_reusing_retired_trade_times() {
+    let mut original = local(4, 0).await;
+    let host = Arc::clone(original.handles());
+    cross(&host).await;
+    host.complete_and_advance_civil_day(1).await.unwrap();
+    let before = refresh(&mut original, (1..=4).map(Tick).chain([Civil(4)])).await;
+    assert_both_legs(&before.recent_trades, 0, 1);
+    let slot = host.save(1, None).await.unwrap();
+    let restored = host.restore(1, slot.clone()).await.unwrap();
+    original.install_baseline(&restored).await.unwrap();
+    let (mut opened, baseline) = NativeObserver::from_save(&SessionManager::default(), slot)
+        .await
+        .unwrap();
+    assert_eq!(baseline.snapshot, restored.snapshot);
+    assert_eq!(baseline.civil_date, restored.civil_date);
+    assert_eq!(baseline.working_orders, restored.working_orders);
+    assert_eq!(baseline.stock_catalog, restored.stock_catalog);
+    assert_eq!(baseline.company_catalog, restored.company_catalog);
+    assert_eq!(baseline.recent_trades, restored.recent_trades);
+    assert_eq!(baseline.recent_trades.len(), 2);
+    for (row, previous) in baseline.recent_trades.iter().zip(&before.recent_trades) {
+        assert_eq!(row.confirmation, previous.confirmation);
+        assert_eq!(row.timing, None);
+    }
+    host.step_once(2).await.unwrap();
+    opened.handles().step_once(1).await.unwrap();
+    let NativeEvent::Tick {
+        batch: expected,
+        cursor: old,
+    } = receive(&mut original).await
+    else {
+        panic!("换代后缺少行情")
+    };
+    let NativeEvent::Tick { batch, cursor } = receive(&mut opened).await else {
+        panic!("新开后缺少行情")
+    };
+    assert_eq!(batch.frames, expected.frames);
+    assert_eq!(batch.runtime.account(), expected.runtime.account());
+    original.accept(old).unwrap();
+    opened.accept(cursor).unwrap();
+    host.shutdown().await.unwrap();
+    opened.handles().shutdown().await.unwrap();
+}

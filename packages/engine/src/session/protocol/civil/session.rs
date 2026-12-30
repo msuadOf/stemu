@@ -261,14 +261,25 @@ impl ProtocolSession {
         Self::restore_with_topology(slot, crate::session::HostRuntimeTopology::Standard)
     }
 
+    /// 接管调用方移交的日终档。通过与借用入口相同的校验后，原档直接成为最近的冻结候选。
+    pub fn restore_owned(slot: crate::SaveSlot) -> Result<Self, SessionError> {
+        Self::restore_owned_with_topology(slot, crate::session::HostRuntimeTopology::Standard)
+    }
+
     pub fn restore_with_topology(
         slot: &crate::SaveSlot,
         topology: crate::session::HostRuntimeTopology,
     ) -> Result<Self, SessionError> {
+        Self::restore_owned_with_topology(slot.clone(), topology)
+    }
+
+    fn restore_owned_with_topology(
+        mut slot: crate::SaveSlot,
+        topology: crate::session::HostRuntimeTopology,
+    ) -> Result<Self, SessionError> {
         // 批 9 A5（with_compute 注入面退役）：wasm 与生产统一走
         // shared_default 内部构造。
-        // 兼容旧档的开关。复用日终快照所需的副本，让恢复后的盘口和存档使用同一规则。
-        let mut slot = slot.clone();
+        // 兼容旧档的开关，让恢复后的盘口和存档使用同一规则。
         slot.setup.config.price_cage_enabled = false;
         let mut game =
             GameSession::restore_with_compute(&slot, crate::ComputeContext::shared_default()?)?;

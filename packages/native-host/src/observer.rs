@@ -9,7 +9,7 @@ use engine::session::protocol::{
 use engine::session::publication::{self, scope_observer_snapshot};
 use engine::session::runner::CommittedFrames;
 use engine::session::StepFatal;
-use engine::{AccountId, SessionSetup};
+use engine::{AccountId, SaveSlot, SessionSetup};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::{mpsc, oneshot};
 
@@ -224,10 +224,28 @@ impl NativeObserver {
         setup: SessionSetup,
         seed: u64,
     ) -> Result<(Self, RestoreResult), String> {
+        let game = ProtocolSession::new(setup, seed).map_err(|error| error.to_string())?;
+        Self::open(manager, game).await
+    }
+
+    /// 在独立的新会话中打开日终档。初始状态为暂停，旧会话的观察游标与成交时间不沿用。
+    pub async fn from_save(
+        manager: &SessionManager,
+        slot: SaveSlot,
+    ) -> Result<(Self, RestoreResult), String> {
+        let game = ProtocolSession::restore_owned(slot).map_err(|error| error.to_string())?;
+        game.prepare_public_baseline();
+        Self::open(manager, game).await
+    }
+
+    async fn open(
+        manager: &SessionManager,
+        game: ProtocolSession,
+    ) -> Result<(Self, RestoreResult), String> {
         let output = LocalOutput::default();
         let replacement = Arc::clone(&output.replacement);
         let id = manager
-            .start_session(setup, seed, output)
+            .start_session(game, output)
             .await
             .map_err(|e| e.to_string())?;
         let handles = manager
@@ -288,7 +306,8 @@ impl NativeObserver {
         self.refresh.is_some()
     }
 
-    /// restore 或 list_stock 成功后安装返回的基线。失败只重试观察恢复，切勿重做已提交的市场命令。
+    /// restore 或 list_stock 成功后安装返回的基线。若围栏失效，保持暂停并按已提交的
+    /// generation 重新 query_baseline，核对 timeline_id 和目录后重试本方法，不重复提交市场命令。
     pub async fn install_baseline(&mut self, baseline: &RestoreResult) -> Result<(), String> {
         let cursor = BaselineCursor::read(baseline)?;
         // 只有 authority 已接纳的围栏才能改动本地游标。重复提交旧基线不得回退已确认序号。

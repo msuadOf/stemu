@@ -1192,16 +1192,16 @@ impl SessionManager {
         seed: u64,
         sink: S,
     ) -> Result<String, DesktopSessionInitError> {
-        self.start_session(setup, seed, sink).await
+        self.start_session(ProtocolSession::new(setup, seed)?, sink)
+            .await
     }
 
+    /// 新建与独立开档共用同一个宿主启动流程，市场校验先于归档写入租约切换。
     pub(crate) async fn start_session<S: SessionOutput>(
         &self,
-        setup: SessionSetup,
-        seed: u64,
+        game: ProtocolSession,
         sink: S,
     ) -> Result<String, DesktopSessionInitError> {
-        let game = ProtocolSession::new(setup, seed)?;
         let archive = if let Some(database) = self.archive_database.get().cloned() {
             // writer 租约的互斥可能被上个会话的事务持有，不阻塞 Tokio executor。
             let writer_db = database.clone();
@@ -2160,7 +2160,7 @@ impl<S: SessionOutput> SessionActor<S> {
         slot: Box<SaveSlot>,
     ) -> Result<RestoreResult, BaselineError> {
         self.generation_response(generation, Ok(()))?;
-        let restored = ProtocolSession::restore(&slot)?;
+        let restored = ProtocolSession::restore_owned(*slot)?;
         let settings = engine::session::replacement::RestoreSettings::capture(
             &self.pacing,
             self.pause_preferences,

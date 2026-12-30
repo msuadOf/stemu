@@ -671,3 +671,143 @@ async fn a_gap_cannot_hide_a_later_successful_prefix_while_releasing_the_baselin
     assert!(!observer.is_refreshing());
     handles.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opening_a_save_starts_paused_with_a_fresh_cursor_and_the_same_day_end() {
+    let manager = SessionManager::default();
+    let (mut first, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
+    let old = Arc::clone(first.handles());
+    old.step_once(1).await.unwrap();
+    let NativeEvent::Tick {
+        cursor: previous, ..
+    } = receive(&mut first).await
+    else {
+        panic!("应先收到旧局首拍")
+    };
+    old.complete_and_advance_civil_day(1).await.unwrap();
+    let slot = old.save(1, None).await.unwrap();
+    let (mut opened, baseline) = NativeObserver::from_save(&manager, slot.clone())
+        .await
+        .unwrap();
+    assert_ne!(opened.session_id(), first.session_id());
+    assert_eq!(opened.generation(), 1);
+    assert_eq!(baseline.timeline_id, opened.session_id());
+    assert_eq!(baseline.publication_ordinal, "0");
+    assert_eq!(baseline.observer_lease, "1");
+    assert!(baseline.failure.is_none());
+    assert!(baseline.intraday.is_empty());
+    assert!(baseline.working_orders.is_empty());
+    assert!(opened.try_recv().unwrap().is_none());
+    let current = Arc::clone(opened.handles());
+    assert!(!current.pacing_status().await.unwrap().running);
+    let key = baseline.latest_checkpoint.unwrap();
+    assert_eq!(key.seq, slot.snapshot.seq);
+    assert_eq!(Some(key.settled_date), slot.civil_clock.settled_through);
+    let captured = current.save(1, Some(key)).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&captured).unwrap(),
+        serde_json::to_value(&slot).unwrap()
+    );
+    current.step_once(1).await.unwrap();
+    let NativeEvent::Tick { batch, cursor } = receive(&mut opened).await else {
+        panic!("新局应从日终档下一拍开始")
+    };
+    assert_eq!(batch.frames[0].seq_from, slot.snapshot.seq);
+    assert_eq!(batch.runtime.tick(), slot.snapshot.tick + 1);
+    assert_eq!(
+        (cursor.lease(), cursor.ordinal()),
+        (previous.lease(), previous.ordinal())
+    );
+    assert!(opened.accept(previous.clone()).is_err());
+    first.accept(previous).unwrap();
+    opened.accept(cursor).unwrap();
+    current.shutdown().await.unwrap();
+    old.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_open_does_not_replace_the_running_archive_writer() {
+    let fixture = ArchiveFixture::default();
+    let manager = fixture.open();
+    let (observer, _) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
+    let original = observer.handles();
+    original
+        .authority_contract_step(1, "without-observer".into(), None)
+        .await
+        .unwrap();
+    let mut invalid = original.save(1, None).await.unwrap();
+    let first = invalid.snapshot.seq;
+    invalid.setup.ticks_per_day = 0;
+    let expected = original
+        .restore(1, invalid.clone())
+        .await
+        .unwrap_err()
+        .to_string();
+    let result = NativeObserver::from_save(&manager, invalid).await;
+    assert_eq!(result.err().expect("非法日终档不能启动会话"), expected);
+    original
+        .authority_contract_step(1, "without-observer".into(), None)
+        .await
+        .unwrap();
+    assert!(original.save(1, None).await.unwrap().snapshot.seq > first);
+    original.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_consumed_listing_fence_can_be_reissued_without_listing_again() {
+    let manager = SessionManager::default();
+    let (mut observer, initial) = NativeObserver::connect(&manager, setup(), 7).await.unwrap();
+    let handles = Arc::clone(observer.handles());
+    let mut issued = setup().stocks.remove(0);
+    issued.code = engine::StockCode("605903".into());
+    let listed = handles.list_stock(1, issued, vec![]).await.unwrap();
+    assert_ne!(listed.timeline_id, initial.timeline_id);
+    // 模拟围栏已被另一条控制请求使用，但应用尚未安装新收件箱。
+    handles
+        .resume_observer(
+            1,
+            listed.observer_lease.parse().unwrap(),
+            listed.publication_ordinal.parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(observer
+        .install_baseline(&listed)
+        .await
+        .unwrap_err()
+        .starts_with("OBSERVER_BASELINE_STALE"));
+    let latest = handles.query_baseline(observer.generation()).await.unwrap();
+    assert_eq!(latest.timeline_id, listed.timeline_id);
+    assert_eq!(latest.generation, listed.generation);
+    assert_eq!(latest.stock_catalog, listed.stock_catalog);
+    assert_eq!(latest.stock_catalog.len(), 2);
+    observer.install_baseline(&latest).await.unwrap();
+    handles.step_once(1).await.unwrap();
+    let NativeEvent::Tick { batch, cursor } = receive(&mut observer).await else {
+        panic!("应从挂牌后的下一拍继续")
+    };
+    assert_eq!(batch.runtime.tick(), latest.snapshot.tick + 1);
+    assert_eq!(batch.frames[0].timeseries_payload.markets.len(), 2);
+    observer.accept(cursor).unwrap();
+    handles.shutdown().await.unwrap();
+}
+
+#[test]
+fn an_owned_save_is_reused_as_the_latest_validated_candidate() {
+    use engine::session::protocol::ProtocolSession;
+    let mut first = ProtocolSession::new(setup(), 7).unwrap();
+    for _ in 0..4 {
+        first.step_frame().unwrap();
+    }
+    first.end_civil_day_update().unwrap();
+    let slot = first.save().unwrap();
+    let stocks = slot.setup.stocks.as_ptr();
+    let resumed = ProtocolSession::restore_owned(slot).unwrap();
+    let key = resumed.latest_day_end_key().unwrap();
+    let candidate = resumed.take_save_candidate(&key).unwrap();
+    assert_eq!(
+        candidate.setup.stocks.as_ptr(),
+        stocks,
+        "日终档已经移交，无需再整份克隆"
+    );
+}
