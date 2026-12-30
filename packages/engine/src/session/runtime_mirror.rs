@@ -619,16 +619,6 @@ impl GameSession {
                     if calendar.after_input().progress
                         == super::exchange_calendar_model::SharedDayProgress::TradingCompleted);
         let manual_day_end = day_end.as_ref().is_some_and(|data| !data.emit_boundary);
-        // 手动推进完整交易日也必须更新日内时钟原点。保留自动收盘独有的
-        // ETF、平准基金与重试标记，单独清簿或盘中同步不重置进度。
-        let manual_close = manual_day_end
-            && day_end.as_ref().is_some_and(|data| data.market_day > self.day())
-            && self.is_day_end_tick(tick);
-        let day_start_tick = if installed_market_close || manual_close {
-            tick
-        } else {
-            self.state.day_start_tick
-        };
         for (group, rows) in input.accounts.iter().enumerate() {
             let mut seen = BTreeSet::new();
             for (local, raw) in rows.iter() {
