@@ -399,14 +399,29 @@ impl<'a> PlanLifecycleReview<'a> {
                     ratio_to_bp(path.thirty_minute.return_ratio),
                     ratio_to_bp(path.one_minute.return_ratio),
                 );
-                // 本人已有分析但当前无法估值时，非负综合分足以撤回原卖出意愿。
-                // 只处理已有计划，不能因此取得反向开仓资格或提前释放在途股份。
                 if plan.direction() == Side::Sell
                     && urgency.reason != crate::plans::UrgencyReason::RiskReductionDrawdown
-                    && !fundamental_ready
-                    && belief.entry(code).is_some()
-                    && host.belief_style().is_some()
-                    && score.is_some_and(|s| s.value() >= 0)
+                    && score.is_some_and(|s| {
+                        // 本人已有分析但当前无法估值时，仍按非负综合分撤回旧卖单。
+                        if !fundamental_ready {
+                            return belief.entry(code).is_some()
+                                && host.belief_style().is_some()
+                                && s.value() >= 0;
+                        }
+                        // 日内机构不依赖估值。看多即可放弃普通减持，无须买够一手。
+                        // 能反向建仓时留给下方重组，避免先终止而丢失反手。
+                        s.value() > 0
+                            && belief.analysis().weights().fundamental_bp() == 0
+                            && matches!(
+                                belief.profile(),
+                                crate::strategy::StrategyProfile::Institution(
+                                    crate::strategy::InstitutionStyle::ActiveTrader
+                                )
+                            )
+                            && (direction != Some(Side::Buy)
+                                || desired_delta_shares(Side::Buy, target_qty, held_qty, lot)
+                                    .is_none())
+                    })
                 {
                     let child_order_id = plan.active_child_order_id();
                     if child_order_id.is_none() || host.child_cancellable_now() {
