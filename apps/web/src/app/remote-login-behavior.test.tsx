@@ -4,6 +4,7 @@ import { afterEach, test, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DEFAULT_SETUP } from "../config/defaults.ts";
+import { simpleBaseSetup } from "./new-game-strategy.ts";
 import { RemoteLoginScreen } from "./RemoteLoginScreen.tsx";
 import { createBrowserCredentialStore } from "../host/credential-storage.ts";
 
@@ -13,11 +14,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function harness(seed = "18446744073709551615") {
+function harness(seed = "18446744073709551615", setup = DEFAULT_SETUP) {
   const connected = vi.fn();
   const back = vi.fn();
   const view = render(<RemoteLoginScreen
-    baseUrl="https://example.test" setup={DEFAULT_SETUP} seed={seed}
+    baseUrl="https://example.test" setup={setup} seed={seed}
     createCredentialStore={createBrowserCredentialStore}
     onConnected={connected} onBack={back}
   />);
@@ -183,3 +184,34 @@ for (const action of ["login", "register"] as const) {
     } finally { storage.mockRestore(); }
   });
 }
+
+test("创建共享市场时核对 Server 最终返回的策略，禁止 Simple 被替换成 Real", async () => {
+  const simple = simpleBaseSetup(DEFAULT_SETUP);
+  for (const returned of [simple, DEFAULT_SETUP]) {
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("guest")) return Response.json({ subject, token }, { status: 201 });
+      if (url.endsWith("/new")) {
+        requests.push(JSON.parse(String(init?.body)).setup);
+        return Response.json({ ...context, setup: returned, needs_rejoin: false,
+          member: { account_id: "1", admission_funding: { external_cash: "1000000000000" } } });
+      }
+      return Response.json({ markets: [] });
+    });
+    const ui = harness("1", simple);
+    await settle();
+    ui.click("明确创建匿名");
+    await settle();
+    ui.check("确认创建共享市场");
+    ui.click("创建共享市场");
+    await settle();
+    assert.deepEqual(requests, [simple]);
+    assert.equal(ui.connected.length, returned === simple ? 1 : 0, ui.text());
+    if (returned !== simple) {
+      assert.match(ui.text(), /Simple.*刷新市场列表/);
+      assert.ok(screen.queryByRole("button", { name: "创建共享市场" }) === null);
+    }
+    ui.dispose();
+  }
+});

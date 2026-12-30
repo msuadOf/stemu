@@ -9,7 +9,7 @@ import { DEFAULT_SETUP } from "../config/defaults";
 import type { AutoOrderManager } from "../components/auto-order-manager.ts";
 import { SetupSchemaForm } from "../components/SetupSchemaForm.tsx";
 import { WasmEngineStatusBar } from "../components/WasmEngineStatusBar.tsx";
-import { useSetupSchemaForm, type UseSetupSchemaFormResult } from "../components/useSetupSchemaForm.ts";
+import { useNewGameForm } from "./new-game-strategy.ts";
 import type { EngineHost } from "../host/engine-host.ts";
 import type { HostFailure } from "../host/host-update.ts";
 import {
@@ -77,7 +77,7 @@ function SetupSchemaPanel({
   localPreview,
   onInteraction,
 }: {
-  readonly form: UseSetupSchemaFormResult;
+  readonly form: ReturnType<typeof useNewGameForm>;
   readonly localPreview?: SessionSetup;
   readonly onInteraction?: () => void;
 }) {
@@ -126,19 +126,31 @@ function SetupSchemaPanel({
   }
   if (form.schema === null) return null;
   return (
-    <SetupSchemaForm
-      schema={form.schema}
-      values={form.values}
-      fieldErrors={form.fieldErrors}
-      onChange={(fieldId, value) => {
-        form.setFieldValue(fieldId, value);
-        onInteraction?.();
-      }}
-      onApplyPreset={(patch) => {
-        form.applyPreset(patch);
-        onInteraction?.();
-      }}
-    />
+    <>
+      <fieldset className="startup-initialization">
+        <legend>NPC 交易策略</legend>
+        <label><input type="radio" name="strategy-mode" checked={form.mode === "real"}
+          onChange={() => { form.setMode("real"); onInteraction?.(); }} />Real · 拟真多角色</label>
+        <label><input type="radio" name="strategy-mode" checked={form.mode === "simple"}
+          onChange={() => { form.setMode("simple"); onInteraction?.(); }} />Simple · 双账户做市与噪声</label>
+        <p aria-live="polite">{form.mode === "real"
+          ? "机构、散户和游资分别决策。策略只在新局生效，读档沿用原策略。"
+          : "每只股票分配 1 个机构账户和 1 个散户账户。游资账户和权重均为 0，ETF、平准基金和公司系统关闭。切回 Real 可恢复这些设置。"}</p>
+      </fieldset>
+      <SetupSchemaForm
+        schema={form.schema}
+        values={form.values}
+        fieldErrors={form.fieldErrors}
+        onChange={(fieldId, value) => {
+          form.setFieldValue(fieldId, value);
+          onInteraction?.();
+        }}
+        onApplyPreset={(patch) => {
+          form.applyPreset(patch);
+          onInteraction?.();
+        }}
+      />
+    </>
   );
 }
 
@@ -190,8 +202,8 @@ export function AppRoot({ renderShell, createCredentialStore, startup }: { rende
     return createRemoteSetupSchemaClient(remoteBaseUrl);
   }, [remoteBaseUrl, customRemoteSetupClientFactory]);
 
-  const localSetupForm = useSetupSchemaForm(localSetupClient);
-  const remoteSetupForm = useSetupSchemaForm(remoteSetupClient);
+  const localSetupForm = useNewGameForm(localSetupClient);
+  const remoteSetupForm = useNewGameForm(remoteSetupClient);
 
   const returnToStartup = useCallback(async (stopSession: () => Promise<void>) => {
     if (returningToStartupRef.current) return;

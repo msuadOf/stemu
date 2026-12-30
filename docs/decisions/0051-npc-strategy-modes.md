@@ -1,13 +1,18 @@
 # ADR-0051　个股市场的 NPC 交易策略模式
 
-用户决定提供两种模式。本研究分支实现 engine 原型，默认使用 Real。R19 将 Simple 从多人分档报价改为每股一对独立账户。
+用户决定提供两种模式。新局默认使用 Real。R19 将 Simple 从多人分档报价改为每股一对独立账户。
 
 ## 选择与兼容
 
 每局由 `SessionSetup.config.strategy_mode` 选定一次。缺省及显式 `"real"` 都选择
 `StrategyMode::Real`，序列化时省略默认值。已有 Real 存档无需升级。选择 `"simple"` 必须使用个股，
 不配置游资账户或非零游资权重，关闭 ETF、平准基金、企业系统和集团。沿用
-[ADR-0025](0025-day-end-only-persistence.md) 的存档边界。没有盘中切换和浏览器新局选项。
+[ADR-0025](0025-day-end-only-persistence.md) 的存档边界。局内不能切换策略。
+
+Web 启动页在本地新局与远程创建共享市场时展示两种选择。Simple 显示并锁定游资零权重、
+ETF、平准基金和公司系统关闭，切回 Real 时恢复这些字段的草稿。其他公共字段沿用表单选择，
+按比例分配时散户、机构两类权重都必须为正。宿主仍按 SetupSchema 校验新局，若返回的策略
+或 Simple 开局条件不符，Web 拒绝启动并提示原因。读档与加入已有市场不应用新局选择。
 
 Simple 要求散户数和机构数各等于个股数。按 [ADR-0041](0041-stock-numeric-identity.md) 的
 StockId 顺序，每类名册中第 i 户只负责第 i 股。玩家和其他成员不进入分配。账户数量不符报

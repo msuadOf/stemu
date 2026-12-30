@@ -218,3 +218,101 @@ test("本地首屏只读预览基础配置，后端返回后以 Schema 的实际
   assert.equal(date.value, "2032-04-01");
   assert.equal(view.queryByRole("group", { name: "本地基础配置预览" }), null);
 });
+
+test("新局默认 Real，Simple 显式锁定冲突项，切回可恢复，实际提交使用双账户", async () => {
+  const backend = makeBackendMockClient();
+  const schema = await backend.fetchSchema();
+  schema.groups[0].fields.push(
+    { id: "float.hot_pct", label: "游资类别占比", widget: { kind: "number" }, default_value: { type: "number", value: 2 } },
+    ...["etf.enabled", "etf.stabilization_enabled", "company.enabled"].map((id) => ({
+      id, label: id, widget: { kind: "toggle" as const }, default_value: { type: "bool" as const, value: false },
+    })),
+  );
+  const view = render(<AppRoot
+    renderShell={({ sessionSetup }) => <output data-testid="setup">{JSON.stringify(sessionSetup)}</output>}
+    createCredentialStore={() => { throw new Error("本地测试不访问远程凭据"); }}
+    startup={{ selectTarget: () => ({ kind: "wasm" }), setupSchemaClient: {
+      ...backend, async resolveSetup(base, values) {
+        assert.deepEqual(values["float.hot_pct"], { type: "number", value: 0 });
+        for (const id of ["etf.enabled", "etf.stabilization_enabled", "company.enabled"]) {
+          assert.deepEqual(values[id], { type: "bool", value: false });
+        }
+        return backend.resolveSetup(base, values);
+      },
+    } }} />);
+  const hot = await view.findByLabelText(/游资类别占比/) as HTMLInputElement;
+  const real = view.getByRole("radio", { name: /Real.*拟真多角色/ }) as HTMLInputElement;
+  const simple = view.getByRole("radio", { name: /Simple.*双账户做市与噪声/ });
+  assert.equal(real.checked, true);
+  fireEvent.change(hot, { target: { value: "8" } });
+  const toggles = view.getAllByRole("switch").filter((e) => e.closest('[data-field-id^="etf."], [data-field-id="company.enabled"]')) as HTMLInputElement[];
+  assert.equal(toggles.length, 3);
+  for (const toggle of toggles) fireEvent.click(toggle);
+  fireEvent.click(simple);
+  assert.ok(view.getByText(/每只股票.*机构.*散户.*游资.*ETF.*平准基金.*公司系统/));
+  assert.equal(hot.value, "0");
+  assert.ok(hot.disabled && toggles.every((t) => t.disabled && !t.checked));
+  fireEvent.click(real);
+  assert.equal(hot.value, "8");
+  assert.ok(!hot.disabled && toggles.every((t) => !t.disabled && t.checked));
+  fireEvent.click(simple);
+  fireEvent.click(view.getByRole("button", { name: "启动游戏" }));
+  const setup = JSON.parse((await view.findByTestId("setup")).textContent!);
+  assert.equal(setup.config.strategy_mode, "simple");
+  assert.equal(setup.npcs.hot_count, 0);
+  assert.equal(setup.npcs.inst_count, setup.stocks.length);
+  assert.equal(setup.npcs.retail_count, setup.stocks.length);
+});
+
+test("宿主丢弃 Simple 时提示用户，不得按 Real 启动", async () => {
+  const backend = makeBackendMockClient();
+  const view = render(<AppRoot
+    renderShell={() => <div data-testid="launched"/>}
+    createCredentialStore={() => { throw new Error("本地测试不访问远程凭据"); }}
+    startup={{ selectTarget: () => ({ kind: "wasm" }), setupSchemaClient: {
+      ...backend, async resolveSetup(base) { return { ...base, config: { ...base.config, strategy_mode: undefined } }; },
+    } }} />);
+  fireEvent.click(await view.findByRole("radio", { name: /Simple.*双账户做市与噪声/ }));
+  fireEvent.click(view.getByRole("button", { name: "启动游戏" }));
+  assert.match((await view.findByRole("alert")).textContent!, /Simple/);
+  assert.equal(view.queryByTestId("launched"), null);
+});
+
+test("切换宿主后新局表单重新默认 Real", async () => {
+  const view = render(<AppRoot
+    renderShell={() => <div />}
+    createCredentialStore={() => { throw new Error("本地测试不访问远程凭据"); }}
+    startup={{ selectTarget: () => ({ kind: "wasm" }), setupSchemaClient: makeBackendMockClient() }} />);
+  fireEvent.click(await view.findByRole("radio", { name: /Simple.*双账户做市与噪声/ }));
+  fireEvent.click(view.getByRole("radio", { name: "远程 Server" }));
+  fireEvent.click(view.getByRole("radio", { name: "本地" }));
+  const real = await view.findByRole("radio", { name: /Real.*拟真多角色/ }) as HTMLInputElement;
+  assert.equal(real.checked, true);
+});
+
+test("Simple 按比例分配时零权重不能通过，修复后保留所选全量初始化", async () => {
+  const backend = makeBackendMockClient();
+  const schema = await backend.fetchSchema();
+  schema.groups[0].fields.push(
+    { id: "float.between_kinds", label: "类别间分配方式", widget: { kind: "text" },
+      default_value: { type: "string", value: "Percentage" } },
+    { id: "float.retail_pct", label: "散户类别占比", widget: { kind: "number" },
+      default_value: { type: "number", value: 0 } },
+    { id: "float.inst_pct", label: "机构类别占比", widget: { kind: "number" },
+      default_value: { type: "number", value: 60 } },
+  );
+  const view = render(<AppRoot
+    renderShell={({ sessionSetup, preSimulationDays }) =>
+      <output data-testid="preview">{sessionSetup.config.strategy_mode} / {preSimulationDays}</output>}
+    createCredentialStore={() => { throw new Error("本地测试不访问远程凭据"); }}
+    startup={{ selectTarget: () => ({ kind: "wasm" }), setupSchemaClient: backend }} />);
+  fireEvent.click(await view.findByRole("radio", { name: /Simple.*双账户做市与噪声/ }));
+  fireEvent.click(view.getByRole("radio", { name: /全量初始化/ }));
+  fireEvent.change(view.getByLabelText("预模拟交易日数"), { target: { value: "5" } });
+  fireEvent.click(view.getByRole("button", { name: "启动游戏" }));
+  assert.match((await view.findByRole("alert")).textContent!, /散户和机构权重都大于 0/);
+  assert.equal(view.queryByTestId("preview"), null);
+  fireEvent.change(view.getByLabelText("散户类别占比"), { target: { value: "40" } });
+  fireEvent.click(view.getByRole("button", { name: "启动游戏" }));
+  assert.equal((await view.findByTestId("preview")).textContent, "simple / 5");
+});
