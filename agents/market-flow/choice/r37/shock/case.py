@@ -22,6 +22,20 @@ def trajectory(rows):
     return dict(start=start, end=last, decline=worst, lower_close=lower)
 
 
+def step(line, last):
+    # 只分解相邻实成价格的净变化。角色来自此次成交主动单，不推断此前谁撤走了流动性。
+    x = line.split(",")
+    tick, side, price = int(x[2]), x[4], int(x[12])
+    check(x[3] == "2" and min(last, price) > 0, line)
+    if side == "A":
+        check(tick in (10, 255), line)
+        phase = "opening" if tick == 10 else "closing"
+    else:
+        check(side in ("B", "S") and 16 <= tick <= 252, line)
+        phase = side + "_" + x[5 if side == "B" else 6]
+    return phase, price - last
+
+
 def sample(job):
     root, v, a, s, day, tick, account = job
     f = root / v / f"arm-{a}" / str(s)
@@ -31,6 +45,10 @@ def sample(job):
     t = (day - 1) * 255 + tick
     snap = urge = r = None
     prints = []
+    last = int(rows[0]["prev"])
+    movement = dict.fromkeys(
+        "opening closing B_R S_R B_T S_T B_P S_P B_H S_H".split(), 0
+    )
     with f.with_suffix(".log").open() as inp:
         for line in inp:
             if line.startswith(f"H31,{t},"):
@@ -47,10 +65,24 @@ def sample(job):
                 if row.code == 2:
                     check(r is None, r, row)
                     r = row
-            elif line.startswith(f"O,{day},{tick},2,S,"):
+            elif line.startswith("O,"):
                 x = line.split(",")
-                if int(x[9]) == account:
+                if x[3] != "2" or x[4] == "N":
+                    continue
+                phase, delta = step(line, last)
+                movement[phase] += delta
+                last += delta
+                if (
+                    int(x[1]) == day
+                    and int(x[2]) == tick
+                    and x[4] == "S"
+                    and int(x[9]) == account
+                ):
                     prints.append((int(x[12]), int(x[7])))
+    check(
+        last == int(rows[-1]["close"]) == int(rows[0]["prev"]) + sum(movement.values()),
+        job,
+    )
     check(snap is not None, job)
     risk = r and r.want < 0 and r.reason == "PositionRisk" and r.intents
     label = attribution(v, s, r, urge, snap) if risk else ""
@@ -87,6 +119,7 @@ def sample(job):
         static_floor=expected,
         prints="|".join(f"{price}x{qty}" for price, qty in prints),
         **trajectory(rows),
+        **movement,
     )
 
 
