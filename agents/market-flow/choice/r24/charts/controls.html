@@ -1,0 +1,16 @@
+<style>
+#syncEvent{max-width:min(495px,72vw)}
+#sellNav{padding:0 0 10px}
+#syncDetails{font-size:13px;color:var(--muted)}
+#sellNav strong,.chase td:first-child,#syncDetails b{color:#f7a575}
+.chase{background:#332a27}
+body[data-ready="busy"] #syncDetails{visibility:hidden}
+</style>
+<div id="info"></div>
+<nav id="sellNav">
+<strong>▮ 同步杀跌</strong>
+<select id="syncEdition" aria-label="事件版本"><option value="0">R22 统一</option><option value="1">R24 候选</option></select>
+<select id="syncEvent" aria-label="按追价成交量定位同步杀跌"></select>
+<span id="syncDetails"></span>
+</nav>
+<footer>橙标指事前五分钟单向走低后，同拍至少两家机构的方向计划各有低于前一分钟末价的主动卖出成交。表内对应委托着色，追价量只计符合条件的成交股数。是否为首次申报需另查计划历史。</footer>
