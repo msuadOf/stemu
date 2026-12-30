@@ -1,0 +1,234 @@
+diff --git a/packages/engine/src/runtime/bridge_tests.rs b/packages/engine/src/runtime/bridge_tests.rs
+index 45bb55b..c6094c9 100644
+--- a/packages/engine/src/runtime/bridge_tests.rs
++++ b/packages/engine/src/runtime/bridge_tests.rs
+@@ -287,2 +287,3 @@ fn timeseries_mappers_project_runtime_views_to_engine_shapes() {
+         public_cutoff_serial: 0,
++        r32_visible: Default::default(),
+         depth_bids: vec![(1000, 500), (990, 300)],
+diff --git a/packages/engine/src/runtime/coordinator.rs b/packages/engine/src/runtime/coordinator.rs
+index 0614307..fba8039 100644
+--- a/packages/engine/src/runtime/coordinator.rs
++++ b/packages/engine/src/runtime/coordinator.rs
+@@ -550,2 +550,3 @@ mod transport_layout_tests {
+             public_cutoff_serial: 0,
++            r32_visible: Default::default(),
+             depth_bids: Vec::new(),
+diff --git a/packages/engine/src/runtime/decision.rs b/packages/engine/src/runtime/decision.rs
+index 9cb6f0c..c8be8e5 100644
+--- a/packages/engine/src/runtime/decision.rs
++++ b/packages/engine/src/runtime/decision.rs
+@@ -127,2 +127,16 @@ pub(super) fn decide_account_with_queue_access(
+     phase: Option<crate::TradingPhase>,
++) -> (Vec<PendingOp>, usize, Vec<(StockIdx, i64)>) {
++    decide_external(profile, group_seed_mix, tick, local, market, account, config, phase, |_| None)
++}
++
++pub(super) fn decide_external(
++    profile: &mut NpcProfile,
++    group_seed_mix: u64,
++    tick: u64,
++    local: LocalIdx,
++    market: &MarketView,
++    account: &GroupAccount,
++    config: &GameConfig,
++    phase: Option<crate::TradingPhase>,
++    external: impl Fn(StockId) -> Option<(Option<i64>, f64)>,
+ ) -> (Vec<PendingOp>, usize, Vec<(StockIdx, i64)>) {
+@@ -152,2 +166,3 @@ pub(super) fn decide_account_with_queue_access(
+         },
++        external,
+     );
+diff --git a/packages/engine/src/runtime/decision_tests.rs b/packages/engine/src/runtime/decision_tests.rs
+index f6a127a..8bfed06 100644
+--- a/packages/engine/src/runtime/decision_tests.rs
++++ b/packages/engine/src/runtime/decision_tests.rs
+@@ -57,2 +57,3 @@ fn snapshot_one_stock(last: i64, upper: i64, lower: i64) -> TickSnapshot {
+             public_cutoff_serial: 0,
++            r32_visible: Default::default(),
+             depth_bids: Vec::new(),
+diff --git a/packages/engine/src/runtime/desk.rs b/packages/engine/src/runtime/desk.rs
+index 3923bc7..cb2acf1 100644
+--- a/packages/engine/src/runtime/desk.rs
++++ b/packages/engine/src/runtime/desk.rs
+@@ -3184,2 +3184,6 @@ impl DeskState {
+             public_cutoff_serial: self.public_cutoff_serial,
++            r32_visible: std::sync::Arc::new(public_orders.iter()
++                .filter(|o| o.side == Side::Buy && pub_bids.keys().rev().take(5).any(|&p| p == o.price))
++                .map(|o| (super::group::desk_order_id(o.order_ref.0, o.order_ref.1), o.qty))
++                .collect()),
+             depth_bids: pub_bids
+diff --git a/packages/engine/src/runtime/group.rs b/packages/engine/src/runtime/group.rs
+index a29d38c..acca712 100644
+--- a/packages/engine/src/runtime/group.rs
++++ b/packages/engine/src/runtime/group.rs
+@@ -17,3 +17,3 @@ mod sale_impact;
+
+-use super::decision::{decide_account_with_queue_access, NpcProfile, PendingOp};
++use super::decision::{NpcProfile, PendingOp};
+ use super::fees::buy_purse_limit;
+diff --git a/packages/engine/src/runtime/group/intraday_review_tests.rs b/packages/engine/src/runtime/group/intraday_review_tests.rs
+index d7871e2..6e5a6e1 100644
+--- a/packages/engine/src/runtime/group/intraday_review_tests.rs
++++ b/packages/engine/src/runtime/group/intraday_review_tests.rs
+@@ -119,2 +119,3 @@ fn snapshot_arc() -> std::sync::Arc<TickSnapshot> {
+         public_cutoff_serial: 0,
++        r32_visible: Default::default(),
+         depth_bids: Vec::new(),
+diff --git a/packages/engine/src/runtime/group/observation_borrow_tests.rs b/packages/engine/src/runtime/group/observation_borrow_tests.rs
+index 34d086e..1b4e79c 100644
+--- a/packages/engine/src/runtime/group/observation_borrow_tests.rs
++++ b/packages/engine/src/runtime/group/observation_borrow_tests.rs
+@@ -51,2 +51,3 @@ fn stock(minutes: Vec<(u64, i64)>) -> super::super::protocol::StockPublic {
+         public_cutoff_serial: 0,
++        r32_visible: Default::default(),
+         depth_bids: Vec::new(),
+diff --git a/packages/engine/src/runtime/group/round.rs b/packages/engine/src/runtime/group/round.rs
+index 8053739..35300a2 100644
+--- a/packages/engine/src/runtime/group/round.rs
++++ b/packages/engine/src/runtime/group/round.rs
+@@ -229,3 +229,3 @@ impl GroupState {
+                             decide_calls += 1;
+-                            let (ops, cancels, reviews) = decide_account_with_queue_access(
++                            let (ops, cancels, reviews) = crate::runtime::decision::decide_external(
+                                 &mut profiles[local as usize],
+@@ -238,2 +238,27 @@ impl GroupState {
+                                 Some(snapshot.calendar.phase_before()),
++                                |code| {
++                                    if snapshot.calendar.phase_before() != crate::TradingPhase::Continuous {
++                                        return None;
++                                    }
++                                    let book = &snapshot.stocks[code.0 as usize];
++                                    let stock = code.0 as StockIdx;
++                                    let mine = self.own_limits
++                                        .range((local, stock, 0)..=(local, stock, u64::MAX))
++                                        .filter_map(|(&(_, _, id), &(side, price))| {
++                                            if side != Side::Buy || !book.depth_bids.iter().any(|&(p, _)| p == price) {
++                                                return None;
++                                            }
++                                            Some((price, *book.r32_visible.get(&id).expect("可见买单缺余量")))
++                                        });
++                                    let outside = crate::strategy::outside(&book.depth_bids, &book.depth_asks, mine)?;
++                                    let owner = self.root_projection.as_ref().expect("R32 缺名册")
++                                        .account_ids[self.roster_offset + local as usize].0;
++                                    let (p, q) = book.depth_bids[0];
++                                    eprintln!("X32,{tick},{owner},{stock},{p},{q},{},{}", outside.0.unwrap_or(0), outside.1);
++                                    match std::env::var("R32_HOT").as_deref() {
++                                        Ok("0") => None,
++                                        Ok("1") => Some(outside),
++                                        value => panic!("R32_HOT 无效 {value:?}"),
++                                    }
++                                },
+                             );
+diff --git a/packages/engine/src/runtime/protocol.rs b/packages/engine/src/runtime/protocol.rs
+index 94ed6c4..01b9020 100644
+--- a/packages/engine/src/runtime/protocol.rs
++++ b/packages/engine/src/runtime/protocol.rs
+@@ -481,2 +481,4 @@ pub struct StockPublic {
+     pub depth_bids: Vec<(i64, u64)>,
++    /// 研究限定。由 runtime 按本人订单号配对同一快照，策略不获得逐单表。
++    pub(crate) r32_visible: std::sync::Arc<std::collections::BTreeMap<u64, u64>>,
+     /// 卖盘深度前五档（价低→高）。
+diff --git a/packages/engine/src/strategy/data.rs b/packages/engine/src/strategy/data.rs
+index cd80a9e..2709b2d 100644
+--- a/packages/engine/src/strategy/data.rs
++++ b/packages/engine/src/strategy/data.rs
+@@ -5,3 +5,3 @@ use super::*;
+ use super::{
+-    hot::{decide_hot, decide_hot_reversal},
++    hot::{decide_hot_external, decide_hot_reversal},
+     institution::decide_inst,
+@@ -141,3 +141,3 @@ pub fn decide_data(
+ ) -> Vec<Intent> {
+-    decide_data_with_queue_access(strategy, market, own, rng, config, |_, queue, _| !queue)
++    decide_data_with_queue_access(strategy, market, own, rng, config, |_, queue, _| !queue, |_| None)
+ }
+@@ -152,2 +152,3 @@ pub(crate) fn decide_data_with_queue_access(
+     can_buy: impl FnMut(StockId, bool, Money) -> bool,
++    external: impl Fn(StockId) -> Option<(Option<i64>, f64)>,
+ ) -> Vec<Intent> {
+@@ -157,3 +158,3 @@ pub(crate) fn decide_data_with_queue_access(
+         AccountKind::Hot => match strategy.hot_style {
+-            HotStyle::Momentum => decide_hot(strategy, market, own, config, can_buy),
++            HotStyle::Momentum => decide_hot_external(strategy, market, own, config, can_buy, external),
+             HotStyle::Reversal => decide_hot_reversal(strategy, market, own, config),
+diff --git a/packages/engine/src/strategy/hot.rs b/packages/engine/src/strategy/hot.rs
+index a1ab610..478a07e 100644
+--- a/packages/engine/src/strategy/hot.rs
++++ b/packages/engine/src/strategy/hot.rs
+@@ -3,2 +3,3 @@
+ mod chase;
++pub(crate) mod external;
+ mod queue;
+@@ -15,3 +16,11 @@ use super::*;
+ /// - 常规顺势涨跌：按个体单笔规模交易。追涨成本过高时仅挂限价等待。
++#[cfg(test)]
+ pub(super) fn decide_hot(
++    strategy: &StrategyData, market: &MarketView, own: &SelfView, config: &GameConfig,
++    can_buy: impl FnMut(StockId, bool, Money) -> bool,
++) -> Vec<Intent> {
++    decide_hot_external(strategy, market, own, config, can_buy, |_| None)
++}
++
++pub(super) fn decide_hot_external(
+     strategy: &StrategyData,
+@@ -21,2 +30,3 @@ pub(super) fn decide_hot(
+     mut can_buy: impl FnMut(StockId, bool, Money) -> bool,
++    external: impl Fn(StockId) -> Option<(Option<i64>, f64)>,
+ ) -> Vec<Intent> {
+@@ -159,2 +169,9 @@ pub(super) fn decide_hot(
+         } else if change < -strategy.trend_threshold {
++            // 只在动量下跌判断中使用外部真实承接。下档仍有买家时照常判断价格与强弱。
++            let adjusted = external(*code).map(|(price, imbalance)| StockView {
++                best_bid: price.map(Money::from_cents),
++                order_book_imbalance: imbalance,
++                ..sv.clone()
++            });
++            let sv = adjusted.as_ref().unwrap_or(sv);
+             // 重仓深套游资的微观“流动性自救”动机：跌停或买盘枯竭导致无法直接出货时，
+@@ -165,2 +182,6 @@ pub(super) fn decide_hot(
+             {
++                // 此时若买一已扣空，本人仍有买单在簿。本拍保留，避免重复申报自救量。
++                if adjusted.is_some() {
++                    continue;
++                }
+                 if let Intent::PlaceLimit {
+diff --git a/packages/engine/src/strategy/hot/external.rs b/packages/engine/src/strategy/hot/external.rs
+new file mode 100644
+index 0000000..99d7afd
+--- /dev/null
++++ b/packages/engine/src/strategy/hot/external.rs
+@@ -0,0 +1,25 @@
++// 仅在买一整档属于本人时重算。混合买一沿用原信号，不揭示第六档。
++pub(crate) fn outside(
++    bids: &[(i64, u64)],
++    asks: &[(i64, u64)],
++    mine: impl IntoIterator<Item = (i64, u64)>,
++) -> Option<(Option<i64>, f64)> {
++    let mut external = bids.to_vec();
++    for (price, qty) in mine {
++        if let Some((_, depth)) = external.iter_mut().find(|(p, _)| *p == price) {
++            *depth = depth.checked_sub(qty).expect("本人委托余量超过公开档量");
++        }
++    }
++    if external.first()?.1 > 0 {
++        return None;
++    }
++    let best = external.iter().find(|(_, q)| *q != 0).map(|(p, _)| *p);
++    let bid: u64 = external.iter().map(|(_, q)| *q).sum();
++    let ask: u64 = asks.iter().map(|(_, q)| *q).sum();
++    let imbalance = if bid == 0 && ask == 0 {
++        0.0
++    } else {
++        (bid as f64 - ask as f64) / (bid as f64 + ask as f64)
++    };
++    Some((best, imbalance))
++}
+diff --git a/packages/engine/src/strategy/mod.rs b/packages/engine/src/strategy/mod.rs
+index 287eee0..1be759b 100644
+--- a/packages/engine/src/strategy/mod.rs
++++ b/packages/engine/src/strategy/mod.rs
+@@ -13,2 +13,3 @@ pub(crate) use fundamental::{own_known_report_priority, preferred_own_report};
+ mod hot;
++pub(crate) use hot::external::outside;
+ mod institution;
