@@ -32,6 +32,42 @@ cost_wait 在 wait_budget 上、cost_combo 在 combo 上各只增加一项个人
 [同拍与跨日路径](results/case.csv)按 300260 的 O 流把相邻实成价格之差累加到分。opening 和 closing 为各日开、收盘集合成交相对上一笔的净变化，其他列按本笔的主动单来源分类，所有列之和必须等于末收减初始前收。主动买对应的价格变化也可能为负。这组数据只说明价格变化出现在哪个时段和哪种来单，无法识别谁撤走了旧报价或对之后走势的因果贡献。decline 为最长连续收跌天数，价格、价差单位为分，prints 为该户该拍主动卖出的实成分价 × 股数。
 
 - 旧样本 2001 原价，230 户在第 2 日第 74 拍，wait_adapt 成交 28.67 元 600 股，wait_budget 成交 32.61 元 100 股，cost_wait 成交 32.88 元 600 股。后两组消除了该次极端下跳，仍均连续收跌 25 天。
-- 留出样本 1397048164 高价，wait_budget 连跌 25 天，从 974.83 元至 26.53 元，净跌 948.30 元。开盘集合相对前价累计净变动 −476.92 元。cost_wait 收 189.06 元，其中开盘集合累计 −424.74 元，仍连跌 25 天。combo 末收 682.94 元，最长连跌 21 天；cost_combo 末收 681.50 元，仍连跌 25 天。相近的末价可对应不同的路径。
+- 留出样本 1397048164 高价，wait_budget 连跌 25 天，从 974.83 元至 26.53 元，净跌 948.30 元。开盘集合相对前价累计净变动 −476.92 元。cost_wait 收 189.06 元，其中开盘集合累计 −424.74 元，仍连跌 25 天。combo 末收 682.94 元，最长连跌 21 天。cost_combo 末收 681.50 元，仍连跌 25 天。相近的末价可对应不同的路径。
 
 [按股票复核](results/opening.csv)只统计第 10 拍确有开盘集合实成的股票日，跳空以当日前收为分母。该样本 wait_budget 的 17 个有开盘集合成交的交易日全部低开。扩大到七个新种子，高价 300260 有 108 日集合成交，75 低开、33 高开，开盘跳空中位数 −44.43 bp，5 个种子低开天数多于高开。combo 该股 127 日集合成交，88 低开、39 高开，中位数 −13.34 bp，6 个种子低开占优。同期高价 wait_budget 全市场 657 日集合成交，256 低开、367 高开、34 平开。可以定位到部分股票的隔夜预期与开盘承接，不能推广为整个市场都在低开。
+
+## 个人限价的效果和代价
+
+[双价结果](results/market.csv)与[逐种子结果](results/seeds.csv)只分析第一批七个留出种子。高价 wait_budget 的 61 次向下跳价至少 100 bp，没有同一张主动单扫档。44 次由散户主动卖出，16 次由机构做 T 主动卖出，还有 1 次由主动买入引起。38 次散户 PositionRisk 主动卖出中，14 次带撤单记忆。按当时快照复算，38 次原本都会选主动，单独去掉等待新增紧迫性不能消除它们。
+
+| 对照 | 下跳至少 100 bp | 下跳至少 500 bp | 最深下跳 | 无量分钟 |
+|---|---:|---:|---:|---:|
+| 原价 wait_budget → cost_wait | 27 → 41 | 0 → 2 | 4.72% → 6.29% | 46.23% → 46.40% |
+| 高价 wait_budget → cost_wait | 61 → 36 | 27 → 14 | 11.92% → 7.43% | 51.24% → 52.00% |
+| 原价 combo → cost_combo | 31 → 33 | 0 → 0 | 4.05% → 4.72% | 46.64% → 46.07% |
+| 高价 combo → cost_combo | 17 → 15 | 0 → 2 | 3.57% → 6.29% | 50.12% → 50.52% |
+
+高价 wait_adapt 的 11 次 PositionRisk 主卖下跳中，4 次由排队新增的紧迫性触发，最深的一次为 14.39%。wait_budget 在留出样本中没有出现该类新增主动下跳，但其他路径的风险卖出仍足以引发极端波动。不能根据两组差异推断在完全相同的市场路径上消除了四次交易。
+
+高价 cost_wait 有 1,255 张卖单因保护限价在观察时不能立即触及买一。495 张仍在连续竞价成交，其中 392 张在后续拍首次成交，58 张到达时已可主动成交。其余 760 张未在连续竞价成交的单子里，528 张对应同日同户同股的下一次风险卖出，376 次降低限价，156 次降价后发生实成。这一设计允许重新报价和分步减仓，不保证退出成功。高价 cost_combo 对应受限申报为 206 张，162 张连续成交。
+
+高价 wait_budget → cost_wait，至少 500 bp 的散户主卖下跳从 17 次降至 5 次，做 T 主卖从 10 次降至 9 次。六个种子无量分钟反而增加。cost_wait、combo、cost_combo 各自两档最深下跳全部由做 T 主卖引起。该项保护没有普遍改善尾部和连续成交，保留实验，不建议进入生产。
+
+剩余 5 次散户主卖下跳集中在 cost_wait 高价 1314615930 的 300260 第 1 日第 190、197、201、202、218 拍。五户都是 ProfitGiveback，决策时最新价与买一均为 965.50 元。第 190 拍 517 户做 T 主买至 1,035.17 元，随后 351 户按原意卖给 529 户 600 股，成交价又回到 965.50 元。余下四次从 1,036.20 元回到 965.50 元。五次全部是同拍不同来单。即使将该限价套用到更多动机，参考价本已等于买一，也不会改变这几笔的报价。应区分交易者愿意接受的价格损失、两档之间的空白以及同拍内先后成交引发的价格往返。
+
+## 复验
+
+在本目录执行。原始模拟需沿用同一轮的目录结构，保留 R37 的 old 目录和 all/final/jumps.csv。逐笔归因与开盘复核均取首批七个留出种子的九组，两个尾部样本为单独的路径分析。
+
+```bash
+set -euo pipefail
+export R=/data2/home/baiyifan/.cache/stock_market_game/astra-r37
+export TMPDIR="$R/tmp"
+work=$(mktemp -d "$TMPDIR/shock-check-XXXXXXXX")
+timeout -k1 9 bash -euc 'bash check.sh & pid=$!; /usr/bin/python3 -B -m unittest; wait "$pid"'
+timeout -k1 9 /usr/bin/python3 -B opening.py "$R" "$work/opening.csv" base cage_wide10 wait_adapt wait_budget intent_hold tech_div combo cost_wait cost_combo
+flock "$R/lock" timeout -k1 294 /usr/bin/python3 -B case.py "$R" "$work/case.csv"
+flock "$R/lock" timeout -k1 294 /usr/bin/python3 -B shock.py "$R" "$R/all/final/jumps.csv" "$work/full" base cage_wide10 wait_budget intent_hold tech_div combo wait_adapt cost_wait cost_combo
+for name in case opening; do cmp "results/$name.csv" "$work/$name.csv"; done
+for name in market seeds; do cmp "results/$name.csv" "$work/full/$name.csv"; done
+```
