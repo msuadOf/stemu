@@ -158,6 +158,49 @@ def check_limits(rows, limits):
             raise ValueError(f"付价差意愿触及涨跌停价 {r}")
 
 
+def first_touch(lines, bounds):
+    """逐股日核对跌停价总量，并记录首笔成交与之前同股日的主动重报意向。"""
+    totals = defaultdict(int)
+    attempts = defaultdict(list)
+    first = {}
+    for line in lines:
+        if line.startswith("X,A,"):
+            f = line.split(",")
+            day, tick = divmod(int(f[2]) - 1, 255)
+            attempts[day + 1, int(f[3])].append(tick + 1)
+        if not line.startswith("O,"):
+            continue
+        f = line.strip().split(",")
+        key = day, stock = int(f[1]), int(f[3])
+        if key not in bounds or f[4] == "N" or int(f[12]) != bounds[key][0]:
+            continue
+        totals[key] += int(f[7])
+        if key not in first:
+            first[key] = dict(
+                day=day,
+                code=CODES[stock],
+                tick=int(f[2]),
+                active=f[4],
+                buyer=f[8],
+                seller=f[9],
+                buy_motive=f[5],
+                sell_motive=f[6],
+                qty=int(f[7]),
+                lower=int(f[12]),
+                daily_qty=bounds[key][1],
+            )
+    if totals != {k: v[1] for k, v in bounds.items()}:
+        raise ValueError("跌停价成交量与日表不符")
+    return [
+        dict(
+            r,
+            earlier=sum(t < r["tick"] for t in attempts[k]),
+            same=sum(t == r["tick"] for t in attempts[k]),
+        )
+        for k, r in first.items()
+    ]
+
+
 def scan(job):
     root, arm, seed, chasers = job
     with (root / f"arm-{arm}" / f"{seed}.log").open() as f:
@@ -175,6 +218,18 @@ def scan(job):
     if len(dates) != 25 or len(bars) != 125 or len(limits) != 125:
         raise ValueError(f"日线缺失或重复 {arm} {seed}")
     check_limits(rows, limits)
+    bounds = {
+        (dates.index(r["date"]) + 1, CODES.index(r["code"])): (
+            int(r["lower"]),
+            int(r["lower_qty"]),
+        )
+        for r in bars
+        if int(r["lower_qty"])
+    }
+    touches = []
+    if bounds:
+        with (root / f"arm-{arm}" / f"{seed}.log").open() as f:
+            touches = [dict(arm=arm, seed=seed, **r) for r in first_touch(f, bounds)]
     if not rows:
         raise ValueError(f"缺少机构执行记忆日志 {arm} {seed}")
     return [
@@ -194,7 +249,7 @@ def scan(job):
         )
         for code in ("all", *CODES)
         for side in ("B", "S")
-    ]
+    ], touches
 
 
 def run(root):
@@ -209,7 +264,10 @@ def run(root):
         (root, arm, seed, chasers[arm, seed]) for arm in (17, 317) for seed in SEEDS
     ]
     with ProcessPoolExecutor(24) as pool:
-        seeds = [r for group in pool.map(scan, jobs) for r in group]
+        seeds, touches = [], []
+        for group, events in pool.map(scan, jobs):
+            seeds.extend(group)
+            touches.extend(events)
     totals = defaultdict(lambda: defaultdict(int))
     for r in seeds:
         target = totals[r["arm"], r["code"], r["side"]]
@@ -218,6 +276,8 @@ def run(root):
                 target[k] += v
     out = root / "trace-results"
     out.mkdir()
+    if touches:
+        write(out / "first_touch.csv", touches)
     write(out / "trace_seeds.csv", seeds)
     write(
         out / "trace.csv",

@@ -73,3 +73,12 @@ class TestTrace(unittest.TestCase):
         for prices in [(257, 299), (299, 314)]:
             with self.assertRaises(ValueError):
                 check_limits(rows, {(2, 0): prices})
+
+    def test_first_touch_uses_trade_not_submission(self):
+        from trace_memory import first_touch
+
+        lines = [C, A, N, F, P]
+        r = first_touch(lines, {(2, 0): (299, 200)})
+        self.assertEqual((r[0]["tick"], r[0]["active"], r[0]["earlier"]), (19, "S", 1))
+        with self.assertRaises(ValueError):
+            first_touch(lines, {(2, 0): (299, 201)})
