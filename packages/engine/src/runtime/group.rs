@@ -754,6 +754,7 @@ pub(crate) fn desk_order_serial(id: u64) -> u64 {
 /// 覆盖：决策期扣除（purse/股票）、实体落账、`foreign_active` 增减。
 #[derive(Clone, Debug)]
 enum GroupUndo {
+    PersonalBuy { key: (LocalIdx, StockIdx), prev: Option<Option<i128>> },
     OwnLimit { key: coordination::QuoteKey, prev: Option<(Side, i64)> },
     /// 现金变动（扣除为负、落账为正）。
     Cash { local: LocalIdx, delta: i64 },
@@ -971,6 +972,8 @@ pub(super) struct GroupSetup {
 
 /// 组线程私有状态。
 pub struct GroupState {
+    // 研究夹具中的个体持仓记忆，仅随实际成交演进，不进入财务或清算投影。
+    average_buys: std::collections::BTreeMap<(LocalIdx, StockIdx), Option<i128>>,
     calendar_owner: Option<super::type_aliases::CalendarOwner>,
     admin_pending: Option<admin_transaction::PendingAdmin>,
     admin_last_id: u64,
@@ -1397,6 +1400,7 @@ impl GroupState {
             .as_ref()
             .map(|p| Arc::clone(&p.initial_company_facts));
         let mut state = GroupState {
+            average_buys: Default::default(),
             calendar_owner: None,
             admin_pending: None,
             admin_last_id: 0,
@@ -1686,6 +1690,10 @@ impl GroupState {
     fn rollback(&mut self) {
         for entry in self.undo.drain(..).rev() {
             match entry {
+                GroupUndo::PersonalBuy { key, prev } => match prev {
+                    Some(price) => { self.average_buys.insert(key, price); }
+                    None => { self.average_buys.remove(&key); }
+                },
                 GroupUndo::OwnLimit { key, prev } => match prev {
                     Some(value) => { self.own_limits.insert(key, value); }
                     None => { self.own_limits.remove(&key); }
@@ -1854,7 +1862,8 @@ impl GroupState {
             | GroupUndo::BuyPurseHeld { local, .. } => {
                 self.account_dirty_set.insert(*local);
             }
-            GroupUndo::OwnLimit { .. }
+            GroupUndo::PersonalBuy { .. }
+            | GroupUndo::OwnLimit { .. }
             | GroupUndo::NextDue { .. }
             | GroupUndo::Personal { .. }
             | GroupUndo::PlanBook { .. }
@@ -1951,6 +1960,9 @@ impl GroupState {
                         i128::from(acct.recovered_cents[stock_idx])
                             - i128::from(acct.invested_cents[stock_idx]),
                     ));
+                if self.belief_states[local as usize].as_ref().is_some_and(|s| s.retail_experience.is_some()) {
+                    self.remember_buy(local, stock, before, cost, fill);
+                }
                 let rank = match fill.side {
                     Side::Buy => 0,
                     Side::Sell => 1,

@@ -1,6 +1,57 @@
 use super::*;
 
+// 个人均价内保留十亿分之一分，避免每次补仓前先把成本取整到分。
+const SCALE: i128 = 1_000_000_000;
+
+fn round_even(n: i128, d: i128) -> i128 {
+    let q = n / d;
+    let twice = 2 * (n % d);
+    q + i128::from(twice > d || (twice == d && q % 2 != 0))
+}
+
 impl GroupState {
+    pub(super) fn personal_cost(
+        &self, local: LocalIdx, stock: StockIdx, qty: u64, initial: Option<Money>,
+    ) -> Option<Money> {
+        if qty == 0 {
+            return None;
+        }
+        match self.average_buys.get(&(local, stock)) {
+            None => initial,
+            Some(value) => value.map(|n| {
+                Money::from_cents(i64::try_from(round_even(n, SCALE)).expect("个人买入均价超过分值范围"))
+            }),
+        }
+    }
+
+    pub(super) fn remember_buy(
+        &mut self, local: LocalIdx, stock: StockIdx, before: u64,
+        initial: Option<Money>, fill: &FillFact,
+    ) {
+        let key = (local, stock);
+        let prev = self.average_buys.get(&key).copied();
+        // 首次有成交时才接管初始持仓成本。此前无真实成本的仓位不虚构成本，
+        // 清仓再开后从新买入开始。费用沿用原成本口径，均以实际成交价计算。
+        let prior = match prev {
+            Some(price) => price,
+            None => initial.filter(|p| p.cents() > 0).map(|p| i128::from(p.cents()) * SCALE),
+        };
+        let next = match fill.side {
+            Side::Sell if before == fill.qty => None,
+            Side::Sell => prior,
+            Side::Buy if before == 0 => Some(i128::from(fill.price) * SCALE),
+            Side::Buy => prior.map(|avg| {
+                let old = avg.checked_mul(i128::from(before)).expect("个人旧仓成本溢出");
+                let buy = (i128::from(fill.price) * SCALE).checked_mul(i128::from(fill.qty))
+                    .expect("个人新增成本溢出");
+                round_even(old.checked_add(buy).expect("个人合计成本溢出"),
+                           i128::from(before) + i128::from(fill.qty))
+            }),
+        };
+        self.push_undo(GroupUndo::PersonalBuy { key, prev });
+        self.average_buys.insert(key, next);
+    }
+
     /// D5 #4 retail 链：零售位决策一轮（旧管线 A 类账户任务的组内化——
     /// 观察（belief entry/watchlist/information/经验反馈）+ behavior 决策
     /// （decide_retail_position_with_experience+个人分析应用）+ trace 收集
@@ -235,7 +286,7 @@ impl GroupState {
                         crate::strategy::PositionView {
                             qty: position.qty(),
                             sellable_qty: position.sellable(),
-                            cost_price: position.cost_price(),
+                            cost_price: self.personal_cost(local, code.0 as StockIdx, position.qty(), position.cost_price()),
                         },
                     )
                 })
@@ -264,7 +315,7 @@ impl GroupState {
                 *code,
                 crate::observation::RiskPositionInput {
                     qty: position.qty(),
-                    cost_price: position.cost_price(),
+                    cost_price: self.personal_cost(local, code.0 as StockIdx, position.qty(), position.cost_price()),
                     last_price: stock.last_price,
                     peak_price_since_entry: experience
                         .stocks
