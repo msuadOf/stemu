@@ -747,10 +747,21 @@ fn average_buy_price_survives_partial_sale_and_rollback() {
     let first = Some(Money::from_cents(1200));
     s.remember_buy(0, 0, 700, first, &sell_fill(200));
     assert_eq!(s.personal_cost(0, 0, 500, None), first);
-    s.remember_buy(0, 0, 500, None, &FillFact {
-        side: Side::Buy, price: 900, ..sell_fill(100)
-    });
-    assert_eq!(s.personal_cost(0, 0, 600, None), Some(Money::from_cents(1150)));
+    s.remember_buy(
+        0,
+        0,
+        500,
+        None,
+        &FillFact {
+            side: Side::Buy,
+            price: 900,
+            ..sell_fill(100)
+        },
+    );
+    assert_eq!(
+        s.personal_cost(0, 0, 600, None),
+        Some(Money::from_cents(1150))
+    );
     s.rollback();
     assert!(s.average_buys.is_empty());
 }
@@ -759,8 +770,164 @@ fn average_buy_price_survives_partial_sale_and_rollback() {
 fn average_buy_resets_on_flat_before_reentry() {
     let mut s = domain_harness();
     s.remember_buy(0, 0, 200, Some(Money::from_cents(1200)), &sell_fill(200));
-    s.remember_buy(0, 0, 0, None, &FillFact {
-        side: Side::Buy, price: 740, ..sell_fill(300)
-    });
-    assert_eq!(s.personal_cost(0, 0, 300, None), Some(Money::from_cents(740)));
+    s.remember_buy(
+        0,
+        0,
+        0,
+        None,
+        &FillFact {
+            side: Side::Buy,
+            price: 740,
+            ..sell_fill(300)
+        },
+    );
+    assert_eq!(
+        s.personal_cost(0, 0, 300, None),
+        Some(Money::from_cents(740))
+    );
+}
+
+fn average_buy_harness() -> GroupState {
+    let mut state = domain_harness();
+    let mut personal = crate::runtime::information_fixture::personal(crate::AccountId(1));
+    personal.retail_experience = Some(crate::RetailExperienceState::without_equity_reference());
+    state.belief_states = vec![Some(personal), None];
+    state.belief_dirty = vec![false; 2];
+    Arc::make_mut(&mut state.accounts[0]).invested_cents[0] = 700_000;
+    state
+}
+
+#[test]
+fn average_buy_partial_sales_leave_account_basis_intact() {
+    let mut state = average_buy_harness();
+    let before = state.state_hash();
+    state
+        .apply_batch_immediate(
+            DeskBatch {
+                repurchase: Vec::new(),
+                stock: 0,
+                tick: 1,
+                round: 0,
+                entities: vec![Entity::CashProceeds {
+                    local: 0,
+                    amount: 189_986,
+                }],
+                fills: vec![
+                    FillFact {
+                        price: 940,
+                        ..sell_fill(100)
+                    },
+                    FillFact {
+                        price: 960,
+                        ..sell_fill(100)
+                    },
+                ],
+                receipts: Vec::new(),
+            },
+            1,
+            0,
+        )
+        .unwrap();
+    let account = &state.accounts[0];
+    assert_eq!(account.cash, 10_189_986);
+    assert_eq!(account.shares[0], 500);
+    assert_eq!(account.pending_sell_qty[0], 0);
+    let accounting = crate::account::Position::from_restored_parts(
+        account.shares[0],
+        0,
+        account.invested_cents[0],
+        account.recovered_cents[0],
+    )
+    .cost_price();
+    assert_eq!(accounting, Some(Money::from_cents(1020)));
+    assert_eq!(
+        state.personal_cost(0, 0, 500, accounting),
+        Some(Money::from_cents(1000))
+    );
+    state.rollback();
+    assert_eq!(state.state_hash(), before);
+    assert!(state.average_buys.is_empty());
+}
+
+#[test]
+fn average_buy_uses_actual_fill_order_and_counts_pending_shares() {
+    for (buy_first, expected) in [(false, 1010), (true, 1008)] {
+        let mut state = average_buy_harness();
+        Arc::make_mut(&mut state.accounts[0]).buy_purse_held_cents = 106_006;
+        let before = state.state_hash();
+        let buy = FillFact {
+            side: Side::Buy,
+            price: 1060,
+            order: (0, 8),
+            stamp_tax: 0,
+            ..sell_fill(100)
+        };
+        let sell = FillFact {
+            price: 950,
+            ..sell_fill(200)
+        };
+        state
+            .apply_batch_immediate(
+                DeskBatch {
+                    repurchase: Vec::new(),
+                    stock: 0,
+                    tick: 1,
+                    round: 0,
+                    entities: vec![
+                        Entity::BoughtShares { local: 0, qty: 100 },
+                        Entity::CashProceeds {
+                            local: 0,
+                            amount: 189_993,
+                        },
+                    ],
+                    fills: if buy_first {
+                        vec![buy, sell]
+                    } else {
+                        vec![sell, buy]
+                    },
+                    receipts: Vec::new(),
+                },
+                1,
+                0,
+            )
+            .unwrap();
+        let account = &state.accounts[0];
+        assert_eq!(account.shares[0], 600);
+        assert_eq!(account.frozen_today[0], 100);
+        assert_eq!(account.pending_sell_qty[0], 0);
+        assert_eq!(account.buy_purse_held_cents, 0);
+        assert_eq!(account.invested_cents[0], 806_000);
+        assert_eq!(account.recovered_cents[0], 190_000);
+        assert_eq!(account.cash, 10_189_993);
+        assert_eq!(
+            state.personal_cost(0, 0, 600, None),
+            Some(Money::from_cents(expected))
+        );
+        state.rollback();
+        assert_eq!(state.state_hash(), before);
+        assert!(state.average_buys.is_empty());
+    }
+}
+
+#[test]
+fn average_buy_keeps_subcent_precision_and_isolates_missing_history() {
+    let mut state = domain_harness();
+    let buy = FillFact {
+        side: Side::Buy,
+        price: 1001,
+        stamp_tax: 0,
+        ..sell_fill(100)
+    };
+    let seed = Some(Money::from_cents(1000));
+    state.remember_buy(0, 0, 100, seed, &buy);
+    assert_eq!(state.personal_cost(0, 0, 200, None), seed);
+    state.remember_buy(0, 0, 200, seed, &buy);
+    assert_eq!(
+        state.personal_cost(0, 0, 300, None),
+        Some(Money::from_cents(1001))
+    );
+    state.remember_buy(0, 1, 100, None, &buy);
+    assert_eq!(state.personal_cost(0, 1, 200, seed), None);
+    assert_eq!(state.personal_cost(1, 0, 100, seed), seed);
+    assert_eq!(state.personal_cost(0, 0, 0, seed), None);
 }
