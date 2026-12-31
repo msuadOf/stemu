@@ -931,3 +931,39 @@ fn average_buy_keeps_subcent_precision_and_isolates_missing_history() {
     assert_eq!(state.personal_cost(1, 0, 100, seed), seed);
     assert_eq!(state.personal_cost(0, 0, 0, seed), None);
 }
+
+#[test]
+fn average_buy_committed_memory_drives_summary_and_next_trade() {
+    let mut state = average_buy_harness();
+    let before = state.state_hash();
+    let stock = crate::StockId(0);
+    state.belief_states[0].as_mut().unwrap().retail_experience.as_mut().unwrap()
+        .stocks.entry(stock).or_default().average_buy_nano_cents = Some(1_002_500_000_000);
+    assert_ne!(before, state.state_hash());
+    let accounting = Some(Money::from_cents(1400));
+    assert_eq!(state.personal_cost(0, 0, 500, accounting), Some(Money::from_cents(1002)));
+    state.remember_buy(0, 0, 500, accounting, &sell_fill(100));
+    assert_eq!(state.personal_cost(0, 0, 400, accounting), Some(Money::from_cents(1002)));
+}
+
+#[test]
+fn average_buy_wire_rejects_invalid_values_and_clears_on_reduction() {
+    let mut e = crate::RetailExperienceState::without_equity_reference();
+    let code = crate::StockId(0);
+    let p = Money::from_cents(1000);
+    e.initialize_holding(&code, Some(p), p, 0).unwrap();
+    let mut wire = serde_json::to_value(&e.stocks[&code]).unwrap();
+    for bad in [serde_json::json!("0"), serde_json::json!("01"), serde_json::json!("1"),
+                serde_json::json!("9223372036854775807000000001"), serde_json::json!(null)] {
+        wire["average_buy_nano_cents"] = bad;
+        assert!(serde_json::from_value::<crate::experience::RetailStockExperience>(wire.clone()).is_err());
+    }
+    e.stocks.get_mut(&code).unwrap().average_buy_nano_cents = Some(1_002_500_000_000);
+    e.reanchor_holding_prices(&code, 3, 4).unwrap();
+    assert_eq!(e.stocks[&code].average_buy_nano_cents, Some(751_875_000_000));
+    let before = e.clone();
+    assert!(e.reanchor_holding_prices(&code, 1, 2000).is_err());
+    assert_eq!(e, before);
+    e.end_holding_after_share_reduction(&code);
+    assert_eq!(e.stocks[&code].average_buy_nano_cents, None);
+}

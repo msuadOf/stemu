@@ -1277,6 +1277,7 @@ fn info_capital_price_unit_change_preserves_epochs_history_and_abort() {
             .unwrap();
         let stock = experience.stocks.get_mut(&code).unwrap();
         stock.last_buy_price = Some(price);
+        stock.average_buy_nano_cents = Some(1_010_500_000_000);
         stock.last_buy_order_id = Some(1);
         original.retail_experience = Some(experience.clone());
         original.belief.experience_mut().clone_from(&experience);
@@ -1299,6 +1300,7 @@ fn info_capital_price_unit_change_preserves_epochs_history_and_abort() {
         let changed = crate::Money::from_cents(reference);
         let retail = next.retail_experience.as_mut().unwrap();
         assert_eq!(retail.stocks[&code].entry_reference_price, Some(changed));
+        assert_eq!(retail.stocks[&code].average_buy_nano_cents, Some(1_010_500_000 * i128::from(reference)));
         assert_eq!(retail.stocks[&code].last_buy_price, Some(changed));
         assert_eq!(retail.stocks[&code].peak_price_since_entry, Some(changed));
         assert_eq!(retail.stocks[&code].last_buy_order_id, Some(1));
