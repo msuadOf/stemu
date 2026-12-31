@@ -6267,13 +6267,13 @@ impl GameSession {
                     ],
                 )));
             }
-            // 基础概率来自账户的确定性行为档案，不是随时间演进的状态。JSON 数字
-            // 边界可能造成 f64 的末位变化；跨日切换过 tick 粒度时保留原存档概率以保证可重放。
-            let effective_base_probability = if variable_granularity {
-                saved_state.base_probability
-            } else {
-                reconstructed.base_probability
-            };
+            // 基础概率来自账户的确定性行为档案，不是随时间演进的状态。
+            // 跨平台 libm（如 Linux glibc 与 Windows UCRT 的 exp_m1）或 JSON 往返可能造成
+            // 末位 1~2 ULP 偏差；既已通过上方 4*EPSILON 容差校验，保留存档内与
+            // runtime_state.strategy_states 一致的 saved_state.base_probability，
+            // 避免用本机重算值覆盖后在 restore_runtime_state 触发 fault2210；
+            // 若档内 attention 与 strategy 确实不一致，仍会由 fault2210 显式拒绝。
+            let effective_base_probability = saved_state.base_probability;
             restored_attention.insert(
                 *id,
                 NpcAttentionState {
