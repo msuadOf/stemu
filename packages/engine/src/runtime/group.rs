@@ -3938,15 +3938,16 @@ impl GroupState {
                 }
                 continue;
             }
+            let adverse_bp = belief
+                .institution_policy()
+                .expect("已校验机构行为策略")
+                .adverse_move_threshold_bp();
             let (waiting_bid, waiting_ask) = reservation::reference(
                 view.best_bid,
                 view.best_ask,
                 observation_price,
                 anchor,
-                belief
-                    .institution_policy()
-                    .expect("已校验机构行为策略")
-                    .adverse_move_threshold_bp(),
+                adverse_bp,
             );
             // 本方缺档时，以个人观察价和对手价外一分中更保守的一侧为起点。
             // 仍按个人偏移等待，不能因昨收已越过对手价就放弃所有合法挂单。
@@ -4138,8 +4139,10 @@ impl GroupState {
                 let active_buy = (vel_bp <= -35
                     || dev_bp <= -120
                     || (executable_edge && dev_bp <= -40))
-                    && view.best_ask.is_some()
-                    && qrng.next_f64() < crossing_probability(Side::Buy);
+                    && view.best_ask.is_some_and(|ask| {
+                        qrng.next_f64() < crossing_probability(Side::Buy)
+                            && reservation::accepts_ask(observation_price, ask, adverse_bp)
+                    });
                 let price = if active_buy {
                     let ask = view.best_ask.expect("主动买入已确认存在卖一");
                     if ask < buy_floor || ask > view.max_buy_price {

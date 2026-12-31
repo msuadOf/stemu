@@ -1415,3 +1415,34 @@ fn opening_indicative_yields_to_urgent_paused_and_crossing_orders() {
     state.seed_own_quote(0, 0, 1, Side::Sell, 900);
     assert!(opening_ops(&mut state, cheap, &[]).is_empty());
 }
+
+#[test]
+fn intraday_dip_buyer_prices_the_ask_before_crossing() {
+    let quotes = |ask| {
+        let (mut state, mut snapshot) = intraday_fixture(980);
+        let stock = &mut Arc::make_mut(&mut Arc::make_mut(&mut snapshot).stocks)[0];
+        stock.best_ask = ask;
+        stock.max_buy_price = 1100;
+        state.snapshot = Some(Arc::clone(&snapshot));
+        (12..76)
+            .flat_map(|tick| {
+                state
+                    .emit_institution_intraday_t0_ops(0, tick, &snapshot, &[])
+                    .unwrap()
+            })
+            .filter(|op| op.stock == 0 && op.side == Side::Buy)
+            .map(|op| match op.routed {
+                RoutedPrice::Fixed(price) => price,
+                _ => panic!("做 T 低吸应申报限价"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let tight = quotes(Some(981));
+    assert!(tight.contains(&981), "合理卖一应保留主动买入机会");
+    let wide = quotes(Some(1050));
+    assert_eq!(wide.len(), tight.len(), "有合法排队空间时改挂被动单");
+    assert!(wide.iter().all(|&price| price < 1050), "不跨越宽价差");
+    let absent = quotes(None);
+    assert!(!absent.is_empty());
+    assert!(absent.iter().all(|&price| price <= 980));
+}
