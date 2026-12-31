@@ -976,3 +976,20 @@ fn average_buy_large_edited_positions_preserve_precision() {
         &FillFact {side: Side::Buy, price: 1000, ..sell_fill(100)});
     assert_eq!(state.personal_cost(0, 0, u64::MAX, None), Some(Money::from_cents(price - 50)));
 }
+
+#[test]
+fn average_buy_follows_experience_taken_for_decision() {
+    let mut state = average_buy_harness();
+    let stock = crate::StockId(0);
+    let mut experience = state.belief_states[0]
+        .take().unwrap().retail_experience.unwrap();
+    let row = experience.stocks.entry(stock).or_default();
+    row.entry_reference_price = Some(Money::from_cents(900));
+    row.average_buy_nano_cents = Some(1_002_500_000_001);
+    for net in [Some(Money::from_cents(-300)), None, Some(Money::from_cents(1500))] {
+        assert_eq!(state.review_cost(0, 0, 500, net, &experience), Some(Money::from_cents(1003)));
+    }
+    assert_eq!(state.review_cost(0, 0, 0, None, &experience), None);
+    experience.stocks.get_mut(&stock).unwrap().average_buy_nano_cents = None;
+    assert_eq!(state.review_cost(0, 0, 500, None, &experience), Some(Money::from_cents(900)));
+}
