@@ -810,7 +810,7 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
                     vec![id.0, u64::from(code.0)],
                 )));
             }
-            if [
+            if stock.average_buy_nano_cents.is_some_and(|v| !crate::experience::buy_average::valid(v)) || [
                 stock.entry_reference_price,
                 stock.peak_price_since_entry,
                 stock.last_buy_price,
@@ -868,6 +868,12 @@ pub(super) fn validate_save_slot(save: &SaveSlot) -> Result<(), SessionError> {
                 // fault2046：记录逆境但缺买入身份；ctx[0]=AccountId，ctx[1]=StockId。
                 return Err(SessionError::InvalidSave(ValidationFault::new(
                     2046,
+                    vec![id.0, u64::from(code.0)],
+                )));
+            }
+            if stock.average_buy_nano_cents.is_some() && !held.contains_key(code) {
+                return Err(SessionError::InvalidSave(ValidationFault::new(
+                    2051,
                     vec![id.0, u64::from(code.0)],
                 )));
             }

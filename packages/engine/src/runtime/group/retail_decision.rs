@@ -1,27 +1,29 @@
 use super::*;
 
-// 个人均价内保留十亿分之一分，避免每次补仓前先把成本取整到分。
-const SCALE: i128 = 1_000_000_000;
-
-fn round_even(n: i128, d: i128) -> i128 {
-    let q = n / d;
-    let twice = 2 * (n % d);
-    q + i128::from(twice > d || (twice == d && q % 2 != 0))
-}
+use crate::experience::buy_average::{round_even, SCALE};
 
 impl GroupState {
+    fn buy_basis(&self, local: LocalIdx, stock: StockIdx, initial: Option<Money>) -> Option<i128> {
+        if let Some(value) = self.average_buys.get(&(local, stock)) {
+            return *value;
+        }
+        let row = self.belief_states.get(local as usize).and_then(Option::as_ref)
+            .and_then(|s| s.retail_experience.as_ref())
+            .and_then(|e| e.stocks.get(&crate::StockId(u32::from(stock))));
+        row.and_then(|r| r.buy_basis()).or_else(|| {
+            initial.filter(|p| p.cents() > 0).map(|p| i128::from(p.cents()) * SCALE)
+        })
+    }
+
     pub(super) fn personal_cost(
         &self, local: LocalIdx, stock: StockIdx, qty: u64, initial: Option<Money>,
     ) -> Option<Money> {
         if qty == 0 {
             return None;
         }
-        match self.average_buys.get(&(local, stock)) {
-            None => initial,
-            Some(value) => value.map(|n| {
-                Money::from_cents(i64::try_from(round_even(n, SCALE)).expect("个人买入均价超过分值范围"))
-            }),
-        }
+        self.buy_basis(local, stock, initial).map(|n| {
+            Money::from_cents(i64::try_from(round_even(n, SCALE)).expect("个人买入均价超过分值范围"))
+        })
     }
 
     pub(super) fn remember_buy(
@@ -29,26 +31,15 @@ impl GroupState {
         initial: Option<Money>, fill: &FillFact,
     ) {
         let key = (local, stock);
-        let prev = self.average_buys.get(&key).copied();
-        // 首次有成交时才接管初始持仓成本。此前无真实成本的仓位不虚构成本，
-        // 清仓再开后从新买入开始。费用沿用原成本口径，均以实际成交价计算。
-        let prior = match prev {
-            Some(price) => price,
-            None => initial.filter(|p| p.cents() > 0).map(|p| i128::from(p.cents()) * SCALE),
-        };
+        let prior = self.buy_basis(local, stock, initial);
         let next = match fill.side {
             Side::Sell if before == fill.qty => None,
             Side::Sell => prior,
             Side::Buy if before == 0 => Some(i128::from(fill.price) * SCALE),
             Side::Buy => prior.map(|avg| {
-                let old = avg.checked_mul(i128::from(before)).expect("个人旧仓成本溢出");
-                let buy = (i128::from(fill.price) * SCALE).checked_mul(i128::from(fill.qty))
-                    .expect("个人新增成本溢出");
-                round_even(old.checked_add(buy).expect("个人合计成本溢出"),
-                           i128::from(before) + i128::from(fill.qty))
+                crate::experience::buy_average::weighted(avg, before, fill.price, fill.qty)
             }),
         };
-        self.push_undo(GroupUndo::PersonalBuy { key, prev });
         self.average_buys.insert(key, next);
     }
 

@@ -101,6 +101,7 @@ impl<'a> PositionExperienceTransition<'a> {
                 }
                 stock.last_sell_order_id = order_id;
                 if after_qty == 0 {
+                    stock.average_buy_nano_cents = None;
                     stock.entry_reference_price = None;
                     stock.peak_price_since_entry = None;
                     stock.last_buy_price = None;

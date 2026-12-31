@@ -967,3 +967,12 @@ fn average_buy_wire_rejects_invalid_values_and_clears_on_reduction() {
     e.end_holding_after_share_reduction(&code);
     assert_eq!(e.stocks[&code].average_buy_nano_cents, None);
 }
+
+#[test]
+fn average_buy_large_edited_positions_preserve_precision() {
+    let mut state = average_buy_harness();
+    let price = i64::MAX - 1;
+    state.remember_buy(0, 0, u64::MAX - 100, Some(Money::from_cents(price)),
+        &FillFact {side: Side::Buy, price: 1000, ..sell_fill(100)});
+    assert_eq!(state.personal_cost(0, 0, u64::MAX, None), Some(Money::from_cents(price - 50)));
+}
