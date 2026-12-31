@@ -1,4 +1,4 @@
-//! 机构用本人可接受的等待价复核远离参考价的同侧盘口。
+//! 机构用个人风险预算复核日内排队价与主动买入成本。
 
 /// 游戏假设：日内被动单希望保留个人不利变动阈值的十分之一作为价格余量。
 /// 买入取日内参考和观察价中较低者，卖出取较高者，再分别向外取整到分。
@@ -25,9 +25,26 @@ pub(crate) fn reference(
     )
 }
 
+/// 游戏假设：低吸做 T 最多用个人不利变动阈值的四分之一支付卖一溢价。
+/// 按观察价计算，保留不足一个基点的差异，超预算时仍可排队。
+pub(super) fn accepts_ask(observation: i64, ask: i64, adverse_bp: u32) -> bool {
+    (i128::from(ask) - i128::from(observation)) * 4 * 10_000
+        <= i128::from(observation) * i128::from(adverse_bp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::reference;
+
+    #[test]
+    fn ask_premium_uses_the_personal_budget_without_rounding() {
+        let accepts = super::accepts_ask;
+        assert!(!accepts(67506, 70933, 597));
+        assert!(accepts(10000, 10100, 400));
+        assert!(!accepts(10000, 10100, 399));
+        assert!(accepts(10000, 9999, 0));
+        assert!(accepts(i64::MAX, i64::MAX, 600));
+    }
 
     #[test]
     fn prices_depend_on_personal_risk_and_keep_the_tighter_quote() {
