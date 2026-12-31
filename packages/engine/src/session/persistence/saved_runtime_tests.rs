@@ -1994,6 +1994,47 @@ fn restore_rejects_strategy_attention_probability_drift() {
 }
 
 #[test]
+fn restore_accepts_one_ulp_cross_platform_base_probability_when_saved_pair_matches() {
+    // 复现跨平台存档（例如 Linux glibc exp_m1 生成的存档在 Windows UCRT 上读档）：
+    // 存档内 npc_attention.base_probability 与 runtime_state.strategy_states.base_observation_probability
+    // 彼此逐位一致，仅与当前平台重新计算的 reconstructed 差 1 ULP（落在 JSON/libm 往返容差内）。
+    // 恢复时必须保留存档内一致的 base_probability，不能用本机 reconstructed 覆盖后再报 fault2210。
+    let session = session_with_runtime_state();
+    let mut save = session.save().expect("健康 runtime_state 存档");
+    let (&account, state) = save
+        .runtime_state
+        .strategy_states
+        .iter_mut()
+        .next()
+        .expect("fixture must have at least one NPC strategy");
+    let orig = state.base_observation_probability();
+    let shifted = f64::from_bits(orig.to_bits() + 1);
+    assert!(shifted.is_finite() && shifted > 0.0 && shifted <= 1.0);
+    state.set_base_observation_probability(shifted);
+    save.npc_attention
+        .get_mut(&account)
+        .expect("attention state must exist for NPC strategy account")
+        .base_probability = shifted;
+
+    let restored = GameSession::restore(&save)
+        .expect("跨平台 1-ULP 偏差且档内 attention 与 strategy 逐位一致时必须正常读档");
+    assert_eq!(
+        restored.state.npc_attention[&account]
+            .base_probability
+            .to_bits(),
+        shifted.to_bits()
+    );
+    assert_eq!(
+        restored.state.accounts[&account]
+            .strategy()
+            .unwrap()
+            .base_observation_probability()
+            .to_bits(),
+        shifted.to_bits()
+    );
+}
+
+#[test]
 fn strategy_state_identity_tampering_is_rejected() {
     let session = session_with_runtime_state();
     let mut state = capture_runtime_state(&session).unwrap();
