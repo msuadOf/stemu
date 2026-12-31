@@ -1,4 +1,4 @@
-import { array, boolean, civilDate, exact, integer, map, nullable, record } from "../primitives.ts"
+import { SaveSchemaError, array, boolean, civilDate, exact, integer, map, nullable, record } from "../primitives.ts"
 import { accountKey, marketMinute, money, stockKey, type StringMap } from "./common.ts"
 
 export type CivilInstant = { readonly date: string; readonly second_of_day: number }
@@ -21,6 +21,7 @@ export type RetailExperienceState = {
   readonly feedback?: ExperienceFeedback
 }
 export type RetailStockExperience = {
+  readonly average_buy_nano_cents?: string
   readonly entry_reference_price: string | null
   readonly peak_price_since_entry: string | null
   readonly last_buy_price: string | null
@@ -70,8 +71,15 @@ export function parseExperienceFeedback(value: unknown, path: string): Experienc
 
 function parseRetailStockExperience(value: unknown, path: string): RetailStockExperience {
   const parsed = record(value, path)
-  exact(parsed, ["entry_reference_price", "peak_price_since_entry", "last_buy_price", "adverse_move_recorded", "last_buy_order_id", "last_sell_order_id", "last_trade_market_minute", "last_observed_market_minute", "cooldown_until_market_minute"], path)
-  return { entry_reference_price: nullable(parsed.entry_reference_price, `${path}.entry_reference_price`, money), peak_price_since_entry: nullable(parsed.peak_price_since_entry, `${path}.peak_price_since_entry`, money), last_buy_price: nullable(parsed.last_buy_price, `${path}.last_buy_price`, money), adverse_move_recorded: boolean(parsed.adverse_move_recorded, `${path}.adverse_move_recorded`), last_buy_order_id: nullable(parsed.last_buy_order_id, `${path}.last_buy_order_id`, marketMinute), last_sell_order_id: nullable(parsed.last_sell_order_id, `${path}.last_sell_order_id`, marketMinute), last_trade_market_minute: marketMinute(parsed.last_trade_market_minute, `${path}.last_trade_market_minute`), last_observed_market_minute: marketMinute(parsed.last_observed_market_minute, `${path}.last_observed_market_minute`), cooldown_until_market_minute: nullable(parsed.cooldown_until_market_minute, `${path}.cooldown_until_market_minute`, marketMinute) }
+  const key = "average_buy_nano_cents"
+  const hasAverage = Object.hasOwn(parsed, key)
+  exact(parsed, [...(hasAverage ? [key] : []), "entry_reference_price", "peak_price_since_entry", "last_buy_price", "adverse_move_recorded", "last_buy_order_id", "last_sell_order_id", "last_trade_market_minute", "last_observed_market_minute", "cooldown_until_market_minute"], path)
+  const average = parsed[key]
+  if (hasAverage && (typeof average !== "string" || !/^[1-9][0-9]{0,27}$/.test(average)
+    || BigInt(average) <= 500000000n || BigInt(average) > 9223372036854775807000000000n)) {
+    throw new SaveSchemaError(`${path}.${key}`, "个人买入均价必须是可落到正分的规范十进制字符串")
+  }
+  return { ...(hasAverage ? { average_buy_nano_cents: average as string } : {}), entry_reference_price: nullable(parsed.entry_reference_price, `${path}.entry_reference_price`, money), peak_price_since_entry: nullable(parsed.peak_price_since_entry, `${path}.peak_price_since_entry`, money), last_buy_price: nullable(parsed.last_buy_price, `${path}.last_buy_price`, money), adverse_move_recorded: boolean(parsed.adverse_move_recorded, `${path}.adverse_move_recorded`), last_buy_order_id: nullable(parsed.last_buy_order_id, `${path}.last_buy_order_id`, marketMinute), last_sell_order_id: nullable(parsed.last_sell_order_id, `${path}.last_sell_order_id`, marketMinute), last_trade_market_minute: marketMinute(parsed.last_trade_market_minute, `${path}.last_trade_market_minute`), last_observed_market_minute: marketMinute(parsed.last_observed_market_minute, `${path}.last_observed_market_minute`), cooldown_until_market_minute: nullable(parsed.cooldown_until_market_minute, `${path}.cooldown_until_market_minute`, marketMinute) }
 }
 
 function parseExperienceMoment(value: unknown, path: string): ExperienceMoment {

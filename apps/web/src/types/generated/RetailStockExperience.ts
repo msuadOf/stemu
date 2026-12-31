@@ -5,6 +5,10 @@ import type { Money } from "./Money";
  * 一只股票的成交与观察经历。退出后仍暂存，用于冷静期和关注列表。
  */
 export type RetailStockExperience = {
+  /**
+   * 本持仓周期的个人加权买价，单位为十亿分之一分，缺字段沿用入场参照。
+   */
+  average_buy_nano_cents?: string;
   entry_reference_price: Money | null;
   peak_price_since_entry: Money | null;
   last_buy_price: Money | null;

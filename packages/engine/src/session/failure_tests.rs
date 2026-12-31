@@ -982,6 +982,16 @@ fn solfinal3_same_tick_projection_group1_first_buy_uses_real_vwap() {
     let restored_save = restored.save().expect("恢复后再存档");
     let restored_json =
         serde_json::to_value(&restored_save.retail_experience[&buyer]).expect("经历序列化");
+    assert_eq!(restored_save.retail_experience[&buyer].stocks[&code].average_buy_nano_cents,
+               Some(1_010_000_000_000));
+    let mut changed = save.clone();
+    changed.retail_experience.get_mut(&buyer).unwrap().stocks.get_mut(&code).unwrap()
+        .average_buy_nano_cents = Some(1_001_500_000_001);
+    let wire = serde_json::to_vec(&changed).unwrap();
+    let reloaded = super::GameSession::restore(&serde_json::from_slice(&wire).unwrap()).unwrap();
+    assert_ne!(restored.business_state_hash().unwrap(), reloaded.business_state_hash().unwrap());
+    assert_eq!(reloaded.save().unwrap().retail_experience[&buyer].stocks[&code].average_buy_nano_cents,
+               Some(1_001_500_000_001));
     let restored_price = restored_json
         .pointer("/stocks/0/entry_reference_price")
         .cloned()

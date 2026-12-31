@@ -971,6 +971,8 @@ pub(super) struct GroupSetup {
 
 /// 组线程私有状态。
 pub struct GroupState {
+    // 仅暂存本批逐笔均价。订单经历按方向汇总，会丢失买卖先后，不能据此重建均价。
+    average_buys: std::collections::BTreeMap<(LocalIdx, StockIdx), Option<i128>>,
     calendar_owner: Option<super::type_aliases::CalendarOwner>,
     admin_pending: Option<admin_transaction::PendingAdmin>,
     admin_last_id: u64,
@@ -1397,6 +1399,7 @@ impl GroupState {
             .as_ref()
             .map(|p| Arc::clone(&p.initial_company_facts));
         let mut state = GroupState {
+            average_buys: Default::default(),
             calendar_owner: None,
             admin_pending: None,
             admin_last_id: 0,
@@ -1560,6 +1563,18 @@ impl GroupState {
     pub fn state_hash(&self) -> u64 {
         let mut h: u64 = 0xcbf29ce484222325;
         h = fnv(h, self.group as u64);
+        for (local, snapshot) in self.belief_states.iter().enumerate() {
+            if let Some(retail) = snapshot.as_ref().and_then(|s| s.retail_experience.as_ref()) {
+                for (code, stock) in &retail.stocks {
+                    if let Some(value) = stock.buy_basis() {
+                        h = fnv(h, local as u64);
+                        h = fnv(h, u64::from(code.0));
+                        h = fnv(h, value as u64);
+                        h = fnv(h, (value >> 64) as u64);
+                    }
+                }
+            }
+        }
         for a in &self.accounts {
             h = fnv(h, a.cash as u64);
             for &s in &a.shares {
@@ -1805,6 +1820,7 @@ impl GroupState {
         self.staging_deferred.clear();
         self.fill_orders.clear();
         self.fill_before.clear();
+        self.average_buys.clear();
         self.account_dirty_set.clear();
         self.plan_fills.clear();
         self.plan_undo_saved = false;
@@ -1951,6 +1967,9 @@ impl GroupState {
                         i128::from(acct.recovered_cents[stock_idx])
                             - i128::from(acct.invested_cents[stock_idx]),
                     ));
+                if self.belief_states[local as usize].as_ref().is_some_and(|s| s.retail_experience.is_some()) {
+                    self.remember_buy(local, stock, before, cost, fill);
+                }
                 let rank = match fill.side {
                     Side::Buy => 0,
                     Side::Sell => 1,
@@ -2159,6 +2178,7 @@ impl GroupState {
         &mut self,
         moment: crate::experience::ExperienceMoment,
     ) -> Result<(), RuntimeError> {
+        let averages = std::mem::take(&mut self.average_buys);
         let orders = std::mem::take(&mut self.fill_orders);
         let mut before = std::mem::take(&mut self.fill_before);
         for ((local, stock, rank, order), (qty, gross, fees)) in orders {
@@ -2232,6 +2252,15 @@ impl GroupState {
                     "组 {group} 成交经历转移失败：local={local}, stock={stock}：{error:?}"
                 ),
             })?;
+            if let Some(experience) = next.retail_experience.as_mut() {
+                let value = averages.get(&(local, stock)).ok_or_else(|| RuntimeError::ProtocolInvariant {
+                    detail: format!("组 {group} 散户成交缺逐笔均价：local={local}, stock={stock}"),
+                })?;
+                let row = experience.stocks.get_mut(&code).ok_or_else(|| RuntimeError::ProtocolInvariant {
+                    detail: format!("组 {group} 散户成交缺经历：local={local}, stock={stock}"),
+                })?;
+                row.average_buy_nano_cents = *value;
+            }
             let prev = std::mem::replace(snapshot, next);
             self.push_undo(GroupUndo::Personal {
                 local,

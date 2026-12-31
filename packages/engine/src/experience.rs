@@ -10,6 +10,7 @@
 mod feedback;
 mod history_reads;
 mod position_transition;
+pub(crate) mod buy_average;
 mod price_memory;
 mod retention;
 mod shared_history;
@@ -84,6 +85,10 @@ pub enum ExperienceError {
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct RetailStockExperience {
+    /// 本持仓周期的个人加权买价，单位为十亿分之一分，缺字段沿用入场参照。
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "buy_average")]
+    #[ts(optional, type = "string")]
+    pub average_buy_nano_cents: Option<i128>,
     pub entry_reference_price: Option<Money>,
     pub peak_price_since_entry: Option<Money>,
     pub last_buy_price: Option<Money>,
@@ -143,6 +148,7 @@ impl RetailExperienceState {
     /// 历史受挫与退出记录保留，只有当前持仓生命周期结束。
     pub(crate) fn end_holding_after_share_reduction(&mut self, code: &StockId) {
         if let Some(stock) = self.stocks.get_mut(code) {
+            stock.average_buy_nano_cents = None;
             stock.entry_reference_price = None;
             stock.peak_price_since_entry = None;
             stock.last_buy_price = None;
@@ -163,6 +169,9 @@ impl RetailExperienceState {
     ) -> Result<(), ExperienceError> {
         let mut stock = self.stocks.get(code).cloned();
         if let Some(stock) = &mut stock {
+            if let Some(value) = stock.average_buy_nano_cents {
+                stock.average_buy_nano_cents = Some(buy_average::reanchor(value, numerator, denominator)?);
+            }
             for price in [
                 &mut stock.entry_reference_price,
                 &mut stock.peak_price_since_entry,

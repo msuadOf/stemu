@@ -1,6 +1,73 @@
 use super::*;
 
+use crate::experience::buy_average::{round_even, SCALE};
+
 impl GroupState {
+    fn stored_experience(&self, local: LocalIdx) -> Option<&crate::RetailExperienceState> {
+        self.belief_states
+            .get(local as usize)
+            .and_then(Option::as_ref)
+            .and_then(|s| s.retail_experience.as_ref())
+    }
+
+    fn buy_basis(
+        &self,
+        local: LocalIdx,
+        stock: StockIdx,
+        initial: Option<Money>,
+        experience: Option<&crate::RetailExperienceState>,
+    ) -> Option<i128> {
+        if let Some(value) = self.average_buys.get(&(local, stock)) {
+            return *value;
+        }
+        experience
+            .and_then(|e| e.stocks.get(&crate::StockId(u32::from(stock))))
+            .and_then(|r| r.buy_basis())
+            .or_else(|| initial.filter(|p| p.cents() > 0).map(|p| i128::from(p.cents()) * SCALE))
+    }
+
+    // 观察时个人快照已从组内取出，持仓视图和风险输入必须共用正在观察的经历。
+    pub(super) fn review_cost(
+        &self,
+        local: LocalIdx,
+        stock: StockIdx,
+        qty: u64,
+        initial: Option<Money>,
+        experience: &crate::RetailExperienceState,
+    ) -> Option<Money> {
+        if qty == 0 {
+            return None;
+        }
+        self.buy_basis(local, stock, initial, Some(experience)).map(|n| {
+            Money::from_cents(i64::try_from(round_even(n, SCALE)).expect("个人买入均价超过分值范围"))
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn personal_cost(
+        &self, local: LocalIdx, stock: StockIdx, qty: u64, initial: Option<Money>,
+    ) -> Option<Money> {
+        let empty = crate::RetailExperienceState::without_equity_reference();
+        self.review_cost(local, stock, qty, initial, self.stored_experience(local).unwrap_or(&empty))
+    }
+
+    pub(super) fn remember_buy(
+        &mut self, local: LocalIdx, stock: StockIdx, before: u64,
+        initial: Option<Money>, fill: &FillFact,
+    ) {
+        let key = (local, stock);
+        let prior = self.buy_basis(local, stock, initial, self.stored_experience(local));
+        let next = match fill.side {
+            Side::Sell if before == fill.qty => None,
+            Side::Sell => prior,
+            Side::Buy if before == 0 => Some(i128::from(fill.price) * SCALE),
+            Side::Buy => prior.map(|avg| {
+                crate::experience::buy_average::weighted(avg, before, fill.price, fill.qty)
+            }),
+        };
+        self.average_buys.insert(key, next);
+    }
+
     /// D5 #4 retail 链：零售位决策一轮（旧管线 A 类账户任务的组内化——
     /// 观察（belief entry/watchlist/information/经验反馈）+ behavior 决策
     /// （decide_retail_position_with_experience+个人分析应用）+ trace 收集
@@ -235,7 +302,9 @@ impl GroupState {
                         crate::strategy::PositionView {
                             qty: position.qty(),
                             sellable_qty: position.sellable(),
-                            cost_price: position.cost_price(),
+                            cost_price: self.review_cost(
+                                local, code.0 as StockIdx, position.qty(), position.cost_price(), &experience,
+                            ),
                         },
                     )
                 })
@@ -264,7 +333,7 @@ impl GroupState {
                 *code,
                 crate::observation::RiskPositionInput {
                     qty: position.qty(),
-                    cost_price: position.cost_price(),
+                    cost_price: own.positions[code].cost_price,
                     last_price: stock.last_price,
                     peak_price_since_entry: experience
                         .stocks

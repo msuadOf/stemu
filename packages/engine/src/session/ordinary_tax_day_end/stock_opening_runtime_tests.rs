@@ -407,3 +407,20 @@ fn native_stock_opening_real_close_projection_failure_seals_session_without_cred
     );
     assert!(session.step().is_err());
 }
+
+
+#[test]
+fn average_buy_survives_stock_credit_and_group_restore() {
+    let mut session = stock_session(START, START, PAYMENT_DAY);
+    let owner = AccountId(1);
+    let code = StockId(0);
+    let old = session.state.retail_experience[&owner].stocks[&code]
+        .entry_reference_price.unwrap().cents();
+    trade(&mut session, owner, AccountId(0), 1000, 100);
+    session.end_civil_day().unwrap();
+    let save = session.save().unwrap();
+    let expected = Some(i128::from(old) * 500_000_000);
+    assert_eq!(save.retail_experience[&owner].stocks[&code].average_buy_nano_cents, expected);
+    let restored = restore_with_three_groups(&save);
+    assert_eq!(restored.save().unwrap().retail_experience[&owner].stocks[&code].average_buy_nano_cents, expected);
+}
