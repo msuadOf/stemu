@@ -740,3 +740,27 @@ fn flat_with_pending_bid_resets_basis_but_pending_sale_keeps_it() {
         assert_eq!(basis(&state), before);
     }
 }
+
+#[test]
+fn average_buy_price_survives_partial_sale_and_rollback() {
+    let mut s = domain_harness();
+    let first = Some(Money::from_cents(1200));
+    s.remember_buy(0, 0, 700, first, &sell_fill(200));
+    assert_eq!(s.personal_cost(0, 0, 500, None), first);
+    s.remember_buy(0, 0, 500, None, &FillFact {
+        side: Side::Buy, price: 900, ..sell_fill(100)
+    });
+    assert_eq!(s.personal_cost(0, 0, 600, None), Some(Money::from_cents(1150)));
+    s.rollback();
+    assert!(s.average_buys.is_empty());
+}
+
+#[test]
+fn average_buy_resets_on_flat_before_reentry() {
+    let mut s = domain_harness();
+    s.remember_buy(0, 0, 200, Some(Money::from_cents(1200)), &sell_fill(200));
+    s.remember_buy(0, 0, 0, None, &FillFact {
+        side: Side::Buy, price: 740, ..sell_fill(300)
+    });
+    assert_eq!(s.personal_cost(0, 0, 300, None), Some(Money::from_cents(740)));
+}
