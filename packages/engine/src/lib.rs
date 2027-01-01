@@ -90,6 +90,9 @@ pub mod session;
 // 同进程模拟使用根路径，内部模块调整不改变调用方的类型和借用关系。
 pub use session::authority::PacingStatus;
 pub use session::baseline::CapturedBaseline;
+pub use session::debug_snapshot::{
+    AccountDebugView, BeliefDebugView, MarketDebugSnapshot, PositionDebugView, StrategyDebugState,
+};
 pub use session::order_preview::{DailyPriceLimits, OrderPreview, OrderPreviewError};
 pub use session::protocol::{
     CivilBoundary, CivilUpdate, ContinuousPoint, FrozenAsset, NativeTickBatch, NativeTrade,
