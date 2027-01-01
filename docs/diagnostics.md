@@ -59,6 +59,21 @@ seed 顺序会保留在 `runs` 中。所有可能超过 JavaScript 安全整数�
 - 对账：逐笔 `Trade` 的成交量和成交额必须分别等于权威日 K 累计量额；不一致、缺字段或整数
   溢出均使报告失败。
 
+## 只读全市场账户调试快照
+
+单进程宿主可调用 `Simulation::market_debug_snapshot()` 获取 `MarketDebugSnapshot`（`schema = 1`）：
+
+- 只读导出 `AccountId` 升序的全量账户（玩家与全部 NPC）的 `kind`、`profile`、`cash`（权威
+  `Account::cash`，未扣减在途买单预留）与真实 `Position` 字段（`qty`、`sellable`、`t1_locked`、
+  `cost_price`、`invested_cents`、`recovered_cents`）。JSON 序列化沿用 `js_safe_u64` 与
+  `cents_decimal` 约定。
+- 策略内部观察状态通过 `#[non_exhaustive]` 枚举 `StrategyDebugState` 暴露：默认特征下对拥有可用
+  个人每股估值条目的账户返回 `Beliefs(Vec<BeliefDebugView>)`，其余返回 `NotExposed`，为后续策略重构
+  保留扩展变体空间。
+- 严格不改变任何会话状态、随机数或存档内容；`DayEnd` 与 `OnDemand` 仅允许在
+  `is_at_pre_open_boundary()` 为真时读取，其余阶段显式返回
+  `SessionError::SyncPolicyViolation`（`context[0]`：`1=DayEnd`、`2=OnDemand`），不返回滞后账户。
+
 无定义的统计量使用 `null`，例如全程无成交时的集合竞价占比、没有双边盘口时的点差、常量序列
 的相关系数。不能用 0 掩盖“无样本”和“零值”的差异。
 

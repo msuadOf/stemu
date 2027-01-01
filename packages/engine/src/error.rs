@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 /// selected 公司声称已上市，但同局 StockCatalog 缺证券；context 恰为 [CompanyId(u32)]。
 pub const COMPANY_CATALOG_LISTED_STOCK_MISSING: u16 = 3019;
 
-/// DayEnd 拒绝玩家输入；context=[policy(1=DayEnd),tick,generation]。
+/// 同步策略拒绝操作；context=[policy(1=DayEnd, 2=OnDemand),tick,generation]。
 pub const RUNTIME_SYNC_POLICY_VIOLATION: u16 = 3020;
 /// 指定自然日尚无匹配的最新成功日终候选；无 context。
 pub const SAVE_TARGET_DAY_NOT_READY: u16 = 3018;

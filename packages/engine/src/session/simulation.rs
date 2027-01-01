@@ -182,6 +182,14 @@ impl Simulation {
             .query_personal_trade_history(PLAYER, request)
     }
 
+    /// 只读全市场账户调试快照（供宿主调试面板观察玩家与各 NPC 现金、持仓及可选估值区间）。
+    /// 不修改任何会话状态、随机数或存档内容；在非逐拍同步策略的日内阶段返回 `SyncPolicyViolation`。
+    pub fn market_debug_snapshot(
+        &self,
+    ) -> Result<super::debug_snapshot::MarketDebugSnapshot, SessionError> {
+        super::debug_snapshot::build_market_debug_snapshot(self.session.game())
+    }
+
     /// 日结由管理端持有，存档包含全市场。只在显式保存或日结冻结时取不可变句柄。
     pub fn save_candidate(&self, key: &SaveCandidateKey) -> Result<Arc<SaveSlot>, SessionError> {
         self.session.take_save_candidate(key)
