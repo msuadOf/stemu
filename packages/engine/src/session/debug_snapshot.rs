@@ -176,3 +176,45 @@ fn build_strategy_debug_state(game: &GameSession, id: AccountId) -> StrategyDebu
         StrategyDebugState::Beliefs(views)
     }
 }
+
+/// 受控修改玩家证券账户现金余额（供调试面板注入与银证转账使用）。
+///
+/// 校验市场健康、逐拍同步策略、目标账户确为 `AccountKind::Player` 且目标余额非负；
+/// 返回 `(old_cash, new_cash)`，调用方须同步调整资金守恒基线。
+pub(crate) fn set_player_account_cash(
+    game: &mut GameSession,
+    account: AccountId,
+    cash: Money,
+) -> Result<(Money, Money), SessionError> {
+    game.require_healthy()?;
+    if !game.state.setup.runtime_sync_policy.needs_tick_flush() && !game.is_at_pre_open_boundary() {
+        let policy_code = match game.state.setup.runtime_sync_policy {
+            crate::RuntimeSyncPolicy::DayEnd => 1,
+            crate::RuntimeSyncPolicy::OnDemand => 2,
+            crate::RuntimeSyncPolicy::EveryTick => 0,
+        };
+        return Err(SessionError::SyncPolicyViolation(ValidationFault::new(
+            RUNTIME_SYNC_POLICY_VIOLATION,
+            vec![
+                policy_code,
+                game.tick(),
+                game.runtime_publication_generation,
+            ],
+        )));
+    }
+    if cash.cents() < 0 {
+        return Err(SessionError::InvalidSetup(ValidationFault::new(
+            1091,
+            vec![cash.cents().unsigned_abs()],
+        )));
+    }
+    let Some(acct) = game.state.accounts.get_mut(&account) else {
+        return Err(SessionError::UnknownPlayer(account));
+    };
+    if acct.kind() != AccountKind::Player {
+        return Err(SessionError::NotPlayer(account));
+    }
+    let old_cash = acct.cash();
+    acct.fixture_set_cash(cash);
+    Ok((old_cash, cash))
+}

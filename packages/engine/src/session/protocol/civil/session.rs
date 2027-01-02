@@ -439,6 +439,34 @@ impl ProtocolSession {
         &mut self.state.game
     }
 
+    /// 受控调整玩家账户现金余额（供单进程调试注入与宿主银证转账使用）。
+    /// 按精确差值同步维护 `initial_total_cash` 守恒基线并刷新 `market_monitor` 快照。
+    pub fn set_player_cash(
+        &mut self,
+        account: crate::AccountId,
+        cash: crate::Money,
+    ) -> Result<crate::Money, SessionError> {
+        let (old_cash, new_cash) = crate::session::debug_snapshot::set_player_account_cash(
+            &mut self.state.game,
+            account,
+            cash,
+        )?;
+        let delta = i128::from(new_cash.cents()) - i128::from(old_cash.cents());
+        if let Some(base) = self.state.initial_total_cash.as_mut() {
+            let next_base = i128::from(base.cents()) + delta;
+            if let Ok(clamped) = i64::try_from(next_base) {
+                *base = crate::Money::from_cents(clamped);
+            }
+        }
+        let phase = self.state.market_monitor.phase;
+        let next_monitor = self
+            .state
+            .game
+            .compute_market_monitor(self.state.initial_total_cash, phase)?;
+        self.state.market_monitor = Arc::new(next_monitor);
+        Ok(new_cash)
+    }
+
     /// 与当前已提交账户同版。未处理的挂起输入不随日界或刷新获得确认。
     pub fn processed_inputs(&self) -> &crate::session::ProcessedInputs {
         &self.state.processed_inputs
@@ -483,17 +511,19 @@ impl ProtocolSession {
             self.state.game.require_savable()?;
         }
         let (stock_id, (baseline, refreshed)) =
-            self.state.game.list_stock_with(spec, initial_holders, |candidate| {
-                let baseline = candidate.compute_market_monitor(
-                    None,
-                    crate::session::MarketMonitorPhase::InitialBaseline,
-                )?;
-                // 仅刷新已结算的证券目录。下一日未处理的外部委托留在原局入口。
-                let save = refresh_save
-                    .then(|| candidate.save_committed_projection())
-                    .transpose()?;
-                Ok((baseline, save))
-            })?;
+            self.state
+                .game
+                .list_stock_with(spec, initial_holders, |candidate| {
+                    let baseline = candidate.compute_market_monitor(
+                        None,
+                        crate::session::MarketMonitorPhase::InitialBaseline,
+                    )?;
+                    // 仅刷新已结算的证券目录。下一日未处理的外部委托留在原局入口。
+                    let save = refresh_save
+                        .then(|| candidate.save_committed_projection())
+                        .transpose()?;
+                    Ok((baseline, save))
+                })?;
         self.state.committed_runtime = None;
         *self.state.published_runtime.borrow_mut() = None;
         if let Some(refreshed) = refreshed {
@@ -679,7 +709,8 @@ impl ProtocolSession {
 
         let day_start_tick = self.state.game.day_start_tick();
         for frame in self.state.intraday.iter() {
-            let offset = frame.tick.saturating_sub(1).saturating_sub(day_start_tick) % ticks_per_day;
+            let offset =
+                frame.tick.saturating_sub(1).saturating_sub(day_start_tick) % ticks_per_day;
             if !frame.timeseries_payload.auction_points.is_empty() {
                 let mut filtered_auction = std::collections::BTreeMap::new();
                 let mut has_completion = false;
@@ -690,9 +721,10 @@ impl ProtocolSession {
                         .cloned()
                         .collect();
                     if !opening_points.is_empty() {
-                        if opening_points.iter().any(|point| {
-                            point.kind == super::super::AuctionPointKind::Completion
-                        }) {
+                        if opening_points
+                            .iter()
+                            .any(|point| point.kind == super::super::AuctionPointKind::Completion)
+                        {
                             has_completion = true;
                         }
                         filtered_auction.insert(stock, opening_points);
@@ -979,7 +1011,8 @@ impl ProtocolSession {
             // 浏览器/WASM 归档模式下，冻结完当日 day_end_save 后立即将已连续获知的历史公告
             // 折叠为单条水位（保留全部财报与未读公告），防止 20000+ NPC × 数千条公告在长局
             // （140+ 交易日）耗尽 WASM 2GiB 共享线性内存触发 executor hard trap (OOM)。
-            let company_announcements = self.state.game.state.library.all_company_announcement_ids();
+            let company_announcements =
+                self.state.game.state.library.all_company_announcement_ids();
             let to_compact: Vec<crate::AccountId> = self
                 .state
                 .game
@@ -3155,15 +3188,18 @@ mod rollback_tests {
         let mut setup = crate::session::protocol::civil::publication_tests::setup();
         setup.start_date = crate::CivilDate::from_iso("2030-01-02").unwrap();
         let mut session = ProtocolSession::new(setup, 40).unwrap();
-        let receipt = session.shared_ingress().submit(
-            crate::AccountId(0),
-            crate::Intent::PlaceLimit {
-                code: crate::StockId(0),
-                price: crate::LimitPrice::Fixed(crate::Money::from_cents(1000)),
-                side: crate::Side::Buy,
-                qty: 100,
-            },
-        ).unwrap();
+        let receipt = session
+            .shared_ingress()
+            .submit(
+                crate::AccountId(0),
+                crate::Intent::PlaceLimit {
+                    code: crate::StockId(0),
+                    price: crate::LimitPrice::Fixed(crate::Money::from_cents(1000)),
+                    side: crate::Side::Buy,
+                    qty: 100,
+                },
+            )
+            .unwrap();
         session.malformed_frame = true;
         session.step_frame().unwrap_err();
         assert!(!session.processed_inputs().includes(&receipt));
