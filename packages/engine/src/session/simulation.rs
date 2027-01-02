@@ -190,6 +190,13 @@ impl Simulation {
         super::debug_snapshot::build_market_debug_snapshot(self.session.game())
     }
 
+    /// 受控调整玩家证券账户现金余额（供宿主调试注入与银证转账使用）。
+    /// 同步调整资金守恒基线并刷新 `market_monitor`，拒绝负数与非法账户。
+    pub fn set_player_cash(&mut self, cash: crate::Money) -> Result<crate::Money, SessionError> {
+        self.require_ready()?;
+        self.session.set_player_cash(PLAYER, cash)
+    }
+
     /// 日结由管理端持有，存档包含全市场。只在显式保存或日结冻结时取不可变句柄。
     pub fn save_candidate(&self, key: &SaveCandidateKey) -> Result<Arc<SaveSlot>, SessionError> {
         self.session.take_save_candidate(key)
